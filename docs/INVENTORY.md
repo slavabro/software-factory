@@ -22,7 +22,7 @@ laptops. It stays in a project when it encodes that project's domain or its live
 |-------|-------|-----|
 | Domain reviewer skills (architecture, DAL, Temporal, LLM, wealth, frontend, Tufte, testing) | FamilyOffice `.claude/skills/` | Until F-30 splits them: the general practice moves here, the domain facts (and `wealth-management` whole) stay |
 | Task workflow skills (`/design-task` … `/complete-feature`, `/land`, `/review-code`) | FamilyOffice | Bound to its CI jobs and review gate until F-11 |
-| LLM layer, agent jobs, support desk, process engine, notifications | FamilyOffice `common/`, `org/ops/`, `workflows/` | Product code today; the generic core moves to `runtime/` with its task: agent jobs, decisions and support (F-41, F-13, F-24); the process engine has moved (R2) |
+| LLM layer, agent jobs, support desk, process engine, notifications | FamilyOffice `common/`, `org/ops/`, `workflows/` | Product code today; each generic core moves to `runtime/` as a module the product keeps running itself ([designs/modules.md](designs/modules.md), D-15), with its task: agent jobs, decisions and support (F-41, F-13, F-24); the process engine has moved (R2) |
 | Prod deployer and smoke checks | FamilyOffice `scripts/` | The generic flow becomes the deploy stage (F-19); hosts and secrets stay |
 | `.claude/fleet-brief.md` | FamilyOffice main checkout (untracked) | Per-repo technical notes the tower appends to briefs |
 | Orca `orca-cli` / `orchestration` skills | `~/.agents/skills/` | Vendor stubs that load guides from the Orca binary; versioned with Orca |

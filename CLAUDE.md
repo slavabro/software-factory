@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 The software factory: the system that turns the principal's ideas into shipped code, in every repo and on every
-laptop. Direction: docs/VISION.md; work: docs/BACKLOG.md. Projects consume it: code, skills, hooks and checks
+laptop. Direction and the big picture (the company, the houses, who runs what): docs/VISION.md; work: docs/BACKLOG.md. Projects consume it: code, skills, hooks and checks
 never name a project's domain, paths or people (docs may cite a consumer as an example).
 
 ## Rules
@@ -32,6 +32,8 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
 
 ## Adding
 
+- **A runtime module or a framework binding:** the shape in `docs/designs/modules.md` (framework-free core, ports,
+  bindings with their conformance suite); the factory supplies it, the product runs it (D-15).
 - **A check:** a `RULES` entry + method in `plugins/factory/skillcheck/checks.py`, a test in `tests/test_skillcheck.py`,
   a row in the rules reference with its source.
 - **A skill for every repo:** `plugins/factory/skills/<name>/SKILL.md` (invoked as `/factory:<name>`).
