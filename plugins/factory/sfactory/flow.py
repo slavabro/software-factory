@@ -54,7 +54,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         raise FlowError(f"step `{step.get('id')}`: block `{step.get('block')}` not found")
     values = sdlc.resolve(step, block, project.catalog)
     entry: dict[str, Any] = {
-        "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or block.name,
+        "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or (block.name if block.ref.startswith("repo:")
+                                              else step["id"].replace("-", " ").capitalize()),
         "does": block.does, "group": group, "condition": step.get("condition", ""),
         "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
     }
@@ -432,29 +433,22 @@ def _git(args: list[str], cwd: Path) -> str:
     return done.stdout.strip()
 
 
-def publish(cfg: Config, pid: str, step: str, key: str, value: Any, *, gh: str = "gh") -> dict[str, str]:
-    """The change as a PR: a branch off origin's default branch with only the process file changed, validated by
-    the same writer. The repo's floors make it ask before it merges (D-11); runs read the default branch (D-14)."""
+def _open_pr(cfg: Config, branch: str, change: Any, gh: str) -> dict[str, str]:
+    """A branch off origin's default branch, `change(tree)` applied in a temporary worktree (it returns the repo paths
+    it may touch, a title and a body), committed, pushed and opened as a PR. The checkout itself is never touched."""
     root = cfg.root
     _git(["fetch", "--quiet", "origin", cfg.default_branch], root)
-    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    branch = f"factory/sdlc-{pid}-{step}-{key}-{stamp}".replace("_", "-")
     tree = Path(tempfile.mkdtemp(prefix="factory-sdlc-")).resolve() / "tree"
     _git(["worktree", "add", "--quiet", "-b", branch, str(tree), f"origin/{cfg.default_branch}"], root)
     try:
-        project = sdlc.load(config_mod.load(tree))
-        path, old = set_setting(project, pid, step, key, value)
-        rel = str(path.relative_to(tree))
-        touched = _git(["diff", "--name-only"], tree).splitlines()
-        if touched != [rel] or _git(["ls-files", "--others", "--exclude-standard"], tree):
-            raise FlowError("the change touched more than the process file")
-        title = f"sdlc({pid}): {step} {key} {_words(old)} → {_words(value)}"
-        _git(["add", rel], tree)
+        allowed, title, body = change(tree)
+        touched = set(_git(["diff", "--name-only"], tree).splitlines())
+        touched |= set(_git(["ls-files", "--others", "--exclude-standard"], tree).splitlines())
+        if not touched or not touched <= set(allowed):
+            raise FlowError(f"the change touched {', '.join(sorted(touched - set(allowed))) or 'nothing'}")
+        _git(["add", "--", *sorted(touched)], tree)
         _git(["commit", "--quiet", "-m", title], tree)
         _git(["push", "--quiet", "-u", "origin", branch], tree)
-        body = (f"Changes one setting of the `{pid}` process, step `{step}`: `{key}` from `{_words(old)}` to "
-                f"`{_words(value)}`.\n\nOnly `{rel}` changes. Runs read the default branch, so the next run uses it "
-                "once this merges. A change to the SDLC folder always asks before it merges.")
         made = subprocess.run([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
                                "--body", body], cwd=tree, capture_output=True, text=True)
         if made.returncode:
@@ -464,6 +458,166 @@ def publish(cfg: Config, pid: str, step: str, key: str, value: Any, *, gh: str =
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=root, capture_output=True)
         subprocess.run(["git", "branch", "-D", branch], cwd=root, capture_output=True)
+
+
+def _stamp() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+
+def publish(cfg: Config, pid: str, step: str, key: str, value: Any, *, gh: str = "gh") -> dict[str, str]:
+    """The change as a PR: a branch off origin's default branch with only the process file changed, validated by
+    the same writer. The repo's floors make it ask before it merges (D-11); runs read the default branch (D-14)."""
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        project = sdlc.load(config_mod.load(tree))
+        path, old = set_setting(project, pid, step, key, value)
+        rel = str(path.relative_to(tree))
+        body = (f"Changes one setting of the `{pid}` process, step `{step}`: `{key}` from `{_words(old)}` to "
+                f"`{_words(value)}`.\n\nOnly `{rel}` changes. Runs read the default branch, so the next run uses it "
+                "once this merges. A change to the SDLC folder always asks before it merges.")
+        return [rel], f"sdlc({pid}): {step} {key} {_words(old)} → {_words(value)}", body
+
+    return _open_pr(cfg, f"factory/sdlc-{pid}-{step}-{key}-{_stamp()}".replace("_", "-"), change, gh)
+
+
+# ---- setting a flow up: `factory sdlc init` -----------------------------------------------------------------------
+
+SPECIAL_STEPS = {"approve": "a person approves (asks always; changes go back to the first step)",
+                 "verify": "the repo's [verify] commands (a failure goes back to the agent step before it)"}
+
+
+def skill_descriptions(texts: dict[str, str]) -> dict[str, str]:
+    """skill name -> its description's first sentence, from SKILL.md texts (the parser skillcheck uses)."""
+    from skillcheck import frontmatter
+
+    out = {}
+    for name, text in sorted(texts.items()):
+        fm = frontmatter.parse(text)
+        desc = str(fm.data.get("description") or "") if fm.present and not fm.error else ""
+        what = desc.split(" Use when")[0].strip()  # a skill's description: what it does, then when to use it
+        if len(what) > 220:
+            what = what[:220].rsplit(" ", 1)[0].rstrip(",;:— ") + "…"
+        out[name] = what or f"Runs the {name} skill."
+    return out
+
+
+def skills_in(root: Path, skills_dirs: list[str]) -> dict[str, str]:
+    """The repo's own skills in its working tree: name -> description."""
+    texts = {}
+    for d in skills_dirs:
+        for md in sorted((root / d).glob("*/SKILL.md")):
+            texts.setdefault(md.parent.name, md.read_text())
+    return skill_descriptions(texts)
+
+
+def skills_at(root: Path, ref: str, skills_dirs: list[str]) -> dict[str, str]:
+    """The repo's own skills as committed at `ref`: name -> description."""
+    texts = {}
+    for d in skills_dirs:
+        listed = subprocess.run(["git", "ls-tree", "--name-only", f"{ref}:{d}"], cwd=root, capture_output=True, text=True)
+        for name in listed.stdout.split() if listed.returncode == 0 else []:
+            shown = subprocess.run(["git", "show", f"{ref}:{d}/{name}/SKILL.md"], cwd=root, capture_output=True,
+                                   text=True)
+            if shown.returncode == 0:
+                texts.setdefault(name, shown.stdout)
+    return skill_descriptions(texts)
+
+
+def parse_steps(spec: str) -> list[tuple[str, str]]:
+    """`design-task, review-design:opus, approve, implement-feature:opus, verify` -> [(item, model or "")]. A
+    `:model` gives the step its own context on that model; without one it runs in the conversation."""
+    out = []
+    for raw in spec.replace("\n", ",").split(","):
+        item, _, model = raw.strip().partition(":")
+        if item:
+            out.append((item.strip(), model.strip()))
+    if not out:
+        raise FlowError("give the steps in order, e.g. design-task,review-design:opus,approve,implement-feature,verify")
+    return out
+
+
+def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dict[str, str],
+                  models: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """The process a step list makes, and the block files its skills need (repo path -> TOML). Pure, so a page can
+    show it before anything is written; sdlc's writer validates it when it is written."""
+    if not sdlc.ID.fullmatch(pid):
+        raise FlowError(f"`{pid}`: a flow's id is lowercase letters, digits and dashes, e.g. feature-delivery")
+    proc_steps: list[dict[str, Any]] = []
+    blocks: dict[str, str] = {}
+    for item, model in steps:
+        if model and model not in models:
+            raise FlowError(f"`{item}:{model}`: {model} is not a model the catalog knows ({', '.join(models)})")
+        agents = [s["id"] for s in proc_steps if s["type"] == "agent"]
+        if item == "approve":
+            step: dict[str, Any] = {"id": "approve", "type": "human", "block": "factory:approve",
+                                    "description": "Approve", "asks": "always", "exits": {"rejected": "end"}}
+            if proc_steps:
+                step["exits"] = {"changes": proc_steps[0]["id"], "rejected": "end"}
+        elif item == "verify":
+            step = {"id": "verify", "type": "check", "block": "factory:verify"}
+            if agents:
+                step["on_fail"] = {"back_to": agents[-1], "retries": 2}
+        elif item in skills:
+            step = {"id": item, "type": "agent", "block": f"repo:{item}"}
+            if model:
+                step.update(fresh_context=True, model=model)
+            title = item.replace("-", " ").capitalize()
+            blocks[f"{item}.toml"] = (f"kind = \"agent\"\nname = {json.dumps(title)}\ndoes = {json.dumps(skills[item])}\n"
+                                      f"skill = {json.dumps(item)}\nruns_in = [\"session\"]\n")
+        else:
+            known = ", ".join(sorted(skills)) or "none found"
+            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve or verify")
+        if step["id"] in {s["id"] for s in proc_steps}:
+            raise FlowError(f"`{item}` is in the list twice")
+        if model and item in SPECIAL_STEPS:
+            raise FlowError(f"`{item}` takes no model")
+        proc_steps.append(step)
+    process = {"name": name, "description": f"{name}: " + " → ".join(s["id"] for s in proc_steps) + ".",
+               "runs_in": ["session"], "triggers": [{"manual": {"inputs": {"task": "task"}}}],
+               "stages": [{"name": name, "steps": [s["id"] for s in proc_steps]}], "steps": proc_steps}
+    return process, blocks
+
+
+def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> list[Path]:
+    """Write a new flow into the repo at `root`: .factory.toml when missing (opt-in), a block per skill the flow
+    runs (kept when one exists), and the process through sdlc's one writer. Refuses a flow that exists."""
+    cfg = config_mod.load(root)
+    project = sdlc.load(cfg)
+    if pid in project.processes:
+        raise FlowError(f"a flow `{pid}` already exists in {project.dir / 'processes'}")
+    process, blocks = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models)
+    written = []
+    toml = root / config_mod.CONFIG_NAME
+    if not toml.is_file():
+        toml.write_text(f"[repo]\nname = {json.dumps(root.name)}\n")
+        written.append(toml)
+    folder = project.dir / "blocks"
+    for file, text in blocks.items():
+        target = folder / file
+        if not target.exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            written.append(target)
+    try:
+        written.append(sdlc.write_process(sdlc.load(config_mod.load(root)), pid, process))
+    except sdlc.SdlcError as e:
+        for path in written:
+            path.unlink()
+        raise FlowError(str(e)) from None
+    return written
+
+
+def publish_init(cfg: Config, pid: str, name: str, steps: list[tuple[str, str]], *, gh: str = "gh") -> dict[str, str]:
+    """`init_flow` as a PR off origin's default branch: only .factory.toml (when missing) and the SDLC folder."""
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        written = init_flow(tree, pid, name, steps)
+        rels = [str(p.relative_to(tree)) for p in written]
+        order = " → ".join(f"{i}{':' + m if m else ''}" for i, m in steps)
+        body = (f"Sets up the `{pid}` flow ({name}): {order}.\n\nFiles: " + ", ".join(f"`{r}`" for r in rels) +
+                ".\n\nA step with a model runs on its own context; the others run in the conversation. Once this "
+                "merges, the Desk shows the flow with its spend per step, and `/factory:run " + pid + " --task ID` runs it.")
+        return rels, f"sdlc: set up the {pid} flow", body
+
+    return _open_pr(cfg, f"factory/sdlc-init-{pid}-{_stamp()}", change, gh)
 
 
 def _words(value: Any) -> str:

@@ -1,0 +1,64 @@
+---
+name: data-presentation
+description: Applies Tufte's principles and the principal's red-green-safe rules to every page, table, figure and number a product or the factory shows — states the finding, chooses the form, reads numbers at decision precision, and checks usability at desk and phone width. Use when designing, building or reviewing a UI or anything that shows data (a page, a dashboard, a table, a chart, a report, an agent's figures), or when asked for a UX/UI review.
+argument-hint: "[design-file-or-page-path]"
+metadata:
+  department: design
+---
+
+# Data presentation and usability
+
+Tufte is the design authority for every display of data; the reader is the principal, who reads to decide. Each
+page should let them see the truth of the data at a glance, then reward a closer look. Principles and the questions
+they answer: [references/principles.md](references/principles.md). A project's own tokens, components and
+formatters (its design system) are where the rules become code: read them first and extend them, never bypass them.
+
+Input: `$ARGUMENTS`, a design file or a page or component to review; empty means the work in hand. For a design file,
+edit it as its author; for code, make the changes (or list `file:line — rule — fix` when asked only to review).
+
+## The reader: red-green colour-vision deficiency
+
+A hard constraint (the factory's CLAUDE.md rule 6), in every product and every output:
+- Red vs green is never the only signal. Every good/bad, up/down, on/off carries a word, a sign or a shape
+  (`+$172K`, `▼ −0.9%`, "over", a status icon plus its word).
+- A two-way colour pair is blue vs orange, never green vs red. No green-family series next to a red-family one.
+- Self-test: view it in greyscale. If any meaning is lost, it fails.
+
+## The page
+
+1. **State the finding first.** The title or the first sentence says what the data shows ("Review took the most,
+   37%"), not only what it is ("Spend").
+2. **Choose the form for the question.** Exact values for under ~20 numbers: a table. Parts of a whole: a sorted
+   bar or a table with an inline bar, never a pie. One value over time: a line or a sparkline beside the number.
+   Several series: small multiples on one scale, or direct labels, not a legend. A sequence: a numbered rail.
+3. **Headline numbers in one strip,** label above, figure in the serif, a short note under; never one card per number.
+4. **Group by space, separate by hairlines.** No boxes inside boxes, no equal-height cards padded with nothing.
+5. **Plain words.** Name things as the reader does; explain a term once, where it appears; no internal jargon (refs,
+   ids, flags) as the main label.
+6. **The way back is at the top:** breadcrumbs above the title.
+
+## Numbers
+
+- Precision matches the decision: whole dollars above $10, cents below; counts in K, M, B to three figures.
+- Right-aligned tabular figures; units in the header, not repeated in cells; thousands separators.
+- Every figure answers "compared to what?": a share of the total, a prior period, a target or a limit.
+- Missing is a dash, never zero; zero is zero. A value that doesn't apply is a dash too.
+- The most important number is the heaviest ink on the page; structure is muted.
+
+## Usability
+
+- **Desk and phone, one page:** checked at 390 px wide. No sideways page scroll (a wide table scrolls in its own
+  container, or stacks into labelled rows); text never cut off.
+- Tap targets at least 44 px; inputs at least 16 px text on a phone.
+- Every action shows what it will change before it changes it; the result is read back, not assumed.
+- Light and dark both designed, from the same tokens.
+- Render it and look at it before calling it done: no clipped or colliding labels, nothing touching an edge.
+
+## Checklist
+
+- [ ] The finding is stated; the form fits the question; the comparison is visible
+- [ ] Every status and direction survives greyscale (word, sign or shape)
+- [ ] Numbers at decision precision, aligned, with units; missing shown as a dash
+- [ ] Hairlines and space, not boxes; at most three type sizes per display; the serif for titles and figures
+- [ ] Plain words; breadcrumbs at the top
+- [ ] No sideways page scroll at 390 px; tap targets 44 px; both themes checked by rendering the page

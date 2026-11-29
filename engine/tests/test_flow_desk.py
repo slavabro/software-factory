@@ -12,6 +12,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlencode
 
 from engine import ops
 from engine import settings as settings_mod
@@ -91,26 +92,41 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
 
 
 class FlowRenderTest(unittest.TestCase):
-    def test_the_steps_show_in_order_with_how_each_runs_its_actions_and_spend(self):
+    def test_the_finding_the_flow_and_a_table_of_steps(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         html = pages.flow_page(settings, view(), None, form="tok")
-        self.assertLess(html.index("Design"), html.index("Human step"))
-        self.assertLess(html.index("Human step"), html.index("Build"))
-        self.assertIn("in your conversation · on its model", html)
-        self.assertIn("model <strong>sonnet</strong>", html)
-        self.assertIn("Before: task is ready", html)
-        self.assertIn("After: skills check", html)
-        self.assertIn("(does not block)", html)
-        self.assertIn("1,500</strong> tokens · plan $1.25 · billed $0.50", html)
+        self.assertIn("3 steps, from Design to Build", html)  # the finding first
+        self.assertIn("<strong>Build</strong> took the most, 100%", html)
+        self.assertIn('<p class="crumbs">', html.split("<h1>")[0])  # the way back, above the title
+        rail = html.split('<ol class="rail">')[1].split("</ol></section>")[0]
+        self.assertLess(rail.index(">Design<"), rail.index(">Human step<"))
+        self.assertLess(rail.index(">Human step<"), rail.index(">Build<"))
+        self.assertIn("Agent, in your conversation", html)
+        self.assertIn("Agent, on its own context", html)
+        self.assertIn('title="scripts/ready.sh">task is ready</span> <span class="note">(script)</span>', html)
+        self.assertIn("(command, doesn’t block)", html.replace("doesn\'t", "doesn’t"))
+        self.assertIn('<td data-label="Cost" class="num">$1.75</td>', html)  # plan and billed together, per step
+        self.assertIn("<rect width=\"100.0\" height=\"8\"/>", html)  # the share bar: SVG, no inline style (CSP)
+        self.assertNotIn("style=", html)
+        self.assertIn("Sonnet 5.5 1.5K", html)  # model names and counts in words
         self.assertEqual(html.count('<select name="value">'), 1)  # only the step with its own context
-        self.assertIn('<option value="sonnet" selected>', html)
+        self.assertIn('<option value="sonnet" selected>Sonnet</option>', html)
+        self.assertIn('class="empty model"', html)  # nothing to say: dropped on a phone
         self.assertNotIn("<script", html)
+
+    def test_numbers_read_at_the_precision_a_decision_needs(self):
+        self.assertEqual([pages.usd(x) for x in (0, 0.004, 0.97, 432.78, 3428.81)],
+                         ["$0", "&lt;$0.01", "$0.97", "$433", "$3,429"])
+        self.assertEqual([pages.count(n) for n in (950, 1349817, 58003894, 867461268, 8658939923)],
+                         ["950", "1.35M", "58M", "867M", "8.66B"])
+        self.assertEqual((pages.model_word("claude-opus-5-5"), pages.model_word("haiku")), ("Opus 5.5", "Haiku"))
 
     def test_an_open_pr_replaces_the_menu_and_no_form_means_read_only(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         prs = Read((PR(7, "t", "https://x/7", "factory/sdlc-feature-build-model-20261129-1", False),), 0.0)
         html = pages.flow_page(settings, view(), prs, form="tok")
-        self.assertIn("PR open", html)
+        self.assertIn("change open", html)
+        self.assertIn("PR #7", html)
         self.assertNotIn('<select name="value">', html)
         self.assertNotIn("<form", pages.flow_page(settings, view(), None, form=""))
 
@@ -118,8 +134,9 @@ class FlowRenderTest(unittest.TestCase):
 class ProjectsListTest(unittest.TestCase):
     def test_each_repo_card_links_its_processes_or_says_why_not(self):
         repo = ops.RepoView("~/x", "/x", "demo")
-        self.assertIn('href="/flow?repo=demo&amp;process=feature"', pages.processes_html(repo, [("feature", "Feature")]))
-        self.assertIn("none yet", pages.processes_html(repo, []))
+        self.assertIn('href="/flow?repo=demo&amp;process=feature"', pages.processes_html(repo, {"feature": "Feature"}))
+        self.assertIn('href="/setup?repo=demo">Add a flow…', pages.processes_html(repo, {}))
+        self.assertIn("none yet", pages.processes_html(repo, {}))
         self.assertIn("could not be read: broken", pages.processes_html(repo, "broken"))
 
 
@@ -153,8 +170,8 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
     def test_the_flow_page_and_a_model_change_through_a_pr(self):
         status, _, body = self.get("/flow?repo=demo&process=feature")
         self.assertEqual(status, 200, body)
-        self.assertIn("Feature delivery · demo", body)
-        self.assertIn("Before: task is ready", body)
+        self.assertIn("<h1>Feature delivery</h1>", body)
+        self.assertIn(">task is ready</span>", body)
         self.assertEqual(self.get("/flow?repo=demo&process=nope")[0], 404)
         # a conversation step, an unknown model and the model it already has are refused
         for step, value in (("design", "opus"), ("build", "gpt"), ("build", "sonnet")):
@@ -171,7 +188,8 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         # confirmed: a PR with only the process file changed, logged, and the page says so
         body = self.follow("sdlc-set", repo="demo", process="feature", step="build", key="model", value="haiku",
                            confirmed="yes")
-        self.assertIn("PR open", body)
+        self.assertIn("PR open", body)  # the notice, read back from GitHub's PR list
+        self.assertIn("change open", body)  # and the step's model cell
         created = [json.loads(line) for line in self.gh_log.read_text().splitlines() if line.startswith('["pr", "create"')]
         self.assertEqual(len(created), 1)
         branch = created[0][5]
@@ -188,7 +206,41 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         git("fetch", "-q", "origin", cwd=self.repo)
         git("merge", "-q", "--ff-only", f"origin/{branch}", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
-        self.assertIn("model <strong>haiku</strong>", ops_page(self))
+        self.assertIn('class="model">Haiku<div>', ops_page(self))  # the merged model (its PR still listed open here)
+
+    def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
+        for skill in ("write-plan", "ship-it"):
+            (self.repo / ".claude/skills" / skill).mkdir(parents=True)
+            (self.repo / ".claude/skills" / skill / "SKILL.md").write_text(
+                f"---\nname: {skill}\ndescription: Does {skill}. Use when asked.\n---\n")
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "skills", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        status, _, body = self.get("/setup?repo=demo")
+        self.assertEqual(status, 200, body)
+        self.assertIn("<code>write-plan</code></td><td>Does write-plan.</td>", body)
+        self.assertIn("<code>approve</code>", body)
+        # a step that is no skill of the repo, and a flow that exists, are refused on the preview
+        for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
+            status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "repo": "demo", "process": process,
+                                                            "name": "Q", "steps": steps}))
+            self.assertEqual(status, 409, steps)
+        fields = {"repo": "demo", "process": "quick", "name": "Quick", "steps": "write-plan, approve, ship-it:haiku"}
+        status, headers, _ = self.post("sdlc-init", **fields)
+        self.assertEqual(status, 303)
+        status, _, body = self.get(headers["location"])
+        self.assertIn("Agent, on its own context · Haiku", body)
+        self.assertNotIn('"create"', self.gh_log.read_text())
+        body = self.follow("sdlc-init", confirmed="yes", **fields)
+        self.assertIn("PR opened", body)
+        branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
+                      if line.startswith('["pr", "create"'))
+        changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,
+                                     capture_output=True, text=True).stdout.split())
+        self.assertEqual(changed, {".factory/processes/quick.json", ".factory/blocks/write-plan.toml",
+                                   ".factory/blocks/ship-it.toml"})
+        logged = json.loads((self.state / ops.ACTIONS_LOG).read_text().splitlines()[-1])
+        self.assertEqual((logged["action"], logged["after"]["steps"]), ("sdlc-init", "write-plan, approve, ship-it:haiku"))
 
 
 def ops_page(case: FlowDeskTest) -> str:

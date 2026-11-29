@@ -854,6 +854,12 @@ def main(argv: list[str], cfg: Config) -> int:
     st.add_argument("step")
     st.add_argument("setting", help="KEY=VALUE, e.g. model=sonnet (VALUE as JSON when it parses)")
     st.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
+    ip = sub.add_parser("init", help="set up a flow from the repo's own skills, in order (--pr: as a PR)")
+    ip.add_argument("--steps", default="", help="in order, e.g. design-task,review-design:opus,approve,"
+                    "implement-feature:opus,verify (skill:model = its own context on that model)")
+    ip.add_argument("--process", default="feature-delivery", help="the flow's id (default feature-delivery)")
+    ip.add_argument("--name", default="", help="its name (default from the id)")
+    ip.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
     rp = sub.add_parser("run", help="run a process in this session, step by step (the /factory:run skill drives it)")
     rs = rp.add_subparsers(dest="run_action", required=True)
     r1 = rs.add_parser("start", help="start a run of a process, as merged on the default branch")
@@ -885,7 +891,7 @@ def main(argv: list[str], cfg: Config) -> int:
     np.add_argument("--from", dest="template", required=True)
     args = ap.parse_args(argv)
     project = load(cfg)
-    if args.action in ("plan", "set", "run") or (args.action == "show" and args.spend):
+    if args.action in ("plan", "set", "run", "init") or (args.action == "show" and args.spend):
         return _flow_main(args, cfg, project)
 
     if args.action == "check":
@@ -999,6 +1005,25 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                     print(f"  {label:<20} {kind:<7} {b['tokens']:>13,} tokens  plan {flow.usd(b['cost']['plan']):>9}  "
                           f"billed {flow.usd(b['cost']['billed']):>9}  runs {b['runs']:>3}  sessions {b['sessions']:>3}  "
                           f"{models}")
+            return 0
+        if args.action == "init":
+            if not args.steps:
+                found = flow.skills_in(cfg.root, cfg.sdlc.skills_dirs)
+                print("Give the steps in order with --steps. This repo's skills:", file=sys.stderr)
+                for skill, does in found.items():
+                    print(f"  {skill:<24} {does}", file=sys.stderr)
+                for special, does in flow.SPECIAL_STEPS.items():
+                    print(f"  {special:<24} {does}", file=sys.stderr)
+                print("e.g. --steps design-task,review-design:opus,approve,implement-feature:opus,verify", file=sys.stderr)
+                return 1
+            steps = flow.parse_steps(args.steps)
+            name = args.name or args.process.replace("-", " ").capitalize()
+            if args.pr:
+                made = flow.publish_init(cfg, args.process, name, steps)
+                print(f"opened {made['url']} ({made['title']})")
+            else:
+                for path in flow.init_flow(cfg.root, args.process, name, steps):
+                    print(f"wrote {path}")
             return 0
         if args.action == "set":
             key, sep, raw = args.setting.partition("=")
