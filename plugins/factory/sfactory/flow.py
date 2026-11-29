@@ -60,6 +60,10 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
     }
     value = {k: v for k, (v, _) in values.items()}
+    production = block.touches == "deploy" and (value.get("env") or "production") == "production"
+    entry["face"] = ("production" if production else {"agent": "agent", "check": "script", "command": "script",
+                                                       "human": "gate"}.get(block.kind, block.kind))
+    entry["touches"] = (f"{block.touches}: {value.get('env') or 'production'}" if block.touches == "deploy" else "")
     if block.kind == "agent":
         runs = "subagent" if value.get("fresh_context") else "conversation"
         entry.update(skill=invoked(block), runs=runs,
@@ -362,14 +366,66 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
     }
 
 
+def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[str, Any]]:
+    """Each run, newest first, with every step attempt: its times, model, result, and the tokens and cost of the turns
+    its session made while the step was open."""
+    by_session: dict[str, list[Any]] = {}
+    for r in records:
+        by_session.setdefault(r.session_id, []).append(r)
+    out = []
+    for run in sorted(runs, key=lambda x: x.started, reverse=True):
+        mine = by_session.get(run.session, []) if run.session else []
+        steps, total_cost, total_tokens = [], 0.0, 0
+        for s in run.steps:
+            begun = runlog.parse_ts(s.begun)
+            ended = runlog.parse_ts(s.ended) or runlog.parse_ts(run.ended) or dt.datetime.now(dt.timezone.utc)
+            inside = [r for r in mine if begun and begun <= r.ts <= ended]
+            cost, tokens = sum(r.cost_usd for r in inside), sum(r.tokens for r in inside)
+            total_cost, total_tokens = total_cost + cost, total_tokens + tokens
+            steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens,
+                          "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
+        out.append({**{k: getattr(run, k) for k in ("id", "task", "started", "ended", "result", "billing", "executor")},
+                    "steps": steps, "cost": round(total_cost, 4), "tokens": total_tokens})
+    return out
+
+
+def model_id(alias: str) -> str:
+    """A catalog alias (opus, sonnet, haiku) as the newest model id the price table knows, e.g. claude-opus-5-5."""
+    from .usage import DEFAULT_PRICES
+
+    def version(name: str) -> tuple[int, ...]:
+        return tuple(int(x) for x in name.split("-")[2:] if x.isdigit())
+
+    known = [m for m in DEFAULT_PRICES.models if m.startswith(f"claude-{alias}-")]
+    return max(known, key=version) if known else alias
+
+
+def estimate(spend: dict[str, Any], models: Iterable[str]) -> dict[str, Any]:
+    """What one session of a step would cost on each model, from the step's own token mix over the window."""
+    from .usage import DEFAULT_PRICES
+
+    sessions = max(spend.get("sessions") or 0, 1)
+    if not spend.get("tokens"):
+        return {"tokens": 0, "per_model": {}}
+    per = {k: spend[k] / sessions for k in ("input", "output", "cache_write", "cache_read")}
+    return {"tokens": int(spend["tokens"] / sessions), "per_model": {
+        m: round(DEFAULT_PRICES.cost(model_id(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
+                                     int(per["cache_read"]))[0], 2) for m in models}}
+
+
 def project_spend(project: sdlc.Project, pid: str, since: dt.datetime) -> dict[str, Any]:
     """`spend` over the usage store and the run log, priced and attributed as the costs page does."""
     from . import cost  # the costs page's settings: its prices and org, so the totals agree with it
 
     settings = cost.load(project.cfg.root)
     records = cost.session_records(settings, since, stage_skills={project.cfg.name: stage_skills(project)})
-    out = spend(project, pid, records, runlog.runs(project.cfg.name, pid, since))
+    runs = runlog.runs(project.cfg.name, pid, since)
+    out = spend(project, pid, records, runs)
     out["since"] = since.isoformat(timespec="seconds")
+    out["runs"] = run_timelines(runs, [r for r in records if r.project == project.cfg.name])
+    models = list(project.catalog.models)
+    for step in out["steps"]:
+        step["estimate"] = estimate(step["spend"], models)
     return out
 
 

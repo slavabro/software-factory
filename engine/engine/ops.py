@@ -42,6 +42,7 @@ from factory_runtime.temporal import get_run_failure
 from engine import schedules
 from engine.activities.teams import failures_in_a_row, wake
 from engine.factory import flow as factory_flow
+from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import config as factory_config
 from engine.factory import install
@@ -797,3 +798,9 @@ def add_flow(settings: EngineSettings, repo_name: str, process: str, name: str, 
         raise OpError(str(e)) from e
     log_action(settings, who, "sdlc-init", f"{repo_name}/{process}", None, {"steps": steps, "pr": made["url"]})
     return made
+
+
+def run_actions(run_id: str) -> list[dict[str, Any]]:
+    """The commands and scripts a run ran around its steps (names, exit codes, times; never their output)."""
+    found: list[dict[str, Any]] = factory_runlog.hooks(run_id)
+    return found

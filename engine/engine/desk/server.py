@@ -348,6 +348,16 @@ class Desk:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
             return Response(200, pages.setup_page(settings, repo_name, skills, form, values))
+        if path == "/run":
+            try:
+                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
+            run = next((r for r in view.spend.get("runs", []) if r["id"] == args.get("id")), None)
+            if run is None:
+                return Response(404, pages.error_page(settings, "Run", "no such run of this flow in the last 30 days",
+                                                      pages.flow_url(view.repo_name, view.process)))
+            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"])))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))

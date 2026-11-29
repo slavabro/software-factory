@@ -86,9 +86,20 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
          "model": plan_models, "settings": {"model": {"value": plan_models, "from": "step"}}, "before": [],
          "after": [{"name": "skills check", "run": "make skills-check", "blocking": False}]},
     ]
+    run = {"id": "feature-1", "task": "T-7", "started": "2026-11-29T10:00:00+00:00", "ended": "2026-11-29T10:04:00+00:00",
+           "result": "ok", "billing": "plan", "executor": "session", "cost": 0.07, "tokens": 480000, "steps": [
+               {"seq": 1, "step": "design", "attempt": 1, "begun": "2026-11-29T10:00:00+00:00",
+                "ended": "2026-11-29T10:01:00+00:00", "result": "ok", "model": "haiku", "cost": 0.01, "tokens": 240000,
+                "seconds": 60.0},
+               {"seq": 2, "step": "build", "attempt": 1, "begun": "2026-11-29T10:01:00+00:00",
+                "ended": "2026-11-29T10:04:00+00:00", "result": "ok", "model": "sonnet", "cost": 0.06, "tokens": 240000,
+                "seconds": 180.0}]}
+    estimate = {"tokens": 750, "per_model": {"opus": 0.02, "sonnet": 0.01, "haiku": 0.0}}
+    plan[2]["face"], plan[0]["face"], plan[1]["face"] = "agent", "agent", "gate"
     return ops.FlowView("demo", "/tmp/demo", "feature", "Feature delivery", "origin/main", plan, {
-        "steps": [{"id": "design", "spend": bucket}, {"id": "approve", "spend": bucket}, {"id": "build", "spend": spent}],
-        "outside": bucket, "total": spent}, ("opus", "sonnet", "haiku"))
+        "steps": [{"id": "design", "spend": bucket}, {"id": "approve", "spend": bucket},
+                  {"id": "build", "spend": spent, "estimate": estimate}],
+        "outside": bucket, "total": spent, "runs": [run]}, ("opus", "sonnet", "haiku"))
 
 
 class FlowRenderTest(unittest.TestCase):
@@ -101,8 +112,8 @@ class FlowRenderTest(unittest.TestCase):
         rail = html.split('<ol class="rail">')[1].split("</ol></section>")[0]
         self.assertLess(rail.index(">Design<"), rail.index(">Human step<"))
         self.assertLess(rail.index(">Human step<"), rail.index(">Build<"))
-        self.assertIn("Agent, in your conversation", html)
-        self.assertIn("Agent, on its own context", html)
+        self.assertIn('Agent</span> <span class="note">in your conversation</span>', html)
+        self.assertIn('Agent</span> <span class="note">on its own context</span>', html)
         self.assertIn('title="scripts/ready.sh">task is ready</span> <span class="note">(script)</span>', html)
         self.assertIn("(command, doesn’t block)", html.replace("doesn\'t", "doesn’t"))
         self.assertIn('<td data-label="Cost" class="num">$1.75</td>', html)  # plan and billed together, per step
@@ -113,6 +124,29 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn('<option value="sonnet" selected>Sonnet</option>', html)
         self.assertIn('class="empty model"', html)  # nothing to say: dropped on a phone
         self.assertNotIn("<script", html)
+
+    def test_kinds_runs_a_run_page_and_the_estimate_before_a_change(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        html = pages.flow_page(settings, v, None, form="tok")
+        self.assertIn('<span class="face face-gate"><span aria-hidden="true">✋</span> You decide</span>', html)
+        self.assertIn('<span aria-hidden="true">◆</span> Agent</span> <span class="note">on its own context</span>', html)
+        self.assertIn('href="/run?repo=demo&amp;process=feature&amp;id=feature-1">T-7</a>', html)  # runs, newest first
+        self.assertIn("2 of 3", html)
+        self.assertIn("On each model", html)
+        run_html = pages.run_page(settings, v, v.spend["runs"][0], [
+            {"seq": 2, "phase": "after", "name": "skills check", "kind": "command", "code": 0, "seconds": 1.5,
+             "ts": "x"}])
+        self.assertIn("Feature delivery for <strong>T-7</strong>", run_html)
+        self.assertIn("in 4 min", run_html)
+        self.assertIn("after: skills check · exit 0 · 2 s", run_html)
+        self.assertIn('<p class="crumbs">', run_html.split("<h1>")[0])
+        build = next(x for x in v.plan if x["id"] == "build")
+        confirm = pages.confirm_step_setting(settings, v, build, "model", "haiku", "tok")
+        self.assertIn("about <strong>$0.01</strong> on Sonnet and <strong>$0</strong> on Haiku: $0.01 less", confirm)
+        prod = dict(build, kind="command", face="production", touches="deploy: production", commands=["make deploy"])
+        self.assertIn("⚠</span> Touches production</span> <code>make deploy</code><div class=\"note\">deploy: production",
+                      pages._how(prod))
 
     def test_numbers_read_at_the_precision_a_decision_needs(self):
         self.assertEqual([pages.usd(x) for x in (0, 0.004, 0.97, 432.78, 3428.81)],
@@ -171,6 +205,15 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         status, _, body = self.get("/flow?repo=demo&process=feature")
         self.assertEqual(status, 200, body)
         self.assertIn("<h1>Feature delivery</h1>", body)
+        from engine.factory import runlog
+        run = runlog.start("demo", str(self.repo), "feature", task="T-9", session="s-none")
+        runlog.begin(run.id, "design")
+        runlog.end(run.id, "ok")
+        self.desk.flow(settings_mod.load(), "demo", "feature", fresh=True)
+        status, _, page = self.get(f"/run?repo=demo&process=feature&id={run.id}")
+        self.assertEqual(status, 200, page)
+        self.assertIn("for <strong>T-9</strong>", page)
+        self.assertEqual(self.get("/run?repo=demo&process=feature&id=nope")[0], 404)
         self.assertIn(">task is ready</span>", body)
         self.assertEqual(self.get("/flow?repo=demo&process=nope")[0], 404)
         # a conversation step, an unknown model and the model it already has are refused

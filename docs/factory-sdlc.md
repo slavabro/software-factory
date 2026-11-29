@@ -27,6 +27,7 @@ factory sdlc show PROCESS [--json]       # a process with each step's settings r
 factory sdlc templates                   # the factory's template processes
 factory sdlc new PROCESS --from TEMPLATE # copy a template into <dir>/processes/ (validated; never overwrites)
 factory sdlc init --steps a,b:opus,approve,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills
+factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
 factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
@@ -42,6 +43,13 @@ through the one writer; with `--pr` it does that on a branch off the default bra
 repo's skills in order; `skill:model` gives a step its own context on that model; `approve` is a person's decision
 (changes go back to the first step) and `verify` the repo's `[verify]` commands (a failure goes back to the agent
 step before it). The Desk's **Add a flow…** page is the same, with a preview before the PR.
+
+`diff` says what a change does to the SDLC (F-62). **settings**: only a step's `model`, `budget_minutes`,
+`timeout_hours` or `description`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same
+commands in the same order behind the same people. **runs**: anything else in the SDLC folder (commands, scripts,
+`before`/`after`, steps or their order, triggers, `asks`, autonomy, tools, gates, a block's commands), reviewed as
+code. **outside**: a file outside the folder. A product's CI runs `factory sdlc check` and gates a light path on
+`factory sdlc diff origin/<default> --require settings`.
 
 `/factory:run PROCESS --task ID` drives a run with these commands (the session executor). Each `run` command prints
 JSON with the step it did and `next`, and exits 1 when a step or a blocking action failed or the request was refused
