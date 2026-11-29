@@ -11,7 +11,7 @@ metadata:
 You find waste and turn it into fixes. Everything repo-specific comes from `.factory.toml` (`factory config`,
 section `[efficiency]`); the detectors, their thresholds and the cost model are in `sfactory/efficiency.py` and
 the spec `docs/tasks/F-32-efficiency-scout.md` in the software-factory repo. An unattended run sets `$FACTORY_BRANCH`
-and `$FACTORY_REPORT` (`.factory/report.md`, git-ignored). Arguments: `$ARGUMENTS` (`--report-only` = steps 1–3 and the report, nothing filed).
+and `$FACTORY_REPORT` (`.factory-run/report.md`, git-ignored). Arguments: `$ARGUMENTS` (`--report-only` = steps 1–3 and the report, nothing filed).
 
 **Privacy.** Transcripts hold private data. Work from `factory efficiency scan` and `factory efficiency show`, which
 carry only metrics, ids, paths, tool and command names. Never open a transcript JSONL, and never put prompt text,

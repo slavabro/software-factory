@@ -32,7 +32,9 @@ PROMPTS = {
 
 # The agent writes its digest inside its own worktree (a path outside it is not writable in an unattended run);
 # git ignores it there, and the runner copies it out before cleanup.
-REPORT_REL = ".factory/report.md"
+RUN_DIR = ".factory-run"  # a run's own files in its worktree (report, agent pid and lock); git-excluded
+REPORT_REL = f"{RUN_DIR}/report.md"
+OLD_RUN_LINE = "/.factory/"  # the exclude line runs wrote before: it hid the SDLC folder (.factory/), so it goes
 
 _NOT_CREATED = -1000
 _NOT_OPTED_IN = -1001
@@ -283,12 +285,17 @@ def collect_report(worktree: Path, log_path: Path, report: Path) -> None:
 
 
 def ignore_report_dir(worktree: Path) -> None:
+    """Keep the run's own folder out of git, in the repo's shared exclude file. The line earlier runs wrote for
+    `.factory/` is removed: that folder is the project's SDLC (processes, gates, blocks) and must stay visible."""
     exclude = Path(_git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], worktree).strip())
     exclude.parent.mkdir(parents=True, exist_ok=True)
-    line = "/" + REPORT_REL.split("/")[0] + "/"
-    if line not in (exclude.read_text().splitlines() if exclude.is_file() else []):
-        with open(exclude, "a") as f:
-            f.write(f"\n{line}\n")
+    line = f"/{RUN_DIR}/"
+    lines = exclude.read_text().splitlines() if exclude.is_file() else []
+    if OLD_RUN_LINE in lines or line not in lines:
+        kept = [x for x in lines if x != OLD_RUN_LINE]
+        if line not in kept:
+            kept += ["", line] if kept and kept[-1] else [line]
+        exclude.write_text("\n".join(kept) + "\n")
     (worktree / REPORT_REL).parent.mkdir(parents=True, exist_ok=True)
 
 

@@ -10,7 +10,7 @@ metadata:
 
 You own this repo's dependencies for one run. Everything repo-specific comes from its `.factory.toml` — read it
 first with `factory config`; never assume conventions from another repo that this config doesn't state. An
-unattended run sets `$FACTORY_BRANCH` (your branch prefix) and `$FACTORY_REPORT` (where the digest goes: `.factory/report.md`, relative to the worktree root and git-ignored).
+unattended run sets `$FACTORY_BRANCH` (your branch prefix) and `$FACTORY_REPORT` (where the digest goes: `.factory-run/report.md`, relative to the worktree root and git-ignored).
 Arguments: `$ARGUMENTS` (packages to limit to; `--report-only` = steps 1–3 and the report, no changes).
 
 The full playbook with commands per ecosystem: [references/playbook.md](references/playbook.md).
@@ -76,6 +76,6 @@ code changes, links to every release note read.
 
 ## 7. Report
 
-Write one short digest to `.factory/report.md` at the worktree root (the `$FACTORY_REPORT` path; never `git add` it) and end your run by printing it — the runner falls back to your last message: PRs opened (link, what moved), tasks
+Write one short digest to `.factory-run/report.md` at the worktree root (the `$FACTORY_REPORT` path; never `git add` it) and end your run by printing it — the runner falls back to your last message: PRs opened (link, what moved), tasks
 filed, packages left for the next run, deprecations fixed, lookups that failed. Plain words, no colour-only
 signals. This is what the principal reads; the runner delivers it (`[report] with`).

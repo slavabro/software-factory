@@ -18,8 +18,10 @@ import time
 from pathlib import Path
 from typing import IO
 
+from engine.factory import runner
+
 KILL_GRACE = 30.0
-STATE_DIR = Path(".factory")  # inside a worktree; git-excluded by the runner
+STATE_DIR = Path(runner.RUN_DIR)  # inside a worktree; git-excluded by the runner
 PIDFILE = STATE_DIR / "agent.pid"
 LOCKFILE = STATE_DIR / "agent.lock"
 

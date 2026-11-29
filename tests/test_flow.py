@@ -1,0 +1,368 @@
+"""Running a process step by step (sfactory/flow.py, runlog.py): the plan, the deterministic actions before and after
+an agent, checks with on_fail, human exits, the run log, spend per step, one setting changed and published as a PR.
+Every repo, transcript and `gh` here is local and synthetic.
+Run: python3 -m unittest discover -s tests"""
+
+import contextlib
+import datetime as dt
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
+
+from sfactory import config, flow, runlog, sdlc, usage  # noqa: E402
+from test_cost import Sandbox, at, turn, typed  # noqa: E402
+
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+
+BLOCKS = {
+    "design.toml": 'kind = "agent"\nname = "Design"\ndoes = "Designs a task."\nskill = "design-task"\n'
+                   'runs_in = ["session", "engine"]\n',
+    "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds a task."\nskill = "implement-feature"\n'
+                  'runs_in = ["session", "engine"]\n',
+}
+FEATURE = {
+    "name": "Feature delivery", "description": "Design, approve, build, verify.", "runs_in": ["session"],
+    "triggers": [{"manual": {"inputs": {"task": "task"}}}],
+    "stages": [{"name": "Design", "steps": ["design", "approve"]}, {"name": "Build", "steps": ["build", "verify"]}],
+    "steps": [
+        {"id": "design", "type": "agent", "block": "repo:design",
+         "before": [{"name": "task is ready", "script": "scripts/ready.sh", "args": ["first"]}],
+         "after": [{"name": "note it", "run": "echo after-$FACTORY_STEP-$FACTORY_ATTEMPT >> hooks.log"}]},
+        {"id": "approve", "type": "human", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
+        {"id": "build", "type": "agent", "block": "repo:build", "fresh_context": True, "model": "sonnet",
+         "after": [{"name": "soft check", "run": "exit 4", "blocking": False}]},
+        {"id": "verify", "type": "check", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}},
+    ],
+}
+READY = '#!/bin/sh\necho "ready $FACTORY_RUN $FACTORY_STEP $FACTORY_PHASE $FACTORY_TASK $1" >> hooks.log\n'
+
+
+def git(*args: str, cwd: Path) -> str:
+    return subprocess.run([*GIT, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def make_project(base: Path, processes: dict | None = None, toml: str = "") -> Path:
+    """A repo cloned from a bare origin whose main holds the project's SDLC, skills and a hook script."""
+    origin, seed = base / "origin.git", base / "seed"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+    files = {
+        ".factory.toml": toml or '[repo]\nname = "shop"\n[verify]\ncommands = ["test -f built"]\n',
+        ".gitignore": "hooks.log\nbuilt\n",
+        "scripts/ready.sh": READY,
+        ".claude/skills/design-task/SKILL.md": "---\nname: design-task\ndescription: x\n---\n",
+        ".claude/skills/implement-feature/SKILL.md": "---\nname: implement-feature\ndescription: x\n---\n",
+        **{f".factory/blocks/{k}": v for k, v in BLOCKS.items()},
+        **{f".factory/processes/{k}.json": json.dumps(v, indent=2) + "\n"
+           for k, v in (processes or {"feature": FEATURE}).items()},
+    }
+    for rel, text in files.items():
+        (seed / rel).parent.mkdir(parents=True, exist_ok=True)
+        (seed / rel).write_text(text)
+    (seed / "scripts/ready.sh").chmod(0o755)
+    git("add", "-A", cwd=seed)
+    git("commit", "-qm", "seed", cwd=seed)
+    git("remote", "add", "origin", str(origin), cwd=seed)
+    git("push", "-q", "origin", "main", cwd=seed)
+    repo = base / "repo"
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    return repo
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name).resolve()
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class PlanTests(Base):
+    def test_the_plan_is_the_steps_in_order_with_how_each_runs(self):
+        repo = make_project(self.base)
+        project = sdlc.load(config.load(repo))
+        self.assertEqual(sdlc.check(config.load(repo)).errors, [])
+        entries = flow.plan(project, "feature")
+        self.assertEqual([(e["id"], e["kind"]) for e in entries],
+                         [("design", "agent"), ("approve", "human"), ("build", "agent"), ("verify", "check")])
+        design, approve, build, verify = entries
+        self.assertEqual((design["skill"], design["runs"]), ("design-task", "conversation"))
+        self.assertEqual((build["skill"], build["runs"], build["model"]), ("implement-feature", "subagent", "sonnet"))
+        self.assertEqual(build["settings"]["model"], {"value": "sonnet", "from": "step"})
+        self.assertEqual(design["before"][0]["script"], "scripts/ready.sh")
+        self.assertEqual(verify["commands"], ["test -f built"])  # from .factory.toml [verify]
+        self.assertEqual(approve["asks"], "always")
+        self.assertEqual(flow.stage_skills(project), {"design-task", "implement-feature"})
+
+    def test_a_model_on_a_step_that_runs_in_the_conversation_is_refused(self):
+        bad = json.loads(json.dumps(FEATURE))
+        bad["steps"][0]["model"] = "opus"
+        repo = make_project(self.base, {"feature": bad})
+        errors = sdlc.check(config.load(repo)).errors
+        self.assertTrue(any("runs in the conversation" in e and "`design`" in e for e in errors), errors)
+
+    def test_actions_are_validated_and_their_scripts_must_exist_and_run(self):
+        bad = json.loads(json.dumps(FEATURE))
+        bad["steps"][0]["before"] = [{"run": "x", "script": "y"}, {"script": "/etc/passwd"}, {"script": "a/../b"},
+                                     {"run": ""}, {"script": "s.sh", "args": "no"}, {"run": "x", "blocking": "yes"},
+                                     {"run": "x", "timeout_seconds": 0}, {"run": "x", "when": "always"}]
+        bad["steps"][2]["after"] = [{"script": "scripts/missing.sh"}, {"script": "scripts/plain.sh"}]
+        repo = make_project(self.base, {"feature": bad})
+        (repo / "scripts/plain.sh").write_text("echo\n")  # not executable
+        errors = "\n".join(sdlc.check(config.load(repo)).errors)
+        for needle in ("exactly one of `run`", "a path inside the repo", "before[3].run: must be a command line",
+                       "args: a list of strings", "blocking: must be true or false", "timeout_seconds",
+                       "unknown key `when`", "script `scripts/missing.sh` not found",
+                       "script `scripts/plain.sh` is not executable"):
+            self.assertIn(needle, errors)
+
+    def test_a_session_cant_run_event_steps_or_conditions(self):
+        entries = [{"id": "a", "kind": "event", "condition": ""}, {"id": "b", "kind": "agent", "condition": "x"}]
+        self.assertEqual(len(flow.session_problems(entries)), 2)
+
+
+class RunTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base)
+        self.log = self.repo / "hooks.log"
+
+    @contextlib.contextmanager
+    def merged(self):
+        with flow.at_ref(self.repo, "origin/main") as project:
+            yield project
+
+    def test_a_whole_run_with_actions_a_human_loop_and_a_check_that_goes_back(self):
+        run = runlog.start("shop", str(self.repo), "feature", task="T-7", session="s9")
+        with self.merged() as p:
+            nxt = flow.advance(p, run)
+            self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["attempt"]), ("design", "conversation", 1))
+            with self.assertRaisesRegex(flow.FlowError, "next step is `design`"):
+                flow.begin(p, run.id, "build")
+            began = flow.begin(p, run.id, "design", model="opus")
+            self.assertTrue(began["ok"])
+            self.assertEqual([(h["name"], h["kind"], h["code"]) for h in began["hooks"]], [("task is ready", "script", 0)])
+            self.assertIn(f"ready {run.id} design before T-7 first", self.log.read_text())
+            self.assertTrue(flow.end(p, run.id, "design", "ok")["ok"])
+            self.assertIn("after-design-1", self.log.read_text())
+            # the principal asks for changes: back to design, a second attempt
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["how"], "ask")
+            flow.answer(p, run.id, "approve", "changes")
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("design", 2))
+            flow.begin(p, run.id, "design", model="opus")
+            flow.end(p, run.id, "design", "ok")
+            self.assertIn("after-design-2", self.log.read_text())
+            flow.answer(p, run.id, "approve", "approved")
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["step"]["model"]), ("build", "subagent", "sonnet"))
+            self.assertEqual(flow.begin(p, run.id, "build", model="opus")["model"], "sonnet")  # its own model wins
+            ended = flow.end(p, run.id, "build", "ok")
+            self.assertTrue(ended["ok"])  # a non-blocking action failed: recorded, the step stays ok
+            self.assertEqual(ended["hooks"][0]["code"], 4)
+            # verify fails (nothing built), goes back to build once, then passes
+            self.assertFalse(flow.execute(p, run.id, "verify")["ok"])
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")
+            flow.begin(p, run.id, "build")
+            (self.repo / "built").write_text("yes\n")
+            flow.end(p, run.id, "build", "ok")
+            self.assertTrue(flow.execute(p, run.id, "verify")["ok"])
+            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id})
+        done = runlog.get(run.id)
+        self.assertEqual(done.result, "ok")
+        self.assertEqual([(s.step, s.attempt, s.result, s.model) for s in done.steps], [
+            ("design", 1, "ok", "opus"), ("approve", 1, "changes", ""), ("design", 2, "ok", "opus"),
+            ("approve", 2, "approved", ""), ("build", 1, "ok", "sonnet"), ("verify", 1, "failed", ""),
+            ("build", 2, "ok", "sonnet"), ("verify", 2, "ok", "")])
+        actions = runlog.hooks(run.id)
+        self.assertEqual([(a["phase"], a["name"], a["code"]) for a in actions][:3],
+                         [("before", "task is ready", 0), ("after", "note it", 0), ("before", "task is ready", 0)])
+        self.assertTrue(any(a["phase"] == "run" and a["name"] == "test -f built" and a["code"] == 1 for a in actions))
+        self.assertNotIn("output", json.dumps(actions))  # codes and times only
+
+    def test_a_blocking_action_that_fails_fails_the_step_and_ends_the_run(self):
+        strict = json.loads(json.dumps(FEATURE))
+        strict["steps"][0]["before"] = [{"name": "gate", "run": "echo no >&2; exit 3"}]
+        repo = make_project(self.base / "strict", {"feature": strict})
+        run = runlog.start("shop", str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            began = flow.begin(p, run.id, "design")
+            self.assertFalse(began["ok"])
+            self.assertEqual(began["hooks"][0]["tail"], ["no"])
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+
+    def test_a_check_out_of_retries_fails_the_run_and_a_rejection_ends_it(self):
+        run = runlog.start("shop", str(self.repo), "feature")
+        with self.merged() as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "rejected")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "rejected")
+        run = runlog.start("shop", str(self.repo), "feature")
+        with self.merged() as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            for _ in range(2):
+                flow.begin(p, run.id, "build")
+                flow.end(p, run.id, "build", "ok")
+                flow.execute(p, run.id, "verify")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+
+    def test_a_human_step_that_never_asks_passes_on_its_own(self):
+        quiet = json.loads(json.dumps(FEATURE))
+        quiet["steps"][1]["asks"] = "never"
+        repo = make_project(self.base / "quiet", {"feature": quiet})
+        run = runlog.start("shop", str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")
+        self.assertEqual(runlog.get(run.id).steps[1].result, "approved")
+
+    def test_runs_read_the_merged_process_not_the_checkout(self):
+        changed = json.loads(json.dumps(FEATURE))
+        changed["steps"][2]["model"] = "haiku"
+        (self.repo / ".factory/processes/feature.json").write_text(json.dumps(changed))
+        with self.merged() as p:
+            self.assertEqual(flow.plan(p, "feature")[2]["model"], "sonnet")
+            self.assertEqual(p.cfg.name, "shop")
+
+    def test_the_cli_drives_a_run_with_json_and_exit_codes(self):
+        cfg = config.load(self.repo)
+
+        def call(*argv):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                code = sdlc.main(list(argv), cfg)
+            return code, json.loads(buf.getvalue()) if buf.getvalue().strip().startswith(("{", "[")) else buf.getvalue()
+
+        code, started = call("run", "start", "feature", "--task", "T-1", "--session", "s1")
+        self.assertEqual((code, started["next"]["step"]["id"]), (0, "design"))
+        rid = started["run"]
+        code, began = call("run", "begin", rid, "design", "--model", "opus")
+        self.assertEqual((code, began["ok"], began["next"]["open"]), (0, True, True))
+        code, ended = call("run", "end", rid, "design", "--result", "ok")
+        self.assertEqual((code, ended["next"]["how"]), (0, "ask"))
+        code, _ = call("run", "answer", rid, "approve", "approved")
+        code, _ = call("run", "begin", rid, "build")
+        code, _ = call("run", "end", rid, "build", "--result", "ok")
+        code, verified = call("run", "exec", rid, "verify")
+        self.assertEqual((code, verified["ok"], verified["next"]["step"]["id"]), (1, False, "build"))
+        code, status = call("run", "status", rid)
+        self.assertEqual((status["task"], status["session"], len(status["steps"]), status["billing"]),
+                         ("T-1", "s1", 4, "plan"))
+        code, stopped = call("run", "stop", rid)
+        self.assertEqual(stopped["result"], "stopped")
+        self.assertEqual(call("run", "next", "nope")[0], 1)
+        code, text = call("plan", "feature")
+        self.assertIn("subagent · sonnet", text)
+        self.assertIn("before: task is ready", text)
+
+
+class SpendTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.repo = make_project(self.base / "proj")
+
+    def test_each_turn_lands_on_its_step_by_run_first_then_by_stage(self):
+        root = self.repo
+        self.session([
+            turn("a", at(0), root),  # before any step's skill: outside
+            typed(at(1), root, "design-task"),
+            turn("b", at(2), root, inp=1000, out=0),  # design (stage)
+            turn("c", at(3), root, skill="implement-feature", inp=10, out=0),  # still design: called, not yet in it
+            turn("d", at(4), root, inp=500, out=0, model="claude-sonnet-5-5"),  # build (stage)
+        ], "s1")
+        self.session([turn(m, at(n), root, sid="s2", inp=100, out=0) for m, n in
+                      (("r1", 11), ("r2", 14), ("r3", 16))], "s2")  # a recorded run, billed
+        self.session([turn("z", at(20), root, sid="s3")], "s3")  # other work in the project: not this process
+        day = dt.datetime(2026, 11, 17, 10, tzinfo=dt.timezone.utc)
+
+        def ts(minute):
+            return (day + dt.timedelta(minutes=minute)).isoformat()
+
+        run = runlog.Run(id="r", project="shop", root=str(root), process="feature", task="", session="s2",
+                         executor="session", billing="billed", started=ts(10), ended=ts(17), result="ok", steps=[
+                             runlog.StepRow(1, "design", 1, ts(10), ts(12), "ok", "opus"),
+                             runlog.StepRow(2, "build", 1, ts(13), ts(15), "ok", "sonnet")])
+        project = sdlc.load(config.load(root))
+        records = usage.records(stage_skills={"shop": flow.stage_skills(project)})
+        got = flow.spend(project, "feature", records, [run])
+        steps = {s["id"]: s["spend"] for s in got["steps"]}
+        self.assertEqual(steps["design"]["input"], 1000 + 10 + 100)
+        self.assertEqual(steps["build"]["input"], 500 + 100)
+        self.assertGreater(steps["design"]["cost"]["billed"], 0)  # r1 inside the run's design window
+        self.assertGreater(steps["design"]["cost"]["plan"], 0)  # b, c from the hand-run session
+        self.assertEqual((steps["design"]["sessions"], steps["design"]["runs"]), (2, 1))
+        self.assertEqual(set(steps["build"]["models"]), {"claude-sonnet-5-5", "claude-opus-5-5"})
+        self.assertEqual(steps["approve"]["tokens"], 0)
+        self.assertEqual(got["outside"]["input"], 10 + 100)  # a, and r3 after the run's steps
+        self.assertEqual(got["total"]["input"], sum(s["input"] for s in steps.values()) + got["outside"]["input"])
+        self.assertNotIn("z", json.dumps(got))
+
+
+class SettingTests(Base):
+    def test_set_changes_one_value_through_the_writer(self):
+        repo = make_project(self.base)
+        path = repo / ".factory/processes/feature.json"
+        project = sdlc.load(config.load(repo))
+        written, old = flow.set_setting(project, "feature", "build", "model", "opus")
+        self.assertEqual((written, old), (path, "sonnet"))
+        diff = git("diff", "--numstat", cwd=repo)
+        self.assertEqual(diff, "1\t1\t.factory/processes/feature.json")
+        with self.assertRaisesRegex(flow.FlowError, "runs in the conversation"):
+            flow.set_setting(project, "feature", "design", "model", "opus")
+        with self.assertRaisesRegex(flow.FlowError, "not a setting of a check step"):
+            flow.set_setting(project, "feature", "verify", "model", "opus")
+        with self.assertRaisesRegex(flow.FlowError, "already has model opus"):
+            flow.set_setting(project, "feature", "build", "model", "opus")
+        self.assertEqual(flow.parse_value("true"), True)
+        self.assertEqual(flow.parse_value("sonnet"), "sonnet")
+
+    def test_publish_opens_a_pr_with_only_the_process_file_changed(self):
+        repo = make_project(self.base)
+        (repo / "dirty.txt").write_text("the checkout's own work is never touched\n")
+        calls = self.base / "gh-calls.json"
+        gh = self.base / "gh"
+        gh.write_text(f'#!/bin/sh\npython3 -c "import json,sys; json.dump(sys.argv[1:], open(\'{calls}\', \'w\'))" "$@"\n'
+                      'echo https://github.com/o/shop/pull/7\n')
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        made = flow.publish(config.load(repo), "feature", "build", "model", "haiku", gh=str(gh))
+        self.assertEqual(made["url"], "https://github.com/o/shop/pull/7")
+        self.assertEqual(made["title"], "sdlc(feature): build model sonnet → haiku")
+        args = json.loads(calls.read_text())
+        self.assertEqual(args[:6], ["pr", "create", "--base", "main", "--head", made["branch"]])
+        self.assertTrue(made["branch"].startswith("factory/sdlc-feature-build-model-"))
+        changed = git("diff", "--name-only", "origin/main", f"origin/{made['branch']}", cwd=repo)
+        self.assertEqual(changed, ".factory/processes/feature.json")
+        shown = json.loads(git("show", f"origin/{made['branch']}:.factory/processes/feature.json", cwd=repo))
+        self.assertEqual(shown["steps"][2]["model"], "haiku")
+        self.assertTrue((repo / "dirty.txt").exists())
+        self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 0)  # the temporary worktree is gone
+        self.assertNotIn(made["branch"], git("branch", cwd=repo))
+        with self.assertRaisesRegex(flow.FlowError, "runs in the conversation"):
+            flow.publish(config.load(repo), "feature", "design", "model", "opus", gh=str(gh))
+        self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
