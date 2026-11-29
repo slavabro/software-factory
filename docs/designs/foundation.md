@@ -52,8 +52,9 @@ pass.
 
 ### Later slices (with their tasks)
 
-These use FamilyOffice's database layer, so each needs a storage interface first, and each moves with the task
-that owns it:
+Each is a runtime module built to the module contract ([modules.md](modules.md), D-17, F-43): a framework-free core,
+ports (storage among them, which replaces FamilyOffice's database layer), thin bindings and a conformance suite. The
+product installs and runs it in its own production (D-15). Each moves with the task that owns it:
 - agent jobs (F-41);
 - decisions (F-13);
 - support and conversations (F-24);
@@ -62,7 +63,8 @@ that owns it:
 ## 2. The factory engine (F-50)
 
 The factory's own always-on program: its own Temporal (server, database, UI, workers), separate from every
-product's; they share only code. Each standing team is a workflow per (repo, team), woken by schedules and events and
+product's; they share only code. It is the development side; each product's production is its own (D-15), and the
+engine is built from the same runtime modules as a product ([modules.md](modules.md) section 8). Each standing team is a workflow per (repo, team), woken by schedules and events and
 alive only while it has work; new code deploys with Worker Versioning. Full design: [engine.md](engine.md).
 
 ## Build order

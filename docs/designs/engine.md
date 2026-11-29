@@ -7,6 +7,10 @@ order: [foundation.md](foundation.md). Practices follow Temporal's documentation
 rules products already use (FamilyOffice's `temporal-workflows` checklist). Reviewed against those docs on
 2026-11-13; the review's findings are folded in.
 
+The engine is the factory's development side only; it never runs a product's production (D-15). Since D-10 a
+standing team is a process: the team workflow below becomes the process engine with the SDLC's step types (F-26),
+built from the runtime's worker definition like any product ([modules.md](modules.md) section 8, F-51).
+
 ## 1. One program of its own
 
 The factory's Temporal is separate from every product's: its own server, database, UI, namespace, workers and

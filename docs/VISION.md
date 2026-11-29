@@ -10,6 +10,46 @@ tower that watches the agents. The direction is to make that pipeline the factor
 the factory instead of by the principal typing each step, and with its quality checked by machines rather than
 remembered.
 
+## The picture
+
+One analogy runs through every doc, the system map and the Desk. The factory is a **construction company**; each
+project is a **house** it builds and maintains.
+
+| In the picture | What it is |
+|----------------|------------|
+| The company | software-factory: its staff (agents and skills), its way of working, its house stack |
+| A house | a project; FamilyOffice is the first |
+| The house's rulebook, kept in the house | the project's `.factory.toml` and `.factory/` (processes, gates); changed only by a PR |
+| The office | the Factory Desk: see and configure, never the day-to-day work (D-13) |
+| The night crew and its notebook | the factory engine and its own Temporal: unattended work that picks up where it left off after a crash |
+| A job order | a process: what starts it (an event, a schedule, a click), its steps, where it runs |
+| A contractor | an agent session: it proposes (PRs, tasks) and never approves its own work |
+| A fresh workshop per job | a worktree per run, so a job sees one project and one branch |
+| The company credit card | the spend switch and the budgets |
+| The inspector | CI and the gates; floors are inspections no house can waive |
+| Appliances the company supplies | runtime modules: the same code installed in every house ([designs/modules.md](designs/modules.md)) |
+| Living in the house | the product's production: its containers, its Temporal, its data, its users |
+
+### Two sides: building and living
+
+**The factory supplies; each product runs its own production** (D-15). The factory's side is development: the
+engine, the Desk, agent sessions and the tower, on the principal's machine. A product's side is production: its
+containers, its own Temporal, its database and the runtime modules it installed. The factory reaches a product only
+through its repo (PRs, CI, the product's own deploy), so a product's users never wait on the factory's machine.
+
+A runtime module (the process engine, agent jobs, decisions, support, notifications) is code the product runs
+inside its own worker, API and database. It is never a service the factory operates. A module ships as its own
+container, still run by the product, only when its design names a reason (section 2 of the modules design).
+
+### Many projects, one machine
+
+| Shared by every project on the machine | Separate per project |
+|----------------------------------------|----------------------|
+| the office (Desk), the night crew (engine, its Temporal), the credit card (one spend switch, one budget), the tower | the rulebook (`.factory/`), the workshops (worktrees), the merge and deploy gates, the live app |
+
+The machine's limits are factory settings: how many agent runs at once across all projects, and the ports each
+worktree's dev environment uses (D-16).
+
 ## The principal's experience
 
 1. **An idea, in their words** — in a terminal, on Telegram, or to the tower ("the Costs page should compare
@@ -26,6 +66,10 @@ remembered.
 
 ## How work flows
 
+Each stage below is a step in one of the project's processes (F-26): built from blocks (agent, check, command,
+human, event), started by an event, a schedule or a click, and run in a developer's session, in the engine or in CI.
+Every process that merges or deploys passes the project's two gates. Upkeep teams are processes too (D-10).
+
 | Stage | Who | Output | The principal |
 |-------|-----|--------|---------------|
 | Intake | intake agent | idea recorded in the repo's task system, verbatim | — |
@@ -38,14 +82,14 @@ remembered.
 | Land | lander + tower gate | PR, CI green, merged when the rules say MERGE | OKs only ASK merges |
 | Deploy | release agent | staging → health check → production → watch, rolled back on failure | OKs production while the record is short |
 | Support | support agent | incidents: runbook first, then a diagnosis, an allowed action or a fix PR | gets only incidents with a diagnosis and a recommendation |
-| Upkeep | standing teams (QA, DevOps, upgrades, security, code health, factory improver), each a Temporal workflow woken by a schedule or an event | small PRs through the normal gate, or tasks | sees results, decides on proposals |
+| Upkeep | standing teams (QA, DevOps, upgrades, security, code health, factory improver), each a process with a schedule or event trigger, run by the engine | small PRs through the normal gate, or tasks | sees results, decides on proposals |
 | Learn | every stage | a correction becomes a rule (skill line, banned pattern, hook) so it can't recur | — |
 
 ## What the factory provides
 
-Think of the factory as the company and each repo as a product it makes. The company owns the staff, the way of
-working, the house tech stack and the shared building blocks; a product owns only its code, its domain knowledge and
-a short config (`.factory.toml`) that says how it is tested, shipped and run.
+In the picture above, the company owns the staff, the way of working, the house tech stack and the appliances it
+supplies; a house owns its code, its domain knowledge, its rulebook (`.factory.toml`, `.factory/`) and its own
+production.
 
 | Layer | What it is | Each product keeps |
 |-------|------------|--------------------|
@@ -54,7 +98,7 @@ a short config (`.factory.toml`) that says how it is tested, shipped and run.
 | **Practice guides** | General rules for data access, workflows, LLM use, frontend, testing, data presentation | Project notes in its CLAUDE.md files (the guides point at them) |
 | **House stack** | Temporal for anything that runs in the background, on a schedule, on an event, waits or retries (the factory's own processes included); LiteLLM for every model call; one default for databases and charts | Opt-outs, stated in config |
 | **AI access** | One way to reach models: API keys and subscription sessions, model tiers, failover, budgets, cost per run | Its budget and tiers |
-| **Shared runtime** | Building blocks a product installs instead of rebuilding: process engine, support desk, notifications, decisions, agent jobs | Its processes and actions |
+| **Shared runtime** | Modules a product installs and runs itself, instead of rebuilding them: process engine, agent jobs, decisions, support desk, notifications. Each is a framework-free core with thin bindings (Temporal, Postgres, FastAPI …) that pass a shared conformance suite ([designs/modules.md](designs/modules.md)) | Its composition root (which modules, which bindings), its processes, actions and data |
 
 ## Principles
 
@@ -62,6 +106,11 @@ a short config (`.factory.toml`) that says how it is tested, shipped and run.
   features that stand on them, and built the way they are meant to end up. Nothing is shipped as a stopgap to
   be replaced later; when a task finds its base missing, the base comes first. This holds for the factory and
   for every product it builds.
+- **The factory supplies, the product operates.** The factory never runs what a product's users depend on; it
+  contributes modules pinned by PR and works through the product's repo (D-15).
+- **Cores know no framework.** A module's rules are plain code behind ports; each framework is a thin binding that
+  uses all of that framework and passes the port's conformance suite. A new framework is a new binding, never a
+  rewrite. No common layer hides a framework from its binding.
 - **Ideas in, decisions out.** The principal never has to drive a step. Everything they see is either a result or a
   decision with options.
 - **Small tasks, each landable alone.** A task that can't ship by itself is split again.
