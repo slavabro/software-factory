@@ -367,5 +367,88 @@ class SettingTests(Base):
         self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 0)
 
 
+def bare_project(base: Path) -> Path:
+    """A repo with skills and an origin, but no .factory.toml and no SDLC folder yet."""
+    origin, seed = base / "origin.git", base / "seed"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+    for skill, desc in (("design-task", "Designs a task by ID. Use when asked to design."),
+                        ("implement-feature", "Implements an approved design. Use when a design is approved."),
+                        ("land", "Lands the branch on main. Use when work is ready.")):
+        (seed / ".claude/skills" / skill).mkdir(parents=True)
+        (seed / ".claude/skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: {desc}\n---\n")
+    git("add", "-A", cwd=seed)
+    git("commit", "-qm", "seed", cwd=seed)
+    git("remote", "add", "origin", str(origin), cwd=seed)
+    git("push", "-q", "origin", "main", cwd=seed)
+    repo = base / "repo"
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
+        git("config", key, value, cwd=repo)
+    return repo
+
+
+STEPS = "design-task, approve, implement-feature:opus, verify, land"
+
+
+class InitTests(Base):
+    def test_init_writes_a_valid_flow_from_the_repos_skills(self):
+        repo = bare_project(self.base)
+        written = flow.init_flow(repo, "feature-delivery", "Feature delivery", flow.parse_steps(STEPS))
+        self.assertEqual(sorted(str(p.relative_to(repo)) for p in written), [
+            ".factory.toml", ".factory/blocks/design-task.toml", ".factory/blocks/implement-feature.toml",
+            ".factory/blocks/land.toml", ".factory/processes/feature-delivery.json"])
+        self.assertEqual(sdlc.check(config.load(repo)).errors, [])
+        entries = flow.plan(sdlc.load(config.load(repo)), "feature-delivery")
+        self.assertEqual([(e["id"], e["kind"]) for e in entries], [
+            ("design-task", "agent"), ("approve", "human"), ("implement-feature", "agent"), ("verify", "check"),
+            ("land", "agent")])
+        self.assertEqual((entries[0]["runs"], entries[2]["runs"], entries[2]["model"]),
+                         ("conversation", "subagent", "opus"))
+        self.assertEqual(entries[1]["exits"], {"changes": "design-task", "rejected": "end"})
+        self.assertEqual(entries[3]["on_fail"], {"back_to": "implement-feature", "retries": 2})
+        self.assertIn('does = "Implements an approved design."', (repo / ".factory/blocks/implement-feature.toml").read_text())
+        with self.assertRaisesRegex(flow.FlowError, "already exists"):
+            flow.init_flow(repo, "feature-delivery", "x", flow.parse_steps("land"))
+
+    def test_init_refuses_what_it_cant_build_and_leaves_nothing_behind(self):
+        repo = bare_project(self.base)
+        for spec, needle in (("design-task,nope", "not a skill of this repo"), ("land:gpt", "not a model"),
+                             ("land,land", "twice"), ("approve:opus", "takes no model"), ("", "give the steps"),
+                             ("design-task:opus", "")):
+            if not needle:
+                continue
+            with self.assertRaisesRegex(flow.FlowError, needle):
+                flow.init_flow(repo, "f", "F", flow.parse_steps(spec))
+        with self.assertRaisesRegex(flow.FlowError, "lowercase"):
+            flow.init_flow(repo, "Bad_Id", "F", flow.parse_steps("land"))
+        self.assertEqual(git("status", "--porcelain", cwd=repo), "")
+
+    def test_init_as_a_pr_and_the_cli(self):
+        repo = bare_project(self.base)
+        calls = self.base / "gh-calls.json"
+        gh = self.base / "gh"
+        gh.write_text(f'#!/bin/sh\npython3 -c "import json,sys; json.dump(sys.argv[1:], open(\'{calls}\', \'w\'))" "$@"\n'
+                      'echo https://github.com/o/shop/pull/9\n')
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        made = flow.publish_init(config.load(repo), "feature-delivery", "Feature delivery", flow.parse_steps(STEPS),
+                                 gh=str(gh))
+        self.assertEqual(made["title"], "sdlc: set up the feature-delivery flow")
+        changed = set(git("diff", "--name-only", "origin/main", f"origin/{made['branch']}", cwd=repo).split())
+        self.assertEqual(changed, {".factory.toml", ".factory/blocks/design-task.toml", ".factory/blocks/land.toml",
+                                   ".factory/blocks/implement-feature.toml", ".factory/processes/feature-delivery.json"})
+        self.assertFalse((repo / ".factory").exists())  # the checkout is never touched
+        cfg = config.load(repo)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sdlc.main(["init"], cfg), 1)
+        self.assertIn("implement-feature", err.getvalue())
+        self.assertIn("approve", err.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sdlc.main(["init", "--steps", "design-task,verify", "--process", "quick"], cfg), 0)
+        self.assertIn("quick.json", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
