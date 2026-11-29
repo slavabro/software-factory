@@ -12,5 +12,6 @@ Start at **All projects**, then follow its reading order. The views that answer 
 - *How does the factory build a project, and which container runs when?* "How the factory builds FamilyOffice".
 - *How does the SDLC run for every project on one machine?* "One Mac, many projects" and "A feature through its SDLC process".
 
-The map's page, briefings and concept dictionary move into this folder, with a check that every view, link and
-concept resolves, under F-07. Until then an architecture change updates the published map in the same PR.
+Under F-07 the map becomes data in each project's repo (this folder, for software-factory), shown by the factory's
+generic viewer and on the Desk's Maps page, with `factory map check` in CI ([designs/docs.md](../designs/docs.md)).
+Until then an architecture change updates the published map in the same PR.

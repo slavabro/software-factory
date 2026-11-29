@@ -29,6 +29,7 @@ project is a **house** it builds and maintains.
 | The inspector | CI and the gates; floors are inspections no house can waive |
 | Appliances the company supplies | runtime modules: the same code installed in every house ([designs/modules.md](designs/modules.md)) |
 | Living in the house | the product's production: its containers, its Temporal, its data, its users |
+| Blueprints, the house manual, the renovation log, the brochure | every project's architecture map, docs, release notes and (where wanted) marketing materials, kept true by the drafting office (the docs department) and shown on the office's map wall ([designs/docs.md](designs/docs.md)) |
 
 ### Two sides: building and living
 
@@ -83,6 +84,7 @@ Every process that merges or deploys passes the project's two gates. Upkeep team
 | Deploy | release agent | staging → health check → production → watch, rolled back on failure | OKs production while the record is short |
 | Support | support agent | incidents: runbook first, then a diagnosis, an allowed action or a fix PR | gets only incidents with a diagnosis and a recommendation |
 | Upkeep | standing teams (QA, DevOps, upgrades, security, code health, factory improver), each a process with a schedule or event trigger, run by the engine | small PRs through the normal gate, or tasks | sees results, decides on proposals |
+| Docs | docs agent, docs check | the change's docs and map views updated in the same PR; release notes for each audience on every release; marketing drafts where the project wants them | approves anything published outside the repo |
 | Learn | every stage | a correction becomes a rule (skill line, banned pattern, hook) so it can't recur | — |
 
 ## What the factory provides
