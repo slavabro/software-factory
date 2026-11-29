@@ -466,9 +466,9 @@ def set_setting(project: sdlc.Project, pid: str, step: str, key: str, value: Any
     changed = copy.deepcopy(proc)
     target = _find(changed, step)
     kind = target.get("type")
-    if key not in sdlc.KIND_SETTINGS.get(kind, frozenset()):
-        raise FlowError(f"`{key}` is not a setting of a {kind} step "
-                        f"({', '.join(sorted(sdlc.KIND_SETTINGS.get(kind, frozenset())))})")
+    allowed = sdlc.KIND_SETTINGS.get(kind, frozenset()) | {"description"}  # its name on the Desk and in a run
+    if key not in allowed:
+        raise FlowError(f"`{key}` is not a setting of a {kind} step ({', '.join(sorted(allowed))})")
     old = target.get(key)
     if old == value:
         raise FlowError(f"step `{step}` already has {key} {value}")

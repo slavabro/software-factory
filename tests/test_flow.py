@@ -335,6 +335,8 @@ class SettingTests(Base):
             flow.set_setting(project, "feature", "design", "model", "opus")
         with self.assertRaisesRegex(flow.FlowError, "not a setting of a check step"):
             flow.set_setting(project, "feature", "verify", "model", "opus")
+        flow.set_setting(project, "feature", "verify", "description", "Run the checks")
+        self.assertEqual(flow.plan(project, "feature")[3]["name"], "Run the checks")
         with self.assertRaisesRegex(flow.FlowError, "already has model opus"):
             flow.set_setting(project, "feature", "build", "model", "opus")
         self.assertEqual(flow.parse_value("true"), True)
