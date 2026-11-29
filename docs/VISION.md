@@ -53,13 +53,14 @@ worktree's dev environment uses (D-16).
 
 ## The principal's experience
 
-1. **An idea, in their words** — in a terminal, on Telegram, or to the tower ("the Costs page should compare
+1. **An idea, in their words** — in a chat with Claude Code, on Telegram, or on the Desk ("the Costs page should compare
    last month"). Nothing else is required: no task ID, no format.
 2. **One shaping conversation** — the factory reads the repo, then asks the few questions only the principal can
    answer (scope, trade-offs, what "done" looks like) and says how it will split the work.
 3. **The factory runs** — small tasks, each designed, reviewed, built, reviewed again and landed by agents, in
    parallel where the dependency graph allows.
-4. **Decisions arrive as decisions** — one queue (terminal or phone) with only what needs them: a design choice, a
+4. **Decisions arrive as decisions** — one inbox, answered from any window (chat, Telegram, the Desk; the first
+   answer wins), with only what needs them: a design choice, a
    merge the rules mark ASK, a failed deploy, a question an agent can't answer from the code. Each with options and
    a recommendation.
 5. **Upkeep happens on its own** — dependencies, skills, CI health, docs drift: found, proposed and mostly fixed
