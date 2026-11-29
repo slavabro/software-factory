@@ -42,6 +42,7 @@ from factory_runtime.temporal import get_run_failure
 from engine import schedules
 from engine.activities.teams import failures_in_a_row, wake
 from engine.factory import flow as factory_flow
+from engine.factory import sdlc as factory_sdlc
 from engine.factory import config as factory_config
 from engine.factory import install
 from engine.factory import status as words
@@ -692,6 +693,7 @@ class FlowView:
     plan: list[dict[str, Any]]
     spend: dict[str, Any]
     models: tuple[str, ...]
+    stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (stage name, its step ids), in order
 
 
 def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
@@ -707,12 +709,12 @@ def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
     raise OpError(f"{repo_name} is not one of the engine's repos (or has no .factory.toml on its default branch)")
 
 
-def processes(root: str | Path) -> list[tuple[str, str]]:
+def processes(root: str | Path) -> dict[str, str]:
     """(id, name) of each process a repo's default branch defines; [] when it has none."""
     root = Path(root)
     cfg = factory_config.load(root)
     with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
-        return [(pid, str(proc.get("name", pid))) for pid, proc in sorted(project.processes.items())]
+        return {pid: str(proc.get("name", pid)) for pid, proc in sorted(project.processes.items())}
 
 
 def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowView:
@@ -729,9 +731,11 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowVie
             spend = factory_flow.project_spend(project, process, since)
             models = tuple(project.catalog.models)
             name = str(project.processes[process].get("name", process))
+            stages = tuple((str(st.get("name", "")), tuple(str(x) for x in st.get("steps", [])))
+                           for st in project.processes[process].get("stages", []) if isinstance(st, dict))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    return FlowView(repo_name, str(root), process, name, ref, plan, spend, models)
+    return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages)
 
 
 def set_step(settings: EngineSettings, repo_name: str, process: str, step: str, key: str, value: str,
@@ -758,4 +762,38 @@ def set_step(settings: EngineSettings, repo_name: str, process: str, step: str, 
         raise OpError(str(e)) from e
     log_action(settings, who, "sdlc-set", f"{repo_name}/{process}/{step}.{key}", before,
                {"value": value, "pr": made["url"]})
+    return made
+
+
+def flow_skills(settings: EngineSettings, repo_name: str) -> dict[str, str]:
+    """The repo's own skills on its default branch (name -> what it does): what a new flow can be built from."""
+    root, cfg = _sdlc_repo(settings, repo_name)
+    found: dict[str, str] = factory_flow.skills_at(root, f"origin/{cfg.default_branch}", list(cfg.sdlc.skills_dirs))
+    return found
+
+
+def preview_flow(settings: EngineSettings, repo_name: str, process: str, name: str,
+                 steps: str) -> tuple[dict[str, Any], list[str]]:
+    """The process a step list would make, before anything is written, and the block files it adds."""
+    try:
+        parsed = factory_flow.parse_steps(steps)
+        built, blocks = factory_flow.build_process(process, name, parsed, flow_skills(settings, repo_name),
+                                                   list(factory_sdlc.load_catalog().models))
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    if process in processes(_sdlc_repo(settings, repo_name)[0]):
+        raise OpError(f"{repo_name} already has a flow {process}")
+    return built, sorted(blocks)
+
+
+def add_flow(settings: EngineSettings, repo_name: str, process: str, name: str, steps: str,
+             who: Who = "cli") -> dict[str, str]:
+    """Set a flow up as a PR in the repo (sfactory/flow.py `publish_init`, the same as `factory sdlc init --pr`)."""
+    preview_flow(settings, repo_name, process, name, steps)
+    _, cfg = _sdlc_repo(settings, repo_name)
+    try:
+        made: dict[str, str] = factory_flow.publish_init(cfg, process, name, factory_flow.parse_steps(steps))
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    log_action(settings, who, "sdlc-init", f"{repo_name}/{process}", None, {"steps": steps, "pr": made["url"]})
     return made

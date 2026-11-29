@@ -54,7 +54,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         raise FlowError(f"step `{step.get('id')}`: block `{step.get('block')}` not found")
     values = sdlc.resolve(step, block, project.catalog)
     entry: dict[str, Any] = {
-        "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or block.name,
+        "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or (block.name if block.ref.startswith("repo:")
+                                              else step["id"].replace("-", " ").capitalize()),
         "does": block.does, "group": group, "condition": step.get("condition", ""),
         "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
     }
@@ -492,8 +493,10 @@ def skill_descriptions(texts: dict[str, str]) -> dict[str, str]:
     for name, text in sorted(texts.items()):
         fm = frontmatter.parse(text)
         desc = str(fm.data.get("description") or "") if fm.present and not fm.error else ""
-        first = desc.split(". ")[0].strip().rstrip(".")
-        out[name] = (first[:200] + ".") if first else f"Runs the {name} skill."
+        what = desc.split(" Use when")[0].strip()  # a skill's description: what it does, then when to use it
+        if len(what) > 220:
+            what = what[:220].rsplit(" ", 1)[0].rstrip(",;:— ") + "…"
+        out[name] = what or f"Runs the {name} skill."
     return out
 
 

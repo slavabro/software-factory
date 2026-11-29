@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from engine import ops, schedules
 from engine.activities.teams import PAUSE_AFTER_FAILURES
 from engine.desk.repos import CI, PR, Read, RepoGitHub
-from engine.factory import flow, install, status
+from engine.factory import install, status
 from engine.settings import NAMESPACE, EngineSettings
 
 RECENT = 10  # finished runs on the overview (each costs a result read)
@@ -241,8 +241,9 @@ def team_state(team: ops.TeamView) -> tuple[str, str] | None:
 # deploying and removing a repo first open a confirm page (a GET of /confirm, server-rendered: no script needed),
 # whose form posts with confirmed=yes.
 
-ACTIONS = ("spend-on", "spend-off", "pause", "resume", "run-now", "add-repo", "remove-repo", "deploy", "sdlc-set")
-CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy", "sdlc-set")
+ACTIONS = ("spend-on", "spend-off", "pause", "resume", "run-now", "add-repo", "remove-repo", "deploy", "sdlc-set",
+           "sdlc-init")
+CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy", "sdlc-set", "sdlc-init")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -259,10 +260,11 @@ def confirm_url(action: str, fields: dict[str, str]) -> str:
     return "/confirm?" + urlencode({"action": action, **fields})
 
 
-def confirm_button(action: str, fields: dict[str, str], label: str) -> str:
-    """A button that opens the action's confirm page (nothing changes yet)."""
+def confirm_button(action: str, fields: dict[str, str], label: str, quiet: bool = False) -> str:
+    """A button that opens the action's confirm page (nothing changes yet); `quiet` for one that isn't the page's
+    main action (removing something must never be the most prominent thing on a page)."""
     return (f'<form method="get" action="/confirm" class="act">{hidden({"action": action, **fields})}'
-            f'<button type="submit">{e(label)}</button></form>')
+            f'<button type="submit"{" class=quiet" if quiet else ""}>{e(label)}</button></form>')
 
 
 def actions(*forms: str) -> str:
@@ -276,7 +278,7 @@ def notice(key: str, word: str, text: str) -> str:
 
 # ---- page frame ---------------------------------------------------------------------------------------------------
 
-def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str) -> str:
+def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str, crumbs: str = "") -> str:
     current = ' aria-current="page"'
     nav = "".join(f'<a href="{href}"{current if href == here else ""}>{e(name)}</a>' for href, name in NAV)
     top = ""
@@ -292,7 +294,7 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css"></head><body>'
         f'<header class="top"><div class="wrap"><a class="brand" href="/">Factory Desk</a><nav>{nav}</nav>{top}'
-        f'</div></header><main class="wrap"><h1>{e(title)}</h1>{body}</main></body></html>'
+        f'</div></header><main class="wrap">{crumbs}<h1>{e(title)}</h1>{body}</main></body></html>'
     )
 
 
@@ -381,39 +383,42 @@ def flow_url(repo_name: str, process: str) -> str:
     return "/flow?" + urlencode({"repo": repo_name, "process": process})
 
 
-def processes_html(repo: ops.RepoView, processes: list[tuple[str, str]] | str | None) -> str:
+def processes_html(repo: ops.RepoView, processes: dict[str, str] | str | None) -> str:
     """Links to each process's flow; why they can't be listed; or none."""
     if processes is None:
         return "—"
     if isinstance(processes, str):
         return unread(processes)
+    add = link("/setup?" + urlencode({"repo": repo.name}), "Add a flow…")
     if not processes:
-        return '<span class="note">none yet: processes live in the repo\'s .factory/processes/</span>'
-    return ", ".join(link(flow_url(repo.name, pid), name) for pid, name in processes)
+        return f'<span class="note">none yet</span> · {add}'
+    return ", ".join(link(flow_url(repo.name, pid), name) for pid, name in processes.items()) + f" · {add}"
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,
-                 form: str = "", processes: list[tuple[str, str]] | str | None = None) -> str:
-    rows = [("Path", f"<code>{e(repo.entry)}</code>"), ("Factory pin", pins_html(pins))]
-    if full:
-        rows.append(("Processes", processes_html(repo, processes)))
+                 form: str = "", processes: dict[str, str] | str | None = None) -> str:
+    # What the principal uses first; the plumbing (pin, path) last.
+    rows = [("Flows", processes_html(repo, processes))]
     if gh is not None:
         rows += [("Main branch CI", ci_mark(gh.ci)), ("Open factory PRs", prs_html(gh.prs))]
-    rows.append(("Teams", team_counts(repo)))
+    rows += [("Teams", team_counts(repo)), ("Factory pin", pins_html(pins)),
+             ("Path", f'<code class="note">{e(repo.entry)}</code>')]
     more = "" if full else f'<p>{link("/projects#" + anchor(repo.name), "Open its teams")}</p>'
     if full and form:
-        more = actions(confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…"))
+        more = actions(confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…", quiet=True))
     return f'<section class="card" id="{e(anchor(repo.name))}"><h2>{e(repo.name)}</h2>{facts(rows)}{more}</section>'
 
 
 def overview(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
-             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "") -> str:
+             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
+             processes: dict[str, dict[str, str] | str] | None = None) -> str:
     body = notice + spend_card(settings, form)
     snap = live.snap
     if snap is None:
         return layout("Overview", "/", settings, live, body + unreachable(live))
     body += needs_you(snap, form)
-    cards = "".join(project_card(r, github.get(r.root), pins.get(r.root), full=False) for r in snap.repos)
+    cards = "".join(project_card(r, github.get(r.root), pins.get(r.root), full=False,
+                                processes=(processes or {}).get(r.root)) for r in snap.repos)
     body += f'<section><h2>Projects</h2><div class="grid">{cards or "<p class=note>No repos yet.</p>"}</div></section>'
     runs = (*snap.open_runs, *snap.recent_runs)
     body += (f'<section><h2>Recent runs</h2>{run_list(runs, settings, "No team has run yet.")}'
@@ -455,7 +460,7 @@ def add_repo_form(form: str) -> str:
 
 def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
              pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
-             processes: dict[str, list[tuple[str, str]] | str] | None = None) -> str:
+             processes: dict[str, dict[str, str] | str] | None = None) -> str:
     snap = live.snap
     adding = add_repo_form(form) if form else ""
     if snap is None:
@@ -472,8 +477,10 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
             head = "".join(f"<th>{h}</th>" for h in ("Team", "Schedule", "Next run", "Last run", "Failures in a row",
                                                      "State"))
             rows = "".join(team_row(t, live, settings) for t in repo.teams)
-            card = card.removesuffix("</section>") + (f'<div class="scroll"><table class="teams"><thead><tr>{head}'
-                                                      f'</tr></thead><tbody>{rows}</tbody></table></div></section>')
+            table = (f'<div class="scroll"><table class="teams"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody>'
+                     f'</table></div>')
+            at = card.rfind('<div class="actions">')  # the card's own actions stay last, below its teams
+            card = (card[:at] + table + card[at:]) if at >= 0 else card.removesuffix("</section>") + table + "</section>"
         body += card
     if not snap.repos:
         body += '<p class="note">No repos yet: add one below, or <code>factory engine repo add PATH</code>.</p>'
@@ -632,42 +639,32 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
 
 # ---- a process's flow -------------------------------------------------------------------------------------------
 
-KIND_WORDS = {"agent": "Agent", "check": "Check", "command": "Command", "human": "Person decides", "event": "Event"}
+HOW_WORDS = {"conversation": "Agent, in your conversation", "subagent": "Agent, on its own context"}
+OUTCOME_WORDS = {"approved": "Approve", "changes": "Changes", "rejected": "Reject", "timeout": "No answer"}
 
 
-def tokens(n: int) -> str:
-    return f"{n:,}"
+def usd(amount: float) -> str:
+    """Dollars at the precision a decision needs: cents under $10, whole dollars above."""
+    if amount == 0:
+        return "$0"
+    if amount < 0.01:
+        return "&lt;$0.01"
+    return f"${amount:,.2f}" if amount < 10 else f"${amount:,.0f}"
 
 
-def money(spend: dict[str, Any]) -> str:
-    """Plan (the subscription's equivalent) and billed (charged per call), never added up as one bill."""
-    cost = spend["cost"]
-    parts = [f"plan {flow.usd(cost['plan'])}"]
-    if cost["billed"]:
-        parts.append(f"billed {flow.usd(cost['billed'])}")
-    return " · ".join(parts)
+def count(n: int) -> str:
+    """A token count in K, M or B, so columns of very different sizes stay readable."""
+    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if n >= size:
+            v = n / size
+            return (f"{v:.2f}" if v < 10 else f"{v:.1f}" if v < 100 else f"{v:.0f}").rstrip("0").rstrip(".") + suffix
+    return str(n)
 
 
-def spend_html(spend: dict[str, Any]) -> str:
-    if not spend["tokens"]:
-        return '<span class="note">no spend recorded</span>'
-    models = ", ".join(e(m) for m, _ in sorted(spend["models"].items(), key=lambda kv: -kv[1]))
-    return (f'<strong>{tokens(spend["tokens"])}</strong> tokens · {money(spend)}'
-            f'<div class="note">input {tokens(spend["input"])} · output {tokens(spend["output"])} · cache write '
-            f'{tokens(spend["cache_write"])} · cache read {tokens(spend["cache_read"])}</div>'
-            f'<div class="note">{spend["runs"]} runs · {spend["sessions"]} sessions · {models}</div>')
-
-
-def actions_html(entry: dict[str, Any]) -> str:
-    rows = []
-    for phase, label in (("before", "Before"), ("after", "After")):
-        for action in entry.get(phase) or []:
-            what = "script" if "script" in action else "command"
-            text = action.get("script") or action.get("run")
-            name = action.get("name") or text
-            strict = "" if action.get("blocking", True) else ' <span class="note">(does not block)</span>'
-            rows.append(f"<li>{label}: {e(name)} <span class=\"note\">{what} <code>{e(text)}</code></span>{strict}</li>")
-    return f'<ul class="plain">{"".join(rows)}</ul>' if rows else ""
+def model_word(model: str) -> str:
+    """`claude-opus-5-5` → Opus 5.5; an alias as is, capitalised."""
+    m = re.fullmatch(r"claude-([a-z]+)-(\d+)-(\d+)(?:-\d+)?", model)
+    return f"{m.group(1).capitalize()} {m.group(2)}.{m.group(3)}" if m else model.capitalize()
 
 
 def step_open_prs(read: Read[tuple[PR, ...]] | None, process: str, step: str) -> list[PR]:
@@ -675,63 +672,219 @@ def step_open_prs(read: Read[tuple[PR, ...]] | None, process: str, step: str) ->
     return [pr for pr in (read.value or ()) if pr.branch.startswith(prefix)] if read else []
 
 
-def step_card(view: ops.FlowView, entry: dict[str, Any], number: int, spend: dict[str, Any], prs: list[PR], form: str) -> str:
+def _how(entry: dict[str, Any]) -> str:
     kind = entry["kind"]
-    rows: list[tuple[str, str]] = []
     if kind == "agent":
-        rows.append(("Skill", f"<code>/{e(entry['skill'])}</code>"))
-        if entry.get("runs") == "subagent":
-            source = entry["settings"].get("model", {}).get("from", "")
-            rows.append(("Runs", f"on its own context · model <strong>{e(entry['model'])}</strong>"
-                                 f' <span class="note">(from the {e(source)})</span>'))
-        else:
-            rows.append(("Runs", "in your conversation · on its model"))
-    elif kind in ("check", "command"):
-        rows.append(("Runs", ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", [])) or "—"))
-        if entry.get("on_fail"):
-            fail = entry["on_fail"]
-            rows.append(("On failure", f"back to {e(fail['back_to'])}, up to {e(fail.get('retries', 1))} times"))
-    elif kind == "human":
-        rows.append(("Asks", e(entry.get("asks", ""))))
-        if entry.get("exits"):
-            rows.append(("Answers", ", ".join(f"{e(k)} → {e(v)}" for k, v in entry["exits"].items())))
-    if acts := actions_html(entry):
-        rows.append(("Actions", acts))
-    rows.append(("Spend", spend_html(spend)))
+        return e(HOW_WORDS[entry.get("runs", "conversation")])
+    if kind == "human":
+        return "You decide" + ("" if entry.get("asks") == "always" else f' <span class="note">(asks {e(entry.get("asks"))})</span>')
+    commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", []))
+    return f"{e(kind.capitalize())}: {commands or '—'}"
+
+
+def _around(entry: dict[str, Any], names: dict[str, str]) -> str:
+    """The deterministic things around a step, in plain words: its actions, where a failure or an answer leads."""
+    items = []
+    for phase in ("before", "after"):
+        for action in entry.get(phase) or []:
+            kind = "script" if "script" in action else "command"
+            text = action.get("script") or action.get("run")
+            soft = ", doesn't block" if action.get("blocking") is False else ""
+            items.append(f'{phase.capitalize()}: <span title="{e(text)}">{e(action.get("name") or text)}</span> '
+                         f'<span class="note">({kind}{soft})</span>')
+    if entry.get("on_fail"):
+        fail = entry["on_fail"]
+        items.append(f'On failure: back to {e(names.get(fail["back_to"], fail["back_to"]))}, '
+                     f'up to {e(fail.get("retries", 1))}×')
+    if entry["kind"] == "human":
+        exits = {"approved": "next", **(entry.get("exits") or {})}
+        words = [f'{OUTCOME_WORDS.get(o, o)} → {"next step" if t == "next" else "stop" if t == "end" else e(names.get(t, t))}'
+                 for o, t in exits.items()]
+        items.append(" · ".join(words))
+    return "<br>".join(items) if items else '<span class="note">—</span>'
+
+
+def _model(view: ops.FlowView, entry: dict[str, Any], prs: list[PR], form: str) -> str:
+    if entry["kind"] != "agent":
+        return '<span class="note">—</span>'
+    if entry.get("runs") != "subagent":
+        return '<span class="note">your conversation’s</span>'
     if prs:
-        rows.append(("Change", " ".join(f"{mark('running', 'PR open')} {link(pr.url, f'#{pr.number}', external=True)}"
-                                        for pr in prs)))
-    change = ""
-    if form and kind == "agent" and entry.get("runs") == "subagent" and not prs:
-        options = "".join(f'<option value="{e(m)}"{" selected" if m == entry.get("model") else ""}>{e(m)}</option>'
-                          for m in view.models)
-        field = f'<label class="field">Model<select name="value">{options}</select></label>'
-        change = actions(post_form("sdlc-set", {"repo": view.repo_name, "process": view.process, "step": entry["id"],
-                                                "key": "model"}, "Change…", form, field))
-    title = f'<span class="num">{number}</span> {e(entry["name"])}'
-    return (f'<li class="card step" id="step-{e(entry["id"])}"><div class="kind">{e(KIND_WORDS.get(kind, kind))} · '
-            f'<code>{e(entry["id"])}</code></div><h2>{title}</h2>{facts(rows)}{change}</li>')
+        return (f'{e(model_word(entry["model"]))}<div>{mark("running", "change open")} '
+                + " ".join(link(pr.url, f"PR #{pr.number}", external=True) for pr in prs) + "</div>")
+    if not form:
+        return e(model_word(entry["model"]))
+    options = "".join(f'<option value="{e(m)}"{" selected" if m == entry.get("model") else ""}>{e(model_word(m))}</option>'
+                      for m in view.models)
+    fields = {"repo": view.repo_name, "process": view.process, "step": entry["id"], "key": "model"}
+    return (f'<form method="post" action="/act/sdlc-set" class="inline">{hidden({**fields, "form": form})}'
+            f'<label><span class="sr">Model for {e(entry["name"])}</span><select name="value">{options}</select></label>'
+            f'<button type="submit" class="quiet">Change…</button></form>')
+
+
+def _details(spend: dict[str, Any], entry: dict[str, Any]) -> str:
+    if not spend["tokens"] and not entry.get("settings"):
+        return ""
+    models = ", ".join(f"{e(model_word(m))} {count(n)}" for m, n in sorted(spend["models"].items(), key=lambda kv: -kv[1]))
+    rows = []
+    if spend["tokens"]:
+        rows.append(("Tokens", f'input {count(spend["input"])} · output {count(spend["output"])} · cache write '
+                               f'{count(spend["cache_write"])} · cache read {count(spend["cache_read"])}'))
+        rows.append(("Models", models))
+        if spend["cost"]["billed"]:
+            rows.append(("Billed", usd(spend["cost"]["billed"])))
+    if entry.get("skill"):
+        rows.append(("Skill", f'<code>/{e(entry["skill"])}</code>'))
+    for phase in ("before", "after"):
+        for action in entry.get(phase) or []:
+            rows.append((phase.capitalize(), f'<code>{e(action.get("script") or action.get("run"))}</code>'))
+    rows += [(k, f'{e(v["value"])} <span class="note">from the {e(v["from"])}</span>')
+             for k, v in sorted(entry.get("settings", {}).items())
+             if k not in ("before", "after", "exits", "on_fail") and v["value"] not in ({}, [], "", None)]
+    return f'<details><summary>Details</summary>{facts(rows)}</details>'
+
+
+def _bar(part: float, whole: float) -> str:
+    if not whole or not part:
+        return '<span class="note">—</span>'
+    pct = 100 * part / whole
+    return (f'<span class="share"><svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">'
+            f'<rect class="track" width="100" height="8"/><rect width="{pct:.1f}" height="8"/></svg>'
+            f'<span class="pct">{pct:.0f}%</span></span>')
 
 
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
               notice: str = "") -> str:
-    spend = {s["id"]: s["spend"] for s in view.spend["steps"]}
+    spends = {s["id"]: s["spend"] for s in view.spend["steps"]}
     total, outside = view.spend["total"], view.spend["outside"]
-    head = facts([
-        ("Project", e(view.repo_name)), ("Read from", f"<code>{e(view.ref)}</code> (published: what runs use)"),
-        ("Last 30 days", f"{tokens(total['tokens'])} tokens · {money(total)} · {total['runs']} runs · "
-                         f"{total['sessions']} sessions"),
-        ("Outside any step", f"{tokens(outside['tokens'])} tokens · {money(outside)} "
-                             '<span class="note">(turns in the same sessions before a step\'s skill or after /clear)</span>'),
-    ])
-    cards = "".join(step_card(view, entry, i, spend[entry["id"]], step_open_prs(prs, view.process, entry["id"]), form)
-                    for i, entry in enumerate(view.plan, 1))
-    body = (notice + f'<section class="card">{head}<p class="note">Plan = on the subscription, the equivalent at API '
-            'list rates, not a bill. Billed = charged per call. A change opens a PR in the repo; it applies once you '
-            'merge it.</p></section>'
-            f'<section><h2>Steps, in the order they run</h2><ol class="flow">{cards}</ol></section>'
-            f'<p>{link("/projects#" + anchor(view.repo_name), "Back to " + view.repo_name)}</p>')
-    return layout(f"{view.name} · {view.repo_name}", "/projects", settings, None, body)
+    plan_total = total["cost"]["plan"] + total["cost"]["billed"]
+    names = {x["id"]: x["name"] for x in view.plan}
+    by_id = {x["id"]: x for x in view.plan}
+    stages = [st for st in view.stages if st[1]] or [("Steps", tuple(by_id))]
+    numbers = {x["id"]: i for i, x in enumerate(view.plan, 1)}
+    # The finding first: the flow in one sentence, and where its cost went.
+    costly = max(view.plan, key=lambda x: spends[x["id"]]["cost"]["plan"] + spends[x["id"]]["cost"]["billed"])
+    top = spends[costly["id"]]["cost"]["plan"] + spends[costly["id"]]["cost"]["billed"]
+    if plan_total:
+        finding = (f"{len(view.plan)} steps, from {e(view.plan[0]['name'])} to {e(view.plan[-1]['name'])}. Over the "
+                   f"last 30 days they used <strong>{usd(plan_total)}</strong> across {total['sessions']} sessions; "
+                   f"<strong>{e(costly['name'])}</strong> took the most, {100 * top / plan_total:.0f}%.")
+    else:
+        finding = (f"{len(view.plan)} steps, from {e(view.plan[0]['name'])} to {e(view.plan[-1]['name'])}. "
+                   "No spend recorded in the last 30 days.")
+    stats = "".join(f'<div class="stat"><div class="label">{label}</div><div class="value">{value}</div>'
+                    f'<div class="note">{sub}</div></div>' for label, value, sub in (
+        ("Plan usage, 30 days", usd(total["cost"]["plan"]), "on your subscription"),
+        ("Billed", usd(total["cost"]["billed"]), "charged per call"),
+        ("Tokens", count(total["tokens"]), "mostly cached context" if total["cache_read"] > total["tokens"] / 2 else ""),
+        ("Sessions", str(total["sessions"]), f'{total["runs"]} through /factory:run'),
+    ))
+    rail = "".join(
+        f'<li class="stage"><span class="stage-name">{e(name)}</span><ol class="chips">'
+        + "".join(f'<li><a href="#step-{e(i)}"><span class="n">{numbers[i]}</span>{e(names[i])}</a></li>'
+                  for i in ids if i in by_id)
+        + "</ol></li>" for name, ids in stages)
+    rows = ""
+    for name, ids in stages:
+        stage_cost = sum(spends[i]["cost"]["plan"] + spends[i]["cost"]["billed"] for i in ids if i in spends)
+        rows += (f'<tr class="stage-row"><th colspan="5" scope="rowgroup">{e(name)}</th>'
+                 f'<td class="num">{usd(stage_cost)}</td><td></td><td></td><td></td></tr>')
+        for i in ids:
+            if i not in by_id:
+                continue
+            entry, sp = by_id[i], spends[i]
+            step_prs = step_open_prs(prs, view.process, i)
+            cost = sp["cost"]["plan"] + sp["cost"]["billed"]
+            agentish = entry["kind"] == "agent"
+            row = (f'<tr id="step-{e(i)}"><td class="num n">{numbers[i]}</td>'
+                     f'<td class="step"><strong>{e(entry["name"])}</strong>{_details(sp, entry)}</td>'
+                     f'<td data-label="How it runs">{_how(entry)}</td>'
+                     f'<td data-label="Model" class="model">{_model(view, entry, step_prs, form)}</td>'
+                     f'<td data-label="Checks around it" class="around">{_around(entry, names)}</td>'
+                     f'<td data-label="Cost" class="num">{usd(cost) if agentish else "—"}</td>'
+                     f'<td data-label="Share">{_bar(cost, plan_total)}</td>'
+                     f'<td data-label="Tokens" class="num">{count(sp["tokens"]) if agentish else "—"}</td>'
+                     f'<td data-label="Sessions" class="num">{sp["sessions"] if agentish else "—"}</td></tr>')
+            rows += re.sub(r'<td data-label="([^"]+)"( class="[^"]*")?>(—|<span class="note">—</span>)</td>',
+                           lambda m: f'<td data-label="{m.group(1)}" class="empty{" " + m.group(2)[8:-1] if m.group(2) else ""}">'
+                                     f'{m.group(3)}</td>', row)
+    out_cost = outside["cost"]["plan"] + outside["cost"]["billed"]
+    foot = (f'<tr class="muted"><td></td><td colspan="4">Outside any step <span class="note">— turns in the same '
+            f'sessions before a step’s skill started, or after /clear</span></td><td class="num">{usd(out_cost)}</td>'
+            f'<td>{_bar(out_cost, plan_total)}</td><td class="num">{count(outside["tokens"])}</td><td></td></tr>'
+            f'<tr class="total"><td></td><td colspan="4">Total</td><td class="num">{usd(plan_total)}</td><td></td>'
+            f'<td class="num">{count(total["tokens"])}</td><td class="num">{total["sessions"]}</td></tr>')
+    head = "".join(f'<th scope="col"{cls}>{h}</th>' for h, cls in (
+        ("#", ' class="num"'), ("Step", ""), ("How it runs", ""), ("Model", ""), ("Checks around it", ""),
+        ("Cost", ' class="num"'), ("Share", ""), ("Tokens", ' class="num"'), ("Sessions", ' class="num"')))
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
+              f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
+    body = (notice
+            + f'<p class="lede">{finding}</p><div class="stats">{stats}</div>'
+            + f'<section><h2>The flow</h2><ol class="rail">{rail}</ol></section>'
+            + f'<section><h2>Each step</h2><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
+              f'<tbody>{rows}</tbody><tfoot>{foot}</tfoot></table></div>'
+            + '<p class="note caption">Cost is what the step’s sessions would cost at API list rates: on your '
+              'subscription it is plan usage, not a bill; billed is charged per call. A session’s turns count for a '
+              'step from the moment its skill starts; a run through <code>/factory:run</code> records each step '
+              'exactly. Reads ' + f'<code>{e(view.ref)}</code>' + ', what runs use: a model change opens a PR in '
+              f'{e(view.repo_name)} and applies once you merge it.</p></section>')
+    return layout(view.name, "/projects", settings, None, body, crumbs)
+
+
+STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opus, verify, land"
+
+
+def setup_page(settings: EngineSettings, repo_name: str, skills: dict[str, str], form: str,
+               values: dict[str, str] | None = None) -> str:
+    """Set up a flow from the repo's own skills: pick the order; the next page shows what it makes."""
+    v = {"process": "feature-delivery", "name": "Feature delivery", "steps": "", **(values or {})}
+    rows = "".join(f'<tr><td class="nowrap"><code>{e(name)}</code></td><td>{e(does)}</td></tr>'
+                   for name, does in skills.items())
+    rows += ('<tr><td><code>approve</code></td><td>You decide: approve, ask for changes (back to the first step) or '
+             'reject.</td></tr><tr><td><code>verify</code></td><td>The repo’s own checks ([verify] in .factory.toml); '
+             'a failure goes back to the agent step before it.</td></tr>')
+    fields = (f'<label class="field">Flow id<input type="text" name="process" value="{e(v["process"])}" required '
+              f'pattern="[a-z][a-z0-9-]*"></label>'
+              f'<label class="field">Name<input type="text" name="name" value="{e(v["name"])}" required></label>'
+              f'<label class="field wide">Steps, in order <span class="note">— a skill, or <code>skill:model</code> to '
+              f'run it on its own context with that model</span><input type="text" name="steps" '
+              f'value="{e(v["steps"])}" placeholder="{e(STEPS_EXAMPLE)}" required></label>')
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
+              f'{link("/projects#" + anchor(repo_name), repo_name)} › Add a flow</p>')
+    body = (f'<p class="lede">A flow is the order {e(repo_name)}’s work goes through, from its own skills. You choose '
+            'the steps; the next page shows what it makes, and confirming opens a PR in the repo.</p>'
+            f'<section class="card">{post_form("sdlc-init", {"repo": repo_name}, "Preview…", form, fields)}</section>'
+            f'<section><h2>What it can use</h2><div class="scroll"><table class="flowt plain-table"><thead><tr>'
+            f'<th scope="col">Step</th><th scope="col">What it does</th></tr></thead><tbody>{rows}</tbody></table>'
+            '</div></section>')
+    return layout("Add a flow", "/projects", settings, None, body, crumbs)
+
+
+def confirm_setup(settings: EngineSettings, repo_name: str, values: dict[str, str], process: dict[str, Any],
+                  blocks: list[str], form: str) -> str:
+    rows = ""
+    for i, step in enumerate(process["steps"], 1):
+        if step["type"] == "agent":
+            how = (f'Agent, on its own context · {e(model_word(step["model"]))}' if step.get("fresh_context")
+                   else "Agent, in your conversation")
+        elif step["type"] == "human":
+            how = "You decide"
+        else:
+            how = "Check: the repo’s [verify] commands"
+        rows += f'<tr><td class="num n">{i}</td><td><strong>{e(step["id"])}</strong></td><td>{how}</td></tr>'
+    files = ", ".join(f"<code>{e(b)}</code>" for b in blocks) or "none (they exist)"
+    body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
+            f'<strong>{e(repo_name)}</strong>:</p><div class="scroll"><table class="flowt plain-table"><tbody>{rows}'
+            f'</tbody></table></div><p class="note">This opens a PR in {e(repo_name)} with the flow and a block file '
+            f'for each skill ({files}). A change to the SDLC folder always asks: you merge it.</p>')
+    return confirm_page(settings, "Open a PR for this flow?", body, "sdlc-init", {"repo": repo_name, **values},
+                        "Open the PR", form, "/setup?" + urlencode({"repo": repo_name, **values}))
+
+
+def setup_notice(args: dict[str, str]) -> str:
+    return notice("running", "PR opened", f"{args.get('repo', '')}: the flow {args.get('process', '')} is opened as "
+                  f"{args.get('pr', '')}; it shows here once you merge it.")
 
 
 def flow_notice(made_url: str, step: str, prs: Read[tuple[PR, ...]] | None, process: str) -> str:
@@ -907,10 +1060,10 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywher
 header.top{border-bottom:1px solid var(--border);background:var(--card)}
 header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
 .brand{font-family:var(--serif);font-size:20px;font-weight:600;color:var(--fg);text-decoration:none}
-nav{display:flex;flex-wrap:wrap;gap:4px}
-nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;color:var(--fg);
+header.top nav{display:flex;flex-wrap:wrap;gap:4px}
+header.top nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;color:var(--fg);
 text-decoration:none}
-nav a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:600}
+header.top nav a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:600}
 .health{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-left:auto;font-size:14px;color:var(--muted)}
 h1{font-family:var(--serif);font-size:26px;font-weight:600;margin:20px 0 8px}
 h2{font-size:17px;margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
@@ -941,19 +1094,57 @@ background:var(--card)}
 .actions{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
 form.act{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin:0}
 .field{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.field.wide{flex:1 1 100%}
+.field.wide input{width:100%}
+table.plain-table{min-width:0}
+td.nowrap code{white-space:nowrap;overflow-wrap:normal}
 input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;
 min-height:44px;padding:0 10px;min-width:min(320px,100%)}
 button{font:inherit;font-weight:600;color:var(--bg);background:var(--fg);border:0;border-radius:8px;min-height:44px;
 padding:0 16px;cursor:pointer}
 .actions a{display:inline-flex;align-items:center;min-height:44px}
-ol.flow{list-style:none;padding:0;margin:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(260px,1fr);
-gap:12px;overflow-x:auto;padding-bottom:8px}
-ol.flow .step{margin:0}
-.step .kind{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
-.step .num{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;border-radius:13px;
-border:1px solid var(--border);font-size:13px}
-.step dl.facts{grid-template-columns:1fr;gap:0}
-.step dl.facts dd{margin-bottom:8px}
+.crumbs{font-size:13px;color:var(--muted);margin:18px 0 -14px}
+.lede{font-family:var(--serif);font-size:19px;line-height:1.45;max-width:62ch;margin:4px 0 18px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border-top:1px solid var(--border);
+border-bottom:1px solid var(--border)}
+.stat{padding:12px 16px 12px 0}
+.stat+.stat{padding-left:16px;border-left:1px solid var(--border)}
+.stat .label{font-size:12px;color:var(--muted)}
+.stat .value{font-family:var(--serif);font-size:26px;font-variant-numeric:tabular-nums;line-height:1.2}
+ol.rail{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:10px 22px}
+ol.rail .stage{display:grid;gap:6px}
+.stage-name{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+ol.chips{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;align-items:center}
+ol.chips li{display:flex;align-items:center}
+ol.chips li+li::before{content:"→";color:var(--muted);padding:0 6px}
+ol.chips a{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 10px;border:1px solid var(--border);
+border-radius:18px;background:var(--card);color:var(--fg);text-decoration:none;font-size:14px}
+ol.chips a:hover{border-color:var(--ink)}
+.n{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+table.flowt{font-size:14px;min-width:980px}
+table.flowt th,table.flowt td{padding:10px 10px 10px 0;vertical-align:top}
+table.flowt td.num,table.flowt th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+table.flowt td.n{padding-right:12px;padding-top:12px}
+table.flowt td.around{font-size:13px;max-width:280px}
+table.flowt tr.stage-row th,table.flowt tr.stage-row td{padding-top:18px;font-size:12px;font-weight:600;color:var(--muted);
+text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--border)}
+table.flowt tbody tr:target td{background:var(--track)}
+table.flowt tr.muted td{color:var(--muted)}
+table.flowt tr.total td{font-weight:600;border-top:1px solid var(--fg);border-bottom:0}
+.share{display:inline-flex;align-items:center;gap:6px}
+svg.bar{width:90px;height:8px;display:block}
+svg.bar rect{fill:var(--ink)}
+svg.bar rect.track{fill:var(--track)}
+.pct{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;min-width:30px}
+details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:2px}
+details dl.facts{margin-top:6px;font-size:12px}
+table.flowt td.model{min-width:200px}
+form.inline{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0}
+form.inline select{min-height:36px}
+button.quiet{background:transparent;color:var(--ink);border:1px solid var(--border);min-height:36px;padding:0 10px;
+font-weight:500}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.caption{max-width:80ch;margin-top:10px}
 select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;
 min-height:44px;padding:0 10px}
 pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -966,6 +1157,19 @@ table.teams thead{display:none}
 table.teams tr{display:block;padding:8px 0;border-bottom:1px solid var(--border)}
 table.teams td{display:block;border:0;padding:2px 0}
 table.teams td::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
-ol.flow{grid-auto-flow:row;grid-auto-columns:auto}
+.stats{grid-template-columns:1fr 1fr}
+.stat,.stat+.stat{padding:10px 8px 10px 0;border-left:0}
+.lede{font-size:17px}
+table.flowt{min-width:0}
+table.flowt thead{display:none}
+table.flowt tr{display:block;padding:10px 0;border-bottom:1px solid var(--border)}
+table.flowt tr.stage-row{border-bottom:0;padding-bottom:0}
+table.flowt tr.stage-row td:not(.num){display:none}
+table.flowt td,table.flowt th{display:block;border:0;padding:2px 0;text-align:left}
+table.flowt td.num{text-align:left}
+table.flowt td.n{display:none}
+table.flowt td.empty{display:none}
+table.flowt td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
+table.flowt td.around{max-width:none}
 }
 """

@@ -262,8 +262,8 @@ class Desk:
             self._flows[key] = (now, view)
         return view
 
-    def repo_processes(self, live: pages.Live) -> dict[str, list[tuple[str, str]] | str]:
-        out: dict[str, list[tuple[str, str]] | str] = {}
+    def repo_processes(self, live: pages.Live) -> dict[str, dict[str, str] | str]:
+        out: dict[str, dict[str, str] | str] = {}
         for r in live.snap.repos if live.snap else ():
             if r.problem:
                 continue
@@ -332,12 +332,22 @@ class Desk:
         if path == "/":
             live = self.live(settings, pages.RECENT)
             notice = pages.spend_notice(settings) if done == "spend" else ""
-            return Response(200, pages.overview(settings, live, *self.repo_reads(live), form, notice))
+            return Response(200, pages.overview(settings, live, *self.repo_reads(live), form, notice,
+                                                self.repo_processes(live)))
         if path == "/projects":
             live = self.live(settings, team_runs=lambda snap: {t.ref.workflow_id: 1 for r in snap.repos for t in r.teams})
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
+            notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
                                                 self.repo_processes(live)))
+        if path == "/setup":
+            repo_name = args.get("repo", "")
+            try:
+                skills = ops.flow_skills(settings, repo_name)
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
+            values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
+            return Response(200, pages.setup_page(settings, repo_name, skills, form, values))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
@@ -391,6 +401,16 @@ class Desk:
             if entry not in settings.repos:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             return Response(200, pages.confirm_remove_repo(settings, self.live(settings), entry, form))
+        if action == "sdlc-init":
+            repo_name = args.get("repo", "")
+            values = {k: args.get(k, "").strip() for k in ("process", "name", "steps")}
+            try:
+                process, blocks = ops.preview_flow(settings, repo_name, values["process"], values["name"],
+                                                   values["steps"])
+            except ops.OpError as e:
+                back = "/setup?" + urlencode({"repo": repo_name, **values})
+                return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
+            return Response(200, pages.confirm_setup(settings, repo_name, values, process, blocks, form))
         if action == "sdlc-set":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
@@ -467,6 +487,12 @@ class Desk:
             return "/projects?" + urlencode({"done": "remove-repo", "entry": removed.entry, "repo": removed.name})
         if action == "deploy":
             return pages.deploy_url(ops.start_deploy(settings, who="desk").deploy_id)
+        if action == "sdlc-init":
+            repo_name, process = fields.get("repo", ""), fields.get("process", "").strip()
+            made = ops.add_flow(settings, repo_name, process, fields.get("name", "").strip(),
+                                fields.get("steps", "").strip(), who="desk")
+            return "/projects?" + urlencode({"done": "sdlc-init", "repo": repo_name, "process": process,
+                                             "pr": made["url"]}) + "#" + pages.anchor(repo_name)
         if action == "sdlc-set":
             repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
             made = ops.set_step(settings, repo_name, process, step, fields.get("key", ""), fields.get("value", ""),
