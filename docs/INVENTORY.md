@@ -15,6 +15,7 @@ laptops. It stays in a project when it encodes that project's domain or its live
 | Agent spend and budgets (transcript reader and store, prices, budget meters, costs page) | — (new; the page reads like FamilyOffice's LLM-usage page) | `factory cost` + `sfactory/usage.py`, `cost.py`, `costpage.py`; budgets stop `factory run` and engine team runs (F-33) |
 | Org model (departments as functions, what each owns, who declares it) | FamilyOffice `org/org_structure.yaml` and agents' `department:` front matter (the model and format; no code moved) | `sfactory/org.py` + `org.toml`, `[org]` config, SKILL.md `metadata: department:` (F-35) |
 | Dependency upgrades | by hand, occasionally | `/factory:upgrade` + `factory run/schedule upgrade` (F-01) |
+| Session efficiency review | by hand, reading transcripts | `factory efficiency scan / show` + `/factory:efficiency` (F-32) |
 | Fleet tower skill + `fleet.py` | `~/.claude/skills/fleet/` (untracked, backup in `~/.claude/backups/`) | `home/skills/fleet/`, symlinked back; Telegram rules split into a reference that loads only when Telegram is on |
 | `tower` launcher | `~/.local/bin/tower` (untracked) | `home/bin/tower`, symlinked back |
 

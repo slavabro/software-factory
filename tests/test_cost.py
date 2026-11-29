@@ -299,7 +299,7 @@ class ConfigTests(Sandbox):
             "[[budgets]]\nproject = 'other'\nmonthly_spend_usd = 5\n": "only its own spend",
             "[[budgets]]\nmonthly_spend_usd = 5\nwarn = 95\ndanger = 90\n": "warn < danger",
             "[cost]\ntask_pattern = '('\n": "not a valid regex",
-            "[efficiency]\nsources = []\n": "unknown key efficiency.sources",
+            "[efficiency]\nsourcez = []\n": "unknown key efficiency.sourcez",
             "[budget]\n": "unknown section",
         }
         for text, msg in bad.items():
