@@ -1,0 +1,231 @@
+"""Process runs: which run of which process ran which step, when, on which model, with what result, and the
+deterministic commands around its steps. The one record every executor writes (a developer's session through
+`factory sdlc run …` now, the engine later); spend per step joins it with the usage records (docs/designs/flow-slice.md).
+
+    start(project, root, process, *, task, session, executor, billing) -> Run
+    begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
+    end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
+    hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a check's command
+    finish(run_id, result) -> Run               the run ends: ok, failed, stopped, or a human outcome that ended it
+    get(run_id) -> Run | None;  runs(project, process, since) -> list[Run]
+
+Store: SQLite `runs.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
+`$FACTORY_RUNS_DB` overrides the file). Not the usage cache: that one is rebuilt from transcripts, runs are not, so
+this schema only ever grows. Only names, times, models, results and exit codes are kept: never a command's output.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import secrets
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, task TEXT, session TEXT,
+    executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT);
+CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
+CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
+    result TEXT, model TEXT, PRIMARY KEY(run, seq));
+CREATE TABLE IF NOT EXISTS hooks(run TEXT, seq INTEGER, phase TEXT, name TEXT, kind TEXT, code INTEGER,
+    seconds REAL, ts TEXT);
+"""
+BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
+
+
+class RunLogError(ValueError):
+    """A record that doesn't fit the run's state (no such run, a step already open, nothing open to end)."""
+
+
+def db_path() -> Path:
+    if override := os.environ.get("FACTORY_RUNS_DB"):
+        return Path(override).expanduser()
+    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "runs.db"
+
+
+def now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
+
+
+def parse_ts(value: str | None) -> dt.datetime | None:
+    return dt.datetime.fromisoformat(value) if value else None
+
+
+@dataclass
+class StepRow:
+    seq: int
+    step: str
+    attempt: int
+    begun: str
+    ended: str | None = None
+    result: str | None = None
+    model: str = ""
+
+
+@dataclass
+class Run:
+    id: str
+    project: str
+    root: str
+    process: str
+    task: str
+    session: str
+    executor: str
+    billing: str
+    started: str
+    ended: str | None = None
+    result: str | None = None
+    steps: list[StepRow] = field(default_factory=list)
+
+    @property
+    def open_step(self) -> StepRow | None:
+        return self.steps[-1] if self.steps and self.steps[-1].ended is None else None
+
+    def attempts(self, step: str) -> int:
+        return sum(s.step == step for s in self.steps)
+
+    def failures(self, step: str) -> int:
+        return sum(s.step == step and s.result == "failed" for s in self.steps)
+
+    def as_dict(self) -> dict:
+        return {k: getattr(self, k) for k in ("id", "project", "process", "task", "session", "executor", "billing",
+                                              "started", "ended", "result")} | {
+            "steps": [s.__dict__ for s in self.steps]}
+
+
+def connect() -> sqlite3.Connection:
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, timeout=30)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(SCHEMA)
+    con.execute("INSERT OR IGNORE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
+    con.commit()
+    return con
+
+
+def _load(con: sqlite3.Connection, row: tuple) -> Run:
+    run = Run(*row)
+    run.steps = [StepRow(*r) for r in con.execute(
+        "SELECT seq, step, attempt, begun, ended, result, model FROM steps WHERE run=? ORDER BY seq", (run.id,))]
+    return run
+
+
+RUN_COLUMNS = "id, project, root, process, task, session, executor, billing, started, ended, result"
+
+
+def get(run_id: str) -> Run | None:
+    con = connect()
+    try:
+        row = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE id=?", (run_id,)).fetchone()
+        return _load(con, row) if row else None
+    finally:
+        con.close()
+
+
+def _need(run_id: str) -> Run:
+    run = get(run_id)
+    if run is None:
+        raise RunLogError(f"no run `{run_id}`")
+    return run
+
+
+def start(project: str, root: str, process: str, *, task: str = "", session: str = "", executor: str = "session",
+          billing: str = "plan") -> Run:
+    if billing not in BILLING:
+        raise RunLogError(f"billing is one of {', '.join(BILLING)}")
+    run = Run(id=f"{process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
+              project=project, root=root, process=process, task=task, session=session, executor=executor,
+              billing=billing, started=now())
+    con = connect()
+    try:
+        con.execute(f"INSERT INTO runs({RUN_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (run.id, run.project, run.root, run.process, run.task, run.session, run.executor, run.billing,
+                     run.started, None, None))
+        con.commit()
+    finally:
+        con.close()
+    return run
+
+
+def begin(run_id: str, step: str, model: str = "") -> StepRow:
+    run = _need(run_id)
+    if run.ended:
+        raise RunLogError(f"run `{run_id}` has ended ({run.result})")
+    if run.open_step:
+        raise RunLogError(f"step `{run.open_step.step}` is still open in run `{run_id}`")
+    row = StepRow(seq=len(run.steps) + 1, step=step, attempt=run.attempts(step) + 1, begun=now(), model=model)
+    con = connect()
+    try:
+        con.execute("INSERT INTO steps VALUES(?,?,?,?,?,?,?,?)",
+                    (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model))
+        con.commit()
+    finally:
+        con.close()
+    return row
+
+
+def end(run_id: str, result: str) -> StepRow:
+    run = _need(run_id)
+    row = run.open_step
+    if row is None:
+        raise RunLogError(f"no step is open in run `{run_id}`")
+    row.ended, row.result = now(), result
+    con = connect()
+    try:
+        con.execute("UPDATE steps SET ended=?, result=? WHERE run=? AND seq=?", (row.ended, result, run_id, row.seq))
+        con.commit()
+    finally:
+        con.close()
+    return row
+
+
+def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, seconds: float) -> None:
+    con = connect()
+    try:
+        con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)", (run_id, seq, phase, name, kind, code, seconds, now()))
+        con.commit()
+    finally:
+        con.close()
+
+
+def hooks(run_id: str) -> list[dict]:
+    con = connect()
+    try:
+        return [dict(zip(("seq", "phase", "name", "kind", "code", "seconds", "ts"), r)) for r in con.execute(
+            "SELECT seq, phase, name, kind, code, seconds, ts FROM hooks WHERE run=? ORDER BY ts", (run_id,))]
+    finally:
+        con.close()
+
+
+def finish(run_id: str, result: str) -> Run:
+    run = _need(run_id)
+    if run.ended:
+        return run
+    run.ended, run.result = now(), result
+    con = connect()
+    try:
+        con.execute("UPDATE runs SET ended=?, result=? WHERE id=?", (run.ended, result, run_id))
+        con.commit()
+    finally:
+        con.close()
+    return run
+
+
+def runs(project: str, process: str | None = None, since: dt.datetime | None = None) -> list[Run]:
+    con = connect()
+    try:
+        sql, args = f"SELECT {RUN_COLUMNS} FROM runs WHERE project=?", [project]
+        if process:
+            sql += " AND process=?"
+            args.append(process)
+        if since:
+            sql += " AND started >= ?"
+            args.append(since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
+        return [_load(con, row) for row in con.execute(sql + " ORDER BY started", args).fetchall()]
+    finally:
+        con.close()

@@ -26,7 +26,23 @@ factory sdlc block REF [--json]          # one block's card: what it does, input
 factory sdlc show PROCESS [--json]       # a process with each step's settings resolved, and where each came from
 factory sdlc templates                   # the factory's template processes
 factory sdlc new PROCESS --from TEMPLATE # copy a template into <dir>/processes/ (validated; never overwrites)
+factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
+factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
+factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
+factory sdlc run start PROCESS [--task ID] [--billing plan|billed]   # a run in this session, of the process as merged
+factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
+factory sdlc run begin|end RUN STEP …                     # an agent step: its before / after actions run here
+factory sdlc run exec RUN STEP                            # a check or command step: its commands run here
+factory sdlc run answer RUN STEP OUTCOME                  # a human step's answer, which picks its exit
 ```
+
+`/factory:run PROCESS --task ID` drives a run with these commands (the session executor). Each `run` command prints
+JSON with the step it did and `next`, and exits 1 when a step or a blocking action failed or the request was refused
+(a step that isn't the run's next). Runs are recorded in `runs.db` in the factory's state folder (`sfactory/runlog.py`:
+steps with their attempts, models and results; each action's exit code and time, never its output), which
+`show --spend` joins with the usage store: a turn inside a recorded run belongs to the step open at its time, billed
+as the run says; any other turn belongs to the step whose skill is its stage; turns in the same sessions that match
+no step are shown as "outside any step".
 
 ## `.factory.toml` [sdlc]
 
@@ -105,11 +121,21 @@ autonomy = "pr"
 
 | Kind | Settings |
 |------|----------|
-| agent | `model`, `autonomy` (at most the project's cap; enough for each output), `budget_minutes`, `instructions`, `tools` (a subset of its block's), `outputs` (a subset of its block's, at most its caps), `fresh_context` |
+| agent | `model`, `autonomy` (at most the project's cap; enough for each output), `budget_minutes`, `instructions`, `tools` (a subset of its block's), `outputs` (a subset of its block's, at most its caps), `fresh_context`, `before`, `after` |
 | check | `blocking`, `on_fail` (`back_to` an earlier step, `retries` up to the catalog's `max_retries`) |
 | command | `env` (required when its block touches `deploy`), `on_fail` |
 | human | `asks`, `ask_when`, `shows`, `exits` (outcome to a step id, `next` or `end`), `timeout_hours` |
 | event | `event` (required) |
+
+**`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
+order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,
+`blocking` (default true: a failure fails the step; `after` runs only when the agent succeeded) and
+`timeout_seconds` (default 600). They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
+`$FACTORY_TASK` and `$FACTORY_ATTEMPT`. A script must exist in the repo and be executable.
+
+**`model` takes effect.** In a session, an agent step with `fresh_context` runs as a subagent on its own model; one
+without runs in the conversation on its model, so `check` refuses a `model` there when the process may run in a
+session.
 
 A step's value wins over its block's default, which wins over the catalog's `[defaults.<kind>]`. `factory sdlc show`
 says which one each value came from.

@@ -286,6 +286,21 @@ class RunnerAndScheduleTests(Repo):
         self.assertIn("clean", next((home / "logs").rglob("upgrade-*.agent.md")).read_text())
         self.assertEqual(next((home / "logs").rglob("upgrade-*.report.md")).read_text(), "digest\n")
 
+    def test_the_run_folder_is_excluded_and_the_sdlc_folder_never_is(self):
+        repo = self._origin({".factory.toml": "", ".factory/processes/p.json": "{}\n"})
+        exclude = repo / ".git" / "info" / "exclude"
+        exclude.write_text("# mine\n/.factory/\n*.log\n")  # the line earlier runs wrote, beside the user's own
+        runner.ignore_report_dir(repo)
+        runner.ignore_report_dir(repo)  # idempotent
+        lines = exclude.read_text().splitlines()
+        self.assertNotIn("/.factory/", lines)
+        self.assertEqual(lines.count("/.factory-run/"), 1)
+        self.assertIn("*.log", lines)
+        (repo / ".factory" / "processes" / "q.json").write_text("{}\n")
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
+        self.assertIn(".factory/processes/q.json", status)  # the SDLC folder is seen by git
+        self.assertNotIn(".factory-run", status)  # the run's own folder never is
+
     def test_unpushed_work_is_kept_not_deleted(self):
         cfg = ('[agent]\ncommand = ["sh", "-c", "git checkout -q -b $FACTORY_BRANCH-deps && echo x > f && git add f && '
                'git -c user.name=t -c user.email=t@t commit -qm wip"]\n')

@@ -55,7 +55,7 @@ factory sdlc set feature-delivery build model=sonnet        # the same change, t
 | Resolving it | `sfactory/sdlc.py` | each step's settings and their sources; the ordered plan; validation |
 | Changing it | `sdlc.py`'s one process writer | `factory sdlc set` and the Desk both write through it |
 | Spend | `sfactory/usage.py` records, priced by its price table | every agent turn, with its project and stage |
-| Runs | a `runs` table in the same store (`usage.db`) | which run ran which step, when, with what result |
+| Runs | `runs.db` in the factory's state folder (`sfactory/runlog.py`) | which run ran which step, when, with what result, and the actions around it |
 | Seeing it | the Desk's Flow page and `factory sdlc show --spend` | both read the four owners above; neither keeps state |
 
 ## 3. Clear the rulebook's folder
@@ -75,8 +75,9 @@ A project starts from what it does today. FamilyOffice's pipeline is its own ski
 - the human approval;
 - one process file, `feature-delivery.json`, listing them in order.
 
-`factory sdlc check` validates it in FamilyOffice's CI. The factory adds a `feature-delivery` template with the
-same stages, so a new project starts from it (F-21).
+`factory sdlc check` validates it (in FamilyOffice's CI once its factory pin moves past this change). A factory
+`feature-delivery` template comes with F-11's generic stage agents: a template may only use available blocks, and
+those are still planned.
 
 **Which steps run with their own context** (`fresh_context`) is the project's call. A step that talks to the
 principal (FamilyOffice's `design-task` asks questions) runs in the conversation. A step that only works (compact,
@@ -90,7 +91,8 @@ Every usage record already carries its project and its **stage**: the last mappe
 1. **A skill that is a step in the project's processes sets the stage,** as an org-mapped skill does today. So
    FamilyOffice's past sessions of `/design-task`, `/implement-feature` … count under their steps without being
    re-run.
-2. **Runs are recorded exactly.** A run writes `start`, `step`, `end` events to the store's `runs` table (run id;
+2. **Runs are recorded exactly.** A run writes `start`, `step`, `end` events to its own store, `runs.db` (not the
+   usage store, which is a cache rebuilt from transcripts; runs are not) (run id;
    process; step id; executor; model; result), and a turn inside a recorded run belongs to that step. Hand-run
    sessions fall back to the stage. The session runner writes these events now, and the engine writes the same
    events later.
@@ -105,8 +107,8 @@ price table as the costs page), and each record says how it was paid:
 - **plan:** a run on the principal's subscription (an agent session: F-41's `worker`, or a session the principal
   ran). The amount is the equivalent cost, not a bill.
 
-A recorded run states its backend in its `runs` events. A hand-run session counts as plan unless the user file says
-otherwise (`[cost] billing`). Totals show plan and billed apart and never add them up as one bill.
+A recorded run states its backend (`factory sdlc run start --billing`, plan by default). A hand-run session counts as
+plan. Totals show plan and billed apart and never add them up as one bill.
 
 ## 6. The one setting: an agent step's model
 
@@ -138,6 +140,12 @@ otherwise (`[cost] billing`). Totals show plan and billed apart and never add th
 3. It records each step through `factory sdlc record`.
 
 The engine executor (M1 step 1) later runs the same plan and writes the same records. Nothing here is replaced.
+
+**Deterministic actions around an agent.** Any agent step may list `before` and `after` actions: a shell command
+(`{"run": "make skills-check"}`) or a script in the repo (`{"script": ".factory/scripts/task-ready.sh"}`). They run
+through `factory sdlc run begin` and `end`, never through the agent, so they run the same way every time. A blocking
+one that fails fails the step; each is recorded with its exit code and time. The Flow page shows them on the step's
+card (reference: [factory-sdlc.md](../factory-sdlc.md)).
 
 ## 8. Ready for what comes next
 

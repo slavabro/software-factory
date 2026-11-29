@@ -42,7 +42,8 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 
 # Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
-    "agent": frozenset({"model", "autonomy", "budget_minutes", "instructions", "tools", "outputs", "fresh_context"}),
+    "agent": frozenset({"model", "autonomy", "budget_minutes", "instructions", "tools", "outputs", "fresh_context",
+                        "before", "after"}),
     "check": frozenset({"blocking", "on_fail"}),
     "command": frozenset({"env", "on_fail"}),
     "human": frozenset({"asks", "ask_when", "shows", "exits", "timeout_hours"}),
@@ -60,6 +61,9 @@ GATE_KEYS = frozenset({"id", "name", "on", "env", "requires", "asks", "ask_when"
 GATES_FILE_KEYS = frozenset({"autonomy_cap", "gates"})
 FLOOR_KEYS = frozenset({"id", "on", "reason", "paths", "first", "env"})
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+# A deterministic action an agent step runs before or after its agent: a shell command (`run`) or a repo script.
+HOOK_KEYS = frozenset({"name", "run", "script", "args", "blocking", "timeout_seconds"})
+HOOK_PHASES = ("before", "after")
 
 
 class SdlcError(ValueError):
@@ -374,6 +378,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, block: 
             found += [f"exits.{o}: `{t}` is not a step of this process (or next, end)" for o, t in value.items()
                       if t not in EXIT_TARGETS and t not in step_ids]
         return found
+    if key in HOOK_PHASES:
+        return hook_problems(key, value)
     if key == "on_fail":
         if not isinstance(value, dict) or set(value) - {"back_to", "retries"} or "back_to" not in value:
             return ["on_fail: has `back_to` (an earlier step) and, optionally, `retries`"]
@@ -385,6 +391,38 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, block: 
             found.append(f"on_fail.back_to: `{value.get('back_to')}` is not an earlier step")
         return found
     return []
+
+
+def hook_problems(phase: str, value: Any) -> list[str]:
+    """`before` / `after`: a list of actions, each a shell command (`run`) or a repo script (`script`, `args`), with an
+    optional `name`, `blocking` (default true: a failure fails the step) and `timeout_seconds` (default 600)."""
+    if not isinstance(value, list):
+        return [f"{phase}: a list of actions, each {{\"run\": \"a command\"}} or {{\"script\": \"path/in/repo\"}}"]
+    found = []
+    for i, hook in enumerate(value):
+        at = f"{phase}[{i}]"
+        if not isinstance(hook, dict):
+            found.append(f"{at}: must be an object")
+            continue
+        found += [f"{at}: unknown key `{k}` (known: {', '.join(sorted(HOOK_KEYS))})" for k in sorted(set(hook) - HOOK_KEYS)]
+        if ("run" in hook) == ("script" in hook):
+            found.append(f"{at}: has exactly one of `run` (a command) or `script` (a file in the repo)")
+        if "run" in hook and not (isinstance(hook["run"], str) and hook["run"].strip()):
+            found.append(f"{at}.run: must be a command line")
+        if "script" in hook:
+            path = hook["script"]
+            if not isinstance(path, str) or not path.strip() or path.startswith("/") or ".." in Path(path).parts:
+                found.append(f"{at}.script: a path inside the repo, e.g. scripts/check.sh")
+        if "args" in hook and ("script" not in hook or not _strs(hook["args"])):
+            found.append(f"{at}.args: a list of strings, for a `script`")
+        if "name" in hook and not (isinstance(hook["name"], str) and hook["name"].strip()):
+            found.append(f"{at}.name: must be text")
+        if "blocking" in hook and not isinstance(hook["blocking"], bool):
+            found.append(f"{at}.blocking: must be true or false")
+        if "timeout_seconds" in hook and (not isinstance(hook["timeout_seconds"], int)
+                                          or isinstance(hook["timeout_seconds"], bool) or hook["timeout_seconds"] < 1):
+            found.append(f"{at}.timeout_seconds: a whole number of at least 1")
+    return found
 
 
 def cron_problem(cron: Any) -> str | None:
@@ -574,6 +612,10 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
             cap = project.gates.get("autonomy_cap")
             if level in cat.autonomy and cap in cat.autonomy and cat.autonomy.index(level) > cat.autonomy.index(cap):
                 found.append(f"autonomy `{level}` is above the project's cap `{cap}`")
+            if "model" in step and "session" in runs_in and not values.get("fresh_context", (False,))[0]:
+                found.append("`model` is set, but in a session this step runs in the conversation (fresh_context "
+                             "false) and uses the conversation's model; give it `fresh_context: true` to run on its own "
+                             "model")
             outputs = values.get("outputs", ({}, ""))[0] or {}
             for name in outputs:
                 least = cat.outputs.get(name)
@@ -713,6 +755,21 @@ def check(cfg: Config) -> Report:
         if block.ref.startswith("repo:") and block.kind == "agent" and block.skill and not any(
                 (cfg.root / d / block.skill / "SKILL.md").is_file() for d in cfg.sdlc.skills_dirs):
             report.errors.append(f"{block.path}: skill `{block.skill}` not found in {', '.join(cfg.sdlc.skills_dirs)}")
+    for pid, proc in project.processes.items():
+        for step in _all_steps(proc):
+            for phase in HOOK_PHASES:
+                block = project.blocks.get(step.get("block", ""))
+                hooks = step.get(phase, block.defaults.get(phase, []) if block else [])
+                for hook in hooks if isinstance(hooks, list) else []:
+                    script = hook.get("script") if isinstance(hook, dict) else None
+                    if isinstance(script, str) and script and not script.startswith("/"):
+                        target = cfg.root / script
+                        if not target.is_file():
+                            report.errors.append(f"{project.paths[pid]}: step `{step.get('id')}`: {phase} script "
+                                                 f"`{script}` not found")
+                        elif not os.access(target, os.X_OK):
+                            report.errors.append(f"{project.paths[pid]}: step `{step.get('id')}`: {phase} script "
+                                                 f"`{script}` is not executable (chmod +x, and commit the mode)")
     for block in project.blocks.values():
         if block.run_from and not getattr(cfg, block.run_from, None):
             report.errors.append(f"{block.path}: run_from `{block.run_from}` is not a .factory.toml setting with commands")
@@ -787,12 +844,49 @@ def main(argv: list[str], cfg: Config) -> int:
     sp = sub.add_parser("show", help="a process with each step's settings resolved and their source")
     sp.add_argument("process")
     sp.add_argument("--json", action="store_true")
+    sp.add_argument("--spend", action="store_true", help="tokens and cost per step, from the usage store and runs")
+    sp.add_argument("--since", default="30d", help="the spend window: 30d, 24h, 2w or a date (default 30d)")
+    pp = sub.add_parser("plan", help="a process's steps in the order they run, with how each runs")
+    pp.add_argument("process")
+    pp.add_argument("--json", action="store_true")
+    st = sub.add_parser("set", help="change one setting of one step (validated; --pr: as a PR on the default branch)")
+    st.add_argument("process")
+    st.add_argument("step")
+    st.add_argument("setting", help="KEY=VALUE, e.g. model=sonnet (VALUE as JSON when it parses)")
+    st.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
+    rp = sub.add_parser("run", help="run a process in this session, step by step (the /factory:run skill drives it)")
+    rs = rp.add_subparsers(dest="run_action", required=True)
+    r1 = rs.add_parser("start", help="start a run of a process, as merged on the default branch")
+    r1.add_argument("process")
+    r1.add_argument("--task", default="")
+    r1.add_argument("--billing", choices=["plan", "billed"], default="plan")
+    r1.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    for name, help_text in (("next", "what the run does next"), ("status", "the run and its recorded steps"),
+                            ("stop", "end the run where it is")):
+        rs.add_parser(name, help=help_text).add_argument("run")
+    rb = rs.add_parser("begin", help="an agent step starts: its `before` actions run")
+    rb.add_argument("run")
+    rb.add_argument("step")
+    rb.add_argument("--model", default="", help="the conversation's model, for a step that runs in it")
+    re_ = rs.add_parser("end", help="an agent step ends: its `after` actions run when it is ok")
+    re_.add_argument("run")
+    re_.add_argument("step")
+    re_.add_argument("--result", choices=["ok", "failed"], required=True)
+    rx = rs.add_parser("exec", help="a check or command step: its commands run")
+    rx.add_argument("run")
+    rx.add_argument("step")
+    ra = rs.add_parser("answer", help="a human step's answer")
+    ra.add_argument("run")
+    ra.add_argument("step")
+    ra.add_argument("outcome")
     sub.add_parser("templates", help="the factory's template processes")
     np = sub.add_parser("new", help="start a process from a template")
     np.add_argument("process")
     np.add_argument("--from", dest="template", required=True)
     args = ap.parse_args(argv)
     project = load(cfg)
+    if args.action in ("plan", "set", "run") or (args.action == "show" and args.spend):
+        return _flow_main(args, cfg, project)
 
     if args.action == "check":
         report = check(cfg)
@@ -865,3 +959,93 @@ def main(argv: list[str], cfg: Config) -> int:
             return 1
         return 0
     return 2
+
+
+def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
+    """`plan`, `set`, `run …` and `show --spend`: the flow's commands (sfactory/flow.py). JSON out for `run`, which
+    the /factory:run skill reads; exit 1 when a step or an action failed, or the request was refused."""
+    from . import flow, runlog
+
+    def out(data: Any) -> None:
+        print(json.dumps(data, indent=2, default=str))
+
+    try:
+        if args.action == "plan":
+            entries = flow.plan(project, args.process)
+            if args.json:
+                out(entries)
+            else:
+                for i, e in enumerate(entries, 1):
+                    if e["kind"] == "agent":
+                        how = f"{e['runs']} · {e.get('model') or 'the conversation model'}"
+                    elif e["kind"] == "human":
+                        how = f"asks {e.get('asks')}"
+                    else:
+                        how = ", ".join(e.get("commands", []))
+                    hooks = "".join(f"  · {ph}: {', '.join(h.get('name') or h.get('run') or h.get('script') for h in e[ph])}"
+                                    for ph in HOOK_PHASES if e.get(ph))
+                    print(f"{i:>2} {e['id']:<14} {e['kind']:<7} {e.get('skill') or e['block']:<22} {how}{hooks}")
+            return 0
+        if args.action == "show":
+            data = flow.project_spend(project, args.process, flow.since_window(args.since))
+            if args.json:
+                out(data)
+            else:
+                print(f"{data['name']} ({args.process}) · {data['project']} · since {data['since'][:10]}")
+                rows = [(f"{i}. {s['id']}", s["kind"], s["spend"]) for i, s in enumerate(data["steps"], 1)]
+                rows += [("outside any step", "", data["outside"]), ("total", "", data["total"])]
+                for label, kind, b in rows:
+                    models = ", ".join(f"{m}" for m, _ in sorted(b["models"].items(), key=lambda x: -x[1])) or "—"
+                    print(f"  {label:<20} {kind:<7} {b['tokens']:>12,} tokens  plan ${b['cost']['plan']:>8.2f}  "
+                          f"billed ${b['cost']['billed']:>8.2f}  runs {b['runs']:>3}  sessions {b['sessions']:>3}  {models}")
+            return 0
+        if args.action == "set":
+            key, sep, raw = args.setting.partition("=")
+            if not sep or not key:
+                raise flow.FlowError("give the setting as KEY=VALUE, e.g. model=sonnet")
+            value = flow.parse_value(raw)
+            if args.pr:
+                made = flow.publish(cfg, args.process, args.step, key, value)
+                print(f"opened {made['url']} ({made['title']})")
+            else:
+                path, old = flow.set_setting(project, args.process, args.step, key, value)
+                print(f"{args.step}: {key} {old} → {value} in {path}")
+            return 0
+        # run …
+        if args.run_action == "start":
+            with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as merged:
+                entries = flow.plan(merged, args.process)
+                if problems := flow.session_problems(entries):
+                    raise flow.FlowError("; ".join(problems))
+                run = runlog.start(cfg.name, str(cfg.root), args.process, task=args.task, session=args.session,
+                                   executor="session", billing=args.billing)
+                out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
+            return 0
+        run = runlog.get(args.run)
+        if run is None:
+            raise flow.FlowError(f"no run `{args.run}`")
+        if args.run_action == "status":
+            out(run.as_dict() | {"actions": runlog.hooks(run.id)})
+            return 0
+        if args.run_action == "stop":
+            out(runlog.finish(run.id, "stopped").as_dict())
+            return 0
+        with flow.at_ref(Path(run.root), f"origin/{cfg.default_branch}") as merged:
+            if args.run_action == "next":
+                out(flow.advance(merged, run))
+                return 0
+            if args.run_action == "begin":
+                result = flow.begin(merged, run.id, args.step, args.model)
+            elif args.run_action == "end":
+                result = flow.end(merged, run.id, args.step, args.result)
+            elif args.run_action == "exec":
+                result = flow.execute(merged, run.id, args.step)
+            else:
+                result = flow.answer(merged, run.id, args.step, args.outcome)
+            fresh = runlog.get(run.id)
+            assert fresh is not None
+            out(result | {"next": flow.advance(merged, fresh)})
+            return 0 if result.get("ok") else 1
+    except (flow.FlowError, runlog.RunLogError, SdlcError) as e:
+        print(f"factory sdlc: {e}", file=sys.stderr)
+        return 1

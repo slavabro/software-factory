@@ -4,7 +4,8 @@ record format for a product's runtime model calls.
 F-31's foundation: the one owner of usage records and model prices (the costs page, F-33, and the efficiency scout,
 F-32, build on it; change the interface only additively).
 
-    records(since=None, until=None, *, projects=None, db=None, org=None, prices=None, task_pattern=None)
+    records(since=None, until=None, *, projects=None, db=None, org=None, prices=None, task_pattern=None,
+            stage_skills=None)
         -> list[UsageRecord]   every assistant turn, oldest first, deduplicated by message id; department, process,
                                agent and task resolved now from the raw signals stored per turn (sfactory/org.py)
     runtime_records(command, project, since, *, cwd=None, prices=None) -> list[UsageRecord]
@@ -499,11 +500,13 @@ def _iso(t: dt.datetime) -> str:
 
 
 class _Stages:
-    """The stage of a turn: the last skill the org maps, invoked in its session before it (/clear resets it); a
-    subagent with no stage of its own inherits its parent's when it was spawned."""
+    """The stage of a turn: the last skill the org maps (or `stage_skills` names for its project: the skills a
+    project's processes run as steps), invoked in its session before it (/clear resets it); a subagent with no stage
+    of its own inherits its parent's when it was spawned."""
 
-    def __init__(self, con: sqlite3.Connection, org: org_mod.Org):
+    def __init__(self, con: sqlite3.Connection, org: org_mod.Org, stage_skills: dict[str, set[str]] | None = None):
         self.org = org
+        self.stage_skills = stage_skills or {}
         self.streams: dict[tuple[str, str], tuple[list[str], list[tuple[str, str]]]] = {}
         grouped: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
         for sid, aid, ts, kind, name in con.execute("SELECT session_id, agent_id, ts, kind, name FROM events ORDER BY ts"):
@@ -523,7 +526,7 @@ class _Stages:
             kind, name = stream[1][i]
             if kind == "clear":
                 return True, ""
-            if self.org.skill(name, project):
+            if self.org.skill(name, project) or name in self.stage_skills.get(project, ()):
                 return True, name
             i -= 1
         return False, ""
@@ -556,8 +559,10 @@ def records(
     prices: Prices | Callable[[Where], Prices] | None = None,
     task_pattern: re.Pattern | Callable[[str], re.Pattern] | None = None,
     rescan: bool = True,
+    stage_skills: dict[str, set[str]] | None = None,
 ) -> list[UsageRecord]:
-    """Every assistant turn in [since, until), oldest first, attributed through `org` (default: the factory's)."""
+    """Every assistant turn in [since, until), oldest first, attributed through `org` (default: the factory's).
+    `stage_skills`: project -> skills that set a turn's stage besides the org's (its processes' steps)."""
     org = org_mod.load() if org is None else org
     price_for: Callable[[Where], Prices] = (
         (lambda _w: DEFAULT_PRICES) if prices is None else (lambda _w, p=prices: p) if isinstance(prices, Prices)
@@ -583,7 +588,7 @@ def records(
             args.append(_iso(until + dt.timedelta(seconds=1)))
         rows = con.execute(sql + " ORDER BY t.ts", args).fetchall()
         where = _where(con, (r[4] for r in rows))
-        stages = _Stages(con, org)
+        stages = _Stages(con, org, stage_skills)
         con.commit()
     finally:
         con.close()

@@ -48,7 +48,7 @@ def alive_group(pid: int) -> bool:
 
 class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.repo, self.state, tmp = make_repo('echo "agent ran: $FACTORY_BRANCH" > .factory/report.md')
+        self.repo, self.state, tmp = make_repo('echo "agent ran: $FACTORY_BRANCH" > .factory-run/report.md')
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
         self.ref = TeamRef(repo=str(self.repo), repo_name="demo", team="qa")

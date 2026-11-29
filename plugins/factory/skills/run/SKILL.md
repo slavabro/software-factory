@@ -1,0 +1,51 @@
+---
+name: run
+description: Runs one of the project's SDLC processes in this session, step by step, as merged on the default branch — each agent step in this conversation or as a subagent on the step's own model, checks and the deterministic actions before and after each agent through `factory sdlc run`, human steps asked here — and records every step so its tokens and cost show per step. Use when asked to run a process or flow (e.g. "run feature delivery for task 2.61"), or when the user types /factory:run.
+argument-hint: "PROCESS [--task ID]"
+metadata:
+  department: engineering
+---
+
+# Run a process
+
+You drive one run of the project's process. The order, each step's settings, what comes next (retries, a person's
+answer, the end) and every deterministic part (a check's commands, the actions before and after an agent) belong to
+`factory sdlc run …` (reference: docs/factory-sdlc.md in the software-factory repo). You do the agent work and ask the
+principal. Arguments: `$ARGUMENTS` = `PROCESS [--task ID]`; without a process, show `ls .factory/processes` and ask.
+
+## 1. Start
+
+`factory sdlc run start PROCESS --task ID`. It prints JSON: `run` (its id), `plan` (the steps in order) and `next`.
+Tell the principal the plan in one line per step: its id, what it does, and how it runs (`conversation`, `subagent`
+on a model, `exec`, `ask`). The run uses the process as merged on the default branch, not this checkout's edits.
+
+## 2. Each step
+
+Every `factory sdlc run` command prints the step it did and `next`. Follow `next` until its `state` is `done`. A step
+with `open: true` was already begun: finish it, never begin it again. Act on `next.how`:
+
+- **`conversation`**: `factory sdlc run begin RUN STEP --model <your model: opus, sonnet or haiku>`. If `ok` is false,
+  show the failed actions (`hooks[].name`, `code`, `tail`) and stop. Otherwise invoke the step's `skill` here with the
+  task (`/<skill> <task>`), add its `instructions` if any, and follow the skill to its end. Then
+  `factory sdlc run end RUN STEP --result ok` (or `failed` when the skill could not finish).
+- **`subagent`**: `factory sdlc run begin RUN STEP` (its model comes from the step), then spawn one subagent with the
+  Agent tool, `model` = the step's `model`, and this prompt: "In <repo root>, invoke the skill /<skill> for task
+  <task> and follow it to its end. <instructions> Reply with what you changed and whether it succeeded." Then `end`
+  with `ok` or `failed` from its reply.
+- **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`.
+- **`ask`**: ask the principal with AskUserQuestion: the step's name and `shows`, with the outcomes as options
+  (`approved`, `changes`, `rejected`). Then `factory sdlc run answer RUN STEP <outcome>`.
+
+An `after` action that is not blocking may fail while the step stays ok: mention it, don't stop.
+
+## 3. Rules
+
+- Never skip, reorder or repeat a step yourself, and never edit `.factory/` during a run. The CLI refuses a step that
+  isn't next and says which one is.
+- A command that exits 1 tells you why. Follow its `next`, or stop and say so.
+- To stop early: `factory sdlc run stop RUN`.
+
+## 4. Report
+
+One line per step: its result, attempts and model. Then the failed actions, if any, and the cost:
+`factory sdlc show PROCESS --spend --since 1d` (tokens per step, cost marked plan or billed).

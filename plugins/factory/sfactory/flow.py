@@ -1,0 +1,486 @@
+"""Running a project's process step by step, the same way for every executor (docs/designs/flow-slice.md):
+
+    plan(project, pid)                  the process's steps in order, each with its resolved settings and how it runs
+    advance(project, run)               what the run does next, from what it has recorded (on_fail, human exits)
+    begin / end / execute / answer      record a step; the deterministic parts run here: an agent step's `before`
+                                        and `after` actions, a check's or command's commands
+    spend(project, pid, records, runs)  tokens and cost per step: by recorded run first, by stage otherwise
+    set_setting(project, pid, step, key, value)   one setting, through sdlc's one writer
+    publish(cfg, pid, step, key, value) the same change on a branch of origin's default branch, opened as a PR
+
+The run itself lives in `runlog`; the settings and their meaning in `sdlc`. Nothing here keeps state of its own.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import datetime as dt
+import io
+import json
+import os
+import subprocess
+import tarfile
+import tempfile
+import time
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+from typing import Any
+
+from . import config as config_mod
+from . import runlog, sdlc
+from .config import Config
+
+HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
+COMMAND_TIMEOUT = 3600  # a check's or command's own commands
+TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
+SESSION_UNSUPPORTED = ("event",)  # step kinds a session can't run: the engine delivers events
+
+
+class FlowError(ValueError):
+    """A step that isn't the run's next, a kind the executor can't run, a setting that can't change."""
+
+
+# ---- the plan ------------------------------------------------------------------------------------------------------
+
+def invoked(block: sdlc.Block) -> str:
+    """The skill as a session invokes it: a factory skill under the plugin's name, a repo's own as is."""
+    return f"factory:{block.skill}" if block.ref.startswith("factory:") and block.skill else block.skill
+
+
+def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str, Any]:
+    block = project.blocks.get(step.get("block", ""))
+    if block is None:
+        raise FlowError(f"step `{step.get('id')}`: block `{step.get('block')}` not found")
+    values = sdlc.resolve(step, block, project.catalog)
+    entry: dict[str, Any] = {
+        "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or block.name,
+        "does": block.does, "group": group, "condition": step.get("condition", ""),
+        "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
+    }
+    value = {k: v for k, (v, _) in values.items()}
+    if block.kind == "agent":
+        entry.update(skill=invoked(block), runs="subagent" if value.get("fresh_context") else "conversation",
+                     model=value.get("model", ""), instructions=value.get("instructions", ""),
+                     before=value.get("before", []), after=value.get("after", []))
+    elif block.kind in ("check", "command"):
+        commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
+        entry.update(commands=commands, on_fail=value.get("on_fail"), blocking=value.get("blocking", True))
+    elif block.kind == "human":
+        entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
+                     ask_when=value.get("ask_when", ""), outcomes=list(project.catalog.human_outcomes))
+    elif block.kind == "event":
+        entry.update(event=value.get("event", ""))
+    return entry
+
+
+def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
+    """The process's steps in the order they run; a parallel step's steps one after another, under its id."""
+    proc = project.processes.get(pid)
+    if proc is None:
+        raise FlowError(f"no process `{pid}` in {project.dir / 'processes'}")
+    out = []
+    for step in proc.get("steps", []):
+        if step.get("type") == sdlc.PARALLEL:
+            out += [_entry(project, sub, step["id"]) for sub in step.get("steps", [])]
+        else:
+            out.append(_entry(project, step, ""))
+    return out
+
+
+def session_problems(entries: list[dict[str, Any]]) -> list[str]:
+    """What a developer's session can't run yet: event steps (the engine delivers events) and `condition`s."""
+    found = [f"step `{e['id']}`: an {e['kind']} step runs in the engine, not a session" for e in entries
+             if e["kind"] in SESSION_UNSUPPORTED]
+    found += [f"step `{e['id']}`: a `condition` is evaluated by the engine, not a session" for e in entries
+              if e["condition"]]
+    return found
+
+
+# ---- what runs next ------------------------------------------------------------------------------------------------
+
+def _how(entry: dict[str, Any]) -> str:
+    if entry["kind"] == "agent":
+        return entry["runs"]
+    return {"check": "exec", "command": "exec", "human": "ask"}.get(entry["kind"], "engine")
+
+
+def _following(order: list[str], step: str) -> str | None:
+    i = order.index(step)
+    return order[i + 1] if i + 1 < len(order) else None
+
+
+def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> str | tuple[str, str]:
+    """The step after the run's last ended step, or ("end", result)."""
+    last = run.steps[-1]
+    entry = by.get(last.step)
+    if entry is None:
+        return ("end", "failed")  # the process changed under the run
+    result, kind = last.result or "", entry["kind"]
+    if kind == "human":
+        target = (entry.get("exits") or {}).get(result, "next" if result == "approved" else "end")
+        if target == "end":
+            return ("end", "ok" if result == "approved" else result)
+        return _following(order, last.step) or ("end", "ok") if target == "next" else target
+    if result == "ok":
+        return _following(order, last.step) or ("end", "ok")
+    if kind in ("check", "command"):
+        on_fail = entry.get("on_fail")
+        if on_fail:
+            return on_fail["back_to"] if run.failures(last.step) <= on_fail.get("retries", 1) else ("end", "failed")
+        if kind == "check" and entry.get("blocking") is False:
+            return _following(order, last.step) or ("end", "ok")
+    return ("end", "failed")
+
+
+def _view(entry: dict[str, Any], attempt: int, opened: bool) -> dict[str, Any]:
+    return {"state": "step", "how": _how(entry), "attempt": attempt, "open": opened, "step": entry}
+
+
+def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
+    """What the run does next. A step still open is returned again (a run resumes where it stopped); a human step
+    that asks `never` passes on its own; the end of the process finishes the run."""
+    entries = plan(project, run.process)
+    by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
+    while True:
+        if run.ended:
+            return {"state": "done", "result": run.result, "run": run.id}
+        if (open_step := run.open_step) is not None:
+            return _view(by[open_step.step], open_step.attempt, True)
+        target = order[0] if not run.steps else _after(run, by, order)
+        if isinstance(target, tuple):
+            run = runlog.finish(run.id, target[1])
+            continue
+        entry = by[target]
+        if entry["kind"] == "human" and entry["asks"] == "never":
+            runlog.begin(run.id, target)
+            runlog.end(run.id, "approved")
+            run = _reload(run.id)
+            continue
+        return _view(entry, run.attempts(target) + 1, False)
+
+
+def _reload(run_id: str) -> runlog.Run:
+    run = runlog.get(run_id)
+    if run is None:
+        raise FlowError(f"no run `{run_id}`")
+    return run
+
+
+def _expect(project: sdlc.Project, run: runlog.Run, step: str, kinds: Iterable[str]) -> dict[str, Any]:
+    nxt = advance(project, run)
+    if nxt["state"] == "done":
+        raise FlowError(f"run `{run.id}` has ended ({nxt['result']})")
+    entry = nxt["step"]
+    if entry["id"] != step:
+        raise FlowError(f"the run's next step is `{entry['id']}`, not `{step}` (factory sdlc run next {run.id})")
+    if entry["kind"] not in kinds:
+        raise FlowError(f"step `{step}` is a {entry['kind']} step")
+    return entry
+
+
+# ---- the deterministic parts ---------------------------------------------------------------------------------------
+
+def _env(run: runlog.Run, step: str, phase: str, attempt: int) -> dict[str, str]:
+    return dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step,
+                FACTORY_PHASE=phase, FACTORY_TASK=run.task, FACTORY_ATTEMPT=str(attempt))
+
+
+def run_action(root: Path, action: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    """One `before`/`after` action or command, in the repo's root: its name, kind, exit code, time and the tail of
+    its output (for whoever runs the step; the run log keeps only the code and the time)."""
+    if "run" in action:
+        argv, kind = ["sh", "-c", action["run"]], "command"
+    else:
+        argv, kind = [str(root / action["script"]), *action.get("args", [])], "script"
+    name = action.get("name") or action.get("run") or action.get("script")
+    timeout = action.get("timeout_seconds", HOOK_TIMEOUT)
+    started = time.monotonic()
+    try:
+        done = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+        code, output = done.returncode, (done.stdout or "") + (done.stderr or "")
+    except subprocess.TimeoutExpired:
+        code, output = 124, f"timed out after {timeout} s"
+    except OSError as e:
+        code, output = 127, f"could not run: {e.strerror or e}"
+    return {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started, 3),
+            "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:]}
+
+
+def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
+             actions: list[dict[str, Any]]) -> tuple[bool, list[dict[str, Any]]]:
+    """Run the actions in order, each recorded; stop at the first blocking failure. (all blocking ones passed, results)"""
+    results = []
+    for action in actions:
+        result = run_action(Path(run.root), action, _env(run, step, phase, attempt))
+        runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
+        results.append(result)
+        if result["code"] != 0 and result["blocking"]:
+            return False, results
+    return True, results
+
+
+def begin(project: sdlc.Project, run_id: str, step: str, model: str = "") -> dict[str, Any]:
+    """An agent step starts: recorded with its model (its own on a subagent, the conversation's as given), then its
+    `before` actions run. A blocking failure ends the step as failed."""
+    run = _reload(run_id)
+    entry = _expect(project, run, step, ("agent",))
+    if run.open_step is not None:
+        return {"step": step, "ok": True, "already": True, "hooks": []}
+    used = entry["model"] if entry["runs"] == "subagent" else model
+    row = runlog.begin(run_id, step, used)
+    ok, results = _actions(run, row.seq, row.attempt, step, "before", entry["before"])
+    if not ok:
+        runlog.end(run_id, "failed")
+    return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results}
+
+
+def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str, Any]:
+    """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed."""
+    if result not in ("ok", "failed"):
+        raise FlowError("an agent step ends ok or failed")
+    run = _reload(run_id)
+    open_step = run.open_step
+    if open_step is None or open_step.step != step:
+        raise FlowError(f"step `{step}` is not the open step of run `{run_id}`")
+    entry = {e["id"]: e for e in plan(project, run.process)}[step]
+    results: list[dict[str, Any]] = []
+    if result == "ok":
+        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []))
+        result = "ok" if ok else "failed"
+    runlog.end(run_id, result)
+    return {"step": step, "ok": result == "ok", "result": result, "hooks": results}
+
+
+def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
+    """A check or command step: its commands, in order, in the repo's root; ok when all pass."""
+    run = _reload(run_id)
+    entry = _expect(project, run, step, ("check", "command"))
+    row = run.open_step or runlog.begin(run_id, step)
+    actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
+    ok, results = _actions(run, row.seq, row.attempt, step, "run", actions)
+    runlog.end(run_id, "ok" if ok else "failed")
+    return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results}
+
+
+def answer(project: sdlc.Project, run_id: str, step: str, outcome: str) -> dict[str, Any]:
+    """A human step's answer: one of the catalog's outcomes, which picks the step's exit."""
+    if outcome not in project.catalog.human_outcomes:
+        raise FlowError(f"an answer is one of {', '.join(project.catalog.human_outcomes)}")
+    run = _reload(run_id)
+    _expect(project, run, step, ("human",))
+    if run.open_step is None:
+        runlog.begin(run_id, step)
+    runlog.end(run_id, outcome)
+    return {"step": step, "ok": True, "result": outcome}
+
+
+# ---- spend per step ------------------------------------------------------------------------------------------------
+
+def _bucket() -> dict[str, Any]:
+    return {"tokens": 0, "input": 0, "output": 0, "cache_write": 0, "cache_read": 0,
+            "cost": {"plan": 0.0, "billed": 0.0}, "models": {}, "sessions": set(), "runs": set()}
+
+
+def _add(bucket: dict[str, Any], r: Any, billing: str, run_id: str = "") -> None:
+    bucket["tokens"] += r.tokens
+    bucket["input"] += r.input_tokens
+    bucket["output"] += r.output_tokens
+    bucket["cache_write"] += r.cache_write_tokens
+    bucket["cache_read"] += r.cache_read_tokens
+    bucket["cost"][billing] += r.cost_usd
+    bucket["models"][r.model] = bucket["models"].get(r.model, 0) + r.tokens
+    bucket["sessions"].add(r.session_id)
+    if run_id:
+        bucket["runs"].add(run_id)
+
+
+def _done(bucket: dict[str, Any]) -> dict[str, Any]:
+    return {**bucket, "cost": {k: round(v, 4) for k, v in bucket["cost"].items()},
+            "sessions": len(bucket["sessions"]), "runs": len(bucket["runs"])}
+
+
+def stage_skills(project: sdlc.Project) -> set[str]:
+    """Every skill the project's processes run as agent steps: each sets the stage of the turns after it."""
+    found = set()
+    for pid in project.processes:
+        with contextlib.suppress(FlowError):
+            found |= {e["skill"] for e in plan(project, pid) if e["kind"] == "agent" and e["skill"]}
+    return found
+
+
+def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterable[runlog.Run]) -> dict[str, Any]:
+    """Tokens and cost per step of one process. A turn inside a recorded run belongs to the step open at its time,
+    billed as the run says; any other turn belongs to the step whose skill is its stage, on the plan. Turns in the
+    same sessions that match no step are `outside` (never dropped). Cost is split into plan (the subscription's
+    equivalent at API list rates) and billed (charged per call); the two are never added up as one bill."""
+    entries = plan(project, pid)
+    by_skill: dict[str, str] = {}
+    for e in entries:
+        if e["kind"] == "agent" and e["skill"]:
+            by_skill.setdefault(e["skill"], e["id"])
+    windows: dict[str, list[tuple[dt.datetime, dt.datetime, str, str, str]]] = {}
+    for run in runs:
+        if run.process != pid or not run.session:
+            continue
+        for s in run.steps:
+            begun = runlog.parse_ts(s.begun)
+            ended = runlog.parse_ts(s.ended) or runlog.parse_ts(run.ended) or dt.datetime.now(dt.timezone.utc)
+            if begun:
+                windows.setdefault(run.session, []).append((begun, ended, s.step, run.billing, run.id))
+    buckets = {e["id"]: _bucket() for e in entries}
+    outside, total = _bucket(), _bucket()
+    relevant: set[str] = set(windows)
+    mine = [r for r in records if r.project == project.cfg.name and r.source == "session"]
+    relevant |= {r.session_id for r in mine if r.skill in by_skill}
+    for r in mine:
+        if r.session_id not in relevant:
+            continue
+        placed = False
+        for begun, ended, step, billing, run_id in windows.get(r.session_id, ()):
+            if begun <= r.ts <= ended:
+                _add(buckets[step], r, billing, run_id)
+                _add(total, r, billing, run_id)
+                placed = True
+                break
+        if not placed and r.skill in by_skill:
+            _add(buckets[by_skill[r.skill]], r, "plan")
+            _add(total, r, "plan")
+            placed = True
+        if not placed:
+            _add(outside, r, "plan")
+            _add(total, r, "plan")
+    return {
+        "project": project.cfg.name, "process": pid, "name": project.processes[pid].get("name", pid),
+        "steps": [{"id": e["id"], "name": e["name"], "kind": e["kind"], "spend": _done(buckets[e["id"]])}
+                  for e in entries],
+        "outside": _done(outside), "total": _done(total),
+    }
+
+
+def project_spend(project: sdlc.Project, pid: str, since: dt.datetime) -> dict[str, Any]:
+    """`spend` over the usage store and the run log, priced and attributed as the costs page does."""
+    from . import cost  # the costs page's settings: its prices and org, so the totals agree with it
+
+    settings = cost.load(project.cfg.root)
+    records = cost.session_records(settings, since, stage_skills={project.cfg.name: stage_skills(project)})
+    out = spend(project, pid, records, runlog.runs(project.cfg.name, pid, since))
+    out["since"] = since.isoformat(timespec="seconds")
+    return out
+
+
+def since_window(value: str) -> dt.datetime:
+    """`30d`, `24h`, `2w` or a date, as the efficiency scout reads it."""
+    from .efficiency import parse_since
+
+    return dt.datetime.fromtimestamp(parse_since(value), dt.timezone.utc)
+
+
+# ---- changing a setting --------------------------------------------------------------------------------------------
+
+def _find(process: dict[str, Any], step: str) -> dict[str, Any]:
+    for s in sdlc._all_steps(process):
+        if s.get("id") == step:
+            return s
+    raise FlowError(f"no step `{step}` in this process")
+
+
+def parse_value(text: str) -> Any:
+    """A setting's value from the command line: JSON when it parses (true, 3, ["a"]), else the text itself."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def set_setting(project: sdlc.Project, pid: str, step: str, key: str, value: Any) -> tuple[Path, Any]:
+    """Change one setting of one step through sdlc's one writer (validated before it writes). (file, old value)"""
+    proc = project.processes.get(pid)
+    if proc is None:
+        raise FlowError(f"no process `{pid}`")
+    changed = copy.deepcopy(proc)
+    target = _find(changed, step)
+    kind = target.get("type")
+    if key not in sdlc.KIND_SETTINGS.get(kind, frozenset()):
+        raise FlowError(f"`{key}` is not a setting of a {kind} step "
+                        f"({', '.join(sorted(sdlc.KIND_SETTINGS.get(kind, frozenset())))})")
+    old = target.get(key)
+    if old == value:
+        raise FlowError(f"step `{step}` already has {key} {value}")
+    target[key] = value
+    try:
+        path = sdlc.write_process(project, pid, changed)
+    except sdlc.SdlcError as e:
+        raise FlowError(str(e)) from None
+    project.processes[pid] = changed
+    return path, old
+
+
+def _git(args: list[str], cwd: Path) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if done.returncode:
+        lines = (done.stderr or done.stdout).strip().splitlines()
+        raise FlowError(f"git {args[0]} failed: {lines[-1] if lines else f'exit {done.returncode}'}")
+    return done.stdout.strip()
+
+
+def publish(cfg: Config, pid: str, step: str, key: str, value: Any, *, gh: str = "gh") -> dict[str, str]:
+    """The change as a PR: a branch off origin's default branch with only the process file changed, validated by
+    the same writer. The repo's floors make it ask before it merges (D-11); runs read the default branch (D-14)."""
+    root = cfg.root
+    _git(["fetch", "--quiet", "origin", cfg.default_branch], root)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    branch = f"factory/sdlc-{pid}-{step}-{key}-{stamp}".replace("_", "-")
+    tree = Path(tempfile.mkdtemp(prefix="factory-sdlc-")).resolve() / "tree"
+    _git(["worktree", "add", "--quiet", "-b", branch, str(tree), f"origin/{cfg.default_branch}"], root)
+    try:
+        project = sdlc.load(config_mod.load(tree))
+        path, old = set_setting(project, pid, step, key, value)
+        rel = str(path.relative_to(tree))
+        touched = _git(["diff", "--name-only"], tree).splitlines()
+        if touched != [rel] or _git(["ls-files", "--others", "--exclude-standard"], tree):
+            raise FlowError("the change touched more than the process file")
+        title = f"sdlc({pid}): {step} {key} {_words(old)} → {_words(value)}"
+        _git(["add", rel], tree)
+        _git(["commit", "--quiet", "-m", title], tree)
+        _git(["push", "--quiet", "-u", "origin", branch], tree)
+        body = (f"Changes one setting of the `{pid}` process, step `{step}`: `{key}` from `{_words(old)}` to "
+                f"`{_words(value)}`.\n\nOnly `{rel}` changes. Runs read the default branch, so the next run uses it "
+                "once this merges. A change to the SDLC folder always asks before it merges.")
+        made = subprocess.run([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
+                               "--body", body], cwd=tree, capture_output=True, text=True)
+        if made.returncode:
+            raise FlowError(f"the branch {branch} is pushed, but the PR could not be opened: "
+                            f"{(made.stderr or made.stdout).strip()[-300:]}")
+        return {"url": made.stdout.strip().splitlines()[-1], "branch": branch, "title": title}
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=root, capture_output=True)
+        subprocess.run(["git", "branch", "-D", branch], cwd=root, capture_output=True)
+
+
+def _words(value: Any) -> str:
+    return "none" if value is None else str(value).lower() if isinstance(value, bool) else str(value)
+
+
+# ---- reading a project as committed --------------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
+    """The project as committed at `ref` (e.g. origin/main): what its runs use, whatever the checkout holds."""
+    cfg0 = config_mod.load_ref(root, ref)
+    wanted = [config_mod.CONFIG_NAME, cfg0.sdlc.dir]
+    listed = subprocess.run(["git", "ls-tree", "--name-only", ref, "--", *wanted], cwd=root, capture_output=True,
+                            text=True)
+    present = [p for p in listed.stdout.split() if p] if listed.returncode == 0 else []
+    with tempfile.TemporaryDirectory(prefix="factory-sdlc-ref-") as tmp:
+        if present:
+            archive = subprocess.run(["git", "archive", "--format=tar", ref, "--", *present], cwd=root,
+                                     capture_output=True)
+            if archive.returncode:
+                raise FlowError(f"git archive {ref} failed")
+            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+                tar.extractall(tmp, filter="data")
+        cfg = config_mod.load(Path(tmp))
+        cfg.name = cfg0.name
+        yield sdlc.load(cfg)
