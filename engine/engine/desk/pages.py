@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from engine import ops, schedules
 from engine.activities.teams import PAUSE_AFTER_FAILURES
 from engine.desk.repos import CI, PR, Read, RepoGitHub
-from engine.factory import install, status
+from engine.factory import flow, install, status
 from engine.settings import NAMESPACE, EngineSettings
 
 RECENT = 10  # finished runs on the overview (each costs a result read)
@@ -642,9 +642,9 @@ def tokens(n: int) -> str:
 def money(spend: dict[str, Any]) -> str:
     """Plan (the subscription's equivalent) and billed (charged per call), never added up as one bill."""
     cost = spend["cost"]
-    parts = [f"plan ${cost['plan']:.2f}"]
+    parts = [f"plan {flow.usd(cost['plan'])}"]
     if cost["billed"]:
-        parts.append(f"billed ${cost['billed']:.2f}")
+        parts.append(f"billed {flow.usd(cost['billed'])}")
     return " · ".join(parts)
 
 

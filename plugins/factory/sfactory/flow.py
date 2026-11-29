@@ -372,6 +372,11 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime) -> dict[s
     return out
 
 
+def usd(amount: float) -> str:
+    """Dollars to the cent, or to four places below ten cents so a small step's cost doesn't read as nothing."""
+    return f"${amount:.2f}" if amount >= 0.1 or amount == 0 else f"${amount:.4f}"
+
+
 def since_window(value: str) -> dt.datetime:
     """`30d`, `24h`, `2w` or a date, as the efficiency scout reads it."""
     from .efficiency import parse_since

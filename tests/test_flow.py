@@ -339,6 +339,7 @@ class SettingTests(Base):
             flow.set_setting(project, "feature", "build", "model", "opus")
         self.assertEqual(flow.parse_value("true"), True)
         self.assertEqual(flow.parse_value("sonnet"), "sonnet")
+        self.assertEqual((flow.usd(0), flow.usd(0.0031), flow.usd(1.256)), ("$0.00", "$0.0031", "$1.26"))
 
     def test_publish_opens_a_pr_with_only_the_process_file_changed(self):
         repo = make_project(self.base)

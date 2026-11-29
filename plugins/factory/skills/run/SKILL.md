@@ -29,7 +29,8 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   task (`/<skill> <task>`), add its `instructions` if any, and follow the skill to its end. Then
   `factory sdlc run end RUN STEP --result ok` (or `failed` when the skill could not finish).
 - **`subagent`**: `factory sdlc run begin RUN STEP` (its model comes from the step), then spawn one subagent with the
-  Agent tool, `model` = the step's `model`, and this prompt: "In <repo root>, invoke the skill /<skill> for task
+  Agent tool in the foreground (never in the background: the step ends only after it does), `model` = the step's
+  `model`, and this prompt: "In <repo root>, invoke the skill /<skill> for task
   <task> and follow it to its end. <instructions> Reply with what you changed and whether it succeeded." Then `end`
   with `ok` or `failed` from its reply.
 - **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`.
