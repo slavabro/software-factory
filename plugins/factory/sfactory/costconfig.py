@@ -20,8 +20,7 @@ COST_KEYS = {"task_pattern", "plan_monthly_usd", "stale_hours", "web_search_usd"
 SCOPES = ("department", "project", "agent", "task", "capability")
 LIMITS = ("daily_spend_usd", "monthly_spend_usd", "monthly_call_count", "daily_tokens", "monthly_tokens", "run_spend_usd")
 BUDGET_KEYS = {"name", "warn", "danger", "hard", "runtime", *SCOPES, *LIMITS}
-SECTIONS = ("cost", "org", "budgets", "efficiency")
-EFFICIENCY_KEYS = {"runtime_usage"}  # the efficiency scout (F-32) owns the rest of [efficiency]
+SECTIONS = ("cost", "org", "budgets")  # [efficiency] belongs to config.Efficiency, which checks its keys; we read runtime_usage
 
 
 class CostConfigError(ValueError):
@@ -139,10 +138,6 @@ def parse(raw: dict, path: Path | str, owner_repo: str | None = None) -> CostCon
     eff = raw.get("efficiency", {})
     if not isinstance(eff, dict):
         raise CostConfigError(f"{path}: [efficiency] must be a table")
-    bad = set(eff) - EFFICIENCY_KEYS
-    if bad:
-        raise CostConfigError(f"{path}: unknown key efficiency.{', efficiency.'.join(sorted(bad))} "
-                              f"(known: {', '.join(sorted(EFFICIENCY_KEYS))})")
     if "runtime_usage" in eff:
         if not isinstance(eff["runtime_usage"], str):
             raise CostConfigError(f"{path}: efficiency.runtime_usage must be a command (a string)")
@@ -212,8 +207,7 @@ def load_user(path: Path | None = None) -> CostConfig:
         raw = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as exc:
         raise CostConfigError(f"{path}: {exc}") from None
-    extra = set(raw) - set(SECTIONS) | ({"efficiency"} & set(raw))
+    extra = set(raw) - set(SECTIONS)
     if extra:
-        raise CostConfigError(f"{path}: unknown section(s) {', '.join(sorted(extra))} "
-                              f"(known: {', '.join(s for s in SECTIONS if s != 'efficiency')})")
+        raise CostConfigError(f"{path}: unknown section(s) {', '.join(sorted(extra))} (known: {', '.join(SECTIONS)})")
     return parse(raw, path)
