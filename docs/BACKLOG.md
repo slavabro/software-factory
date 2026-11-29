@@ -19,8 +19,8 @@ Each task builds one part of the picture. Status words are the map's: **built**,
 | The night crew and its notebook | the engine, its Temporal, schedules and events | F-50 (built), F-51 (not built), F-26 step 3 (not built), F-12 (not built) |
 | The rulebook | `.factory.toml`, the SDLC catalog, a project's `.factory/` | F-26 step 1 (built), F-34 (built, adoption partial) |
 | Contractors | agents and skills, the departments | F-01 (built), F-11, F-10, F-17, F-18, F-19, F-23, F-24 (not built), F-14 (not built) |
-| The inspector | CI, the gates, floors, hooks | F-02, F-15, F-27 CI runner pool (not built), F-26 gates (partial: data built, enforcement not) |
-| The credit card | the spend switch, budgets, cost | F-25 spend switch (built), F-31, F-33 costs and budgets, F-35 org model (partial: PR #26 is open and conflicts with main) |
+| The inspector | CI, the gates, floors, hooks | F-02, F-15 (not built), F-26 gates (partial: data built, enforcement not) |
+| The credit card | the spend switch, budgets, cost | F-25 spend switch (built), F-31, F-33 costs and budgets (built), F-35 org model (started) |
 | Workshops and the machine | worktrees, dev environments, machine limits, laptops | F-20, F-52, F-06 (not built), F-05 (not built) |
 | Appliances (runtime modules) | code each product installs and runs | F-42 Temporal core and process engine (built), F-43 module contract (not built), F-41, F-13, F-24 modules (not built) |
 | The company itself | the factory as a project, its release, new houses | F-03 (built), F-04, F-21 (not built) |
