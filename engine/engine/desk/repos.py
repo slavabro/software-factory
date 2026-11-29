@@ -181,6 +181,12 @@ class GitHub:
                 self._reads[key] = got
             return got
 
+    def forget(self, root: Path) -> None:
+        """Drop a repo's cached reads, so the next page reads GitHub again (after a change opened a PR there)."""
+        with self._lock:
+            for key in [k for k in self._reads if k[0] == str(root)]:
+                del self._reads[key]
+
     def repo(self, root: Path) -> RepoGitHub:
         return RepoGitHub(self._get(root, "ci", read_ci), self._get(root, "prs", read_prs))
 

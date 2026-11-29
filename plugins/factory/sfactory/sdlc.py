@@ -996,8 +996,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 rows += [("outside any step", "", data["outside"]), ("total", "", data["total"])]
                 for label, kind, b in rows:
                     models = ", ".join(f"{m}" for m, _ in sorted(b["models"].items(), key=lambda x: -x[1])) or "—"
-                    print(f"  {label:<20} {kind:<7} {b['tokens']:>12,} tokens  plan ${b['cost']['plan']:>8.2f}  "
-                          f"billed ${b['cost']['billed']:>8.2f}  runs {b['runs']:>3}  sessions {b['sessions']:>3}  {models}")
+                    print(f"  {label:<20} {kind:<7} {b['tokens']:>13,} tokens  plan {flow.usd(b['cost']['plan']):>9}  "
+                          f"billed {flow.usd(b['cost']['billed']):>9}  runs {b['runs']:>3}  sessions {b['sessions']:>3}  "
+                          f"{models}")
             return 0
         if args.action == "set":
             key, sep, raw = args.setting.partition("=")

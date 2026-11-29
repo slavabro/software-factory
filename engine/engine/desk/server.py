@@ -32,6 +32,7 @@ import http.client
 import re
 import sys
 import threading
+import time
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -57,6 +58,7 @@ T = TypeVar("T")
 
 CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
+FLOW_FRESH = 120  # seconds a flow page's spend is kept
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
 BODY_LIMIT = 16 * 1024  # bytes a form may have
 NOTE_CHARS = 300  # a pause or resume note
@@ -176,6 +178,8 @@ class Desk:
                  github: repos.GitHub | None = None) -> None:
         self.load_settings = load_settings
         self.github = github or repos.GitHub()
+        self._flows: dict[tuple[str, str], tuple[float, ops.FlowView]] = {}  # (repo, process) -> (read at, view)
+        self._flows_lock = threading.Lock()
         self.loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self.loop.run_forever, name="desk-temporal", daemon=True)
         self._thread.start()
@@ -246,6 +250,29 @@ class Desk:
         roots = [Path(r.root) for r in live.snap.repos if not r.problem] if live.snap else []
         return self.github.repos(roots), {str(r): repos.factory_pins(r) for r in roots}
 
+    def flow(self, settings: EngineSettings, repo_name: str, process: str, fresh: bool = False) -> ops.FlowView:
+        """A process's flow and spend, kept FLOW_FRESH seconds: its spend reads every transcript the store has."""
+        key, now = (repo_name, process), time.monotonic()
+        with self._flows_lock:
+            have = self._flows.get(key)
+        if have and not fresh and now - have[0] < FLOW_FRESH:
+            return have[1]
+        view = ops.flow_view(settings, repo_name, process)
+        with self._flows_lock:
+            self._flows[key] = (now, view)
+        return view
+
+    def repo_processes(self, live: pages.Live) -> dict[str, list[tuple[str, str]] | str]:
+        out: dict[str, list[tuple[str, str]] | str] = {}
+        for r in live.snap.repos if live.snap else ():
+            if r.problem:
+                continue
+            try:
+                out[r.root] = ops.processes(r.root)
+            except Exception as e:  # noqa: BLE001 — one repo's broken SDLC folder must not fail the page
+                out[r.root] = _short(e)
+        return out
+
     # ---- the request path ---------------------------------------------------------------------------------------
 
     def handle(self, req: Request) -> Response:
@@ -309,7 +336,17 @@ class Desk:
         if path == "/projects":
             live = self.live(settings, team_runs=lambda snap: {t.ref.workflow_id: 1 for r in snap.repos for t in r.teams})
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
-            return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice))
+            return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
+                                                self.repo_processes(live)))
+        if path == "/flow":
+            try:
+                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
+            prs = self.github.repo(Path(view.root)).prs
+            notice = (pages.flow_notice(args.get("pr", ""), args.get("step", ""), prs, view.process)
+                      if done == "sdlc-set" else "")
+            return Response(200, pages.flow_page(settings, view, prs, form, notice))
         if path == "/runs":
             return Response(200, pages.runs_page(settings, self.live(settings, pages.RECENT_RUNS)))
         if path == "/engine":
@@ -354,6 +391,21 @@ class Desk:
             if entry not in settings.repos:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             return Response(200, pages.confirm_remove_repo(settings, self.live(settings), entry, form))
+        if action == "sdlc-set":
+            try:
+                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Change", str(e), "/projects"))
+            step_entry = next((x for x in view.plan if x["id"] == args.get("step")), None)
+            key, value = args.get("key", ""), args.get("value", "")
+            if step_entry is None or key not in ops.DESK_SETTINGS or value not in view.models or step_entry.get("runs") != "subagent":
+                return Response(409, pages.error_page(settings, "Change", "the desk changes the model of a step that "
+                                                      "runs on its own context, to a model the catalog knows",
+                                                      pages.flow_url(view.repo_name, view.process)))
+            if value == step_entry.get("model"):
+                return Response(409, pages.error_page(settings, "Change", f"{step_entry['id']} already runs on {value}",
+                                                      pages.flow_url(view.repo_name, view.process)))
+            return Response(200, pages.confirm_step_setting(settings, view, step_entry, key, value, form))
         if action == "deploy":
             plan = ops.deploy_plan(settings)
             reason = ("no deploy has recorded the source checkout yet" if plan is None else plan.refusal)
@@ -415,6 +467,14 @@ class Desk:
             return "/projects?" + urlencode({"done": "remove-repo", "entry": removed.entry, "repo": removed.name})
         if action == "deploy":
             return pages.deploy_url(ops.start_deploy(settings, who="desk").deploy_id)
+        if action == "sdlc-set":
+            repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
+            made = ops.set_step(settings, repo_name, process, step, fields.get("key", ""), fields.get("value", ""),
+                                who="desk")
+            view = self.flow(settings, repo_name, process, fresh=True)
+            self.github.forget(Path(view.root))
+            return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "sdlc-set", "step": step,
+                                                                         "pr": made["url"]})
         raise ops.OpError(f"no such change: {action}")
 
     def text(self, path: str, args: dict[str, str], settings: EngineSettings) -> Response:

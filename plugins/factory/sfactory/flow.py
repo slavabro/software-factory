@@ -60,8 +60,10 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     }
     value = {k: v for k, (v, _) in values.items()}
     if block.kind == "agent":
-        entry.update(skill=invoked(block), runs="subagent" if value.get("fresh_context") else "conversation",
-                     model=value.get("model", ""), instructions=value.get("instructions", ""),
+        runs = "subagent" if value.get("fresh_context") else "conversation"
+        entry.update(skill=invoked(block), runs=runs,
+                     model=value.get("model", "") if runs == "subagent" else "",  # else: the conversation's model
+                     instructions=value.get("instructions", ""),
                      before=value.get("before", []), after=value.get("after", []))
     elif block.kind in ("check", "command"):
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
@@ -368,6 +370,11 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime) -> dict[s
     out = spend(project, pid, records, runlog.runs(project.cfg.name, pid, since))
     out["since"] = since.isoformat(timespec="seconds")
     return out
+
+
+def usd(amount: float) -> str:
+    """Dollars to the cent, or to four places below ten cents so a small step's cost doesn't read as nothing."""
+    return f"${amount:.2f}" if amount >= 0.1 or amount == 0 else f"${amount:.4f}"
 
 
 def since_window(value: str) -> dt.datetime:
