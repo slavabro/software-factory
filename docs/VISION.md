@@ -55,15 +55,18 @@ worktree's dev environment uses (D-16).
 
 1. **An idea, in their words** — in a chat with Claude Code, on Telegram, or on the Desk ("the Costs page should compare
    last month"). Nothing else is required: no task ID, no format.
-2. **One shaping conversation** — the factory reads the repo, then asks the few questions only the principal can
-   answer (scope, trade-offs, what "done" looks like) and says how it will split the work.
+2. **A plan to approve** — the factory reads the repo, asks the few questions only the principal can answer (scope,
+   trade-offs, what "done" looks like) and comes back with a plan: a clickable mockup, the architecture, the main
+   considerations and the tasks. Nothing is built before the plan is approved; a comment regenerates it.
 3. **The factory runs** — small tasks, each designed, reviewed, built, reviewed again and landed by agents, in
    parallel where the dependency graph allows.
-4. **Decisions arrive as decisions** — one inbox, answered from any window (chat, Telegram, the Desk; the first
+4. **A feature to approve** — the finished feature comes back running on a preview, to click through; the principal
+   approves it for production, or comments and it goes back in.
+5. **Decisions arrive as decisions** — one inbox, answered from any window (chat, Telegram, the Desk; the first
    answer wins), with only what needs them: a design choice, a
    merge the rules mark ASK, a failed deploy, a question an agent can't answer from the code. Each with options and
    a recommendation.
-5. **Upkeep happens on its own** — dependencies, skills, CI health, docs drift: found, proposed and mostly fixed
+6. **Upkeep happens on its own** — dependencies, skills, CI health, docs drift: found, proposed and mostly fixed
    without being asked.
 
 ## How work flows
@@ -104,6 +107,11 @@ production.
 | **Shared runtime** | Modules a product installs and runs itself, instead of rebuilding them: process engine, agent jobs, decisions, support desk, notifications. Each is a framework-free core with thin bindings (Temporal, Postgres, FastAPI …) that pass a shared conformance suite ([designs/modules.md](designs/modules.md)) | Its composition root (which modules, which bindings), its processes, actions and data |
 
 ## Principles
+
+- **Outcome first, inside second.** The default view is three things: an idea, a plan to approve, a feature to
+  approve. Everything inside (departments, flows, runs, steps, logs) can be opened, and nobody has to.
+- **Four kinds of step, always visible:** an agent, a script (deterministic and cheap), a person's decision, and a
+  step that touches production, which is always marked and never hidden. Scripts check agents' work between steps.
 
 - **Foundation first, no technical debt.** Infrastructure and shared foundations are built before the
   features that stand on them, and built the way they are meant to end up. Nothing is shipped as a stopgap to
