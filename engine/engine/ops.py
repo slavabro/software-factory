@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -41,6 +41,8 @@ from temporalio.service import RPCError, RPCStatusCode
 from factory_runtime.temporal import get_run_failure
 from engine import schedules
 from engine.activities.teams import failures_in_a_row, wake
+from engine.factory import flow as factory_flow
+from engine.factory import config as factory_config
 from engine.factory import install
 from engine.factory import status as words
 from engine.models import TeamRef, Wake, WakeTeamInput, WakeTeamResult
@@ -674,3 +676,86 @@ def _start_deploy(settings: EngineSettings, who: Who) -> DeployRun:
     return DeployRun(deploy_id, "", "running", None, meta)
 
 
+# ---- each project's SDLC: its processes, a flow's steps and spend, one setting changed by PR ------------------------
+
+FLOW_WINDOW_DAYS = 30  # the spend a flow page shows
+DESK_SETTINGS = ("model",)  # what the desk changes on a step (the CLI's `factory sdlc set` changes any setting)
+
+
+@dataclass(frozen=True)
+class FlowView:
+    repo_name: str
+    root: str
+    process: str
+    name: str
+    ref: str  # where the steps were read: origin/<default>
+    plan: list[dict[str, Any]]
+    spend: dict[str, Any]
+    models: tuple[str, ...]
+
+
+def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
+    """A configured repo by its name, with its config as its default branch has it (local reads only)."""
+    for entry in settings.repos:
+        root = Path(entry).expanduser().resolve()
+        try:
+            name, cfg = schedules.committed_config(root)
+        except Exception:  # noqa: BLE001 — another repo's problem; this one is looked up by name
+            continue
+        if name == repo_name and cfg is not None:
+            return root, cfg
+    raise OpError(f"{repo_name} is not one of the engine's repos (or has no .factory.toml on its default branch)")
+
+
+def processes(root: str | Path) -> list[tuple[str, str]]:
+    """(id, name) of each process a repo's default branch defines; [] when it has none."""
+    root = Path(root)
+    cfg = factory_config.load(root)
+    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        return [(pid, str(proc.get("name", pid))) for pid, proc in sorted(project.processes.items())]
+
+
+def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowView:
+    """A process as its default branch defines it: its steps in order, with their settings, and each step's tokens
+    and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as `factory sdlc show --spend`)."""
+    root, cfg = _sdlc_repo(settings, repo_name)
+    ref = f"origin/{cfg.default_branch}"
+    since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
+    try:
+        with factory_flow.at_ref(root, ref) as project:
+            if process not in project.processes:
+                raise OpError(f"{repo_name} has no process {process} on {ref}")
+            plan = factory_flow.plan(project, process)
+            spend = factory_flow.project_spend(project, process, since)
+            models = tuple(project.catalog.models)
+            name = str(project.processes[process].get("name", process))
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    return FlowView(repo_name, str(root), process, name, ref, plan, spend, models)
+
+
+def set_step(settings: EngineSettings, repo_name: str, process: str, step: str, key: str, value: str,
+             who: Who = "cli") -> dict[str, str]:
+    """Change one setting of one step as a PR in the repo (sfactory/flow.py `publish`, the same as `factory sdlc set
+    --pr`): a branch off its default branch with only the process file changed. Logged with before and after."""
+    if key not in DESK_SETTINGS:
+        raise OpError(f"the desk changes {', '.join(DESK_SETTINGS)}; use `factory sdlc set` for {key}")
+    root, cfg = _sdlc_repo(settings, repo_name)
+    view = flow_view(settings, repo_name, process)
+    entry = next((e for e in view.plan if e["id"] == step), None)
+    if entry is None:
+        raise OpError(f"{process} has no step {step}")
+    if key == "model":
+        if value not in view.models:
+            raise OpError(f"{value} is not a model the catalog knows ({', '.join(view.models)})")
+        if entry["kind"] != "agent" or entry.get("runs") != "subagent":
+            raise OpError(f"{step} runs in the conversation and uses its model; only a step with its own context "
+                          "takes a model")
+    before = entry.get("settings", {}).get(key, {}).get("value")
+    try:
+        made: dict[str, str] = factory_flow.publish(cfg, process, step, key, value)
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    log_action(settings, who, "sdlc-set", f"{repo_name}/{process}/{step}.{key}", before,
+               {"value": value, "pr": made["url"]})
+    return made

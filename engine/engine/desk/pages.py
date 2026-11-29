@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -240,8 +241,8 @@ def team_state(team: ops.TeamView) -> tuple[str, str] | None:
 # deploying and removing a repo first open a confirm page (a GET of /confirm, server-rendered: no script needed),
 # whose form posts with confirmed=yes.
 
-ACTIONS = ("spend-on", "spend-off", "pause", "resume", "run-now", "add-repo", "remove-repo", "deploy")
-CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy")
+ACTIONS = ("spend-on", "spend-off", "pause", "resume", "run-now", "add-repo", "remove-repo", "deploy", "sdlc-set")
+CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy", "sdlc-set")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -376,9 +377,26 @@ def anchor(name: str) -> str:
     return "repo-" + re.sub(r"[^A-Za-z0-9_-]", "-", name)
 
 
+def flow_url(repo_name: str, process: str) -> str:
+    return "/flow?" + urlencode({"repo": repo_name, "process": process})
+
+
+def processes_html(repo: ops.RepoView, processes: list[tuple[str, str]] | str | None) -> str:
+    """Links to each process's flow; why they can't be listed; or none."""
+    if processes is None:
+        return "—"
+    if isinstance(processes, str):
+        return unread(processes)
+    if not processes:
+        return '<span class="note">none yet: processes live in the repo\'s .factory/processes/</span>'
+    return ", ".join(link(flow_url(repo.name, pid), name) for pid, name in processes)
+
+
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,
-                 form: str = "") -> str:
+                 form: str = "", processes: list[tuple[str, str]] | str | None = None) -> str:
     rows = [("Path", f"<code>{e(repo.entry)}</code>"), ("Factory pin", pins_html(pins))]
+    if full:
+        rows.append(("Processes", processes_html(repo, processes)))
     if gh is not None:
         rows += [("Main branch CI", ci_mark(gh.ci)), ("Open factory PRs", prs_html(gh.prs))]
     rows.append(("Teams", team_counts(repo)))
@@ -436,7 +454,8 @@ def add_repo_form(form: str) -> str:
 
 
 def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
-             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "") -> str:
+             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
+             processes: dict[str, list[tuple[str, str]] | str] | None = None) -> str:
     snap = live.snap
     adding = add_repo_form(form) if form else ""
     if snap is None:
@@ -447,7 +466,8 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
     body = notice + (f'<p class="note">Schedules are in the engine\'s time zone, {e(settings.time_zone)}; each repo '
                      'sets them in its own .factory.toml.</p>')
     for repo in snap.repos:
-        card = project_card(repo, github.get(repo.root), pins.get(repo.root), full=True, form=form)
+        card = project_card(repo, github.get(repo.root), pins.get(repo.root), full=True, form=form,
+                            processes=(processes or {}).get(repo.root))
         if repo.teams:
             head = "".join(f"<th>{h}</th>" for h in ("Team", "Schedule", "Next run", "Last run", "Failures in a row",
                                                      "State"))
@@ -608,6 +628,132 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
             f'<section class="card"><h2>Source</h2>{src}</section>'
             f'<section class="card"><h2>Settings</h2>{config}</section>')
     return layout("Engine", "/engine", settings, live, body)
+
+
+# ---- a process's flow -------------------------------------------------------------------------------------------
+
+KIND_WORDS = {"agent": "Agent", "check": "Check", "command": "Command", "human": "Person decides", "event": "Event"}
+
+
+def tokens(n: int) -> str:
+    return f"{n:,}"
+
+
+def money(spend: dict[str, Any]) -> str:
+    """Plan (the subscription's equivalent) and billed (charged per call), never added up as one bill."""
+    cost = spend["cost"]
+    parts = [f"plan ${cost['plan']:.2f}"]
+    if cost["billed"]:
+        parts.append(f"billed ${cost['billed']:.2f}")
+    return " · ".join(parts)
+
+
+def spend_html(spend: dict[str, Any]) -> str:
+    if not spend["tokens"]:
+        return '<span class="note">no spend recorded</span>'
+    models = ", ".join(e(m) for m, _ in sorted(spend["models"].items(), key=lambda kv: -kv[1]))
+    return (f'<strong>{tokens(spend["tokens"])}</strong> tokens · {money(spend)}'
+            f'<div class="note">input {tokens(spend["input"])} · output {tokens(spend["output"])} · cache write '
+            f'{tokens(spend["cache_write"])} · cache read {tokens(spend["cache_read"])}</div>'
+            f'<div class="note">{spend["runs"]} runs · {spend["sessions"]} sessions · {models}</div>')
+
+
+def actions_html(entry: dict[str, Any]) -> str:
+    rows = []
+    for phase, label in (("before", "Before"), ("after", "After")):
+        for action in entry.get(phase) or []:
+            what = "script" if "script" in action else "command"
+            text = action.get("script") or action.get("run")
+            name = action.get("name") or text
+            strict = "" if action.get("blocking", True) else ' <span class="note">(does not block)</span>'
+            rows.append(f"<li>{label}: {e(name)} <span class=\"note\">{what} <code>{e(text)}</code></span>{strict}</li>")
+    return f'<ul class="plain">{"".join(rows)}</ul>' if rows else ""
+
+
+def step_open_prs(read: Read[tuple[PR, ...]] | None, process: str, step: str) -> list[PR]:
+    prefix = f"factory/sdlc-{process}-{step}-"
+    return [pr for pr in (read.value or ()) if pr.branch.startswith(prefix)] if read else []
+
+
+def step_card(view: ops.FlowView, entry: dict[str, Any], number: int, spend: dict[str, Any], prs: list[PR], form: str) -> str:
+    kind = entry["kind"]
+    rows: list[tuple[str, str]] = []
+    if kind == "agent":
+        rows.append(("Skill", f"<code>/{e(entry['skill'])}</code>"))
+        if entry.get("runs") == "subagent":
+            source = entry["settings"].get("model", {}).get("from", "")
+            rows.append(("Runs", f"on its own context · model <strong>{e(entry['model'])}</strong>"
+                                 f' <span class="note">(from the {e(source)})</span>'))
+        else:
+            rows.append(("Runs", "in your conversation · on its model"))
+    elif kind in ("check", "command"):
+        rows.append(("Runs", ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", [])) or "—"))
+        if entry.get("on_fail"):
+            fail = entry["on_fail"]
+            rows.append(("On failure", f"back to {e(fail['back_to'])}, up to {e(fail.get('retries', 1))} times"))
+    elif kind == "human":
+        rows.append(("Asks", e(entry.get("asks", ""))))
+        if entry.get("exits"):
+            rows.append(("Answers", ", ".join(f"{e(k)} → {e(v)}" for k, v in entry["exits"].items())))
+    if acts := actions_html(entry):
+        rows.append(("Actions", acts))
+    rows.append(("Spend", spend_html(spend)))
+    if prs:
+        rows.append(("Change", " ".join(f"{mark('running', 'PR open')} {link(pr.url, f'#{pr.number}', external=True)}"
+                                        for pr in prs)))
+    change = ""
+    if form and kind == "agent" and entry.get("runs") == "subagent" and not prs:
+        options = "".join(f'<option value="{e(m)}"{" selected" if m == entry.get("model") else ""}>{e(m)}</option>'
+                          for m in view.models)
+        field = f'<label class="field">Model<select name="value">{options}</select></label>'
+        change = actions(post_form("sdlc-set", {"repo": view.repo_name, "process": view.process, "step": entry["id"],
+                                                "key": "model"}, "Change…", form, field))
+    title = f'<span class="num">{number}</span> {e(entry["name"])}'
+    return (f'<li class="card step" id="step-{e(entry["id"])}"><div class="kind">{e(KIND_WORDS.get(kind, kind))} · '
+            f'<code>{e(entry["id"])}</code></div><h2>{title}</h2>{facts(rows)}{change}</li>')
+
+
+def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
+              notice: str = "") -> str:
+    spend = {s["id"]: s["spend"] for s in view.spend["steps"]}
+    total, outside = view.spend["total"], view.spend["outside"]
+    head = facts([
+        ("Project", e(view.repo_name)), ("Read from", f"<code>{e(view.ref)}</code> (published: what runs use)"),
+        ("Last 30 days", f"{tokens(total['tokens'])} tokens · {money(total)} · {total['runs']} runs · "
+                         f"{total['sessions']} sessions"),
+        ("Outside any step", f"{tokens(outside['tokens'])} tokens · {money(outside)} "
+                             '<span class="note">(turns in the same sessions before a step\'s skill or after /clear)</span>'),
+    ])
+    cards = "".join(step_card(view, entry, i, spend[entry["id"]], step_open_prs(prs, view.process, entry["id"]), form)
+                    for i, entry in enumerate(view.plan, 1))
+    body = (notice + f'<section class="card">{head}<p class="note">Plan = on the subscription, the equivalent at API '
+            'list rates, not a bill. Billed = charged per call. A change opens a PR in the repo; it applies once you '
+            'merge it.</p></section>'
+            f'<section><h2>Steps, in the order they run</h2><ol class="flow">{cards}</ol></section>'
+            f'<p>{link("/projects#" + anchor(view.repo_name), "Back to " + view.repo_name)}</p>')
+    return layout(f"{view.name} · {view.repo_name}", "/projects", settings, None, body)
+
+
+def flow_notice(made_url: str, step: str, prs: Read[tuple[PR, ...]] | None, process: str) -> str:
+    """After a change: the PR as GitHub lists it now, or the link the change returned while GitHub catches up."""
+    found = step_open_prs(prs, process, step)
+    if found:
+        return notice("running", "PR open", f"{step}: the change is PR #{found[0].number}; it applies once merged.")
+    return notice("running", "PR opened", f"{step}: the change is opened as {made_url}; it applies once merged.")
+
+
+def confirm_step_setting(settings: EngineSettings, view: ops.FlowView, entry: dict[str, Any], key: str, value: str,
+                         form: str) -> str:
+    old = entry.get("settings", {}).get(key, {}).get("value")
+    body = (f"<p>Change <strong>{e(entry['name'])}</strong> (<code>{e(entry['id'])}</code>) in "
+            f"<strong>{e(view.repo_name)} · {e(view.name)}</strong>: {e(key)} <strong>{e(old)}</strong> → "
+            f"<strong>{e(value)}</strong>.</p>"
+            f"<p>This opens a PR in {e(view.repo_name)} that changes only "
+            f"<code>.factory/processes/{e(view.process)}.json</code>. A change to the SDLC folder always asks: "
+            "you merge it, and the next run uses it.</p>")
+    fields = {"repo": view.repo_name, "process": view.process, "step": entry["id"], "key": key, "value": value}
+    return confirm_page(settings, "Open a PR for this change?", body, "sdlc-set", fields, "Open the PR", form,
+                        flow_url(view.repo_name, view.process))
 
 
 def text_page(settings: EngineSettings, title: str, back: str, text: str, note: str = "") -> str:
@@ -800,6 +946,16 @@ min-height:44px;padding:0 10px;min-width:min(320px,100%)}
 button{font:inherit;font-weight:600;color:var(--bg);background:var(--fg);border:0;border-radius:8px;min-height:44px;
 padding:0 16px;cursor:pointer}
 .actions a{display:inline-flex;align-items:center;min-height:44px}
+ol.flow{list-style:none;padding:0;margin:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(260px,1fr);
+gap:12px;overflow-x:auto;padding-bottom:8px}
+ol.flow .step{margin:0}
+.step .kind{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.step .num{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;border-radius:13px;
+border:1px solid var(--border);font-size:13px}
+.step dl.facts{grid-template-columns:1fr;gap:0}
+.step dl.facts dd{margin-bottom:8px}
+select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;
+min-height:44px;padding:0 10px}
 pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
 background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px}
 @media (max-width:640px){
@@ -810,5 +966,6 @@ table.teams thead{display:none}
 table.teams tr{display:block;padding:8px 0;border-bottom:1px solid var(--border)}
 table.teams td{display:block;border:0;padding:2px 0}
 table.teams td::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
+ol.flow{grid-auto-flow:row;grid-auto-columns:auto}
 }
 """
