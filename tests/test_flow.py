@@ -77,6 +77,8 @@ def make_project(base: Path, processes: dict | None = None, toml: str = "") -> P
     git("push", "-q", "origin", "main", cwd=seed)
     repo = base / "repo"
     subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
+        git("config", key, value, cwd=repo)  # CI runners have no git identity of their own
     return repo
 
 

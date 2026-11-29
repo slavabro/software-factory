@@ -420,7 +420,8 @@ def set_setting(project: sdlc.Project, pid: str, step: str, key: str, value: Any
 def _git(args: list[str], cwd: Path) -> str:
     done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
     if done.returncode:
-        raise FlowError(f"git {args[0]} failed: {(done.stderr or done.stdout).strip().splitlines()[-1:] or ''}")
+        lines = (done.stderr or done.stdout).strip().splitlines()
+        raise FlowError(f"git {args[0]} failed: {lines[-1] if lines else f'exit {done.returncode}'}")
     return done.stdout.strip()
 
 
