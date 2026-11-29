@@ -18,17 +18,20 @@ it.
 **On the Desk:** Projects → FamilyOffice → Feature delivery (sample numbers; Land runs `complete-feature`, then `land`).
 
 ```
-Feature delivery · FamilyOffice · published (main)                       last 30 days: $41.20 · 23 runs
+Feature delivery · FamilyOffice · published (main)        last 30 days: 18.4M tokens · $41.20 (plan $33.10 · billed $8.10) · 23 runs
  1 Design          2 Review          3 Compact        4 Approve        5 Build          6 Verify   7 Docs      8 Land
  ┌─────────────┐   ┌─────────────┐   ┌────────────┐   ┌────────────┐   ┌────────────┐   ┌──────┐   ┌───────┐   ┌──────┐
  │ AGENT       │ → │ AGENT       │ → │ AGENT      │ → │ HUMAN      │ → │ AGENT      │ → │CHECK │ → │AGENT  │ → │AGENT │
  │ design-task │   │review-design│   │compact-des.│   │asks: when  │   │implement-f.│   │make  │   │sync-  │   │land  │
  │ in your chat│   │ fresh · opus│   │fresh·sonnet│   │ large      │   │fresh · opus│   │ ci   │   │docs   │   │      │
- │ $9.80 · 31% │   │ $7.10       │   │ $1.20      │   │ —          │   │ $16.40     │   │ —    │   │ $2.10 │   │$4.60 │
+ │ 4.1M · $9.80│   │ 3.0M · $7.10│   │0.9M · $1.20│   │ —          │   │6.8M ·$16.40│   │ —    │   │1.1M · │   │2.0M ·│
+ │ plan        │   │ plan        │   │ plan       │   │            │   │ billed     │   │      │   │$2.10  │   │$4.60 │
  └─────────────┘   └─────────────┘   └────────────┘   └────────────┘   └────────────┘   └──────┘   └───────┘   └──────┘
  Outside any step: $3.90 (turns before the first step's skill, or after /clear)
 ```
 
+- Each card shows tokens and cost, and says how the cost was paid: **plan** (the principal's subscription: the
+  equivalent at API list rates, not a bill) or **billed** (pay per call, through an API key).
 - Each card opens to show its settings, where each value came from (the step, its block, or the catalog's default),
   and its spend by model, sessions and runs.
 - Status is a word and a shape (`published`, `PR open`, `draft`), never colour alone.
@@ -93,8 +96,17 @@ Every usage record already carries its project and its **stage**: the last mappe
    events later.
 
 `factory sdlc show --spend` joins records to steps, by run first and by stage otherwise. Turns that match no step
-are shown as "outside any step", never dropped. Amounts are priced at API list rates (the same table as the costs
-page). On a subscription that is the equivalent cost, not a bill.
+are shown as "outside any step", never dropped.
+
+**Tokens and money.** Every record already holds its tokens by kind: input, output, cache read, cache write. A card
+shows the total, and opens to the four kinds and the model mix. Every amount is priced at API list rates (the same
+price table as the costs page), and each record says how it was paid:
+- **billed:** a run whose AI backend is pay per call (F-41's `api`, LiteLLM). The amount is what was charged.
+- **plan:** a run on the principal's subscription (an agent session: F-41's `worker`, or a session the principal
+  ran). The amount is the equivalent cost, not a bill.
+
+A recorded run states its backend in its `runs` events. A hand-run session counts as plan unless the user file says
+otherwise (`[cost] billing`). Totals show plan and billed apart and never add them up as one bill.
 
 ## 6. The one setting: an agent step's model
 
