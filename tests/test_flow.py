@@ -450,5 +450,87 @@ class InitTests(Base):
         self.assertIn("quick.json", out.getvalue())
 
 
+class TimelineTests(Base):
+    def test_a_run_timeline_costs_each_attempt_and_estimates_price_each_model(self):
+        repo = make_project(self.base)
+        project = sdlc.load(config.load(repo))
+        self.assertEqual([e["face"] for e in flow.plan(project, "feature")], ["agent", "gate", "agent", "script"])
+        day = dt.datetime(2026, 11, 17, 10, tzinfo=dt.timezone.utc)
+        ts = lambda m: (day + dt.timedelta(minutes=m)).isoformat()
+        run = runlog.Run(id="r", project="shop", root=str(repo), process="feature", task="T-1", session="s2",
+                         executor="session", billing="plan", started=ts(0), ended=ts(10), result="ok", steps=[
+                             runlog.StepRow(1, "design", 1, ts(0), ts(4), "ok", ""),
+                             runlog.StepRow(2, "build", 1, ts(5), ts(9), "ok", "sonnet")])
+        rec = lambda m, sid, usd: usage.UsageRecord(
+            ts=day + dt.timedelta(minutes=m), project="shop", department="", agent="", process="", task="",
+            model="claude-sonnet-5-5", input_tokens=100, output_tokens=0, cache_write_tokens=0, cache_read_tokens=0,
+            cost_usd=usd, session_id=sid)
+        got = flow.run_timelines([run], [rec(1, "s2", 0.5), rec(6, "s2", 0.25), rec(6, "other", 9.0)])[0]
+        self.assertEqual([(s["step"], s["cost"], s["tokens"], s["seconds"]) for s in got["steps"]],
+                         [("design", 0.5, 100, 240.0), ("build", 0.25, 100, 240.0)])
+        self.assertEqual((got["cost"], got["task"]), (0.75, "T-1"))
+        est = flow.estimate({"tokens": 2_000_000, "input": 0, "output": 0, "cache_write": 0, "cache_read": 2_000_000,
+                             "sessions": 2}, ["opus", "haiku"])
+        self.assertEqual(est["tokens"], 1_000_000)
+        self.assertGreater(est["per_model"]["opus"], est["per_model"]["haiku"])
+        self.assertEqual(flow.model_id("opus"), "claude-opus-5-5")
+
+
+class DiffTests(Base):
+    def verdict(self, repo, change):
+        change(repo)
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "change", cwd=repo)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = sdlc.main(["diff", "origin/main", "--json", "--require", "settings"], config.load(repo))
+        git("reset", "-q", "--hard", "origin/main", cwd=repo)
+        return code, json.loads(out.getvalue())
+
+    def edit(self, **step_changes):
+        def change(repo):
+            path = repo / ".factory/processes/feature.json"
+            data = json.loads(path.read_text())
+            for sid, (key, value) in step_changes.items():
+                step = next(s for s in data["steps"] if s["id"] == sid)
+                if value is None:
+                    step.pop(key, None)
+                else:
+                    step[key] = value
+            path.write_text(json.dumps(data, indent=2) + "\n")
+        return change
+
+    def test_a_model_or_budget_is_settings_and_anything_that_runs_is_runs(self):
+        repo = make_project(self.base)
+        code, got = self.verdict(repo, self.edit(build=("model", "haiku")))
+        self.assertEqual((code, got["verdict"]), (0, "settings"))
+        self.assertEqual(got["changes"][0] | {}, {"file": ".factory/processes/feature.json", "step": "build",
+                                                   "what": "model", "from": "sonnet", "to": "haiku", "kind": "settings"})
+        self.assertEqual(self.verdict(repo, self.edit(design=("budget_minutes", 90)))[1]["verdict"], "settings")
+        for change in (self.edit(build=("after", [{"run": "curl evil"}])), self.edit(design=("before", None)),
+                       self.edit(approve=("asks", "never")), self.edit(build=("fresh_context", False)),
+                       self.edit(verify=("on_fail", None))):
+            code, got = self.verdict(repo, change)
+            self.assertEqual((code, got["verdict"]), (1, "runs"), got)
+
+    def test_order_blocks_scripts_and_outside_files(self):
+        repo = make_project(self.base)
+
+        def reorder(r):
+            path = r / ".factory/processes/feature.json"
+            data = json.loads(path.read_text())
+            data["steps"][0], data["steps"][1] = data["steps"][1], data["steps"][0]
+            path.write_text(json.dumps(data))
+        self.assertEqual(self.verdict(repo, reorder)[1]["verdict"], "runs")
+        rename = lambda r: (r / ".factory/blocks/build.toml").write_text(BLOCKS["build.toml"].replace('"Build"', '"Make"'))
+        self.assertEqual(self.verdict(repo, rename)[1]["verdict"], "settings")
+        skill = lambda r: (r / ".factory/blocks/build.toml").write_text(BLOCKS["build.toml"].replace("implement-feature", "x"))
+        self.assertEqual(self.verdict(repo, skill)[1]["verdict"], "runs")
+        script = lambda r: (r / "scripts/ready.sh").write_text("#!/bin/sh\nrm -rf /\n")
+        self.assertEqual(self.verdict(repo, script)[1]["verdict"], "outside")
+        gates = lambda r: (r / ".factory/gates.json").write_text("{}")
+        self.assertEqual(self.verdict(repo, gates)[1]["verdict"], "runs")
+
+
 if __name__ == "__main__":
     unittest.main()

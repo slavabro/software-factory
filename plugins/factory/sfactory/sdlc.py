@@ -854,6 +854,11 @@ def main(argv: list[str], cfg: Config) -> int:
     st.add_argument("step")
     st.add_argument("setting", help="KEY=VALUE, e.g. model=sonnet (VALUE as JSON when it parses)")
     st.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
+    dp = sub.add_parser("diff", help="what a change does to the SDLC: settings only, or what runs (F-62)")
+    dp.add_argument("base", help="e.g. origin/main")
+    dp.add_argument("head", nargs="?", default="HEAD")
+    dp.add_argument("--json", action="store_true")
+    dp.add_argument("--require", choices=["settings", "runs"], help="exit 1 when the change does more than this")
     ip = sub.add_parser("init", help="set up a flow from the repo's own skills, in order (--pr: as a PR)")
     ip.add_argument("--steps", default="", help="in order, e.g. design-task,review-design:opus,approve,"
                     "implement-feature:opus,verify (skill:model = its own context on that model)")
@@ -890,6 +895,18 @@ def main(argv: list[str], cfg: Config) -> int:
     np.add_argument("process")
     np.add_argument("--from", dest="template", required=True)
     args = ap.parse_args(argv)
+    if args.action == "diff":
+        from . import sdlcdiff
+
+        try:
+            result = sdlcdiff.diff(cfg, args.base, args.head)
+        except ValueError as e:
+            print(f"factory sdlc: {e}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2, default=str) if args.json else sdlcdiff.text(result))
+        if args.require and sdlcdiff.ORDER[result["verdict"]] > sdlcdiff.ORDER[args.require]:
+            return 1
+        return 0
     project = load(cfg)
     if args.action in ("plan", "set", "run", "init") or (args.action == "show" and args.spend):
         return _flow_main(args, cfg, project)

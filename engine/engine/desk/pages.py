@@ -640,6 +640,40 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
 # ---- a process's flow -------------------------------------------------------------------------------------------
 
 HOW_WORDS = {"conversation": "Agent, in your conversation", "subagent": "Agent, on its own context"}
+FACE_WORDS = {"agent": "Agent", "script": "Script", "gate": "You decide", "production": "Touches production",
+              "event": "Event"}
+FACE_ICONS = {"agent": "◆", "script": "▸", "gate": "✋", "production": "⚠", "event": "↯"}
+RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "failed": ("failed", "Failed"),
+                "changes": ("paused", "Changes asked"), "rejected": ("stopped", "Rejected"),
+                "stopped": ("stopped", "Stopped"), "timeout": ("interrupted", "No answer")}
+
+
+def face(entry: dict[str, Any]) -> str:
+    """The step's kind as the principal names it: an icon and a word, never colour alone."""
+    f = entry.get("face", entry["kind"])
+    return f'<span class="face face-{e(f)}"><span aria-hidden="true">{FACE_ICONS.get(f, "•")}</span> {e(FACE_WORDS.get(f, f))}</span>'
+
+
+def result_mark(result: str | None) -> str:
+    if not result:
+        return mark("running", "Running")
+    key, word = RESULT_MARKS.get(result, ("unknown", result))
+    return mark(key, word)
+
+
+def since_words(iso: str | None) -> str:
+    if not iso:
+        return "—"
+    moment = datetime.fromisoformat(iso)
+    return ago((datetime.now(timezone.utc) - moment).total_seconds())
+
+
+def took(seconds: float | None) -> str:
+    if seconds is None:
+        return "—"
+    if seconds < 1:
+        return "&lt;1 s"
+    return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
 OUTCOME_WORDS = {"approved": "Approve", "changes": "Changes", "rejected": "Reject", "timeout": "No answer"}
 
 
@@ -675,11 +709,14 @@ def step_open_prs(read: Read[tuple[PR, ...]] | None, process: str, step: str) ->
 def _how(entry: dict[str, Any]) -> str:
     kind = entry["kind"]
     if kind == "agent":
-        return e(HOW_WORDS[entry.get("runs", "conversation")])
+        where = "in your conversation" if entry.get("runs", "conversation") == "conversation" else "on its own context"
+        return f'{face(entry)} <span class="note">{where}</span>'
     if kind == "human":
-        return "You decide" + ("" if entry.get("asks") == "always" else f' <span class="note">(asks {e(entry.get("asks"))})</span>')
+        asks = "" if entry.get("asks") == "always" else f' <span class="note">(asks {e(entry.get("asks"))})</span>'
+        return face(entry) + asks
     commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", []))
-    return f"{e(kind.capitalize())}: {commands or '—'}"
+    touches = f'<div class="note">{e(entry["touches"])}</div>' if entry.get("touches") else ""
+    return f"{face(entry)} {commands or '—'}{touches}"
 
 
 def _around(entry: dict[str, Any], names: dict[str, str]) -> str:
@@ -722,7 +759,14 @@ def _model(view: ops.FlowView, entry: dict[str, Any], prs: list[PR], form: str) 
             f'<button type="submit" class="quiet">Change…</button></form>')
 
 
-def _details(spend: dict[str, Any], entry: dict[str, Any]) -> str:
+def estimate_words(est: dict[str, Any] | None) -> str:
+    if not est or not est.get("tokens"):
+        return ""
+    return (f'≈ {count(est["tokens"])} tokens a session: ' +
+            " · ".join(f'{e(model_word(m))} {usd(v)}' for m, v in est["per_model"].items()))
+
+
+def _details(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any] | None = None) -> str:
     if not spend["tokens"] and not entry.get("settings"):
         return ""
     models = ", ".join(f"{e(model_word(m))} {count(n)}" for m, n in sorted(spend["models"].items(), key=lambda kv: -kv[1]))
@@ -731,6 +775,8 @@ def _details(spend: dict[str, Any], entry: dict[str, Any]) -> str:
         rows.append(("Tokens", f'input {count(spend["input"])} · output {count(spend["output"])} · cache write '
                                f'{count(spend["cache_write"])} · cache read {count(spend["cache_read"])}'))
         rows.append(("Models", models))
+        if entry["kind"] == "agent" and estimate_words(est):
+            rows.append(("On each model", estimate_words(est)))
         if spend["cost"]["billed"]:
             rows.append(("Billed", usd(spend["cost"]["billed"])))
     if entry.get("skill"):
@@ -753,9 +799,70 @@ def _bar(part: float, whole: float) -> str:
             f'<span class="pct">{pct:.0f}%</span></span>')
 
 
+def run_url(view: ops.FlowView, run_id: str) -> str:
+    return "/run?" + urlencode({"repo": view.repo_name, "process": view.process, "id": run_id})
+
+
+def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSettings) -> str:
+    if not runs:
+        return ('<section><h2>Runs</h2><p class="note">No run yet. A run through <code>/factory:run '
+                f'{e(view.process)} --task ID</code> records each step exactly: its time, model, tokens and cost.</p>'
+                '</section>')
+    total_steps = len(view.plan)
+    rows = "".join(
+        f'<tr><td>{link(run_url(view, r["id"]), r["task"] or r["id"])}</td>'
+        f'<td>{when(datetime.fromisoformat(r["started"]), settings)} <span class="note">{since_words(r["started"])}</span></td>'
+        f'<td>{result_mark(r["result"])}</td><td class="num">{len({s["step"] for s in r["steps"]})} of {total_steps}</td>'
+        f'<td class="num">{took((datetime.fromisoformat(r["ended"]) - datetime.fromisoformat(r["started"])).total_seconds()) if r["ended"] else "—"}</td>'
+        f'<td class="num">{count(r["tokens"])}</td><td class="num">{usd(r["cost"])}</td></tr>' for r in runs[:10])
+    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("Task", ""), ("Started", ""), ("Result", ""),
+                                                               ("Steps", ' class="num"'), ("Took", ' class="num"'),
+                                                               ("Tokens", ' class="num"'), ("Cost", ' class="num"')))
+    return (f'<section><h2>Runs</h2><div class="scroll"><table class="flowt plain-table"><thead><tr>{head}</tr></thead>'
+            f'<tbody>{rows}</tbody></table></div></section>')
+
+
+def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]]) -> str:
+    by_id = {x["id"]: x for x in view.plan}
+    acts: dict[int, list[dict[str, Any]]] = {}
+    for a in actions_done:
+        acts.setdefault(int(a["seq"]), []).append(a)
+    rows = ""
+    for s in run["steps"]:
+        entry = by_id.get(s["step"], {"id": s["step"], "name": s["step"], "kind": "agent"})
+        did = "".join(f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
+                      for a in acts.get(int(s["seq"]), []))
+        attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
+        did_html = f'<ul class="plain">{did}</ul>' if did else ""
+        rows += (f'<tr><td class="num n">{s["seq"]}</td><td><strong>{e(entry["name"])}</strong>'
+                 f'{attempt}{did_html}</td><td>{face(entry)}</td>'
+                 f'<td>{when(datetime.fromisoformat(s["begun"]), settings)}</td><td class="num">{took(s["seconds"])}</td>'
+                 f'<td>{e(model_word(s["model"])) if s["model"] else "—"}</td>'
+                 f'<td class="num">{count(s["tokens"])}</td><td class="num">{usd(s["cost"])}</td>'
+                 f'<td>{result_mark(s["result"])}</td></tr>')
+    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("#", ' class="num"'), ("Step", ""), ("Kind", ""),
+                                                               ("Started", ""), ("Took", ' class="num"'), ("Model", ""),
+                                                               ("Tokens", ' class="num"'), ("Cost", ' class="num"'),
+                                                               ("Result", "")))
+    length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
+              if run["ended"] else "still running")
+    lede = (f'{e(view.name)} for <strong>{e(run["task"] or "no task")}</strong>: {result_mark(run["result"])} '
+            f'{"in " + length if run["ended"] else length} · {usd(run["cost"])} '
+            f'<span class="note">({e(run["billing"])})</span> · {count(run["tokens"])} tokens.')
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.repo_name), view.repo_name)}'
+              f' › {link(flow_url(view.repo_name, view.process), view.name)} › {e(run["task"] or run["id"])}</p>')
+    body = (f'<p class="lede">{lede}</p><section><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
+            f'<tbody>{rows}</tbody></table></div><p class="note caption">Run <code>{e(run["id"])}</code>. A step’s tokens '
+            'and cost are its session’s turns while the step was open. An action’s output stays with whoever ran '
+            'the step; the run keeps its exit code and time.</p></section>')
+    return layout(f"Run · {run['task'] or run['id']}", "/projects", settings, None, body, crumbs)
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
               notice: str = "") -> str:
     spends = {s["id"]: s["spend"] for s in view.spend["steps"]}
+    estimates = {s["id"]: s.get("estimate") for s in view.spend["steps"]}
+    runs = view.spend.get("runs", [])
     total, outside = view.spend["total"], view.spend["outside"]
     plan_total = total["cost"]["plan"] + total["cost"]["billed"]
     names = {x["id"]: x["name"] for x in view.plan}
@@ -778,10 +885,14 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
         ("Billed", usd(total["cost"]["billed"]), "charged per call"),
         ("Tokens", count(total["tokens"]), "mostly cached context" if total["cache_read"] > total["tokens"] / 2 else ""),
         ("Sessions", str(total["sessions"]), f'{total["runs"]} through /factory:run'),
+        ("Last run", since_words(runs[0]["started"]) if runs else "none yet",
+         (f'{len(runs)} in 30 days' if runs else f'<code>/factory:run {e(view.process)}</code>')),
     ))
     rail = "".join(
         f'<li class="stage"><span class="stage-name">{e(name)}</span><ol class="chips">'
-        + "".join(f'<li><a href="#step-{e(i)}"><span class="n">{numbers[i]}</span>{e(names[i])}</a></li>'
+        + "".join(f'<li><a class="face-{e(by_id[i].get("face", by_id[i]["kind"]))}" href="#step-{e(i)}" '
+                  f'title="{e(FACE_WORDS.get(by_id[i].get("face", ""), ""))}"><span class="n">{numbers[i]}</span>'
+                  f'<span class="ic" aria-hidden="true">{FACE_ICONS.get(by_id[i].get("face", ""), "")}</span>{e(names[i])}</a></li>'
                   for i in ids if i in by_id)
         + "</ol></li>" for name, ids in stages)
     rows = ""
@@ -797,7 +908,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
             cost = sp["cost"]["plan"] + sp["cost"]["billed"]
             agentish = entry["kind"] == "agent"
             row = (f'<tr id="step-{e(i)}"><td class="num n">{numbers[i]}</td>'
-                     f'<td class="step"><strong>{e(entry["name"])}</strong>{_details(sp, entry)}</td>'
+                     f'<td class="step"><strong>{e(entry["name"])}</strong>{_details(sp, entry, estimates.get(i))}</td>'
                      f'<td data-label="How it runs">{_how(entry)}</td>'
                      f'<td data-label="Model" class="model">{_model(view, entry, step_prs, form)}</td>'
                      f'<td data-label="Checks around it" class="around">{_around(entry, names)}</td>'
@@ -824,6 +935,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
             + f'<section><h2>The flow</h2><ol class="rail">{rail}</ol></section>'
             + f'<section><h2>Each step</h2><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
               f'<tbody>{rows}</tbody><tfoot>{foot}</tfoot></table></div>'
+            + runs_html(view, runs, settings)
             + '<p class="note caption">Cost is what the step’s sessions would cost at API list rates: on your '
               'subscription it is plan usage, not a bill; billed is charged per call. A session’s turns count for a '
               'step from the moment its skill starts; a run through <code>/factory:run</code> records each step '
@@ -898,10 +1010,19 @@ def flow_notice(made_url: str, step: str, prs: Read[tuple[PR, ...]] | None, proc
 def confirm_step_setting(settings: EngineSettings, view: ops.FlowView, entry: dict[str, Any], key: str, value: str,
                          form: str) -> str:
     old = entry.get("settings", {}).get(key, {}).get("value")
-    body = (f"<p>Change <strong>{e(entry['name'])}</strong> (<code>{e(entry['id'])}</code>) in "
-            f"<strong>{e(view.repo_name)} · {e(view.name)}</strong>: {e(key)} <strong>{e(old)}</strong> → "
-            f"<strong>{e(value)}</strong>.</p>"
-            f"<p>This opens a PR in {e(view.repo_name)} that changes only "
+    est = next((s.get("estimate") for s in view.spend["steps"] if s["id"] == entry["id"]), None)
+    compare = ""
+    if est and est.get("per_model") and key == "model":
+        before, after = est["per_model"].get(str(old)), est["per_model"].get(value)
+        if before is not None and after is not None:
+            direction = "less" if after < before else "more" if after > before else "the same"
+            compare = (f'<p>At this step’s recent size (≈ {count(est["tokens"])} tokens a session), one session costs '
+                       f'about <strong>{usd(before)}</strong> on {e(model_word(str(old)))} and <strong>{usd(after)}</strong> '
+                       f'on {e(model_word(value))}: {usd(abs(after - before))} {direction}.</p>')
+    change = (f"<p>Change <strong>{e(entry['name'])}</strong> (<code>{e(entry['id'])}</code>) in "
+              f"<strong>{e(view.repo_name)} · {e(view.name)}</strong>: {e(key)} <strong>{e(old)}</strong> → "
+              f"<strong>{e(value)}</strong>.</p>")
+    body = (change + compare + f"<p>This opens a PR in {e(view.repo_name)} that changes only "
             f"<code>.factory/processes/{e(view.process)}.json</code>. A change to the SDLC folder always asks: "
             "you merge it, and the next run uses it.</p>")
     fields = {"repo": view.repo_name, "process": view.process, "step": entry["id"], "key": key, "value": value}
@@ -1121,6 +1242,12 @@ ol.chips a{display:inline-flex;align-items:center;gap:6px;min-height:36px;paddin
 border-radius:18px;background:var(--card);color:var(--fg);text-decoration:none;font-size:14px}
 ol.chips a:hover{border-color:var(--ink)}
 .n{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.face{font-size:13px;font-weight:600;white-space:nowrap}
+.face-agent{color:var(--ink)}.face-gate{color:var(--warn)}.face-production{color:var(--danger)}
+.face-script,.face-event{color:var(--muted)}
+ol.chips a.face-agent .ic{color:var(--ink)}ol.chips a.face-gate .ic{color:var(--warn)}
+ol.chips a.face-production{border-color:var(--danger)}ol.chips a.face-production .ic{color:var(--danger)}
+ol.chips a.face-script .ic{color:var(--muted)}
 table.flowt{font-size:14px;min-width:980px}
 table.flowt th,table.flowt td{padding:10px 10px 10px 0;vertical-align:top}
 table.flowt td.num,table.flowt th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
