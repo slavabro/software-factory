@@ -60,8 +60,10 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     }
     value = {k: v for k, (v, _) in values.items()}
     if block.kind == "agent":
-        entry.update(skill=invoked(block), runs="subagent" if value.get("fresh_context") else "conversation",
-                     model=value.get("model", ""), instructions=value.get("instructions", ""),
+        runs = "subagent" if value.get("fresh_context") else "conversation"
+        entry.update(skill=invoked(block), runs=runs,
+                     model=value.get("model", "") if runs == "subagent" else "",  # else: the conversation's model
+                     instructions=value.get("instructions", ""),
                      before=value.get("before", []), after=value.get("after", []))
     elif block.kind in ("check", "command"):
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []

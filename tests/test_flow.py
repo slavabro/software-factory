@@ -103,7 +103,7 @@ class PlanTests(Base):
         self.assertEqual([(e["id"], e["kind"]) for e in entries],
                          [("design", "agent"), ("approve", "human"), ("build", "agent"), ("verify", "check")])
         design, approve, build, verify = entries
-        self.assertEqual((design["skill"], design["runs"]), ("design-task", "conversation"))
+        self.assertEqual((design["skill"], design["runs"], design["model"]), ("design-task", "conversation", ""))
         self.assertEqual((build["skill"], build["runs"], build["model"]), ("implement-feature", "subagent", "sonnet"))
         self.assertEqual(build["settings"]["model"], {"value": "sonnet", "from": "step"})
         self.assertEqual(design["before"][0]["script"], "scripts/ready.sh")
