@@ -620,13 +620,12 @@ def parse_steps(spec: str) -> list[tuple[str, str]]:
 
 
 def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dict[str, str],
-                  models: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
-    """The process a step list makes, and the block files its skills need (repo path -> TOML). Pure, so a page can
-    show it before anything is written; sdlc's writer validates it when it is written."""
+                  models: list[str]) -> dict[str, Any]:
+    """The process a step list makes; each skill is a step as is (`skill:<name>`). Pure, so a page can show it before
+    anything is written; sdlc's writer validates it when it is written."""
     if not sdlc.ID.fullmatch(pid):
         raise FlowError(f"`{pid}`: a flow's id is lowercase letters, digits and dashes, e.g. feature-delivery")
     proc_steps: list[dict[str, Any]] = []
-    blocks: dict[str, str] = {}
     for item, model in steps:
         if model and model not in models:
             raise FlowError(f"`{item}:{model}`: {model} is not a model the catalog knows ({', '.join(models)})")
@@ -641,12 +640,9 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
             if agents:
                 step["on_fail"] = {"back_to": agents[-1], "retries": 2}
         elif item in skills:
-            step = {"id": item, "type": "agent", "block": f"repo:{item}"}
+            step = {"id": item, "type": "agent", "block": f"skill:{item}"}  # the skill itself: no block file
             if model:
                 step.update(fresh_context=True, model=model)
-            title = item.replace("-", " ").capitalize()
-            blocks[f"{item}.toml"] = (f"kind = \"agent\"\nname = {json.dumps(title)}\ndoes = {json.dumps(skills[item])}\n"
-                                      f"skill = {json.dumps(item)}\nruns_in = [\"session\"]\n")
         else:
             known = ", ".join(sorted(skills)) or "none found"
             raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve or verify")
@@ -658,29 +654,22 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
     process = {"name": name, "description": f"{name}: " + " → ".join(s["id"] for s in proc_steps) + ".",
                "runs_in": ["session"], "triggers": [{"manual": {"inputs": {"task": "task"}}}],
                "stages": [{"name": name, "steps": [s["id"] for s in proc_steps]}], "steps": proc_steps}
-    return process, blocks
+    return process
 
 
 def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> list[Path]:
-    """Write a new flow into the repo at `root`: .factory.toml when missing (opt-in), a block per skill the flow
-    runs (kept when one exists), and the process through sdlc's one writer. Refuses a flow that exists."""
+    """Write a new flow into the repo at `root`: .factory.toml when missing (opt-in), and the process through sdlc's
+    one writer. Refuses a flow that exists."""
     cfg = config_mod.load(root)
     project = sdlc.load(cfg)
     if pid in project.processes:
         raise FlowError(f"a flow `{pid}` already exists in {project.dir / 'processes'}")
-    process, blocks = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models)
+    process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models)
     written = []
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
         toml.write_text(f"[repo]\nname = {json.dumps(root.name)}\n")
         written.append(toml)
-    folder = project.dir / "blocks"
-    for file, text in blocks.items():
-        target = folder / file
-        if not target.exists():
-            folder.mkdir(parents=True, exist_ok=True)
-            target.write_text(text)
-            written.append(target)
     try:
         written.append(sdlc.write_process(sdlc.load(config_mod.load(root)), pid, process))
     except sdlc.SdlcError as e:

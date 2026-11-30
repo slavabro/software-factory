@@ -397,9 +397,8 @@ class InitTests(Base):
     def test_init_writes_a_valid_flow_from_the_repos_skills(self):
         repo = bare_project(self.base)
         written = flow.init_flow(repo, "feature-delivery", "Feature delivery", flow.parse_steps(STEPS))
-        self.assertEqual(sorted(str(p.relative_to(repo)) for p in written), [
-            ".factory.toml", ".factory/blocks/design-task.toml", ".factory/blocks/implement-feature.toml",
-            ".factory/blocks/land.toml", ".factory/processes/feature-delivery.json"])
+        self.assertEqual(sorted(str(p.relative_to(repo)) for p in written),
+                         [".factory.toml", ".factory/processes/feature-delivery.json"])  # skills are steps as they are
         self.assertEqual(sdlc.check(config.load(repo)).errors, [])
         entries = flow.plan(sdlc.load(config.load(repo)), "feature-delivery")
         self.assertEqual([(e["id"], e["kind"]) for e in entries], [
@@ -409,9 +408,15 @@ class InitTests(Base):
                          ("conversation", "subagent", "opus"))
         self.assertEqual(entries[1]["exits"], {"changes": "design-task", "rejected": "end"})
         self.assertEqual(entries[3]["on_fail"], {"back_to": "implement-feature", "retries": 2})
-        self.assertIn('does = "Implements an approved design."', (repo / ".factory/blocks/implement-feature.toml").read_text())
+        card = sdlc.card(sdlc.load(config.load(repo)), "skill:implement-feature")
+        self.assertEqual(card["does"], "Implements an approved design.")  # from SKILL.md, its one owner
         with self.assertRaisesRegex(flow.FlowError, "already exists"):
             flow.init_flow(repo, "feature-delivery", "x", flow.parse_steps("land"))
+        # a step names a skill that is not there: the check says so, with the ref kinds it knows
+        proc = repo / ".factory/processes/feature-delivery.json"
+        proc.write_text(proc.read_text().replace('"skill:land"', '"skill:gone"'))
+        self.assertTrue(any("block `skill:gone` not found (factory:<id>, repo:<id> or skill:<name>)" in err
+                            for err in sdlc.check(config.load(repo)).errors))
 
     def test_init_refuses_what_it_cant_build_and_leaves_nothing_behind(self):
         repo = bare_project(self.base)
@@ -437,8 +442,7 @@ class InitTests(Base):
                                  gh=str(gh))
         self.assertEqual(made["title"], "sdlc: set up the feature-delivery flow")
         changed = set(git("diff", "--name-only", "origin/main", f"origin/{made['branch']}", cwd=repo).split())
-        self.assertEqual(changed, {".factory.toml", ".factory/blocks/design-task.toml", ".factory/blocks/land.toml",
-                                   ".factory/blocks/implement-feature.toml", ".factory/processes/feature-delivery.json"})
+        self.assertEqual(changed, {".factory.toml", ".factory/processes/feature-delivery.json"})
         self.assertFalse((repo / ".factory").exists())  # the checkout is never touched
         cfg = config.load(repo)
         err = io.StringIO()

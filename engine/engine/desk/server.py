@@ -441,12 +441,11 @@ class Desk:
             repo_name = args.get("repo", "")
             values = {k: args.get(k, "").strip() for k in ("process", "name", "steps")}
             try:
-                process, blocks = ops.preview_flow(settings, repo_name, values["process"], values["name"],
-                                                   values["steps"])
+                process = ops.preview_flow(settings, repo_name, values["process"], values["name"], values["steps"])
             except ops.OpError as e:
                 back = "/setup?" + urlencode({"repo": repo_name, **values})
                 return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
-            return Response(200, pages.confirm_setup(settings, repo_name, values, process, blocks, form))
+            return Response(200, pages.confirm_setup(settings, repo_name, values, process, form))
         if action == "sdlc-set":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))

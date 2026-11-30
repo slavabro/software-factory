@@ -103,26 +103,28 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
 
 
 class FlowRenderTest(unittest.TestCase):
-    def test_the_finding_the_flow_and_a_table_of_steps(self):
+    def test_the_finding_and_the_flow_as_blocks_that_open(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         html = pages.flow_page(settings, view(), None, form="tok")
         self.assertIn("3 steps, from Design to Build", html)  # the finding first
-        self.assertIn("<strong>Build</strong> took the most, 100%", html)
+        self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 in 30 days", html)
         self.assertIn('<p class="crumbs">', html.split("<h1>")[0])  # the way back, above the title
-        rail = html.split('<ol class="rail">')[1].split("</ol></section>")[0]
-        self.assertLess(rail.index(">Design<"), rail.index(">Human step<"))
-        self.assertLess(rail.index(">Human step<"), rail.index(">Build<"))
+        blocks = html.split('<div class="blocks">')[1].split("</section>")[0]  # the blocks, in order
+        self.assertLess(blocks.index('id="step-design"'), blocks.index('id="step-approve"'))
+        self.assertLess(blocks.index('id="step-approve"'), blocks.index('id="step-build"'))
+        self.assertEqual(html.count('<details class="block '), 3)  # each a disclosure: it opens into its panel
+        self.assertIn('<details class="info">', html)  # the explanations, behind an ⓘ
         self.assertIn('Agent</span> <span class="note">in your conversation</span>', html)
         self.assertIn('Agent</span> <span class="note">on its own context</span>', html)
         self.assertIn('title="scripts/ready.sh">task is ready</span> <span class="note">(script)</span>', html)
         self.assertIn("(command, doesn’t block)", html.replace("doesn\'t", "doesn’t"))
-        self.assertIn('<td data-label="Cost" class="num">$1.75</td>', html)  # plan and billed together, per step
+        self.assertIn('<span class="cost">$1.75<span class="share">', html)  # plan and billed together, per step
+        self.assertIn("2 sessions · 1 run</dd>", html)
         self.assertIn("<rect width=\"100.0\" height=\"8\"/>", html)  # the share bar: SVG, no inline style (CSP)
         self.assertNotIn("style=", html)
         self.assertIn("Sonnet 5.5 1.5K", html)  # model names and counts in words
         self.assertEqual(html.count('<select name="value">'), 1)  # only the step with its own context
         self.assertIn('<option value="sonnet" selected>Sonnet</option>', html)
-        self.assertIn('class="empty model"', html)  # nothing to say: dropped on a phone
         self.assertNotIn("<script", html)
 
     def test_kinds_runs_a_run_page_and_the_estimate_before_a_change(self):
@@ -133,7 +135,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn('<span aria-hidden="true">◆</span> Agent</span> <span class="note">on its own context</span>', html)
         self.assertIn('href="/run?repo=demo&amp;process=feature&amp;id=feature-1">T-7</a>', html)  # runs, newest first
         self.assertIn("2 of 3", html)
-        self.assertIn("On each model", html)
+        self.assertIn("One session on each model", html)
         run_html = pages.run_page(settings, v, v.spend["runs"][0], [
             {"seq": 2, "phase": "after", "name": "skills check", "kind": "command", "code": 0, "seconds": 1.5,
              "ts": "x"}])
@@ -293,7 +295,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         git("fetch", "-q", "origin", cwd=self.repo)
         git("merge", "-q", "--ff-only", f"origin/{branch}", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
-        self.assertIn('class="model">Haiku<div>', ops_page(self))  # the merged model (its PR still listed open here)
+        self.assertIn('<span class="label">Model</span> Haiku<div>', ops_page(self))  # merged (its PR still listed open)
 
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
         for skill in ("write-plan", "ship-it"):
@@ -324,8 +326,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
                       if line.startswith('["pr", "create"'))
         changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,
                                      capture_output=True, text=True).stdout.split())
-        self.assertEqual(changed, {".factory/processes/quick.json", ".factory/blocks/write-plan.toml",
-                                   ".factory/blocks/ship-it.toml"})
+        self.assertEqual(changed, {".factory/processes/quick.json"})
         logged = json.loads((self.state / ops.ACTIONS_LOG).read_text().splitlines()[-1])
         self.assertEqual((logged["action"], logged["after"]["steps"]), ("sdlc-init", "write-plan, approve, ship-it:haiku"))
 

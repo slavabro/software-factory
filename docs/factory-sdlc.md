@@ -10,7 +10,8 @@ the factory's tests validate the factory's own layers.
 | Factory blocks | `plugins/factory/sdlc/blocks/<id>.toml` | `factory:<id>` | a PR to the factory |
 | Templates | `plugins/factory/sdlc/processes/<id>.json` | `factory sdlc new P --from <id>` | a PR to the factory |
 | Project settings | `.factory.toml` `[sdlc]` | — | a PR to the repo |
-| Project blocks | `<dir>/blocks/<id>.toml` | `repo:<id>` | a PR to the repo |
+| Project skills | `<skills dir>/<name>/SKILL.md` | `skill:<name>` | a PR to the repo (the skill is the block) |
+| Project blocks | `<dir>/blocks/<id>.toml` | `repo:<id>` | a PR to the repo; only for defaults of its own on top of a skill |
 | Project processes | `<dir>/processes/<id>.json` | the file name | the Desk's publish (a PR) or `factory sdlc new` |
 | Project gates | `<dir>/gates.json` | — | the Desk's publish (a PR) |
 
@@ -38,8 +39,8 @@ factory sdlc run exec RUN STEP                            # a check or command s
 factory sdlc run answer RUN STEP OUTCOME                  # a human step's answer, which picks its exit
 ```
 
-`init` writes `.factory.toml` when missing, a block per skill the flow runs (kept when one exists) and the process,
-through the one writer; with `--pr` it does that on a branch off the default branch and opens a PR. Steps are the
+`init` writes `.factory.toml` when missing and the process, through the one writer (each skill is a step as it
+is, `skill:<name>`: no block file restates it); with `--pr` it does that on a branch off the default branch and opens a PR. Steps are the
 repo's skills in order; `skill:model` gives a step its own context on that model; `approve` is a person's decision
 (changes go back to the first step) and `verify` the repo's `[verify]` commands (a failure goes back to the agent
 step before it). The Desk's **Add a flow…** page is the same, with a preview before the PR.
