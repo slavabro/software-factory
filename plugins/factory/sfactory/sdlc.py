@@ -56,7 +56,7 @@ BLOCK_KEYS = frozenset({
     "needs", "tools", "touches", "defaults",
 })
 PROCESS_KEYS = frozenset({"name", "description", "template", "runs_in", "triggers", "limits", "stages", "steps"})
-LIMIT_KEYS = frozenset({"concurrent", "budget_minutes"})
+LIMIT_KEYS = frozenset({"concurrent", "budget_minutes", "budget_usd"})
 GATE_KEYS = frozenset({"id", "name", "on", "env", "requires", "asks", "ask_when", "trust_after", "trusted_since"})
 GATES_FILE_KEYS = frozenset({"autonomy_cap", "gates"})
 FLOOR_KEYS = frozenset({"id", "on", "reason", "paths", "first", "env"})
@@ -490,7 +490,10 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
     else:
         problems += [f"limits: unknown `{k}`" for k in sorted(set(limits) - LIMIT_KEYS)]
         problems += [f"limits.{k}: must be a whole number of at least 1" for k, v in limits.items()
-                     if k in LIMIT_KEYS and (not isinstance(v, int) or isinstance(v, bool) or v < 1)]
+                     if k in LIMIT_KEYS - {"budget_usd"} and (not isinstance(v, int) or isinstance(v, bool) or v < 1)]
+        usd = limits.get("budget_usd")
+        if "budget_usd" in limits and (not isinstance(usd, (int, float)) or isinstance(usd, bool) or usd <= 0):
+            problems.append("limits.budget_usd: dollars a run may spend, more than 0")
     steps = process.get("steps")
     if not isinstance(steps, list) or not steps:
         return problems + ["`steps` must be a non-empty list"]

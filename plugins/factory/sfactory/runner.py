@@ -91,7 +91,8 @@ def _stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
         pass
 
 
-def agent_argv(cfg: Config, prompt: str) -> list[str]:
+def agent_argv(cfg: Config, prompt: str, model: str = "") -> list[str]:
+    """The agent command with its placeholders filled; with a model, `[agent] model_args` appended."""
     fill = {
         "{prompt}": prompt,
         "{allowed_tools}": ",".join(cfg.agent_allowed_tools),
@@ -102,6 +103,8 @@ def agent_argv(cfg: Config, prompt: str) -> list[str]:
         for k, v in fill.items():
             part = part.replace(k, v)
         out.append(part.replace("{default_branch}", cfg.default_branch))
+    if model:
+        out += [a.replace("{model}", model) for a in cfg.agent_model_args]
     return out
 
 
@@ -352,12 +355,12 @@ def prepare_worktree(
     return 0, wcfg
 
 
-def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict) -> tuple[list[str], dict] | None:
+def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "") -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH."""
     run_env = dict(env)
     if wcfg.worktree_path:
         run_env["PATH"] = os.pathsep.join([str(worktree / p) for p in wcfg.worktree_path] + [env.get("PATH", "")])
-    argv = agent_argv(wcfg, prompt)
+    argv = agent_argv(wcfg, prompt, model)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 
 

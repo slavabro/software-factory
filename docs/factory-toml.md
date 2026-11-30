@@ -35,6 +35,7 @@ extra_allowed_tools = []      # added to it — usually what a repo wants (its o
 disallowed_tools = [...]      # replaces the default deny list (merge, push to the default branch, force push, …)
 extra_disallowed_tools = []   # added to it
 timeout_minutes = 180         # the agent's whole process group is killed after this
+model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
 
 [report]
 with = ""                     # command run with {file} = the run's digest (e.g. post it somewhere); empty = path in the log

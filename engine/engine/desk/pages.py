@@ -242,7 +242,7 @@ def team_state(team: ops.TeamView) -> tuple[str, str] | None:
 # whose form posts with confirmed=yes.
 
 ACTIONS = ("spend-on", "spend-off", "pause", "resume", "run-now", "add-repo", "remove-repo", "deploy", "sdlc-set",
-           "sdlc-init")
+           "sdlc-init", "answer")
 CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy", "sdlc-set", "sdlc-init")
 
 
@@ -409,10 +409,45 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
     return f'<section class="card" id="{e(anchor(repo.name))}"><h2>{e(repo.name)}</h2>{facts(rows)}{more}</section>'
 
 
+OUTCOME_LABELS = {"approved": "Approve", "changes": "Ask for changes", "rejected": "Reject", "timeout": "Let it lapse"}
+
+
+def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str = "") -> str:
+    """Waiting for you: every decision a flow run waits for, oldest first, each with what it takes to decide and its
+    answers as buttons (one click; the run goes on at once). A run in a developer's session is answered there."""
+    if not items:
+        return ('<section class="inbox"><h2>Waiting for you</h2><p class="calm">Nothing waits for you.</p></section>')
+    rows = ""
+    for i in items:
+        since = since_words(i.get("since"))
+        head = (f'<div class="row"><strong>{e(i["step_name"])}</strong> <span class="note">· {e(i["name"])} · '
+                f'{e(i["project"])}{" · " + e(i["task"]) if i.get("task") else ""} · waiting {e(since)}</span></div>')
+        shows = f'<p class="note">{e(i["shows"])}</p>' if i.get("shows") else ""
+        if i.get("executor") != "engine":
+            act = '<p class="note">This run is in a developer’s session: answer it there.</p>'
+        elif form:
+            outcomes = [o for o in ("approved", "changes", "rejected") if o in i.get("outcomes", [])]
+            act = actions(*(post_form("answer", {"run": i["run"], "step": i["step"], "outcome": o},
+                                      OUTCOME_LABELS.get(o, o), form) for o in outcomes))
+        else:
+            act = ""
+        link_html = link(f'/run?repo={quote(i["project"])}&process={quote(i["process"])}&id={quote(i["run"])}',
+                         "Open the run")
+        rows += f'<li>{head}{shows}{act}<p class="note">{link_html}</p></li>'
+    return (f'<section class="inbox"><h2>Waiting for you <span class="count">{len(items)}</span></h2>'
+            f'<ul class="plain needs">{rows}</ul></section>')
+
+
+def answer_notice(args: dict[str, str]) -> str:
+    return notice("running", "Answered", f"{args.get('step', '')}: {OUTCOME_LABELS.get(args.get('outcome', ''), '')}"
+                  " — the run goes on.")
+
+
 def overview(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
              pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
-             processes: dict[str, dict[str, str] | str] | None = None) -> str:
-    body = notice + spend_card(settings, form)
+             processes: dict[str, dict[str, str] | str] | None = None,
+             waiting: list[dict[str, Any]] | None = None) -> str:
+    body = notice + inbox_html(waiting or [], settings, form) + spend_card(settings, form)
     snap = live.snap
     if snap is None:
         return layout("Overview", "/", settings, live, body + unreachable(live))
@@ -799,8 +834,29 @@ def _bar(part: float, whole: float) -> str:
             f'<span class="pct">{pct:.0f}%</span></span>')
 
 
+def trigger_words(view: ops.FlowView) -> str:
+    words = []
+    for t in view.triggers:
+        if "manual" in t:
+            words.append("by hand (<code>factory engine flow run</code>, or <code>/factory:run</code> in a session)")
+        elif "schedule" in t:
+            words.append(e(cron_words(str(t["schedule"]))))
+        elif "event" in t:
+            words.append(f'on <code>{e(t["event"])}</code>')
+    where = "in the engine or a developer’s session" if view.engine else "in a developer’s session"
+    return f'<p class="note">Starts {", ".join(words) or "by hand"} · runs {where}.</p>'
+
+
 def run_url(view: ops.FlowView, run_id: str) -> str:
     return "/run?" + urlencode({"repo": view.repo_name, "process": view.process, "id": run_id})
+
+
+def run_state(view: ops.FlowView, run: dict[str, Any]) -> str:
+    last = run["steps"][-1] if run["steps"] else None
+    kinds = {x["id"]: x["kind"] for x in view.plan}
+    if run["result"] is None and last and last["ended"] is None and kinds.get(last["step"]) == "human":
+        return mark("paused", "Waiting for you")
+    return result_mark(run["result"])
 
 
 def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSettings) -> str:
@@ -812,7 +868,7 @@ def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSe
     rows = "".join(
         f'<tr><td>{link(run_url(view, r["id"]), r["task"] or r["id"])}</td>'
         f'<td>{when(datetime.fromisoformat(r["started"]), settings)} <span class="note">{since_words(r["started"])}</span></td>'
-        f'<td>{result_mark(r["result"])}</td><td class="num">{len({s["step"] for s in r["steps"]})} of {total_steps}</td>'
+        f'<td>{run_state(view, r)}</td><td class="num">{len({s["step"] for s in r["steps"]})} of {total_steps}</td>'
         f'<td class="num">{took((datetime.fromisoformat(r["ended"]) - datetime.fromisoformat(r["started"])).total_seconds()) if r["ended"] else "—"}</td>'
         f'<td class="num">{count(r["tokens"])}</td><td class="num">{usd(r["cost"])}</td></tr>' for r in runs[:10])
     head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("Task", ""), ("Started", ""), ("Result", ""),
@@ -931,7 +987,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
     body = (notice
-            + f'<p class="lede">{finding}</p><div class="stats">{stats}</div>'
+            + f'<p class="lede">{finding}</p>{trigger_words(view)}<div class="stats">{stats}</div>'
             + f'<section><h2>The flow</h2><ol class="rail">{rail}</ol></section>'
             + f'<section><h2>Each step</h2><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
               f'<tbody>{rows}</tbody><tfoot>{foot}</tfoot></table></div>'
@@ -1225,6 +1281,9 @@ button{font:inherit;font-weight:600;color:var(--bg);background:var(--fg);border:
 padding:0 16px;cursor:pointer}
 .actions a{display:inline-flex;align-items:center;min-height:44px}
 .crumbs{font-size:13px;color:var(--muted);margin:18px 0 -14px}
+.inbox h2 .count{font-size:13px;font-weight:600;border:1px solid var(--border);border-radius:10px;padding:0 8px}
+.inbox .calm{color:var(--muted)}
+.inbox li{display:grid;gap:4px}
 .lede{font-family:var(--serif);font-size:19px;line-height:1.45;max-width:62ch;margin:4px 0 18px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border-top:1px solid var(--border);
 border-bottom:1px solid var(--border)}

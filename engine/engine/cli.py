@@ -167,6 +167,42 @@ def cmd_spend(settings: EngineSettings, a: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    if a.flow_action == "run":
+        wid = await ops.run_flow(client, settings, a.repo, a.process, a.task)
+        print(f"{wid}: started (it checks the spend switch and budgets first; `factory engine inbox` shows what waits)")
+        if not settings_mod.load().unattended:
+            print("the spend switch is off (factory engine spend on): the run stops before it starts")
+        return 0
+    wid = await ops.answer_flow(client, settings, a.run, a.step, a.outcome)
+    print(f"{wid}: answered {a.step} with {a.outcome}; the run goes on")
+    return 0
+
+
+async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    items = ops.inbox(settings)
+    if not items:
+        print("nothing waits for you")
+    for i in items:
+        where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
+        print(f"{i['project']} · {i['name']} · {i['task'] or i['run']}: {i['step_name']} — "
+              f"{' / '.join(i['outcomes'])}{where}\n  factory engine flow answer {i['run']} {i['step']} OUTCOME")
+    return 0
+
+
+async def cmd_emit(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    try:
+        data = json.loads(a.data) if a.data else {}
+        if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+            raise ValueError
+    except ValueError:
+        raise SystemExit('--data must be a JSON object of strings, e.g. \'{"task": "2.61"}\'') from None
+    result = await ops.emit_event(client, settings, a.event, a.repo or "", data)
+    print(result.stopped or (f"{a.event}: started {len(result.started)}: " + ", ".join(result.started)
+                             if result.started else f"{a.event}: no flow listens for it"))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="factory engine", description="The factory engine's commands")
     sub = p.add_subparsers(dest="command", required=True)
@@ -194,6 +230,21 @@ def parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("repo", help="add or remove a repo the engine runs teams for")
     rp.add_argument("action", choices=["add", "remove"])
     rp.add_argument("path")
+    fl = sub.add_parser("flow", help="run a project's flow in the engine, or answer one waiting for you")
+    fs = fl.add_subparsers(dest="flow_action", required=True)
+    fr = fs.add_parser("run", help="start a run now")
+    fr.add_argument("--repo", required=True)
+    fr.add_argument("--process", required=True)
+    fr.add_argument("--task", default="")
+    fa = fs.add_parser("answer", help="answer a run's waiting human step")
+    fa.add_argument("run")
+    fa.add_argument("step")
+    fa.add_argument("outcome")
+    sub.add_parser("inbox", help="every decision a flow run waits for")
+    em = sub.add_parser("emit", help="an event: every flow listening for it starts")
+    em.add_argument("event")
+    em.add_argument("--repo", help="only this repo's flows (default: every repo)")
+    em.add_argument("--data", help="JSON object of strings")
     sub.add_parser("build-id", help="this checkout's Build ID")
     c = sub.add_parser("set-current", help="route new runs to a Build ID")
     c.add_argument("--build-id")
@@ -205,6 +256,7 @@ def parser() -> argparse.ArgumentParser:
 COMMANDS: dict[str, Command] = {
     "signal": cmd_signal, "run-now": cmd_run_now, "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
     "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained, "repo": cmd_repo,
+    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit,
 }
 
 

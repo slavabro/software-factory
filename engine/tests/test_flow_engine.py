@@ -1,0 +1,194 @@
+"""Flows run by the engine (FlowWorkflow, engine/activities/flows.py, ops.py) against a real local Temporal server,
+the real worker and activities, a real git repo with an origin, and a stand-in agent (a shell command that records
+its arguments): a run to a person's decision, the inbox, the answer that continues it, the step's own model on the
+agent's command line, a check, an event that starts the flow listening for it, schedule triggers as Temporal
+Schedules, and the spend switch."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import uuid
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.testing import WorkflowEnvironment
+
+from factory_runtime.temporal import data_converter
+from engine import ops, schedules
+from engine.activities.teams import REPO_KEY, TEAM_KEY
+from engine.cli import COMMANDS, parser
+from engine.factory import install, runlog
+from engine.settings import NAMESPACE, EngineSettings
+from engine.worker import make_worker
+from tests.repo_fixture import git
+
+AGENT = ("printf '%s\\n' \"$*\" >> \"$REPO/../agent-calls.log\"; "
+         "case \"$*\" in *build-note*) echo built > built ;; esac")
+BLOCKS = {
+    "plan.toml": 'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\nruns_in = ["engine", "session"]\n',
+    "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "build-note"\nruns_in = ["engine", "session"]\n',
+}
+DEMO = {
+    "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": {}}],
+    "stages": [{"name": "All", "steps": ["plan", "approve", "build", "verify", "announce"]}],
+    "steps": [
+        {"id": "plan", "type": "agent", "block": "repo:plan",
+         "before": [{"name": "has a task", "run": "test -n \"$FACTORY_TASK\""}]},
+        {"id": "approve", "type": "human", "block": "factory:approve", "description": "Approve the plan"},
+        {"id": "build", "type": "agent", "block": "repo:build", "fresh_context": True, "model": "haiku"},
+        {"id": "verify", "type": "check", "block": "factory:verify"},
+        {"id": "announce", "type": "event", "block": "factory:emit", "event": "demo.built"},
+    ],
+}
+AFTER = {
+    "name": "After a build", "runs_in": ["engine"], "triggers": [{"event": "demo.built"}, {"schedule": "0 6 * * 1"}],
+    "stages": [{"name": "All", "steps": ["note"]}],
+    "steps": [{"id": "note", "type": "check", "block": "factory:verify"}],
+}
+
+
+def make_flow_repo(base: Path) -> Path:
+    origin, repo = base / "origin.git", base / "repo"
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
+    git("init", "-q", "-b", "main", str(repo), cwd=base)
+    for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        git("config", key, value, cwd=repo)
+    (repo / ".factory.toml").write_text(
+        f'[repo]\nname = "demo"\n\n[verify]\ncommands = ["test -f built"]\n\n[agent]\n'
+        f'command = ["sh", "-c", {json.dumps(AGENT)}, "agent", "{{prompt}}"]\n')
+    for skill in ("write-plan", "build-note"):
+        (repo / ".claude/skills" / skill).mkdir(parents=True)
+        (repo / ".claude/skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: x\n---\n")
+    (repo / ".factory/blocks").mkdir(parents=True)
+    for name, text in BLOCKS.items():
+        (repo / ".factory/blocks" / name).write_text(text)
+    (repo / ".factory/processes").mkdir()
+    (repo / ".factory/processes/demo.json").write_text(json.dumps(DEMO, indent=2))
+    (repo / ".factory/processes/after.json").write_text(json.dumps(AFTER, indent=2))
+    (repo / ".gitignore").write_text("built\n")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
+    git("remote", "add", "origin", str(origin), cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    return repo
+
+
+class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.env = await WorkflowEnvironment.start_local(
+            namespace=NAMESPACE, data_converter=data_converter(), search_attributes=[REPO_KEY, TEAM_KEY])
+        self.addAsyncCleanup(self.env.shutdown)
+        self.client: Client = self.env.client
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.repo = make_flow_repo(self.base)
+        self.toml = self.base / "engine.toml"
+        self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
+        for patch in (mock.patch.object(install, "SETTINGS", self.toml),
+                      mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
+                                                   "FACTORY_RUNS_DB": str(self.base / "runs.db")})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
+        self.build = f"test-{uuid.uuid4().hex[:8]}"
+        self.worker = make_worker(self.client, self.settings, build=self.build)  # Pinned workflows need versioning
+
+    async def current(self) -> None:
+        """Route new runs to this worker's build (the version exists once the worker has polled)."""
+        args = parser().parse_args(["set-current", "--build-id", self.build])
+        for _ in range(50):
+            try:
+                await COMMANDS["set-current"](self.client, self.settings, args)
+                return
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.2)
+        self.fail("the worker's build never became current")
+
+    async def result(self, workflow_id: str) -> dict:
+        handle = self.client.get_workflow_handle(workflow_id)
+        res = await asyncio.wait_for(handle.result(), timeout=120)
+        return res.model_dump() if hasattr(res, "model_dump") else dict(res)
+
+    def calls(self) -> list[str]:
+        path = self.base / "agent-calls.log"
+        return path.read_text().splitlines() if path.exists() else []
+
+    async def test_a_run_waits_for_a_person_then_goes_on_and_starts_the_flow_listening(self):
+        async with self.worker:
+            await self.current()
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", task="T-1")
+            first = await self.result(wid)
+            self.assertEqual(first["state"], "waiting")
+            run_id = first["run_id"]
+            # the inbox has the decision, with what it takes to answer
+            [item] = ops.inbox(self.settings)
+            self.assertEqual((item["run"], item["step"], item["step_name"], item["executor"]),
+                             (run_id, "approve", "Approve the plan", "engine"))
+            self.assertIn("approved", item["outcomes"])
+            self.assertEqual(self.calls(), ["/write-plan T-1"])  # the conversation-step agent, no model of its own
+            with self.assertRaises(ops.OpError):
+                await ops.answer_flow(self.client, self.settings, run_id, "build", "approved")  # not what it waits for
+            second = await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved")
+            done = await self.result(second)
+            self.assertEqual((done["state"], done["run_id"]), ("ok", run_id))
+            self.assertEqual(self.calls(), ["/write-plan T-1", "/build-note T-1 --model haiku"])
+            self.assertEqual(ops.inbox(self.settings), [])
+            run = runlog.get(run_id)
+            self.assertEqual([(s.step, s.result, s.model) for s in run.steps], [
+                ("plan", "ok", ""), ("approve", "approved", ""), ("build", "ok", "haiku"), ("verify", "ok", ""),
+                ("announce", "ok", "")])
+            self.assertEqual((run.executor, run.result, run.task), ("engine", "ok", "T-1"))
+            self.assertTrue(run.root.endswith(f"/worktrees/demo/flow-demo/{run_id}"))
+            self.assertFalse(Path(run.root).exists())  # removed once done (nothing unpushed)
+            actions = runlog.hooks(run_id)
+            self.assertEqual([(a["phase"], a["name"], a["code"]) for a in actions][:2],
+                             [("before", "has a task", 0), ("run", "test -f built", 0)])
+            # the event step started the flow listening for demo.built
+            started = [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
+                       if w.id.startswith("flow/demo/after/demo.built-")]
+            self.assertEqual(len(started), 1)
+            after = await self.result(started[0].id)
+            self.assertEqual(after["state"], "failed")  # its own worktree has no `built`: a failed check, recorded
+            self.assertEqual(runlog.get(after["run_id"]).steps[0].result, "failed")
+
+    async def test_a_human_rejection_ends_the_run_and_events_reach_listeners_by_hand(self):
+        async with self.worker:
+            await self.current()
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", task="T-2")
+            run_id = (await self.result(wid))["run_id"]
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "rejected"))
+            self.assertEqual(done["state"], "rejected")
+            emitted = await ops.emit_event(self.client, self.settings, "demo.built", str(self.repo), {"task": "T-3"})
+            self.assertEqual(len(emitted.started), 1)
+            self.assertEqual((await ops.emit_event(self.client, self.settings, "nobody.listens")).started, [])
+
+    async def test_the_spend_switch_off_starts_nothing(self):
+        self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = false\n')
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", task="T-4"))
+            self.assertEqual(res["state"], "skipped")
+            self.assertIn("spend switch", res["summary"])
+            self.assertEqual(self.calls(), [])
+
+    async def test_schedule_triggers_become_temporal_schedules(self):
+        report = await schedules.reconcile(self.client, self.settings)
+        sid = "schedule/demo/flow-after-1"
+        self.assertTrue(any(sid in line for line in report), report)
+        desc = await self.client.get_schedule_handle(sid).describe()
+        self.assertEqual(desc.schedule.action.workflow, "FlowWorkflow")
+        self.assertTrue(desc.schedule.state.paused)
+        self.assertEqual(desc.schedule.state.note, schedules.NEW_FLOW_NOTE)
+        again = await schedules.reconcile(self.client, self.settings)
+        self.assertFalse(any(sid in line for line in again), again)  # unchanged: left alone
+
+
+if __name__ == "__main__":
+    unittest.main()

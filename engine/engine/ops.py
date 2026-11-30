@@ -41,13 +41,14 @@ from temporalio.service import RPCError, RPCStatusCode
 from factory_runtime.temporal import get_run_failure
 from engine import schedules
 from engine.activities.teams import failures_in_a_row, wake
+from engine.activities import flows as flow_acts
 from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import config as factory_config
 from engine.factory import install
 from engine.factory import status as words
-from engine.models import TeamRef, Wake, WakeTeamInput, WakeTeamResult
+from engine.models import EmitInput, EmitResult, FlowInput, FlowRef, TeamRef, Wake, WakeTeamInput, WakeTeamResult
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
 Who = Literal["cli", "desk"]
@@ -695,6 +696,8 @@ class FlowView:
     spend: dict[str, Any]
     models: tuple[str, ...]
     stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (stage name, its step ids), in order
+    triggers: tuple[dict[str, Any], ...] = ()  # what starts it: {"manual": …}, {"schedule": cron}, {"event": name}
+    engine: bool = False  # it may run in the engine (runs_in), not only in a developer's session
 
 
 def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
@@ -734,9 +737,11 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowVie
             name = str(project.processes[process].get("name", process))
             stages = tuple((str(st.get("name", "")), tuple(str(x) for x in st.get("steps", [])))
                            for st in project.processes[process].get("stages", []) if isinstance(st, dict))
+            triggers = tuple(t for t in project.processes[process].get("triggers", []) if isinstance(t, dict))
+            engine_ok = "engine" in project.processes[process].get("runs_in", [])
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages)
+    return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok)
 
 
 def set_step(settings: EngineSettings, repo_name: str, process: str, step: str, key: str, value: str,
@@ -804,3 +809,75 @@ def run_actions(run_id: str) -> list[dict[str, Any]]:
     """The commands and scripts a run ran around its steps (names, exit codes, times; never their output)."""
     found: list[dict[str, Any]] = factory_runlog.hooks(run_id)
     return found
+
+
+# ---- flows run by the engine: by hand, the inbox's answers, events ------------------------------------------------
+
+def _flow_root(settings: EngineSettings, repo_name: str) -> Path:
+    for root, name in flow_acts.repo_refs(settings):
+        if name == repo_name:
+            return root
+    raise OpError(f"{repo_name} is not one of the engine's repos")
+
+
+async def run_flow(client: Client, settings: EngineSettings, repo: str, process: str, task: str = "",
+                   who: Who = "cli") -> str:
+    """Start a run of a flow now (`factory engine flow run`); the run checks the spend switch and budgets itself."""
+    root, name, _ = _committed(repo, fetch=True)
+    ref = FlowRef(repo=str(root), repo_name=name, process=process)
+    with flow_acts.merged(ref) as project:
+        if process not in project.processes:
+            raise OpError(f"{name} has no flow {process} on its default branch")
+    workflow_id = await flow_acts.start_flow(client, FlowInput(ref=ref, task=task, trigger="manual"),
+                                             f"manual-{uuid.uuid4().hex[:8]}")
+    log_action(settings, who, "flow-run", f"{name}/{process}", None, {"task": task, "workflow": workflow_id})
+    return workflow_id
+
+
+def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+    """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer."""
+    items: list[dict[str, Any]] = []
+    roots = {name: root for root, name in flow_acts.repo_refs(settings)}
+    for run in factory_runlog.open_runs():
+        root = roots.get(run.project)
+        if root is None or run.open_step is None:
+            continue
+        try:
+            with flow_acts.merged(FlowRef(repo=str(root), repo_name=run.project, process=run.process)) as project:
+                item = factory_flow.waiting(project, run)
+        except Exception:  # noqa: BLE001 — one unreadable run never hides the others
+            continue
+        if item:
+            items.append(item)
+    return items
+
+
+async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
+                      who: Who = "cli") -> str:
+    """Answer a run's waiting human step: a new FlowWorkflow on the same run records it and goes on."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        raise OpError(f"no run {run_id}")
+    item = next((i for i in inbox(settings) if i["run"] == run_id), None)
+    if item is None or item["step"] != step:
+        raise OpError(f"run {run_id} is not waiting for {step}")
+    if outcome not in item["outcomes"]:
+        raise OpError(f"an answer is one of {', '.join(item['outcomes'])}")
+    if run.executor != "engine":
+        raise OpError("this run is in a developer's session: answer it there")
+    ref = FlowRef(repo=str(_flow_root(settings, run.project)), repo_name=run.project, process=run.process)
+    attempt = run.open_step.attempt if run.open_step else 1
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, run_id=run_id, task=run.task, trigger="answer", answer_step=step, answer=outcome),
+        f"{run_id}/{step}-{attempt}")
+    log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
+    return workflow_id
+
+
+async def emit_event(client: Client, settings: EngineSettings, event: str, repo: str = "",
+                     data: dict[str, str] | None = None, who: Who = "cli") -> EmitResult:
+    """An event by hand (`factory engine emit`): every flow listening for it starts."""
+    root = str(Path(repo).expanduser().resolve()) if repo else ""
+    result = await flow_acts.emit(client, settings, EmitInput(event=event, repo=root, data=data or {}))
+    log_action(settings, who, "emit", event, None, {"repo": root, "started": result.started})
+    return result

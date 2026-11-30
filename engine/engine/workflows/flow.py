@@ -1,0 +1,122 @@
+"""FlowWorkflow: a project's SDLC process run by the engine (docs/designs/flow-slice.md; the session executor is
+/factory:run). A thin durable loop over the same state machine as a session (sfactory/flow.py `advance`, in the
+flow_next activity), so what runs next (retries, a person's answer, the end) has one owner:
+
+    flow_start (spend switch, budgets, a run in the run log) → prepare_worktree → loop:
+        agent step:  flow_begin (cost cap, `before` actions) → run_agent_session (its prompt and model) → flow_end
+        check/command: flow_exec            event: flow_emit (starts the flows listening)
+        human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
+                     starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
+    done → remove_worktree (unpushed work is kept)
+
+Started by hand (`factory engine flow run`), by a Temporal Schedule (a `schedule:` trigger, engine/schedules.py) or
+by an event (`emit_event`: an `event:` trigger)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from temporalio import workflow
+from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.exceptions import ActivityError
+
+with workflow.unsafe.imports_passed_through():
+    from engine.models import (
+        FlowInput,
+        FlowNext,
+        FlowResult,
+        FlowStart,
+        FlowStepInput,
+        FlowStepResult,
+        RunPaths,
+        StepInput,
+        StepResult,
+    )
+
+SHORT = RetryPolicy(maximum_attempts=3)
+HEARTBEAT_TIMEOUT = timedelta(minutes=3)
+STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
+COMMANDS = timedelta(hours=2)  # a check's or command's commands (each has its own timeout)
+
+
+@workflow.defn(name="FlowWorkflow", versioning_behavior=VersioningBehavior.PINNED)
+class FlowWorkflow:
+    @workflow.init
+    def __init__(self, inp: FlowInput) -> None:
+        self.state = "starting"
+        self.run_id = inp.run_id
+
+    @workflow.query
+    def status(self) -> dict[str, str]:
+        return {"state": self.state, "run": self.run_id}
+
+    async def _state(self, name: str, arg: object, result_type: type, timeout: timedelta = STATE) -> object:
+        return await workflow.execute_activity(name, arg, result_type=result_type, start_to_close_timeout=timeout,
+                                               retry_policy=SHORT, summary=name.replace("_", " "))
+
+    @workflow.run
+    async def run(self, inp: FlowInput) -> FlowResult:
+        ref = inp.ref
+        if not inp.run_id:
+            started = await self._state("flow_start", inp, FlowStart)
+            assert isinstance(started, FlowStart)
+            if not started.ok or started.paths is None:
+                return FlowResult(state="skipped", summary=started.reason)
+            self.run_id = started.run_id
+            self.state = "preparing"
+            prepared = await workflow.execute_activity(
+                "prepare_worktree", StepInput(ref=ref.team(), paths=started.paths), result_type=StepResult,
+                start_to_close_timeout=timedelta(minutes=35), heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
+                cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                summary="fresh worktree and the repo's setup")
+            if not prepared.ok:
+                return FlowResult(state="failed", run_id=self.run_id, summary=prepared.message)
+        step_in = FlowStepInput(ref=ref, run_id=self.run_id)
+        if inp.trigger == "answer" and inp.answer_step:
+            await self._state("flow_answer", step_in.model_copy(update={"step": inp.answer_step,
+                                                                        "outcome": inp.answer}), FlowStepResult)
+        paths: RunPaths | None = None
+        while True:
+            nxt = await self._state("flow_next", step_in, FlowNext)
+            assert isinstance(nxt, FlowNext)
+            paths = nxt.paths or paths
+            this = step_in.model_copy(update={"step": nxt.step})
+            if nxt.state == "done":
+                self.state = "cleaning"
+                if paths is not None:
+                    await workflow.execute_activity(
+                        "remove_worktree", StepInput(ref=ref.team(), paths=paths), result_type=StepResult,
+                        start_to_close_timeout=timedelta(minutes=5), retry_policy=SHORT,
+                        summary="remove the run's worktree (keeps unpushed work)")
+                self.state = nxt.result
+                return FlowResult(state=nxt.result, run_id=self.run_id)
+            self.state = f"{nxt.step} ({nxt.how})"
+            if nxt.how == "ask":
+                await self._state("flow_wait", this, FlowStepResult)
+                self.state = f"waiting for {nxt.step}"
+                return FlowResult(state="waiting", run_id=self.run_id, summary=f"waiting for an answer to {nxt.step}")
+            if nxt.how == "exec":
+                await self._state("flow_exec", this, FlowStepResult, COMMANDS)
+                continue
+            if nxt.kind == "event":
+                await self._state("flow_emit", this, FlowStepResult)
+                continue
+            began = await self._state("flow_begin", this, FlowStepResult)
+            assert isinstance(began, FlowStepResult)
+            if not began.ok:
+                continue  # a blocking action failed (the step is recorded failed) or the cost cap ended the run
+            assert paths is not None
+            budget = timedelta(minutes=nxt.budget_minutes)
+            try:
+                await workflow.execute_activity(
+                    "run_agent_session", StepInput(ref=ref.team(), paths=paths, prompt=nxt.prompt, model=nxt.model),
+                    result_type=StepResult, start_to_close_timeout=budget,
+                    schedule_to_close_timeout=budget + timedelta(minutes=30), heartbeat_timeout=HEARTBEAT_TIMEOUT,
+                    retry_policy=RetryPolicy(maximum_attempts=2, non_retryable_error_types=["AgentFailed",
+                                                                                            "AgentMissing"]),
+                    cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                    summary=f"agent: {nxt.prompt.splitlines()[0][:80]}")
+                result = "ok"
+            except ActivityError:
+                result = "failed"
+            await self._state("flow_end", this.model_copy(update={"result": result}), FlowStepResult)

@@ -62,7 +62,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         cfg = _repo_config(inp.ref.repo)
         wcfg = config.load(worktree)
         result: tuple[list[str], dict[str, str]] | None = runner.agent_invocation(
-            wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name)
+            wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name), inp.model
         )
         return result
 
