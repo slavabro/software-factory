@@ -8,7 +8,8 @@ Every layer is data, and none names a project (reference: docs/factory-sdlc.md; 
 - factory templates, `plugins/factory/sdlc/processes/<id>.json`, a project's starting points;
 - the project, configured by `.factory.toml` [sdlc]: in its folder (default `.factory/`) its own blocks
   (`blocks/<id>.toml`, referenced as `repo:<id>`), its processes (`processes/<id>.json`) and its gates
-  (`gates.json`).
+  (`gates.json`);
+- the project's skills, each an agent block as it is, referenced as `skill:<name>` (its SKILL.md says what it does).
 
 `check` validates a project against all of them and names every problem with its file. This module owns the
 factory's meaning (blocks, settings, triggers, outputs, gates); the runtime's process validator owns how steps
@@ -33,11 +34,12 @@ from typing import Any
 from .config import Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
+KNOWN_EXECUTORS = ("session", "engine")  # where a skill can run as an agent step (CI runs checks only)
 KINDS = ("agent", "check", "command", "human", "event")
 PARALLEL = "parallel"  # a step that runs its `steps` at once; all must finish
 ID = re.compile(r"[a-z][a-z0-9-]*")
 EVENT = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+")
-REF = re.compile(r"(factory|repo):([a-z][a-z0-9-]*)")
+REF = re.compile(r"(factory|repo|skill):([a-z][a-z0-9-]*)")
 EXIT_TARGETS = ("next", "end")  # besides a step id
 
 # Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS.
@@ -92,7 +94,7 @@ class Catalog:
 
 @dataclass
 class Block:
-    ref: str  # factory:<id> or repo:<id>
+    ref: str  # factory:<id>, repo:<id> or skill:<name>
     kind: str
     name: str
     does: str
@@ -270,6 +272,26 @@ def load_blocks(directory: Path, prefix: str, catalog: Catalog) -> tuple[dict[st
     return blocks, problems
 
 
+def skill_blocks(cfg: Config) -> dict[str, Block]:
+    """Every skill of the repo as an agent block, `skill:<name>`: a step names a skill directly, and the skill's own
+    SKILL.md stays the one owner of what it does (no block file restating it). A repo block (`repo:<id>`) is only
+    for defaults of its own (a model, a budget) on top of a skill."""
+    from skillcheck import frontmatter  # the parser skillcheck uses for SKILL.md files
+
+    out: dict[str, Block] = {}
+    for d in cfg.sdlc.skills_dirs:
+        for md in sorted((cfg.root / d).glob("*/SKILL.md")):
+            name = md.parent.name
+            if not ID.fullmatch(name) or f"skill:{name}" in out:
+                continue
+            fm = frontmatter.parse(md.read_text())
+            desc = str(fm.data.get("description") or "") if fm.present and not fm.error else ""
+            out[f"skill:{name}"] = Block(ref=f"skill:{name}", kind="agent", name=name.replace("-", " ").capitalize(),
+                                         does=desc.split(" Use when")[0].strip() or f"Runs the {name} skill.", path=md,
+                                         skill=name, runs_in=list(KNOWN_EXECUTORS))
+    return out
+
+
 def factory_blocks(catalog: Catalog | None = None) -> dict[str, Block]:
     catalog = catalog or load_catalog()
     blocks, problems = load_blocks(FACTORY_DIR / "blocks", "factory", catalog)
@@ -301,6 +323,7 @@ def load(cfg: Config) -> Project:
     blocks = factory_blocks(catalog)
     own, problems = load_blocks(folder / "blocks", "repo", catalog)
     report.errors += problems
+    blocks.update(skill_blocks(cfg))
     blocks.update(own)
     processes, paths = {}, {}
     for path in sorted((folder / "processes").glob("*.json")) if (folder / "processes").is_dir() else []:
@@ -596,7 +619,7 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
     ref = step.get("block")
     block = project.blocks.get(ref) if isinstance(ref, str) else None
     if block is None:
-        found.append(f"block `{ref}` not found (factory:<id> or repo:<id>)")
+        found.append(f"block `{ref}` not found (factory:<id>, repo:<id> or skill:<name>)")
     else:
         if block.kind != kind:
             found.append(f"block `{ref}` is a {block.kind}, the step's type is {kind}")

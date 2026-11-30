@@ -784,17 +784,17 @@ def flow_skills(settings: EngineSettings, repo_name: str) -> dict[str, str]:
 
 
 def preview_flow(settings: EngineSettings, repo_name: str, process: str, name: str,
-                 steps: str) -> tuple[dict[str, Any], list[str]]:
-    """The process a step list would make, before anything is written, and the block files it adds."""
+                 steps: str) -> dict[str, Any]:
+    """The process a step list would make, before anything is written."""
     try:
         parsed = factory_flow.parse_steps(steps)
-        built, blocks = factory_flow.build_process(process, name, parsed, flow_skills(settings, repo_name),
-                                                   list(factory_sdlc.load_catalog().models))
+        built: dict[str, Any] = factory_flow.build_process(process, name, parsed, flow_skills(settings, repo_name),
+                                                           list(factory_sdlc.load_catalog().models))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     if process in processes(_sdlc_repo(settings, repo_name)[0]):
         raise OpError(f"{repo_name} already has a flow {process}")
-    return built, sorted(blocks)
+    return built
 
 
 def add_flow(settings: EngineSettings, repo_name: str, process: str, name: str, steps: str,

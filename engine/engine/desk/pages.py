@@ -331,15 +331,15 @@ def run_list(runs: Iterable[ops.RunView], settings: EngineSettings, empty: str, 
 def spend_card(settings: EngineSettings, form: str = "") -> str:
     if settings.unattended:
         state = mark("active", "On")
-        say = "Teams may start agent sessions on every project."
+        say = "Teams and flows may start agent sessions on every project."
         button = post_form("spend-off", {}, "Turn off", form)
     else:
         state = mark("paused", "Off")
-        say = "No team starts a new agent session, on any project."
+        say = "No team or flow starts a new agent session, on any project."
         button = confirm_button("spend-on", {}, "Turn on…")
-    return (f'<section class="card"><h2>Unattended agent runs {state}</h2><p>{say}</p>'
-            '<p class="note">The spend switch. Turning it off stops runs that have not started their session yet; a '
-            'session already running finishes. (Or <code>factory engine spend on|off</code>.)</p>'
+    why = info("The spend switch. Turning it off stops runs that have not started their session yet; a session "
+               "already running finishes. Also <code>factory engine spend on|off</code>.")
+    return (f'<section class="card"><h2>Unattended agent runs {state} {why}</h2><p>{say}</p>'
             f'{actions(button) if form else ""}</section>')
 
 
@@ -401,12 +401,13 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
     rows = [("Flows", processes_html(repo, processes))]
     if gh is not None:
         rows += [("Main branch CI", ci_mark(gh.ci)), ("Open factory PRs", prs_html(gh.prs))]
-    rows += [("Teams", team_counts(repo)), ("Factory pin", pins_html(pins)),
-             ("Path", f'<code class="note">{e(repo.entry)}</code>')]
+    rows.append(("Teams", team_counts(repo)))
     more = "" if full else f'<p>{link("/projects#" + anchor(repo.name), "Open its teams")}</p>'
     if full and form:
         more = actions(confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…", quiet=True))
-    return f'<section class="card" id="{e(anchor(repo.name))}"><h2>{e(repo.name)}</h2>{facts(rows)}{more}</section>'
+    plumbing = info(f"Factory pin: {pins_html(pins)}<br>Checkout: <code>{e(repo.entry)}</code>")
+    return (f'<section class="card" id="{e(anchor(repo.name))}"><h2>{e(repo.name)} {plumbing}</h2>{facts(rows)}{more}'
+            '</section>')
 
 
 OUTCOME_LABELS = {"approved": "Approve", "changes": "Ask for changes", "rejected": "Reject", "timeout": "Let it lapse"}
@@ -818,28 +819,58 @@ def estimate_words(est: dict[str, Any] | None) -> str:
             " · ".join(f'{e(model_word(m))} {usd(v)}' for m, v in est["per_model"].items()))
 
 
-def _details(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any] | None = None) -> str:
-    if not spend["tokens"] and not entry.get("settings"):
-        return ""
+# Settings that take effect today, as the principal names them; the others stay in the files until an executor
+# enforces them (autonomy, tools, outputs), so the Desk never shows a setting that does nothing.
+SHOWN_SETTINGS = {"model": "Model", "budget_minutes": "Time budget (min)", "asks": "Asks", "timeout_hours":
+                  "Waits up to (h)", "trusted_since": "Trusted since", "instructions": "Extra instructions"}
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def info(text: str) -> str:
+    """ⓘ: an explanation kept out of the way until asked for (a disclosure: no script under the desk's CSP)."""
+    return (f'<details class="info"><summary aria-label="More about this"><span aria-hidden="true">ⓘ</span></summary>'
+            f'<div class="info-body">{text}</div></details>')
+
+
+def _spend_rows(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any] | None) -> list[tuple[str, str]]:
+    if not spend["tokens"]:
+        return [("Spend", '<span class="note">none recorded in 30 days</span>')]
     models = ", ".join(f"{e(model_word(m))} {count(n)}" for m, n in sorted(spend["models"].items(), key=lambda kv: -kv[1]))
-    rows = []
-    if spend["tokens"]:
-        rows.append(("Tokens", f'input {count(spend["input"])} · output {count(spend["output"])} · cache write '
-                               f'{count(spend["cache_write"])} · cache read {count(spend["cache_read"])}'))
-        rows.append(("Models", models))
-        if entry["kind"] == "agent" and estimate_words(est):
-            rows.append(("On each model", estimate_words(est)))
-        if spend["cost"]["billed"]:
-            rows.append(("Billed", usd(spend["cost"]["billed"])))
+    rows = [("Spend, 30 days", f'{usd(spend["cost"]["plan"] + spend["cost"]["billed"])} · {count(spend["tokens"])} tokens · '
+                               f'{plural(spend["sessions"], "session")}' + (f' · {plural(spend["runs"], "run")}' if spend["runs"] else "")),
+            ("Models used", models)]
+    if entry["kind"] == "agent" and estimate_words(est):
+        rows.append(("One session on each model", estimate_words(est)))
+    rows.append(("Tokens by kind", f'input {count(spend["input"])} · output {count(spend["output"])} · cache write '
+                                   f'{count(spend["cache_write"])} · cache read {count(spend["cache_read"])}'))
+    return rows
+
+
+def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None,
+           prs: list[PR], names: dict[str, str], form: str) -> str:
+    """What opens under a block: how it runs, the checks around it, its spend, and what can change."""
+    rows: list[tuple[str, str]] = [("Does", e(entry.get("does", "")) or "—"), ("How it runs", _how(entry))]
     if entry.get("skill"):
         rows.append(("Skill", f'<code>/{e(entry["skill"])}</code>'))
-    for phase in ("before", "after"):
-        for action in entry.get(phase) or []:
-            rows.append((phase.capitalize(), f'<code>{e(action.get("script") or action.get("run"))}</code>'))
-    rows += [(k, f'{e(v["value"])} <span class="note">from the {e(v["from"])}</span>')
-             for k, v in sorted(entry.get("settings", {}).items())
-             if k not in ("before", "after", "exits", "on_fail") and v["value"] not in ({}, [], "", None)]
-    return f'<details><summary>Details</summary>{facts(rows)}</details>'
+    around = _around(entry, names)
+    if "—" not in around:
+        rows.append(("Around it", around))
+    if entry["kind"] == "agent":
+        rows += _spend_rows(spend, entry, est)
+    source = {"step": "set here", "block": "its default", "catalog": "the factory's default"}
+    rows += [(label, f'{e(entry["settings"][k]["value"])} '
+                     f'<span class="note">({source.get(entry["settings"][k]["from"], entry["settings"][k]["from"])})</span>')
+             for k, label in SHOWN_SETTINGS.items()
+             if k in entry.get("settings", {}) and entry["settings"][k]["value"] not in ({}, [], "", None)
+             and k != "model"  # the model is shown, and changed, below
+             and not (k == "budget_minutes" and not view.engine)]  # a time budget binds only in the engine
+    change = ""
+    if entry["kind"] == "agent" and entry.get("runs") == "subagent":
+        change = f'<div class="change"><span class="label">Model</span> {_model(view, entry, prs, form)}</div>'
+    return f'<div class="panel">{facts(rows)}{change}</div>'
 
 
 def _bar(part: float, whole: float) -> str:
@@ -852,16 +883,17 @@ def _bar(part: float, whole: float) -> str:
 
 
 def trigger_words(view: ops.FlowView) -> str:
+    """What starts the flow and where it runs, in a few words."""
     words = []
     for t in view.triggers:
         if "manual" in t:
-            words.append("by hand (<code>factory engine flow run</code>, or <code>/factory:run</code> in a session)")
+            words.append("by hand")
         elif "schedule" in t:
             words.append(e(cron_words(str(t["schedule"]))))
         elif "event" in t:
             words.append(f'on <code>{e(t["event"])}</code>')
-    where = "in the engine or a developer’s session" if view.engine else "in a developer’s session"
-    return f'<p class="note">Starts {", ".join(words) or "by hand"} · runs {where}.</p>'
+    where = "the engine or your session" if view.engine else "your session"
+    return f'Starts {", ".join(words) or "by hand"} · runs in {where}'
 
 
 def run_url(view: ops.FlowView, run_id: str) -> str:
@@ -924,96 +956,75 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
             f'<span class="note">({e(run["billing"])})</span> · {count(run["tokens"])} tokens.')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.repo_name), view.repo_name)}'
               f' › {link(flow_url(view.repo_name, view.process), view.name)} › {e(run["task"] or run["id"])}</p>')
-    body = (f'<p class="lede">{lede}</p><section><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
-            f'<tbody>{rows}</tbody></table></div><p class="note caption">Run <code>{e(run["id"])}</code>. A step’s tokens '
-            'and cost are its session’s turns while the step was open. An action’s output stays with whoever ran '
-            'the step; the run keeps its exit code and time.</p></section>')
+    body = (f'<div class="lede">{lede}</div><section><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
+            f'<tbody>{rows}</tbody></table></div></section>')
+    explain = info(f"Run <code>{e(run['id'])}</code>. A step's tokens and cost are its session's turns while the step "
+                   "was open. An action's output stays with whoever ran the step; the run keeps its exit code and time.")
+    body = body.replace("</div><section>", f" {explain}</div><section>", 1)
     return layout(f"Run · {run['task'] or run['id']}", "/projects", settings, None, body, crumbs)
 
 
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
               notice: str = "") -> str:
+    """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
+    one sentence and one line of numbers; every explanation behind an ⓘ."""
     spends = {s["id"]: s["spend"] for s in view.spend["steps"]}
     estimates = {s["id"]: s.get("estimate") for s in view.spend["steps"]}
     runs = view.spend.get("runs", [])
     total, outside = view.spend["total"], view.spend["outside"]
-    plan_total = total["cost"]["plan"] + total["cost"]["billed"]
+    whole = total["cost"]["plan"] + total["cost"]["billed"]
     names = {x["id"]: x["name"] for x in view.plan}
     by_id = {x["id"]: x for x in view.plan}
     stages = [st for st in view.stages if st[1]] or [("Steps", tuple(by_id))]
     numbers = {x["id"]: i for i, x in enumerate(view.plan, 1)}
-    # The finding first: the flow in one sentence, and where its cost went.
-    costly = max(view.plan, key=lambda x: spends[x["id"]]["cost"]["plan"] + spends[x["id"]]["cost"]["billed"])
-    top = spends[costly["id"]]["cost"]["plan"] + spends[costly["id"]]["cost"]["billed"]
-    if plan_total:
-        finding = (f"{len(view.plan)} steps, from {e(view.plan[0]['name'])} to {e(view.plan[-1]['name'])}. Over the "
-                   f"last 30 days they used <strong>{usd(plan_total)}</strong> across {total['sessions']} sessions; "
-                   f"<strong>{e(costly['name'])}</strong> took the most, {100 * top / plan_total:.0f}%.")
+
+    def cost_of(i: str) -> float:
+        return float(spends[i]["cost"]["plan"] + spends[i]["cost"]["billed"])
+
+    costly = max(view.plan, key=lambda x: cost_of(x["id"]))
+    if whole:
+        finding = (f"{len(view.plan)} steps, from {e(view.plan[0]['name'])} to {e(view.plan[-1]['name'])}; "
+                   f"<strong>{e(costly['name'])}</strong> takes the most, {100 * cost_of(costly['id']) / whole:.0f}% "
+                   f"of {usd(whole)} in 30 days.")
     else:
-        finding = (f"{len(view.plan)} steps, from {e(view.plan[0]['name'])} to {e(view.plan[-1]['name'])}. "
-                   "No spend recorded in the last 30 days.")
-    stats = "".join(f'<div class="stat"><div class="label">{label}</div><div class="value">{value}</div>'
-                    f'<div class="note">{sub}</div></div>' for label, value, sub in (
-        ("Plan usage, 30 days", usd(total["cost"]["plan"]), "on your subscription"),
-        ("Billed", usd(total["cost"]["billed"]), "charged per call"),
-        ("Tokens", count(total["tokens"]), "mostly cached context" if total["cache_read"] > total["tokens"] / 2 else ""),
-        ("Sessions", str(total["sessions"]), f'{total["runs"]} through /factory:run'),
-        ("Last run", since_words(runs[0]["started"]) if runs else "none yet",
-         (f'{len(runs)} in 30 days' if runs else f'<code>/factory:run {e(view.process)}</code>')),
-    ))
-    rail = "".join(
-        f'<li class="stage"><span class="stage-name">{e(name)}</span><ol class="chips">'
-        + "".join(f'<li><a class="face-{e(by_id[i].get("face", by_id[i]["kind"]))}" href="#step-{e(i)}" '
-                  f'title="{e(FACE_WORDS.get(by_id[i].get("face", ""), ""))}"><span class="n">{numbers[i]}</span>'
-                  f'<span class="ic" aria-hidden="true">{FACE_ICONS.get(by_id[i].get("face", ""), "")}</span>{e(names[i])}</a></li>'
-                  for i in ids if i in by_id)
-        + "</ol></li>" for name, ids in stages)
-    rows = ""
-    for name, ids in stages:
-        stage_cost = sum(spends[i]["cost"]["plan"] + spends[i]["cost"]["billed"] for i in ids if i in spends)
-        rows += (f'<tr class="stage-row"><th colspan="5" scope="rowgroup">{e(name)}</th>'
-                 f'<td class="num">{usd(stage_cost)}</td><td></td><td></td><td></td></tr>')
-        for i in ids:
-            if i not in by_id:
-                continue
-            entry, sp = by_id[i], spends[i]
+        finding = f"{len(view.plan)} steps, from {e(view.plan[0]['name'])} to {e(view.plan[-1]['name'])}."
+    last = f"last run {since_words(runs[0]['started'])}" if runs else "no run yet"
+    billed = f" · {usd(total['cost']['billed'])} billed" if total["cost"]["billed"] else ""
+    explain = (f"<p><strong>Cost</strong> is what the sessions would cost at API list rates: on your subscription it "
+               f"is plan usage, not a bill{'; billed is charged per call' if billed else ''}. A session counts for a "
+               "step from the moment its skill starts; a run through <code>/factory:run</code> or the engine records "
+               f"each step exactly. {usd(outside['cost']['plan'] + outside['cost']['billed'])} went to turns outside any "
+               "step (before a step's skill started, or after /clear).</p><p>Read from "
+               f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(view.repo_name)}; it applies once "
+               "you merge it.</p>")
+    meta = (f'<div class="meta">{trigger_words(view)} · {count(total["tokens"])} tokens · {total["sessions"]} sessions'
+            f'{billed} · {last} {info(explain)}</div>')
+    blocks = ""
+    for stage, ids in stages:
+        cards = ""
+        for i in [x for x in ids if x in by_id]:
+            entry = by_id[i]
             step_prs = step_open_prs(prs, view.process, i)
-            cost = sp["cost"]["plan"] + sp["cost"]["billed"]
-            agentish = entry["kind"] == "agent"
-            row = (f'<tr id="step-{e(i)}"><td class="num n">{numbers[i]}</td>'
-                     f'<td class="step"><strong>{e(entry["name"])}</strong>{_details(sp, entry, estimates.get(i))}</td>'
-                     f'<td data-label="How it runs">{_how(entry)}</td>'
-                     f'<td data-label="Model" class="model">{_model(view, entry, step_prs, form)}</td>'
-                     f'<td data-label="Checks around it" class="around">{_around(entry, names)}</td>'
-                     f'<td data-label="Cost" class="num">{usd(cost) if agentish else "—"}</td>'
-                     f'<td data-label="Share">{_bar(cost, plan_total)}</td>'
-                     f'<td data-label="Tokens" class="num">{count(sp["tokens"]) if agentish else "—"}</td>'
-                     f'<td data-label="Sessions" class="num">{sp["sessions"] if agentish else "—"}</td></tr>')
-            rows += re.sub(r'<td data-label="([^"]+)"( class="[^"]*")?>(—|<span class="note">—</span>)</td>',
-                           lambda m: f'<td data-label="{m.group(1)}" class="empty{" " + m.group(2)[8:-1] if m.group(2) else ""}">'
-                                     f'{m.group(3)}</td>', row)
-    out_cost = outside["cost"]["plan"] + outside["cost"]["billed"]
-    foot = (f'<tr class="muted"><td></td><td colspan="4">Outside any step <span class="note">— turns in the same '
-            f'sessions before a step’s skill started, or after /clear</span></td><td class="num">{usd(out_cost)}</td>'
-            f'<td>{_bar(out_cost, plan_total)}</td><td class="num">{count(outside["tokens"])}</td><td></td></tr>'
-            f'<tr class="total"><td></td><td colspan="4">Total</td><td class="num">{usd(plan_total)}</td><td></td>'
-            f'<td class="num">{count(total["tokens"])}</td><td class="num">{total["sessions"]}</td></tr>')
-    head = "".join(f'<th scope="col"{cls}>{h}</th>' for h, cls in (
-        ("#", ' class="num"'), ("Step", ""), ("How it runs", ""), ("Model", ""), ("Checks around it", ""),
-        ("Cost", ' class="num"'), ("Share", ""), ("Tokens", ' class="num"'), ("Sessions", ' class="num"')))
+            cost = cost_of(i)
+            if entry["kind"] == "agent":
+                sub = e(model_word(entry["model"])) if entry.get("runs") == "subagent" else "your conversation"
+            elif entry["kind"] == "human":
+                sub = "approves itself (trusted)" if entry.get("trusted_since") else "asks you"
+            else:
+                sub = e(", ".join(entry.get("commands", [])) or entry.get("event", ""))
+            share = _bar(cost, whole) if entry["kind"] == "agent" and cost else ""
+            flag = f' <span class="pill">{mark("running", "change open")}</span>' if step_prs else ""
+            cards += (f'<details class="block kind-{e(entry.get("face", entry["kind"]))}" id="step-{e(i)}">'
+                      f'<summary><span class="top"><span class="n">{numbers[i]}</span>{face(entry)}{flag}</span>'
+                      f'<strong class="name">{e(entry["name"])}</strong><span class="sub">{sub}</span>'
+                      f'<span class="cost">{usd(cost) if cost else ""}{share}</span></summary>'
+                      f'{_panel(view, entry, spends[i], estimates.get(i), step_prs, names, form)}</details>')
+        blocks += f'<section class="stage"><h2 class="stage-name">{e(stage)}</h2><div class="blocks">{cards}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
-    body = (notice
-            + f'<p class="lede">{finding}</p>{trigger_words(view)}<div class="stats">{stats}</div>'
-            + f'<section><h2>The flow</h2><ol class="rail">{rail}</ol></section>'
-            + f'<section><h2>Each step</h2><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
-              f'<tbody>{rows}</tbody><tfoot>{foot}</tfoot></table></div>'
-            + runs_html(view, runs, settings)
-            + '<p class="note caption">Cost is what the step’s sessions would cost at API list rates: on your '
-              'subscription it is plan usage, not a bill; billed is charged per call. A session’s turns count for a '
-              'step from the moment its skill starts; a run through <code>/factory:run</code> records each step '
-              'exactly. Reads ' + f'<code>{e(view.ref)}</code>' + ', what runs use: a model change opens a PR in '
-              f'{e(view.repo_name)} and applies once you merge it.</p></section>')
+    body = (notice + f'<p class="lede">{finding}</p>{meta}'
+            + f'<p class="note hint">Open a block for how it runs, what it costs and what you can change.</p>{blocks}'
+            + runs_html(view, runs, settings))
     return layout(view.name, "/projects", settings, None, body, crumbs)
 
 
@@ -1047,7 +1058,7 @@ def setup_page(settings: EngineSettings, repo_name: str, skills: dict[str, str],
 
 
 def confirm_setup(settings: EngineSettings, repo_name: str, values: dict[str, str], process: dict[str, Any],
-                  blocks: list[str], form: str) -> str:
+                  form: str) -> str:
     rows = ""
     for i, step in enumerate(process["steps"], 1):
         if step["type"] == "agent":
@@ -1058,11 +1069,11 @@ def confirm_setup(settings: EngineSettings, repo_name: str, values: dict[str, st
         else:
             how = "Check: the repo’s [verify] commands"
         rows += f'<tr><td class="num n">{i}</td><td><strong>{e(step["id"])}</strong></td><td>{how}</td></tr>'
-    files = ", ".join(f"<code>{e(b)}</code>" for b in blocks) or "none (they exist)"
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
             f'<strong>{e(repo_name)}</strong>:</p><div class="scroll"><table class="flowt plain-table"><tbody>{rows}'
-            f'</tbody></table></div><p class="note">This opens a PR in {e(repo_name)} with the flow and a block file '
-            f'for each skill ({files}). A change to the SDLC folder always asks: you merge it.</p>')
+            f'</tbody></table></div><p class="note">This opens a PR in {e(repo_name)} with the flow, '
+            f'<code>.factory/processes/{e(values["process"])}.json</code>; its steps are the skills as they are. '
+            'You merge it.</p>')
     return confirm_page(settings, "Open a PR for this flow?", body, "sdlc-init", {"repo": repo_name, **values},
                         "Open the PR", form, "/setup?" + urlencode({"repo": repo_name, **values}))
 
@@ -1175,15 +1186,17 @@ def costs_page(settings: EngineSettings, view: ops.CostsView) -> str:
     else:
         meters = ('<section><h2>Budgets</h2><p class="note">No budgets set. They live in <code>[[budgets]]</code> '
                   'of a repo\'s .factory.toml or the user file (factory cost budgets).</p></section>')
-    body = (f'<p class="lede">{finding}</p><div class="stats">{stats}</div>'
+    body = (f'<div class="lede">{finding}</div><div class="stats">{stats}</div>'
             f'<section><h2>Per day</h2>{day_chart(view.by_day)}</section>' + meters
             + costs_table("By department", view.by_department, whole, "Department")
             + costs_table("By project", view.by_project, whole, "Project")
             + costs_table("By model", [(model_word(n), t) for n, t in view.by_model], whole, "Model")
             + costs_table("Top tasks", view.by_task, whole, "Task")
-            + '<p class="note caption">Every agent session on this machine, priced at API list rates (on a '
-              'subscription that is plan usage, not a bill), attributed by the org model (F-35). The same numbers as '
-              '<code>factory cost</code>.</p>')
+            )
+    explain = info("Every agent session on this machine, priced at API list rates (on a subscription that is plan "
+                   "usage, not a bill), attributed to departments by the org model. The same numbers as "
+                   "<code>factory cost</code>.")
+    body = body.replace('</div><div class="stats">', f' {explain}</div><div class="stats">', 1)
     return layout("Costs", "/costs", settings, None, body)
 
 
@@ -1387,56 +1400,62 @@ figure.days svg{width:100%;height:120px;display:block}
 figure.days rect{fill:var(--ink)}
 figure.days figcaption{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
 ul.meters li{display:grid;gap:2px;padding:6px 0}
+div.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;color:var(--muted);font-size:14px;margin:-4px 0 18px}
+.hint{margin:0 0 6px}
+section.stage{margin:14px 0}
+.blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+h2.blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+details.block{background:var(--card);border:1px solid var(--border);border-radius:12px}
+details.block[open]{grid-column:1/-1;border-color:var(--ink)}
+details.block>summary{list-style:none;cursor:pointer;display:grid;gap:3px;padding:12px 14px;min-height:44px}
+details.block>summary::-webkit-details-marker{display:none}
+details.block>summary:hover{background:var(--track);border-radius:12px}
+details.block .name{font-size:15px}
+details.block .sub{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+details.block .cost{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:13px}
+details.block.kind-production{border-color:var(--danger)}
+details.block .top{display:flex;align-items:center;gap:8px}
+details.block .panel dl.facts{font-size:13px;margin-top:10px}
+details.block .panel{padding:4px 14px 14px;border-top:1px solid var(--border)}
+details.block .change{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+details.block .change .label{font-size:13px;color:var(--muted)}
+.pill{font-size:12px}
+details.info{display:inline-block;position:relative}
+details.info>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
+min-width:28px;min-height:28px;border-radius:14px;color:var(--ink)}
+details.info>summary::-webkit-details-marker{display:none}
+details.info[open]>.info-body{position:absolute;z-index:5;left:0;top:30px;width:min(520px,80vw);background:var(--card);
+border:1px solid var(--border);border-radius:10px;padding:10px 14px;font-size:13px;color:var(--fg);
+box-shadow:0 6px 24px rgb(0 0 0 / .12)}
 .inbox h2 .count{font-size:13px;font-weight:600;border:1px solid var(--border);border-radius:10px;padding:0 8px}
 .inbox .calm{color:var(--muted)}
 .inbox li{display:grid;gap:4px}
-.lede{font-family:var(--serif);font-size:19px;line-height:1.45;max-width:62ch;margin:4px 0 18px}
+div.lede,.lede{font-family:var(--serif);font-size:19px;line-height:1.45;max-width:62ch;margin:4px 0 18px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border-top:1px solid var(--border);
 border-bottom:1px solid var(--border)}
 .stat{padding:12px 16px 12px 0}
 .stat+.stat{padding-left:16px;border-left:1px solid var(--border)}
 .stat .label{font-size:12px;color:var(--muted)}
 .stat .value{font-family:var(--serif);font-size:26px;font-variant-numeric:tabular-nums;line-height:1.2}
-ol.rail{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:10px 22px}
-ol.rail .stage{display:grid;gap:6px}
-.stage-name{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
-ol.chips{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;align-items:center}
-ol.chips li{display:flex;align-items:center}
-ol.chips li+li::before{content:"→";color:var(--muted);padding:0 6px}
-ol.chips a{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 10px;border:1px solid var(--border);
-border-radius:18px;background:var(--card);color:var(--fg);text-decoration:none;font-size:14px}
-ol.chips a:hover{border-color:var(--ink)}
+.stage-name{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:0 0 6px}
 .n{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .face{font-size:13px;font-weight:600;white-space:nowrap}
 .face-agent{color:var(--ink)}.face-gate{color:var(--warn)}.face-production{color:var(--danger)}
 .face-script,.face-event{color:var(--muted)}
-ol.chips a.face-agent .ic{color:var(--ink)}ol.chips a.face-gate .ic{color:var(--warn)}
-ol.chips a.face-production{border-color:var(--danger)}ol.chips a.face-production .ic{color:var(--danger)}
-ol.chips a.face-script .ic{color:var(--muted)}
 table.flowt{font-size:14px;min-width:980px}
 table.flowt th,table.flowt td{padding:10px 10px 10px 0;vertical-align:top}
 table.flowt td.num,table.flowt th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 table.flowt td.n{padding-right:12px;padding-top:12px}
-table.flowt td.around{font-size:13px;max-width:280px}
-table.flowt tr.stage-row th,table.flowt tr.stage-row td{padding-top:18px;font-size:12px;font-weight:600;color:var(--muted);
-text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--border)}
-table.flowt tbody tr:target td{background:var(--track)}
-table.flowt tr.muted td{color:var(--muted)}
-table.flowt tr.total td{font-weight:600;border-top:1px solid var(--fg);border-bottom:0}
 .share{display:inline-flex;align-items:center;gap:6px}
 svg.bar{width:90px;height:8px;display:block}
 svg.bar rect{fill:var(--ink)}
 svg.bar rect.track{fill:var(--track)}
 .pct{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;min-width:30px}
-details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:2px}
-details dl.facts{margin-top:6px;font-size:12px}
-table.flowt td.model{min-width:200px}
 form.inline{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0}
 form.inline select{min-height:36px}
 button.quiet{background:transparent;color:var(--ink);border:1px solid var(--border);min-height:36px;padding:0 10px;
 font-weight:500}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-.caption{max-width:80ch;margin-top:10px}
 select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;
 min-height:44px;padding:0 10px}
 pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
@@ -1455,13 +1474,9 @@ table.teams td::before{content:attr(data-label) ": ";color:var(--muted);font-siz
 table.flowt{min-width:0}
 table.flowt thead{display:none}
 table.flowt tr{display:block;padding:10px 0;border-bottom:1px solid var(--border)}
-table.flowt tr.stage-row{border-bottom:0;padding-bottom:0}
-table.flowt tr.stage-row td:not(.num){display:none}
 table.flowt td,table.flowt th{display:block;border:0;padding:2px 0;text-align:left}
 table.flowt td.num{text-align:left}
 table.flowt td.n{display:none}
-table.flowt td.empty{display:none}
 table.flowt td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
-table.flowt td.around{max-width:none}
 }
 """
