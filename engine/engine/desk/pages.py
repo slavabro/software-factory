@@ -797,7 +797,7 @@ def _around(entry: dict[str, Any], names: dict[str, str]) -> str:
 def _model(view: ops.FlowView, entry: dict[str, Any], prs: list[PR], form: str) -> str:
     if entry["kind"] != "agent":
         return '<span class="note">—</span>'
-    if entry.get("runs") != "subagent":
+    if entry.get("runs") != "subagent" and view.session:
         return '<span class="note">your conversation’s</span>'
     if prs:
         return (f'{e(model_word(entry["model"]))}<div>{mark("running", "change open")} '
@@ -868,7 +868,7 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
              and k != "model"  # the model is shown, and changed, below
              and not (k == "budget_minutes" and not view.engine)]  # a time budget binds only in the engine
     change = ""
-    if entry["kind"] == "agent" and entry.get("runs") == "subagent":
+    if entry["kind"] == "agent" and (entry.get("runs") == "subagent" or not view.session):
         change = f'<div class="change"><span class="label">Model</span> {_model(view, entry, prs, form)}</div>'
     return f'<div class="panel">{facts(rows)}{change}</div>'
 
@@ -892,7 +892,8 @@ def trigger_words(view: ops.FlowView) -> str:
             words.append(e(cron_words(str(t["schedule"]))))
         elif "event" in t:
             words.append(f'on <code>{e(t["event"])}</code>')
-    where = "the engine or your session" if view.engine else "your session"
+    where = ("the engine or your session" if view.engine and view.session else "the engine" if view.engine
+             else "your session")
     return f'Starts {", ".join(words) or "by hand"} · runs in {where}'
 
 
@@ -1007,7 +1008,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
             step_prs = step_open_prs(prs, view.process, i)
             cost = cost_of(i)
             if entry["kind"] == "agent":
-                sub = e(model_word(entry["model"])) if entry.get("runs") == "subagent" else "your conversation"
+                own = entry.get("runs") == "subagent" or not view.session  # in the engine every step is its own session
+                sub = e(model_word(entry["model"])) if own else "your conversation"
             elif entry["kind"] == "human":
                 sub = "approves itself (trusted)" if entry.get("trusted_since") else "asks you"
             else:

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .sdlc import _all_steps
 
 SETTINGS_STEP_KEYS = frozenset({"model", "budget_minutes", "timeout_hours", "description"})
 SETTINGS_PROCESS_KEYS = frozenset({"name", "description"})
@@ -32,15 +33,6 @@ def _show(root: Path, ref: str, rel: str) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def _steps(process: dict[str, Any]) -> list[dict[str, Any]]:
-    out = []
-    for step in process.get("steps", []) if isinstance(process.get("steps"), list) else []:
-        if isinstance(step, dict):
-            out.append(step)
-            out += [s for s in step.get("steps", []) if isinstance(s, dict)] if step.get("type") == "parallel" else []
-    return out
-
-
 def _process_changes(rel: str, old: Any, new: Any) -> list[dict[str, Any]]:
     if not isinstance(old, dict) or not isinstance(new, dict):
         return [{"file": rel, "what": "the flow is added, removed or not an object", "kind": "runs"}]
@@ -49,7 +41,7 @@ def _process_changes(rel: str, old: Any, new: Any) -> list[dict[str, Any]]:
         if key != "steps" and old.get(key) != new.get(key):
             kind = "settings" if key in SETTINGS_PROCESS_KEYS else "runs"
             changes.append({"file": rel, "what": key, "from": old.get(key), "to": new.get(key), "kind": kind})
-    old_steps, new_steps = _steps(old), _steps(new)
+    old_steps, new_steps = _all_steps(old), _all_steps(new)
     if [s.get("id") for s in old_steps] != [s.get("id") for s in new_steps]:
         changes.append({"file": rel, "what": "the steps or their order", "kind": "runs",
                         "from": [s.get("id") for s in old_steps], "to": [s.get("id") for s in new_steps]})

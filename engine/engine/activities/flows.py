@@ -87,9 +87,6 @@ class FlowActivities:
             with merged(ref) as project:
                 if ref.process not in project.processes:
                     return FlowStart(ok=False, reason=f"no flow {ref.process} on {cfg.default_branch}")
-                entries = factory_flow.plan(project, ref.process)
-                if conditions := [e["id"] for e in entries if e["condition"]]:
-                    return FlowStart(ok=False, reason=f"steps with a condition can't run yet: {', '.join(conditions)}")
                 if "engine" not in project.processes[ref.process].get("runs_in", []):
                     return FlowStart(ok=False, reason=f"{ref.process} doesn't run in the engine (runs_in)")
             if not settings_mod.load().unattended:
@@ -98,10 +95,10 @@ class FlowActivities:
             if over:
                 return FlowStart(ok=False, reason="budget " + "; ".join(over))
             run = runlog.start(ref.repo_name, "", ref.process, task=inp.task, session="", executor="engine",
-                               billing="plan")
+                               billing="plan", event=inp.event, data=inp.data, depth=inp.depth)
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
-            runlog_root(run.id, paths.worktree)
+            runlog.set_root(run.id, paths.worktree)
             return FlowStart(ok=True, run_id=run.id, paths=paths)
 
         return await asyncio.to_thread(go)
@@ -114,7 +111,7 @@ class FlowActivities:
                 raise _flow_error(ValueError(f"no run {inp.run_id}"))
             with merged(inp.ref) as project:
                 nxt = factory_flow.advance(project, run)
-                budget = int(project.processes[inp.ref.process].get("limits", {}).get("budget_minutes", 0))
+                process = project.processes[inp.ref.process]
             paths = flow_paths(self.settings, inp.ref, run.id)
             if nxt["state"] == "done":
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
@@ -123,10 +120,13 @@ class FlowActivities:
             minutes = 30
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.task}".strip()
+                if run.event:  # what started the run, so the skill can act on it (names, numbers, links only)
+                    given = ", ".join(f"{k} {v}" for k, v in sorted(run.data.items()) if k not in ("run", "task"))
+                    prompt += f"\n\nStarted by {run.event}" + (f": {given}" if given else "")
                 if entry.get("instructions"):
                     prompt += "\n\n" + entry["instructions"]
-                model = entry.get("model", "")
-                minutes = int(entry["settings"].get("budget_minutes", {}).get("value") or budget or 30)
+                model = entry.get("model", "")  # every engine step is its own session: the step's model applies
+                minutes = factory_flow.step_minutes(entry, process)
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             model=model, budget_minutes=minutes, paths=paths)
 
@@ -145,7 +145,7 @@ class FlowActivities:
                         runlog.finish(run.id, "budget")
                         return FlowStepResult(ok=False, message=f"the run's cost cap is reached: ${spent:.2f} of ${cap}")
                 try:
-                    began = factory_flow.begin(project, run.id, inp.step)
+                    began = factory_flow.begin(project, run.id, inp.step, own_session=True)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             failed = [h for h in began["hooks"] if h["code"] and h["blocking"]]
@@ -211,7 +211,8 @@ class FlowActivities:
             entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
         runlog.begin(run.id, inp.step)
         started = await emit(self.client, self.settings, EmitInput(event=entry.get("event", ""), repo=inp.ref.repo,
-                                                                     data={"run": run.id, "task": run.task}, depth=1))
+                                                                     data={"run": run.id, "task": run.task},
+                                                                     depth=run.depth + 1))
         runlog.end(run.id, "ok")
         return FlowStepResult(ok=True, message=f"started {len(started.started)}")
 
@@ -248,16 +249,6 @@ class FlowActivities:
             result = await emit(self.client, self.settings, EmitInput(event=ev.name, repo=repo, data=ev.data))
             started += result.started
         return EmitResult(started=started)
-
-
-def runlog_root(run_id: str, root: str) -> None:
-    """Set a run's root once its id is known (the worktree is named after it)."""
-    con = runlog.connect()
-    try:
-        con.execute("UPDATE runs SET root=? WHERE id=?", (root, run_id))
-        con.commit()
-    finally:
-        con.close()
 
 
 def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]]:

@@ -103,7 +103,8 @@ class PlanTests(Base):
         self.assertEqual([(e["id"], e["kind"]) for e in entries],
                          [("design", "agent"), ("approve", "human"), ("build", "agent"), ("verify", "check")])
         design, approve, build, verify = entries
-        self.assertEqual((design["skill"], design["runs"], design["model"]), ("design-task", "conversation", ""))
+        # the resolved model (the catalog's): a session runs this step in the conversation, the engine on that model
+        self.assertEqual((design["skill"], design["runs"], design["model"]), ("design-task", "conversation", "sonnet"))
         self.assertEqual((build["skill"], build["runs"], build["model"]), ("implement-feature", "subagent", "sonnet"))
         self.assertEqual(build["settings"]["model"], {"value": "sonnet", "from": "step"})
         self.assertEqual(design["before"][0]["script"], "scripts/ready.sh")
@@ -133,9 +134,36 @@ class PlanTests(Base):
                        "script `scripts/plain.sh` is not executable"):
             self.assertIn(needle, errors)
 
-    def test_a_session_cant_run_event_steps_or_conditions(self):
-        entries = [{"id": "a", "kind": "event", "condition": ""}, {"id": "b", "kind": "agent", "condition": "x"}]
-        self.assertEqual(len(flow.session_problems(entries)), 2)
+    def test_a_steps_time_budget_its_own_then_the_processs_then_the_catalogs(self):
+        def entry(value, source):
+            return {"settings": {"budget_minutes": {"value": value, "from": source}}}
+        self.assertEqual(flow.step_minutes(entry(10, "step"), {"limits": {"budget_minutes": 120}}), 10)
+        self.assertEqual(flow.step_minutes(entry(45, "block"), {"limits": {"budget_minutes": 120}}), 45)
+        self.assertEqual(flow.step_minutes(entry(30, "catalog"), {"limits": {"budget_minutes": 120}}), 120)
+        self.assertEqual(flow.step_minutes(entry(30, "catalog"), {}), 30)
+
+    def test_an_older_run_log_gains_the_event_columns_and_keeps_its_runs(self):
+        import sqlite3
+        db = self.base / "old-runs.db"
+        con = sqlite3.connect(db)
+        con.executescript("CREATE TABLE runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, task TEXT, "
+                          "session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT);"
+                          "INSERT INTO runs VALUES('r1','shop','/x','feature','T-1','s','session','plan',"
+                          "'2026-11-01T00:00:00+00:00',NULL,NULL);")
+        con.commit()
+        con.close()
+        with mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(db)}):
+            old = runlog.get("r1")
+            self.assertEqual((old.task, old.event, old.data, old.depth), ("T-1", "", {}, 0))
+            new = runlog.start("shop", "/x", "feature", event="pr.merged", data={"pr": "7"}, depth=2)
+            got = runlog.get(new.id)
+            self.assertEqual((got.event, got.data, got.depth), ("pr.merged", {"pr": "7"}, 2))
+            runlog.set_root(new.id, "/y")
+            self.assertEqual(runlog.get(new.id).root, "/y")
+
+    def test_a_session_cant_run_event_steps(self):
+        entries = [{"id": "a", "kind": "event"}, {"id": "b", "kind": "agent"}]
+        self.assertEqual(len(flow.session_problems(entries)), 1)
 
 
 class RunTests(Base):
