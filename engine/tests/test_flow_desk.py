@@ -187,6 +187,28 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("offers to stop asking after 10", pages.inbox_html([dict(trusted, streak=3)], settings, "tok"))
 
 
+class CostsRenderTest(unittest.TestCase):
+    def test_the_costs_view_states_the_finding_and_reads_by_day_and_department(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        t = {"cost": 30.0, "tokens": 1_500_000, "sessions": 3, "cache_hit": 0.9}
+        view = ops.CostsView(days=3, total={**t, "cost": 40.0}, today=5.0,
+                             by_day=[("2026-11-28", 10.0), ("2026-11-29", 0.0), ("2026-11-30", 30.0)],
+                             by_department=[("Engineering", t), ("Upkeep", dict(t, cost=10.0))],
+                             by_project=[("demo", t)], by_model=[("claude-opus-5-5", t)], by_task=[("demo · T-1", t)],
+                             meters=[{"label": "Engineering", "window": "this month", "state": "near", "word": "Near limit",
+                                      "shape": "!", "used": "$90", "limit": "$100", "pct": 90.0, "hard": True}])
+        html = pages.costs_page(settings, view)
+        self.assertIn("agents used <strong>$40</strong> across 3 sessions; <strong>Engineering</strong> took the most, 75%",
+                      html)
+        self.assertIn('aria-label="Spend per day, 2026-11-28 to 2026-11-30, the most $30"', html)
+        self.assertIn("<title>2026-11-29: $0</title>", html)
+        self.assertIn("Near limit", html)
+        self.assertIn("$90 of $100 · stops runs", html)
+        self.assertIn("Opus 5.5", html)
+        self.assertIn('href="/costs"', html)
+        self.assertNotIn("style=", html)
+
+
 class ProjectsListTest(unittest.TestCase):
     def test_each_repo_card_links_its_processes_or_says_why_not(self):
         repo = ops.RepoView("~/x", "/x", "demo")

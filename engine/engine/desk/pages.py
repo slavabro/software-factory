@@ -31,7 +31,7 @@ RECENT_RUNS = 20  # on the runs page
 TEAM_RUNS = 10  # on a team's page
 SUMMARY_CHARS = 400  # in a list; a team's own page shows the whole summary
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
-NAV = (("/", "Overview"), ("/projects", "Projects"), ("/runs", "Runs"), ("/engine", "Engine"))
+NAV = (("/", "Overview"), ("/projects", "Projects"), ("/runs", "Runs"), ("/costs", "Costs"), ("/engine", "Engine"))
 REASON_WORDS = {
     "schedule": "its schedule", "manual": "hand", "ci_red": "red CI", "deploy_failed": "a failed deploy",
     "incident": "an incident", "merged": "a merge", "decision": "a decision",
@@ -1112,6 +1112,81 @@ def confirm_step_setting(settings: EngineSettings, view: ops.FlowView, entry: di
                         flow_url(view.repo_name, view.process))
 
 
+# ---- costs ---------------------------------------------------------------------------------------------------------
+
+METER_KEYS = {"within": "done", "approaching": "paused", "near": "degraded", "over": "failed"}
+
+
+def day_chart(by_day: list[tuple[str, float]]) -> str:
+    """Spend per day as bars on one scale (SVG: no inline style under the desk's CSP), the top value labelled."""
+    if not by_day:
+        return ""
+    top = max(v for _, v in by_day) or 1.0
+    w, h, gap = 720, 120, 2
+    bar = (w - gap * (len(by_day) - 1)) / len(by_day)
+    rects = "".join(
+        f'<rect x="{i * (bar + gap):.1f}" y="{h - max(v / top * h, 1 if v else 0):.1f}" width="{bar:.1f}" '
+        f'height="{max(v / top * h, 1 if v else 0):.1f}"><title>{e(d)}: {usd(v)}</title></rect>'
+        for i, (d, v) in enumerate(by_day))
+    first, last = by_day[0][0], by_day[-1][0]
+    return (f'<figure class="days"><svg viewBox="0 0 {w} {h}" preserveAspectRatio="none" role="img" '
+            f'aria-label="Spend per day, {e(first)} to {e(last)}, the most {usd(top)}">{rects}</svg>'
+            f'<figcaption><span>{e(first[5:])}</span><span>most in a day: {usd(top)}</span>'
+            f'<span>{e(last[5:])}</span></figcaption></figure>')
+
+
+def costs_table(title: str, rows: list[tuple[str, dict[str, Any]]], whole: float, label: str) -> str:
+    if not rows:
+        return ""
+    body = "".join(
+        f'<tr><td>{e(name)}</td><td class="num">{usd(t["cost"])}</td><td>{_bar(t["cost"], whole)}</td>'
+        f'<td class="num">{count(t["tokens"])}</td><td class="num">{t["sessions"]}</td></tr>' for name, t in rows)
+    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in ((label, ""), ("Cost", ' class="num"'), ("Share", ""),
+                                                               ("Tokens", ' class="num"'), ("Sessions", ' class="num"')))
+    return (f'<section><h2>{e(title)}</h2><div class="scroll"><table class="flowt plain-table"><thead><tr>{head}</tr>'
+            f'</thead><tbody>{body}</tbody></table></div></section>')
+
+
+def costs_page(settings: EngineSettings, view: ops.CostsView) -> str:
+    total = view.total
+    whole = float(total["cost"])
+    top = view.by_department[0] if view.by_department else None
+    if whole and top:
+        finding = (f"Over the last {view.days} days agents used <strong>{usd(whole)}</strong> across "
+                   f"{total['sessions']} sessions; <strong>{e(top[0])}</strong> took the most, "
+                   f"{100 * float(top[1]['cost']) / whole:.0f}%.")
+    else:
+        finding = f"No agent spend in the last {view.days} days."
+    models = view.by_model[0][0] if view.by_model else "—"
+    stats = "".join(f'<div class="stat"><div class="label">{label}</div><div class="value">{value}</div>'
+                    f'<div class="note">{sub}</div></div>' for label, value, sub in (
+        (f"Last {view.days} days", usd(whole), "at API list rates"),
+        ("Today", usd(view.today), ""),
+        ("Tokens", count(int(total["tokens"])), f'cache read {100 * float(total["cache_hit"] or 0):.0f}% of the prompt'),
+        ("Most used model", e(model_word(models)), ""),
+    ))
+    meters = ""
+    if view.meters:
+        rows = "".join(
+            f'<li>{mark(METER_KEYS.get(m["state"], "unknown"), m["word"])} <strong>{e(m["label"])}</strong> '
+            f'<span class="note">{e(m["window"])}: {e(m["used"])} of {e(m["limit"])}'
+            f'{" · stops runs" if m["hard"] else ""}</span>{_bar(min(m["pct"], 100), 100)}</li>' for m in view.meters)
+        meters = f'<section><h2>Budgets</h2><ul class="plain meters">{rows}</ul></section>'
+    else:
+        meters = ('<section><h2>Budgets</h2><p class="note">No budgets set. They live in <code>[[budgets]]</code> '
+                  'of a repo\'s .factory.toml or the user file (factory cost budgets).</p></section>')
+    body = (f'<p class="lede">{finding}</p><div class="stats">{stats}</div>'
+            f'<section><h2>Per day</h2>{day_chart(view.by_day)}</section>' + meters
+            + costs_table("By department", view.by_department, whole, "Department")
+            + costs_table("By project", view.by_project, whole, "Project")
+            + costs_table("By model", [(model_word(n), t) for n, t in view.by_model], whole, "Model")
+            + costs_table("Top tasks", view.by_task, whole, "Task")
+            + '<p class="note caption">Every agent session on this machine, priced at API list rates (on a '
+              'subscription that is plan usage, not a bill), attributed by the org model (F-35). The same numbers as '
+              '<code>factory cost</code>.</p>')
+    return layout("Costs", "/costs", settings, None, body)
+
+
 def text_page(settings: EngineSettings, title: str, back: str, text: str, note: str = "") -> str:
     """A log or a notebook: the file's text, escaped, as it is."""
     body = (f'<p>{link(back, "Back to the team")}</p>' + (f'<p class="note">{e(note)}</p>' if note else "")
@@ -1307,6 +1382,11 @@ button{font:inherit;font-weight:600;color:var(--bg);background:var(--fg);border:
 padding:0 16px;cursor:pointer}
 .actions a{display:inline-flex;align-items:center;min-height:44px}
 .crumbs{font-size:13px;color:var(--muted);margin:18px 0 -14px}
+figure.days{margin:8px 0 0}
+figure.days svg{width:100%;height:120px;display:block}
+figure.days rect{fill:var(--ink)}
+figure.days figcaption{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+ul.meters li{display:grid;gap:2px;padding:6px 0}
 .inbox h2 .count{font-size:13px;font-weight:600;border:1px solid var(--border);border-radius:10px;padding:0 8px}
 .inbox .calm{color:var(--muted)}
 .inbox li{display:grid;gap:4px}
