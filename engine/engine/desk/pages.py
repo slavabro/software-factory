@@ -433,7 +433,19 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
             act = ""
         link_html = link(f'/run?repo={quote(i["project"])}&process={quote(i["process"])}&id={quote(i["run"])}',
                          "Open the run")
-        rows += f'<li>{head}{shows}{act}<p class="note">{link_html}</p></li>'
+        trust = ""
+        if i.get("asks") == "until-trusted":
+            streak, after = int(i.get("streak") or 0), int(i.get("trust_after") or 10)
+            trust = f'<p class="note">Approved as is {streak} time{"" if streak == 1 else "s"} in a row'
+            if streak >= after and form:
+                today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                trust += (": it can stop asking (D-7). "
+                          + confirm_button("sdlc-set", {"repo": i["project"], "process": i["process"], "step": i["step"],
+                                                        "key": "trusted_since", "value": today}, "Trust it…", quiet=True))
+            else:
+                trust += f" (it offers to stop asking after {after})"
+            trust += "</p>"
+        rows += f'<li>{head}{shows}{act}{trust}<p class="note">{link_html}</p></li>'
     return (f'<section class="inbox"><h2>Waiting for you <span class="count">{len(items)}</span></h2>'
             f'<ul class="plain needs">{rows}</ul></section>')
 
@@ -747,7 +759,12 @@ def _how(entry: dict[str, Any]) -> str:
         where = "in your conversation" if entry.get("runs", "conversation") == "conversation" else "on its own context"
         return f'{face(entry)} <span class="note">{where}</span>'
     if kind == "human":
-        asks = "" if entry.get("asks") == "always" else f' <span class="note">(asks {e(entry.get("asks"))})</span>'
+        if entry.get("trusted_since"):
+            asks = f' <span class="note">(trusted since {e(entry["trusted_since"])}: approves itself)</span>'
+        elif entry.get("asks") == "until-trusted":
+            asks = f' <span class="note">(asks until trusted: after {e(entry.get("trust_after", 10))} approvals as is)</span>'
+        else:
+            asks = "" if entry.get("asks") == "always" else f' <span class="note">(asks {e(entry.get("asks"))})</span>'
         return face(entry) + asks
     commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", []))
     touches = f'<div class="note">{e(entry["touches"])}</div>' if entry.get("touches") else ""
@@ -1075,6 +1092,15 @@ def confirm_step_setting(settings: EngineSettings, view: ops.FlowView, entry: di
             compare = (f'<p>At this step’s recent size (≈ {count(est["tokens"])} tokens a session), one session costs '
                        f'about <strong>{usd(before)}</strong> on {e(model_word(str(old)))} and <strong>{usd(after)}</strong> '
                        f'on {e(model_word(value))}: {usd(abs(after - before))} {direction}.</p>')
+    if key == "trusted_since":
+        body = (f"<p><strong>{e(entry['name'])}</strong> in <strong>{e(view.repo_name)} · {e(view.name)}</strong> was "
+                "approved as is every time recently. Trusting it means it approves itself from now on; a change, a "
+                "revert or a rollback makes it ask again (D-7, D-8).</p>"
+                f"<p>This opens a PR in {e(view.repo_name)} that adds <code>trusted_since: {e(value)}</code> to the "
+                "step. It changes who is asked, so it is reviewed as code.</p>")
+        fields = {"repo": view.repo_name, "process": view.process, "step": entry["id"], "key": key, "value": value}
+        return confirm_page(settings, "Stop asking?", body, "sdlc-set", fields, "Open the PR", form,
+                            flow_url(view.repo_name, view.process))
     change = (f"<p>Change <strong>{e(entry['name'])}</strong> (<code>{e(entry['id'])}</code>) in "
               f"<strong>{e(view.repo_name)} · {e(view.name)}</strong>: {e(key)} <strong>{e(old)}</strong> → "
               f"<strong>{e(value)}</strong>.</p>")

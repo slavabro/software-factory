@@ -75,7 +75,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         entry.update(commands=commands, on_fail=value.get("on_fail"), blocking=value.get("blocking", True))
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
-                     ask_when=value.get("ask_when", ""), outcomes=list(project.catalog.human_outcomes))
+                     ask_when=value.get("ask_when", ""), outcomes=list(project.catalog.human_outcomes),
+                     trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after)
     elif block.kind == "event":
         entry.update(event=value.get("event", ""))
     return entry
@@ -159,12 +160,17 @@ def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             run = runlog.finish(run.id, target[1])
             continue
         entry = by[target]
-        if entry["kind"] == "human" and entry["asks"] == "never":
+        if entry["kind"] == "human" and passes(entry):
             runlog.begin(run.id, target)
             runlog.end(run.id, "approved")
             run = _reload(run.id)
             continue
         return _view(entry, run.attempts(target) + 1, False)
+
+
+def passes(entry: dict[str, Any]) -> bool:
+    """A human step that doesn't ask: `asks: never`, or `until-trusted` once the principal has trusted it (D-7)."""
+    return entry["asks"] == "never" or (entry["asks"] == "until-trusted" and bool(entry.get("trusted_since")))
 
 
 def _reload(run_id: str) -> runlog.Run:
@@ -733,6 +739,12 @@ def listeners(project: sdlc.Project, event: str) -> list[str]:
                   if any(isinstance(t, dict) and t.get("event") == event for t in proc.get("triggers", [])))
 
 
+def events_listened(project: sdlc.Project) -> set[str]:
+    """Every event some flow of the project starts on."""
+    return {t["event"] for proc in project.processes.values() for t in proc.get("triggers", [])
+            if isinstance(t, dict) and isinstance(t.get("event"), str)}
+
+
 def scheduled(project: sdlc.Project) -> list[tuple[str, int, str]]:
     """(flow id, trigger index, cron) for every `schedule:` trigger, in file order."""
     return [(pid, i, t["schedule"]) for pid, proc in sorted(project.processes.items())
@@ -754,7 +766,8 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
     entry = next((e for e in plan(project, run.process) if e["id"] == open_step.step), None)
     if entry is None or entry["kind"] != "human":
         return None
-    return {"run": run.id, "project": run.project, "process": run.process,
+    return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),
+            "streak": runlog.streak(run.project, run.process, entry["id"]), "trust_after": entry.get("trust_after", 10),
             "name": project.processes[run.process].get("name", run.process), "task": run.task,
             "step": entry["id"], "step_name": entry["name"], "shows": entry.get("shows", ""),
             "outcomes": entry.get("outcomes", []), "exits": entry.get("exits", {}), "since": open_step.begun,

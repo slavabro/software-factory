@@ -29,6 +29,7 @@ from temporalio.client import (
     Client,
     Schedule,
     ScheduleActionStartWorkflow,
+    ScheduleIntervalSpec,
     ScheduleOverlapPolicy,
     SchedulePolicy,
     ScheduleSpec,
@@ -39,7 +40,7 @@ from temporalio.client import (
 from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError
 
-from engine.factory import config, flow
+from engine.factory import config, events, flow
 from engine.models import FlowInput, FlowRef, TeamRef, TickInput
 from engine.settings import TASK_QUEUE, EngineSettings
 
@@ -63,6 +64,7 @@ class Desired:
 class Wanted:
     schedules: dict[str, Desired] = field(default_factory=dict)
     unreadable: dict[str, str] = field(default_factory=dict)  # repo name → why its schedules were left alone
+    github: bool = False  # some flow listens for a GitHub event: the event reader runs
 
 
 def fetch_default(root: Path) -> None:
@@ -109,6 +111,7 @@ def desired(settings: EngineSettings) -> Wanted:
             with flow.at_ref(root, f"origin/{cfg.default_branch}") as project:  # type: ignore[attr-defined]
                 found = [(pid, i, cron) for pid, i, cron in flow.scheduled(project)
                          if "engine" in project.processes[pid].get("runs_in", [])]
+                out.github |= bool(flow.events_listened(project) & set(events.GITHUB_EVENTS))
         except Exception as e:  # noqa: BLE001 — a broken SDLC folder leaves this repo's flow schedules alone
             out.unreadable[name] = f"flows: {str(e)[:180]}"
             continue
@@ -181,6 +184,30 @@ def described_digest(client: Client, schedule: Schedule) -> str | None:
     return value if isinstance(value, str) else None
 
 
+EVENTS_SCHEDULE = "events/poll"
+EVENTS_EVERY = timedelta(minutes=2)
+
+
+async def ensure_event_poll(client: Client, wanted: bool) -> str:
+    """The schedule that reads GitHub's events every two minutes, while some flow listens for one; removed when none
+    does (the flows it starts check the spend switch themselves)."""
+    try:
+        await client.get_schedule_handle(EVENTS_SCHEDULE).describe()
+        exists = True
+    except RPCError:
+        exists = False
+    if exists and not wanted:
+        await client.get_schedule_handle(EVENTS_SCHEDULE).delete()
+        return f"deleted {EVENTS_SCHEDULE} (no flow listens for a GitHub event)"
+    if exists or not wanted:
+        return ""
+    await client.create_schedule(EVENTS_SCHEDULE, Schedule(
+        action=ScheduleActionStartWorkflow("EventPoll", id="events/poll-run", task_queue=TASK_QUEUE),
+        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=EVENTS_EVERY)]),
+        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=EVENTS_EVERY)))
+    return f"created {EVENTS_SCHEDULE} (GitHub events every {int(EVENTS_EVERY.total_seconds() // 60)} min)"
+
+
 async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     want = await asyncio.to_thread(desired, settings)  # git fetches: off the event loop (the desk shares it)
     have = {s.id async for s in await client.list_schedules() if s.id.startswith(PREFIX)}
@@ -214,4 +241,6 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
         if not sid.startswith(kept):
             await client.get_schedule_handle(sid).delete()
             report.append(f"deleted {sid} (no longer in config)")
+    if made := await ensure_event_poll(client, want.github):
+        report.append(made)
     return report

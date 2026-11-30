@@ -216,6 +216,23 @@ def finish(run_id: str, result: str) -> Run:
     return run
 
 
+def streak(project: str, process: str, step: str) -> int:
+    """How many answers to this human step in a row, newest first, were approvals as is (D-7's record)."""
+    con = connect()
+    try:
+        rows = con.execute(
+            "SELECT s.result FROM steps s JOIN runs r ON r.id = s.run WHERE r.project=? AND r.process=? AND s.step=? "
+            "AND s.ended IS NOT NULL ORDER BY s.ended DESC LIMIT 500", (project, process, step)).fetchall()
+    finally:
+        con.close()
+    count = 0
+    for (result,) in rows:
+        if result != "approved":
+            break
+        count += 1
+    return count
+
+
 def open_runs() -> list[Run]:
     """Every run that has not ended, oldest first: the inbox reads the ones waiting for a person."""
     con = connect()

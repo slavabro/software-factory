@@ -435,10 +435,18 @@ class Desk:
                 return Response(404, pages.error_page(settings, "Change", str(e), "/projects"))
             step_entry = next((x for x in view.plan if x["id"] == args.get("step")), None)
             key, value = args.get("key", ""), args.get("value", "")
+            back = pages.flow_url(view.repo_name, view.process)
+            if key == "trusted_since":
+                ok = (step_entry is not None and step_entry["kind"] == "human"
+                      and step_entry.get("asks") == "until-trusted" and not step_entry.get("trusted_since")
+                      and len(value) == 10)
+                if not ok or step_entry is None:
+                    return Response(409, pages.error_page(settings, "Change", "only a step that asks until trusted, "
+                                                          "and isn't trusted yet, can be trusted", back))
+                return Response(200, pages.confirm_step_setting(settings, view, step_entry, key, value, form))
             if step_entry is None or key not in ops.DESK_SETTINGS or value not in view.models or step_entry.get("runs") != "subagent":
                 return Response(409, pages.error_page(settings, "Change", "the desk changes the model of a step that "
-                                                      "runs on its own context, to a model the catalog knows",
-                                                      pages.flow_url(view.repo_name, view.process)))
+                                                      "runs on its own context, to a model the catalog knows", back))
             if value == step_entry.get("model"):
                 return Response(409, pages.error_page(settings, "Change", f"{step_entry['id']} already runs on {value}",
                                                       pages.flow_url(view.repo_name, view.process)))
