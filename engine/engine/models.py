@@ -71,6 +71,7 @@ class StepInput(BaseModel):
     ref: TeamRef
     paths: RunPaths
     prompt: str = ""
+    model: str = ""  # a flow step's model (the agent command's [agent] model_args); "" = the agent's default
 
 
 class StepResult(BaseModel):
@@ -114,3 +115,84 @@ class WakeTeamResult(BaseModel):
 
 class TickInput(BaseModel):
     ref: TeamRef
+
+
+# ---- flows: a project's SDLC process run by the engine (docs/designs/flow-slice.md, sfactory/flow.py) -------------
+
+Trigger = Literal["manual", "schedule", "event", "answer"]
+
+
+class FlowRef(BaseModel):
+    repo: str  # absolute path of the repo's main checkout
+    repo_name: str
+    process: str
+
+    def team(self) -> TeamRef:
+        """The ref the worktree and agent activities take: a flow runs as the pseudo-team `flow-<process>`."""
+        return TeamRef(repo=self.repo, repo_name=self.repo_name, team=f"flow-{self.process}")
+
+    @property
+    def workflow_prefix(self) -> str:
+        return f"flow/{self.repo_name}/{self.process}"
+
+
+class FlowInput(BaseModel):
+    ref: FlowRef
+    run_id: str = ""  # "" starts a new run; set when an answer continues one
+    task: str = ""
+    trigger: Trigger = "manual"
+    event: str = ""  # the event that started it, with `data`
+    data: dict[str, str] = Field(default_factory=dict)
+    depth: int = 0  # flows started by events from flows: stops at the catalog's chain_depth
+    answer_step: str = ""  # with trigger "answer": the human step answered, and how
+    answer: str = ""
+
+
+class FlowStart(BaseModel):
+    ok: bool
+    reason: str = ""  # why it didn't start
+    run_id: str = ""
+    paths: RunPaths | None = None
+
+
+class FlowNext(BaseModel):
+    state: Literal["step", "done"]
+    result: str = ""  # with done
+    step: str = ""
+    kind: str = ""
+    how: str = ""  # conversation | subagent | exec | ask | engine
+    prompt: str = ""
+    model: str = ""
+    budget_minutes: int = 30
+    paths: RunPaths | None = None
+
+
+class FlowStepInput(BaseModel):
+    ref: FlowRef
+    run_id: str
+    step: str = ""
+    result: str = ""  # an agent step's ok / failed
+    outcome: str = ""  # a human step's answer
+
+
+class FlowStepResult(BaseModel):
+    ok: bool
+    message: str = ""
+
+
+class FlowResult(BaseModel):
+    state: str  # ok, failed, stopped, a human outcome that ended it, waiting, skipped, budget
+    run_id: str = ""
+    summary: str = ""
+
+
+class EmitInput(BaseModel):
+    event: str
+    repo: str = ""  # a repo's path: only its flows; "" = every repo the engine serves
+    data: dict[str, str] = Field(default_factory=dict)
+    depth: int = 0
+
+
+class EmitResult(BaseModel):
+    started: list[str] = Field(default_factory=list)  # workflow ids
+    stopped: str = ""  # why nothing started past the chain depth

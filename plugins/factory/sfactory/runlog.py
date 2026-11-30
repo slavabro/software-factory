@@ -216,6 +216,16 @@ def finish(run_id: str, result: str) -> Run:
     return run
 
 
+def open_runs() -> list[Run]:
+    """Every run that has not ended, oldest first: the inbox reads the ones waiting for a person."""
+    con = connect()
+    try:
+        return [_load(con, row) for row in con.execute(
+            f"SELECT {RUN_COLUMNS} FROM runs WHERE ended IS NULL ORDER BY started").fetchall()]
+    finally:
+        con.close()
+
+
 def runs(project: str, process: str | None = None, since: dt.datetime | None = None) -> list[Run]:
     con = connect()
     try:

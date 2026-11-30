@@ -1,0 +1,276 @@
+"""Activities of a flow run in the engine (FlowWorkflow): the same plan, state machine, actions and run log as a
+developer's session (sfactory/flow.py, runlog.py), with the project read from its default branch at every step, so
+a run always follows what is merged (D-14). Worktrees and agent sessions reuse the team activities (repo.py,
+agent.py) under the pseudo-team `flow-<process>`.
+
+    flow_start   the spend switch and budgets, then a run in the run log (its root: the run's worktree)
+    flow_next    what the run does next (flow.advance), with the prompt and model of an agent step
+    flow_begin   an agent step starts: the run's cost cap, then its `before` actions
+    flow_end     it ends: its `after` actions when the agent succeeded
+    flow_exec    a check or command step's commands
+    flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
+    flow_answer  the answer, when a new workflow continues the run
+    emit_event   an event: every flow listening for it starts (to the catalog's chain depth)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from temporalio import activity
+from temporalio.client import Client
+from temporalio.common import WorkflowIDReusePolicy
+from temporalio.exceptions import ApplicationError
+
+from engine import factory
+from engine import settings as settings_mod
+from engine.factory import config
+from engine.factory import flow as factory_flow
+from engine.factory import runlog
+from engine.models import (
+    EmitInput,
+    EmitResult,
+    FlowInput,
+    FlowNext,
+    FlowRef,
+    FlowStart,
+    FlowStepInput,
+    FlowStepResult,
+    RunPaths,
+)
+from engine.settings import TASK_QUEUE, EngineSettings
+
+def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
+    """A run's worktree, branch and log, all named by its run log id (an answer continues in the same worktree)."""
+    team = f"flow-{ref.process}"
+    logs = settings.state / "logs" / ref.repo_name / team
+    return RunPaths(
+        worktree=str(settings.state / "worktrees" / ref.repo_name / team / run_id),
+        branch=f"factory/{team}/{run_id}",
+        log=str(logs / f"{run_id}.log"),
+        report=str(logs / f"{run_id}.report.md"),
+    )
+
+
+@contextmanager
+def merged(ref: FlowRef) -> Iterator[Any]:
+    """The project as its default branch has it (fetched by flow_start; later steps read the fetched ref)."""
+    cfg = config.load(Path(ref.repo))
+    with factory_flow.at_ref(Path(ref.repo), f"origin/{cfg.default_branch}") as project:
+        yield project
+
+
+def _flow_error(e: Exception) -> ApplicationError:
+    return ApplicationError(str(e), type="FlowRefused", non_retryable=True)
+
+
+class FlowActivities:
+    def __init__(self, client: Client, settings: EngineSettings) -> None:
+        self.client = client
+        self.settings = settings
+
+    @activity.defn(name="flow_start")
+    async def flow_start(self, inp: FlowInput) -> FlowStart:
+        def go() -> FlowStart:
+            ref = inp.ref
+            cfg = config.load(Path(ref.repo))
+            subprocess.run(["git", "fetch", "--quiet", "origin", cfg.default_branch], cwd=ref.repo,
+                           capture_output=True, timeout=120)
+            if not config.committed(Path(ref.repo), f"origin/{cfg.default_branch}"):
+                return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {cfg.default_branch}")
+            with merged(ref) as project:
+                if ref.process not in project.processes:
+                    return FlowStart(ok=False, reason=f"no flow {ref.process} on {cfg.default_branch}")
+                entries = factory_flow.plan(project, ref.process)
+                if conditions := [e["id"] for e in entries if e["condition"]]:
+                    return FlowStart(ok=False, reason=f"steps with a condition can't run yet: {', '.join(conditions)}")
+                if "engine" not in project.processes[ref.process].get("runs_in", []):
+                    return FlowStart(ok=False, reason=f"{ref.process} doesn't run in the engine (runs_in)")
+            if not settings_mod.load().unattended:
+                return FlowStart(ok=False, reason="unattended runs are off (the spend switch)")
+            over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
+            if over:
+                return FlowStart(ok=False, reason="budget " + "; ".join(over))
+            run = runlog.start(ref.repo_name, "", ref.process, task=inp.task, session="", executor="engine",
+                               billing="plan")
+            paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
+            Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
+            runlog_root(run.id, paths.worktree)
+            return FlowStart(ok=True, run_id=run.id, paths=paths)
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_next")
+    async def flow_next(self, inp: FlowStepInput) -> FlowNext:
+        def go() -> FlowNext:
+            run = runlog.get(inp.run_id)
+            if run is None:
+                raise _flow_error(ValueError(f"no run {inp.run_id}"))
+            with merged(inp.ref) as project:
+                nxt = factory_flow.advance(project, run)
+                budget = int(project.processes[inp.ref.process].get("limits", {}).get("budget_minutes", 0))
+            paths = flow_paths(self.settings, inp.ref, run.id)
+            if nxt["state"] == "done":
+                return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
+            entry = nxt["step"]
+            prompt = model = ""
+            minutes = 30
+            if entry["kind"] == "agent":
+                prompt = f"/{entry['skill']} {run.task}".strip()
+                if entry.get("instructions"):
+                    prompt += "\n\n" + entry["instructions"]
+                model = entry.get("model", "")
+                minutes = int(entry["settings"].get("budget_minutes", {}).get("value") or budget or 30)
+            return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
+                            model=model, budget_minutes=minutes, paths=paths)
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_begin")
+    async def flow_begin(self, inp: FlowStepInput) -> FlowStepResult:
+        def go() -> FlowStepResult:
+            run = runlog.get(inp.run_id)
+            assert run is not None
+            with merged(inp.ref) as project:
+                cap = project.processes[inp.ref.process].get("limits", {}).get("budget_usd")
+                if cap and run.open_step is None:
+                    spent = factory_flow.run_cost(run)
+                    if spent >= float(cap):
+                        runlog.finish(run.id, "budget")
+                        return FlowStepResult(ok=False, message=f"the run's cost cap is reached: ${spent:.2f} of ${cap}")
+                try:
+                    began = factory_flow.begin(project, run.id, inp.step)
+                except factory_flow.FlowError as e:
+                    raise _flow_error(e) from None
+            failed = [h for h in began["hooks"] if h["code"] and h["blocking"]]
+            return FlowStepResult(ok=bool(began["ok"]), message="; ".join(
+                f"{h['name']} exited {h['code']}" for h in failed))
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_end")
+    async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
+        def go() -> FlowStepResult:
+            with merged(inp.ref) as project:
+                try:
+                    ended = factory_flow.end(project, inp.run_id, inp.step, inp.result or "failed")
+                except factory_flow.FlowError as e:
+                    raise _flow_error(e) from None
+            return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]))
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_exec")
+    async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
+        def go() -> FlowStepResult:
+            with merged(inp.ref) as project:
+                try:
+                    done = factory_flow.execute(project, inp.run_id, inp.step)
+                except factory_flow.FlowError as e:
+                    raise _flow_error(e) from None
+            return FlowStepResult(ok=bool(done["ok"]), message=str(done["result"]))
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_wait")
+    async def flow_wait(self, inp: FlowStepInput) -> FlowStepResult:
+        """The human step opens: the run waits in the inbox. Asking again (a retry) changes nothing."""
+        def go() -> FlowStepResult:
+            run = runlog.get(inp.run_id)
+            assert run is not None
+            if run.open_step is None:
+                runlog.begin(run.id, inp.step)
+            return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}")
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_answer")
+    async def flow_answer(self, inp: FlowStepInput) -> FlowStepResult:
+        def go() -> FlowStepResult:
+            with merged(inp.ref) as project:
+                try:
+                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome)
+                except factory_flow.FlowError as e:
+                    raise _flow_error(e) from None
+            return FlowStepResult(ok=True, message=inp.outcome)
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_emit")
+    async def flow_emit(self, inp: FlowStepInput) -> FlowStepResult:
+        """An event step: its event starts every listening flow in this repo, one level deeper; the step is ok."""
+        run = runlog.get(inp.run_id)
+        assert run is not None
+        with merged(inp.ref) as project:
+            entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
+        runlog.begin(run.id, inp.step)
+        started = await emit(self.client, self.settings, EmitInput(event=entry.get("event", ""), repo=inp.ref.repo,
+                                                                     data={"run": run.id, "task": run.task}, depth=1))
+        runlog.end(run.id, "ok")
+        return FlowStepResult(ok=True, message=f"started {len(started.started)}")
+
+    @activity.defn(name="emit_event")
+    async def emit_event(self, inp: EmitInput) -> EmitResult:
+        return await emit(self.client, self.settings, inp)
+
+
+def runlog_root(run_id: str, root: str) -> None:
+    """Set a run's root once its id is known (the worktree is named after it)."""
+    con = runlog.connect()
+    try:
+        con.execute("UPDATE runs SET root=? WHERE id=?", (root, run_id))
+        con.commit()
+    finally:
+        con.close()
+
+
+def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]]:
+    """(root, name) of every repo the engine serves, or just `repo`, as each default branch names it."""
+    out = []
+    for root in settings.repo_paths():
+        if repo and Path(repo).resolve() != root:
+            continue
+        try:
+            name = config.load_ref(root, f"origin/{config.load(root).default_branch}").name
+        except Exception:  # noqa: BLE001 — a repo that can't be read starts nothing
+            continue
+        out.append((root, name))
+    return out
+
+
+async def start_flow(client: Client, inp: FlowInput, key: str) -> str:
+    """Start a flow run under `flow/<repo>/<process>/<key>`; the id is free to reuse once that run has closed."""
+    from engine.workflows.flow import FlowWorkflow
+
+    workflow_id = f"{inp.ref.workflow_prefix}/{key}"
+    await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE,
+                                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE)
+    return workflow_id
+
+
+async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> EmitResult:
+    """Start every flow that listens for `inp.event` (in `inp.repo`, or in every repo), unless the chain is too deep."""
+    def listening() -> tuple[list[tuple[FlowRef, int]], int]:
+        found, depth_limit = [], 3
+        for root, name in repo_refs(settings, inp.repo):
+            ref0 = FlowRef(repo=str(root), repo_name=name, process="")
+            with merged(ref0) as project:
+                depth_limit = project.catalog.chain_depth
+                found += [(FlowRef(repo=str(root), repo_name=name, process=pid), depth_limit)
+                          for pid in factory_flow.listeners(project, inp.event)]
+        return found, depth_limit
+
+    targets, limit = await asyncio.to_thread(listening)
+    if inp.depth > limit:
+        return EmitResult(stopped=f"{inp.event}: the chain of flows starting each other stopped at depth {limit}")
+    started = []
+    for ref, _ in targets:
+        started.append(await start_flow(client, FlowInput(ref=ref, trigger="event", event=inp.event, data=inp.data,
+                                                          task=inp.data.get("task", ""), depth=inp.depth),
+                                        f"{inp.event}-{uuid.uuid4().hex[:8]}"))
+    return EmitResult(started=started)

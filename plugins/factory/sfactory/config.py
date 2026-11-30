@@ -167,6 +167,9 @@ class Config:
     agent_allowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS))
     agent_disallowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_DISALLOWED_TOOLS))
     agent_timeout_minutes: int = 180
+    # Appended to the agent command when a step names a model ({model} = the catalog alias, e.g. "sonnet"); [] when
+    # the agent client takes no model.
+    agent_model_args: list[str] = field(default_factory=lambda: ["--model", "{model}"])
     report_with: str = ""  # shell command run with {file} = the run's digest; empty = path printed to the log
     upgrade: Upgrade = field(default_factory=Upgrade)
     specs: Specs = field(default_factory=Specs)
@@ -197,7 +200,8 @@ SECTIONS = {
     "land": {"with"},
     "tasks": {"system", "new", "exists", "legacy_duplicate_ids", "id_pattern"},
     "worktree": {"setup", "path"},
-    "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes"},
+    "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
+              "model_args"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "specs": {f.name for f in fields(Specs)},
@@ -351,6 +355,7 @@ def parse(root: Path, text: str | None, path: Path) -> Config:
     cfg.agent_disallowed_tools = list(agent.get("disallowed_tools", cfg.agent_disallowed_tools))
     cfg.agent_disallowed_tools += [t for t in agent.get("extra_disallowed_tools", []) if t not in cfg.agent_disallowed_tools]
     cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
+    cfg.agent_model_args = [str(a) for a in agent.get("model_args", cfg.agent_model_args)]
     cfg.report_with = str(raw.get("report", {}).get("with", cfg.report_with))
     for key, value in raw.get("upgrade", {}).items():
         setattr(cfg.upgrade, key, value)

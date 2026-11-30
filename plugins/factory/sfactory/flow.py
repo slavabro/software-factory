@@ -329,23 +329,28 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
             by_skill.setdefault(e["skill"], e["id"])
     windows: dict[str, list[tuple[dt.datetime, dt.datetime, str, str, str]]] = {}
     for run in runs:
-        if run.process != pid or not run.session:
+        if run.process != pid:
+            continue
+        key = run_key(run)
+        if not key:
             continue
         for s in run.steps:
             begun = runlog.parse_ts(s.begun)
             ended = runlog.parse_ts(s.ended) or runlog.parse_ts(run.ended) or dt.datetime.now(dt.timezone.utc)
             if begun:
-                windows.setdefault(run.session, []).append((begun, ended, s.step, run.billing, run.id))
+                windows.setdefault(key, []).append((begun, ended, s.step, run.billing, run.id))
     buckets = {e["id"]: _bucket() for e in entries}
     outside, total = _bucket(), _bucket()
-    relevant: set[str] = set(windows)
     mine = [r for r in records if r.project == project.cfg.name and r.source == "session"]
+    relevant: set[str] = {k for k in windows if not k.startswith("/")}
     relevant |= {r.session_id for r in mine if r.skill in by_skill}
+    roots = [k for k in windows if k.startswith("/")]
     for r in mine:
-        if r.session_id not in relevant:
+        root = next((k for k in roots if record_in(r, k)), None)
+        if r.session_id not in relevant and root is None:
             continue
         placed = False
-        for begun, ended, step, billing, run_id in windows.get(r.session_id, ()):
+        for begun, ended, step, billing, run_id in windows.get(root or r.session_id, ()):
             if begun <= r.ts <= ended:
                 _add(buckets[step], r, billing, run_id)
                 _add(total, r, billing, run_id)
@@ -366,6 +371,19 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
     }
 
 
+def run_key(run: runlog.Run) -> str:
+    """How a run's turns are found: by its chat session (a run in a developer's session), else by its worktree (the
+    engine runs each agent step as its own session in the run's worktree, recorded as the run's root)."""
+    if run.session:
+        return run.session
+    return run.root if run.executor == "engine" and run.root.startswith("/") else ""
+
+
+def record_in(record: Any, root: str) -> bool:
+    cwd = getattr(record, "cwd", "") or ""
+    return cwd == root or cwd.startswith(root.rstrip("/") + "/")
+
+
 def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[str, Any]]:
     """Each run, newest first, with every step attempt: its times, model, result, and the tokens and cost of the turns
     its session made while the step was open."""
@@ -374,7 +392,11 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
         by_session.setdefault(r.session_id, []).append(r)
     out = []
     for run in sorted(runs, key=lambda x: x.started, reverse=True):
-        mine = by_session.get(run.session, []) if run.session else []
+        key = run_key(run)
+        if key.startswith("/"):
+            mine = [r for r in records if record_in(r, key)]
+        else:
+            mine = by_session.get(key, []) if key else []
         steps, total_cost, total_tokens = [], 0.0, 0
         for s in run.steps:
             begun = runlog.parse_ts(s.begun)
@@ -701,3 +723,39 @@ def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
         cfg = config_mod.load(Path(tmp))
         cfg.name = cfg0.name
         yield sdlc.load(cfg)
+
+
+# ---- triggers and the inbox: what starts a flow, and what waits for a person ---------------------------------------
+
+def listeners(project: sdlc.Project, event: str) -> list[str]:
+    """The flows that start on `event` (an `event:` trigger), by id."""
+    return sorted(pid for pid, proc in project.processes.items()
+                  if any(isinstance(t, dict) and t.get("event") == event for t in proc.get("triggers", [])))
+
+
+def scheduled(project: sdlc.Project) -> list[tuple[str, int, str]]:
+    """(flow id, trigger index, cron) for every `schedule:` trigger, in file order."""
+    return [(pid, i, t["schedule"]) for pid, proc in sorted(project.processes.items())
+            for i, t in enumerate(proc.get("triggers", [])) if isinstance(t, dict) and isinstance(t.get("schedule"), str)]
+
+
+def run_cost(run: runlog.Run) -> float:
+    """What an engine run has cost so far: every session in its worktree (cheap: that folder's transcripts only)."""
+    from .usage import spend_under
+
+    return spend_under(Path(run.root)) if run.executor == "engine" and run.root.startswith("/") else 0.0
+
+
+def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
+    """The person's decision a run is waiting for (its open step is a human step), with what it takes to decide."""
+    open_step = run.open_step
+    if run.ended or open_step is None:
+        return None
+    entry = next((e for e in plan(project, run.process) if e["id"] == open_step.step), None)
+    if entry is None or entry["kind"] != "human":
+        return None
+    return {"run": run.id, "project": run.project, "process": run.process,
+            "name": project.processes[run.process].get("name", run.process), "task": run.task,
+            "step": entry["id"], "step_name": entry["name"], "shows": entry.get("shows", ""),
+            "outcomes": entry.get("outcomes", []), "exits": entry.get("exits", {}), "since": open_step.begun,
+            "executor": run.executor}

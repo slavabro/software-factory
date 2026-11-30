@@ -165,6 +165,23 @@ class FlowRenderTest(unittest.TestCase):
         self.assertNotIn("<form", pages.flow_page(settings, view(), None, form=""))
 
 
+class InboxRenderTest(unittest.TestCase):
+    def test_waiting_for_you_is_first_with_one_click_answers(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "task": "T-7",
+                "step": "approve", "step_name": "Approve the design", "shows": "the design and its review",
+                "outcomes": ["approved", "changes", "rejected", "timeout"], "exits": {}, "executor": "engine",
+                "since": "2026-11-29T10:00:00+00:00"}
+        html = pages.inbox_html([item, dict(item, run="demo-2", executor="session")], settings, form="tok")
+        self.assertIn('Waiting for you <span class="count">2</span>', html)
+        self.assertIn("<strong>Approve the design</strong>", html)
+        self.assertEqual(html.count('action="/act/answer"'), 3)  # approve, changes, reject: the engine run only
+        self.assertIn("answer it there", html)
+        self.assertIn('name="outcome" value="changes"', html)
+        self.assertIn("Nothing waits for you", pages.inbox_html([], settings))
+        self.assertIn("by hand", pages.trigger_words(view()))
+
+
 class ProjectsListTest(unittest.TestCase):
     def test_each_repo_card_links_its_processes_or_says_why_not(self):
         repo = ops.RepoView("~/x", "/x", "demo")

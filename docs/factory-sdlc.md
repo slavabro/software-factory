@@ -51,6 +51,15 @@ commands in the same order behind the same people. **runs**: anything else in th
 code. **outside**: a file outside the folder. A product's CI runs `factory sdlc check` and gates a light path on
 `factory sdlc diff origin/<default> --require settings`.
 
+**In the engine** (`runs_in` has `engine`), a flow runs unattended as `FlowWorkflow` (engine/workflows/flow.py): the same
+plan, state machine, actions and run log, in a fresh worktree of the default branch, each agent step its own session
+on its model (`[agent] model_args`). It starts by hand (`factory engine flow run --repo R --process P --task T`), on a
+`schedule:` trigger (a Temporal Schedule, created paused until the flow has run once by hand) or on an `event:`
+trigger (`factory engine emit EVENT`, an event step, or the event reader). A human step makes the run wait in the
+inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow; the answer (`factory engine flow
+answer RUN STEP OUTCOME`, or one click on the Desk) continues it. `limits.budget_usd` caps what a run may spend; the
+spend switch and the hard budgets stop a run before it starts.
+
 `/factory:run PROCESS --task ID` drives a run with these commands (the session executor). Each `run` command prints
 JSON with the step it did and `next`, and exits 1 when a step or a blocking action failed or the request was refused
 (a step that isn't the run's next). Runs are recorded in `runs.db` in the factory's state folder (`sfactory/runlog.py`:

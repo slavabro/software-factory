@@ -262,6 +262,12 @@ class Desk:
             self._flows[key] = (now, view)
         return view
 
+    def waiting(self) -> list[dict[str, Any]]:
+        try:
+            return ops.inbox(self.load_settings())
+        except Exception:  # noqa: BLE001 — the inbox never fails the overview
+            return []
+
     def repo_processes(self, live: pages.Live) -> dict[str, dict[str, str] | str]:
         out: dict[str, dict[str, str] | str] = {}
         for r in live.snap.repos if live.snap else ():
@@ -332,8 +338,9 @@ class Desk:
         if path == "/":
             live = self.live(settings, pages.RECENT)
             notice = pages.spend_notice(settings) if done == "spend" else ""
+            notice = pages.answer_notice(args) if done == "answer" else notice
             return Response(200, pages.overview(settings, live, *self.repo_reads(live), form, notice,
-                                                self.repo_processes(live)))
+                                                self.repo_processes(live), self.waiting()))
         if path == "/projects":
             live = self.live(settings, team_runs=lambda snap: {t.ref.workflow_id: 1 for r in snap.repos for t in r.teams})
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
@@ -497,6 +504,10 @@ class Desk:
             return "/projects?" + urlencode({"done": "remove-repo", "entry": removed.entry, "repo": removed.name})
         if action == "deploy":
             return pages.deploy_url(ops.start_deploy(settings, who="desk").deploy_id)
+        if action == "answer":
+            run_id, step, outcome = fields.get("run", ""), fields.get("step", ""), fields.get("outcome", "")
+            self.on_engine(settings, lambda c: ops.answer_flow(c, settings, run_id, step, outcome, who="desk"))
+            return "/?" + urlencode({"done": "answer", "step": step, "outcome": outcome})
         if action == "sdlc-init":
             repo_name, process = fields.get("repo", ""), fields.get("process", "").strip()
             made = ops.add_flow(settings, repo_name, process, fields.get("name", "").strip(),
