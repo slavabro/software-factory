@@ -682,7 +682,7 @@ def _start_deploy(settings: EngineSettings, who: Who) -> DeployRun:
 # ---- each project's SDLC: its processes, a flow's steps and spend, one setting changed by PR ------------------------
 
 FLOW_WINDOW_DAYS = 30  # the spend a flow page shows
-DESK_SETTINGS = ("model",)  # what the desk changes on a step (the CLI's `factory sdlc set` changes any setting)
+DESK_SETTINGS = ("model", "trusted_since")  # what the desk changes on a step (`factory sdlc set` changes any)
 
 
 @dataclass(frozen=True)
@@ -755,6 +755,9 @@ def set_step(settings: EngineSettings, repo_name: str, process: str, step: str, 
     entry = next((e for e in view.plan if e["id"] == step), None)
     if entry is None:
         raise OpError(f"{process} has no step {step}")
+    if key == "trusted_since":
+        if entry["kind"] != "human" or entry.get("asks") != "until-trusted":
+            raise OpError(f"{step} doesn't ask until trusted")
     if key == "model":
         if value not in view.models:
             raise OpError(f"{value} is not a model the catalog knows ({', '.join(view.models)})")

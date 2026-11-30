@@ -180,6 +180,11 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn('name="outcome" value="changes"', html)
         self.assertIn("Nothing waits for you", pages.inbox_html([], settings))
         self.assertIn("by hand", pages.trigger_words(view()))
+        trusted = dict(item, asks="until-trusted", streak=10, trust_after=10)
+        html = pages.inbox_html([trusted], settings, form="tok")
+        self.assertIn("Approved as is 10 times in a row: it can stop asking", html)
+        self.assertIn('name="key" value="trusted_since"', html)
+        self.assertIn("offers to stop asking after 10", pages.inbox_html([dict(trusted, streak=3)], settings, "tok"))
 
 
 class ProjectsListTest(unittest.TestCase):

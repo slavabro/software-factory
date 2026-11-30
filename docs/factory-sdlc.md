@@ -60,6 +60,16 @@ inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. `limits.budget_usd` caps what a run may spend; the
 spend switch and the hard budgets stop a run before it starts.
 
+**Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `ci.failed`, `ci.passed`,
+`issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule `events/poll`;
+`sfactory/events.py`): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
+numbers, branches, titles and links read. Each starts every flow listening for it in that repo, with its data
+(`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`).
+
+**ASK or AUTO (D-7).** A human step with `asks: until-trusted` asks until the principal trusts it: the inbox shows how
+many times in a row it was approved as is, and from the catalog's `trust_after` (10) offers **Trust it**, a PR adding
+`trusted_since: YYYY-MM-DD` to the step (reviewed as code: it changes who is asked). A trusted step approves itself.
+
 `/factory:run PROCESS --task ID` drives a run with these commands (the session executor). Each `run` command prints
 JSON with the step it did and `next`, and exits 1 when a step or a blocking action failed or the request was refused
 (a step that isn't the run's next). Runs are recorded in `runs.db` in the factory's state folder (`sfactory/runlog.py`:

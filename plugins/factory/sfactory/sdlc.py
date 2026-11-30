@@ -46,7 +46,7 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
                         "before", "after"}),
     "check": frozenset({"blocking", "on_fail"}),
     "command": frozenset({"env", "on_fail"}),
-    "human": frozenset({"asks", "ask_when", "shows", "exits", "timeout_hours"}),
+    "human": frozenset({"asks", "ask_when", "shows", "exits", "timeout_hours", "trusted_since"}),
     "event": frozenset({"event"}),
 }
 COMMON_KEYS = frozenset({"id", "type", "block", "condition", "description"})
@@ -346,6 +346,9 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, block: 
         return whole(1)
     if key in ("fresh_context", "blocking"):
         return [] if isinstance(value, bool) else [f"{key}: must be true or false"]
+    if key == "trusted_since":
+        ok = isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
+        return [] if ok else ["trusted_since: the date the principal trusted it, YYYY-MM-DD (D-7)"]
     if key in ("instructions", "shows", "ask_when", "env"):
         return [] if isinstance(value, str) and value.strip() else [f"{key}: must be text"]
     if key == "asks":
@@ -626,6 +629,8 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
                     found.append(f"output `{name}` needs autonomy `{least}` or more (the step has `{level}`)")
         if kind == "human" and values["asks"][0] == "when" and not values.get("ask_when", (None,))[0]:
             found.append("asks `when` needs `ask_when` (the rule)")
+        if kind == "human" and "trusted_since" in step and values["asks"][0] != "until-trusted":
+            found.append("`trusted_since` belongs only to a step that asks until-trusted (D-7)")
     if kind == "event" and "event" not in step:
         found.append("an event step names its `event`")
     if kind == "command" and block and block.touches == "deploy" and "env" not in step and "env" not in block.defaults:

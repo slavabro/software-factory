@@ -31,6 +31,7 @@ from engine import factory
 from engine import settings as settings_mod
 from engine.factory import config
 from engine.factory import flow as factory_flow
+from engine.factory import events as factory_events
 from engine.factory import runlog
 from engine.models import (
     EmitInput,
@@ -217,6 +218,36 @@ class FlowActivities:
     @activity.defn(name="emit_event")
     async def emit_event(self, inp: EmitInput) -> EmitResult:
         return await emit(self.client, self.settings, inp)
+
+    @activity.defn(name="poll_events")
+    async def poll_events(self) -> EmitResult:
+        """GitHub's events for every repo whose flows listen to any (sfactory/events.py): each new one fires once."""
+        def read_all() -> list[tuple[str, factory_events.Event]]:
+            found = []
+            for root, name in repo_refs(self.settings):
+                ref = FlowRef(repo=str(root), repo_name=name, process="")
+                with merged(ref) as project:
+                    wanted = factory_flow.events_listened(project) & set(factory_events.GITHUB_EVENTS)
+                if not wanted:
+                    continue
+                branch = config.load(root).default_branch
+                seen_path = self.settings.state / "events" / f"{name}.json"
+                try:
+                    events = factory_events.read(root, branch, wanted)
+                except factory_events.EventReadError as e:
+                    activity.logger.warning(f"{name}: {e}")
+                    continue
+                fresh, seen = factory_events.new(events, factory_events.load_seen(seen_path))
+                factory_events.save_seen(seen_path, seen)
+                found += [(str(root), ev) for ev in fresh]
+            return found
+
+        fired = await asyncio.to_thread(read_all)
+        started: list[str] = []
+        for repo, ev in fired:
+            result = await emit(self.client, self.settings, EmitInput(event=ev.name, repo=repo, data=ev.data))
+            started += result.started
+        return EmitResult(started=started)
 
 
 def runlog_root(run_id: str, root: str) -> None:

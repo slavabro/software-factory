@@ -534,5 +534,77 @@ class DiffTests(Base):
         self.assertEqual(self.verdict(repo, gates)[1]["verdict"], "runs")
 
 
+FAKE_GH_EVENTS = """#!/usr/bin/env python3
+import json, os, sys
+state = json.load(open(os.environ["FAKE_GH_STATE"]))
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_STATE"] + ".calls", "a") as f:
+    f.write(" ".join(args[:2]) + "\\n")
+print(json.dumps(state.get(" ".join(args[:2]), [])))
+"""
+
+
+class EventTests(Base):
+    def gh(self, state):
+        path = self.base / "gh-state.json"
+        path.write_text(json.dumps(state))
+        gh = self.base / "gh"
+        gh.write_text(FAKE_GH_EVENTS)
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        os.environ["FAKE_GH_STATE"] = str(path)
+        self.addCleanup(os.environ.pop, "FAKE_GH_STATE", None)
+        return str(gh)
+
+    def test_the_first_read_takes_stock_and_later_reads_fire_each_new_event_once(self):
+        from sfactory import events
+        pr = {"number": 4, "state": "MERGED", "headRefName": "f/x", "title": "x", "url": "u", "mergedAt": "2026-11-30"}
+        gh = self.gh({"pr list": [pr], "run list": [
+            {"databaseId": 9, "status": "completed", "conclusion": "failure", "workflowName": "CI", "headSha": "abc",
+             "url": "r"}, {"databaseId": 10, "status": "in_progress", "conclusion": "", "workflowName": "CI"}]})
+        got = events.read(self.base, "main", {"pr.merged", "ci.failed"}, gh=gh)
+        self.assertEqual([e.id for e in got], ["pr.merged:#4", "ci.failed:9"])
+        self.assertEqual(got[0].data["branch"], "f/x")
+        fresh, seen = events.new(got, [])
+        self.assertEqual(fresh, [])  # history, not news
+        again, seen = events.new(got, seen)
+        self.assertEqual(again, [])
+        later = got + [events.Event("pr.merged", "pr.merged:#5", {"pr": "5"})]
+        fresh, seen = events.new(later, seen)
+        self.assertEqual([e.id for e in fresh], ["pr.merged:#5"])
+        self.assertEqual(events.new(later, seen)[0], [])
+        calls = (self.base / "gh-state.json.calls").read_text().split()
+        self.assertNotIn("issue", calls)  # only what some flow listens for is read
+
+    def test_trust_a_streak_of_approvals_and_a_trusted_step_approves_itself(self):
+        trusting = json.loads(json.dumps(FEATURE))
+        trusting["steps"][1]["asks"] = "until-trusted"
+        repo = make_project(self.base, {"feature": trusting})
+        for answer in ("changes", "approved", "approved"):
+            run = runlog.start("shop", str(repo), "feature")
+            with flow.at_ref(repo, "origin/main") as p:
+                flow.begin(p, run.id, "design")
+                flow.end(p, run.id, "design", "ok")
+                flow.answer(p, run.id, "approve", answer)
+        self.assertEqual(runlog.streak("shop", "feature", "approve"), 2)
+        run = runlog.start("shop", str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            item = flow.waiting(p, runlog.get(run.id)) or {}
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "approve")  # still asks
+        trusting["steps"][1]["trusted_since"] = "2026-11-30"
+        trusted = make_project(self.base / "t", {"feature": trusting})
+        run = runlog.start("shop", str(trusted), "feature")
+        with flow.at_ref(trusted, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")  # approved itself
+        bad = json.loads(json.dumps(FEATURE))
+        bad["steps"][1]["trusted_since"] = "soon"
+        errors = "\n".join(sdlc.check(config.load(make_project(self.base / "b", {"feature": bad}))).errors)
+        self.assertIn("trusted_since: the date", errors)
+        self.assertIn("belongs only to a step that asks until-trusted", errors)
+
+
 if __name__ == "__main__":
     unittest.main()

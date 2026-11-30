@@ -53,6 +53,17 @@ AFTER = {
 }
 
 
+ON_MERGE = {
+    "name": "On merge", "runs_in": ["engine"], "triggers": [{"event": "pr.merged"}],
+    "stages": [{"name": "All", "steps": ["note"]}],
+    "steps": [{"id": "note", "type": "check", "block": "factory:verify"}],
+}
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+print(json.dumps(json.load(open(os.environ["FAKE_GH_STATE"])).get(" ".join(sys.argv[1:3]), [])))
+"""
+
+
 def make_flow_repo(base: Path) -> Path:
     origin, repo = base / "origin.git", base / "repo"
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
@@ -71,6 +82,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory/processes").mkdir()
     (repo / ".factory/processes/demo.json").write_text(json.dumps(DEMO, indent=2))
     (repo / ".factory/processes/after.json").write_text(json.dumps(AFTER, indent=2))
+    (repo / ".factory/processes/on-merge.json").write_text(json.dumps(ON_MERGE, indent=2))
     (repo / ".gitignore").write_text("built\n")
     git("add", "-A", cwd=repo)
     git("commit", "-q", "-m", "init", cwd=repo)
@@ -178,6 +190,29 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("spend switch", res["summary"])
             self.assertEqual(self.calls(), [])
 
+    async def test_a_merged_pr_read_from_github_starts_the_flow_listening_once(self):
+        state = self.base / "gh.json"
+        gh_dir = self.base / "bin"
+        gh_dir.mkdir()
+        (gh_dir / "gh").write_text(FAKE_GH)
+        (gh_dir / "gh").chmod(0o755)
+        merged = {"number": 7, "state": "MERGED", "headRefName": "f/x", "title": "x", "url": "u", "mergedAt": "now"}
+        with mock.patch.dict(os.environ, {"PATH": f"{gh_dir}:{os.environ['PATH']}", "FAKE_GH_STATE": str(state)}):
+            from engine.activities.flows import FlowActivities
+
+            acts = FlowActivities(self.client, self.settings)
+            async with self.worker:
+                await self.current()
+                state.write_text(json.dumps({"pr list": [merged]}))
+                self.assertEqual((await acts.poll_events()).started, [])  # the first read takes stock
+                state.write_text(json.dumps({"pr list": [merged, dict(merged, number=8)]}))
+                second = await acts.poll_events()
+                self.assertEqual(len(second.started), 1)
+                self.assertTrue(second.started[0].startswith("flow/demo/on-merge/pr.merged-"))
+                self.assertEqual((await acts.poll_events()).started, [])  # fired once
+                run = await self.result(second.started[0])
+                self.assertEqual(runlog.get(run["run_id"]).steps[0].step, "note")
+
     async def test_schedule_triggers_become_temporal_schedules(self):
         report = await schedules.reconcile(self.client, self.settings)
         sid = "schedule/demo/flow-after-1"
@@ -188,6 +223,9 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(desc.schedule.state.note, schedules.NEW_FLOW_NOTE)
         again = await schedules.reconcile(self.client, self.settings)
         self.assertFalse(any(sid in line for line in again), again)  # unchanged: left alone
+        self.assertTrue(any("events/poll" in line for line in report), report)  # GitHub's events every 2 min
+        poll = await self.client.get_schedule_handle(schedules.EVENTS_SCHEDULE).describe()
+        self.assertEqual(poll.schedule.action.workflow, "EventPoll")
 
 
 if __name__ == "__main__":
