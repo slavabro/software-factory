@@ -8,7 +8,7 @@ deterministic commands around its steps. The one record every executor writes (a
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
     hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a check's command
     finish(run_id, result) -> Run               the run ends: ok, failed, stopped, or a human outcome that ended it
-    get(run_id) -> Run | None;  runs(project, process, since) -> list[Run]
+    get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
 
 Store: SQLite `runs.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
 `$FACTORY_RUNS_DB` overrides the file). Not the usage cache: that one is rebuilt from transcripts, runs are not, so
@@ -261,6 +261,16 @@ def open_runs() -> list[Run]:
     try:
         return [_load(con, row) for row in con.execute(
             f"SELECT {RUN_COLUMNS} FROM runs WHERE ended IS NULL ORDER BY started").fetchall()]
+    finally:
+        con.close()
+
+
+def recent(limit: int = 20) -> list[Run]:
+    """The latest runs of every project and process on this machine, newest first."""
+    con = connect()
+    try:
+        return [_load(con, row) for row in con.execute(
+            f"SELECT {RUN_COLUMNS} FROM runs ORDER BY started DESC LIMIT ?", (limit,)).fetchall()]
     finally:
         con.close()
 

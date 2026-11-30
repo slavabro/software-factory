@@ -586,13 +586,39 @@ def team_page(settings: EngineSettings, live: Live, team: ops.TeamView | None, t
     return layout(f"{ref.repo_name} · {ref.team}", "", settings, live, body)
 
 
-def runs_page(settings: EngineSettings, live: Live) -> str:
+def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
+    """Every project's latest flow runs, from the run log: in a session or in the engine, newest first."""
+    if not runs:
+        return ('<p class="note">No flow has run yet. Start one with <code>/factory:run</code> in a session, or '
+                '<code>factory engine flow run</code>.</p>')
+    rows = ""
+    for r in runs:
+        url = "/run?" + urlencode({"repo": r.project, "process": r.process, "id": r.id})
+        took_s = ((datetime.fromisoformat(r.ended) - datetime.fromisoformat(r.started)).total_seconds()
+                  if r.ended else None)
+        state = result_mark(r.result) if r.ended else (
+            mark("paused", "Waiting") if r.open_step is None else mark("running", "Running"))
+        rows += (f'<tr><td>{link(url, r.task or r.id)}</td><td>{e(r.project)} · {e(r.process)}</td>'
+                 f'<td>{when(datetime.fromisoformat(r.started), settings)} <span class="note">{since_words(r.started)}'
+                 f'</span></td><td>{state}</td><td>{e("engine" if r.executor == "engine" else "session")}'
+                 f'{" · " + e(r.event) if r.event else ""}</td><td class="num">{took(took_s) if took_s else "—"}</td></tr>')
+    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (
+        ("Task", ""), ("Flow", ""), ("Started", ""), ("Result", ""), ("Ran in", ""), ("Took", ' class="num"')))
+    return (f'<div class="scroll"><table class="flowt plain-table"><thead><tr>{head}</tr></thead>'
+            f'<tbody>{rows}</tbody></table></div>')
+
+
+def runs_page(settings: EngineSettings, live: Live, flow_runs: list[Any] | None = None) -> str:
+    """Flow runs first (what the principal starts and answers), then the standing teams' runs."""
+    flows = f'<section><h2>Flow runs</h2>{flow_runs_html(flow_runs or [], settings)}</section>'
     snap = live.snap
     if snap is None:
-        return layout("Runs", "/runs", settings, live, unreachable(live))
-    body = (f'<section><h2>Running now</h2>{run_list(snap.open_runs, settings, "No team is running.")}</section>'
-            f'<section><h2>Finished</h2><p class="note">The latest {RECENT_RUNS}, newest first; older runs are in '
-            f'{link(ui_url(settings, "workflows"), "Temporal UI", external=True)}.</p>'
+        return layout("Runs", "/runs", settings, live, flows + unreachable(live))
+    older = info(f"The latest {RECENT_RUNS}, newest first; older runs are in "
+                 f"{link(ui_url(settings, 'workflows'), 'Temporal UI', external=True)}.")
+    body = (flows
+            + f'<section><h2>Teams running now</h2>{run_list(snap.open_runs, settings, "No team is running.")}</section>'
+            f'<section><h2>Team runs, finished {older}</h2>'
             f'{run_list(snap.recent_runs, settings, "No team has run yet.")}</section>')
     return layout("Runs", "/runs", settings, live, body)
 
@@ -639,11 +665,8 @@ def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], fo
     if plan is None:
         return ('<p class="note">No deploy has recorded its source checkout yet (the next '
                 '<code>factory engine upgrade</code> does).</p>')
-    rows = [
-        ("Running", f"build <code>{e(plan.build or 'none')}</code> from commit <code>{e(short(plan.commit))}</code>"),
-        ("Source checkout", f"<code>{e(plan.source)}</code> at <code>{e(short(plan.head))}</code> "
-                            f"(branch {e(plan.branch or 'detached')})"),
-    ]
+    rows = [("Source checkout", f"<code>{e(plan.source)}</code> at <code>{e(short(plan.head))}</code> "
+                                f"(branch {e(plan.branch or 'detached')})")]  # the running build: under Builds
     out = facts(rows)
     if plan.busy:
         out += f'<p>{mark("running", "Busy")} {e(plan.busy)} is running.</p>'
