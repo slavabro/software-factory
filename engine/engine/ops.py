@@ -42,6 +42,8 @@ from factory_runtime.temporal import get_run_failure
 from engine import schedules
 from engine.activities.teams import failures_in_a_row, wake
 from engine.activities import flows as flow_acts
+from engine.factory import cost as factory_cost
+from engine.factory import usage as factory_usage
 from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
@@ -884,3 +886,48 @@ async def emit_event(client: Client, settings: EngineSettings, event: str, repo:
     result = await flow_acts.emit(client, settings, EmitInput(event=event, repo=root, data=data or {}))
     log_action(settings, who, "emit", event, None, {"repo": root, "started": result.started})
     return result
+
+
+# ---- costs: the Desk's view of spend (sfactory/cost.py: the same records, prices, org and budgets) ----------------
+
+@dataclass(frozen=True)
+class CostsView:
+    days: int
+    total: dict[str, Any]
+    today: float
+    by_day: list[tuple[str, float]]  # (YYYY-MM-DD, cost), oldest first, every day of the window
+    by_department: list[tuple[str, dict[str, Any]]]
+    by_project: list[tuple[str, dict[str, Any]]]
+    by_model: list[tuple[str, dict[str, Any]]]
+    by_task: list[tuple[str, dict[str, Any]]]  # "project · task"
+    meters: list[dict[str, Any]]
+
+
+def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
+    """Agent spend over the last `days`, as the costs page counts it, with this month's budget meters."""
+    cost = factory_cost
+    now = datetime.now().astimezone()
+    since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    cs = cost.load()
+    records = [r for r in cost.session_records(cs, since=since) if r.source == "session"]
+    _, found = cost.evaluate(cs, now)
+    per_day: dict[str, float] = {(since + timedelta(days=i)).strftime("%Y-%m-%d"): 0.0 for i in range(days)}
+    for r in records:
+        day = r.ts.astimezone(now.tzinfo).strftime("%Y-%m-%d")
+        if day in per_day:
+            per_day[day] += r.cost_usd
+
+    names = {d.id: d.name or d.id for d in cs.org.departments}
+
+    def grouped(by: Any, limit: int = 12) -> list[tuple[str, dict[str, Any]]]:
+        return [(name or "—", t.as_dict()) for name, t in cost.group(records, by)[:limit]]
+
+    tasks = [r for r in records if r.task and r.task != factory_usage.NO_TASK]
+    return CostsView(
+        days=days, total=cost.total(records).as_dict(), today=per_day[now.strftime("%Y-%m-%d")],
+        by_day=sorted(per_day.items()),
+        by_department=[(names.get(n, n), t) for n, t in grouped("department")], by_project=grouped("project"),
+        by_model=grouped("model"), by_task=[(name, t.as_dict()) for name, t in
+                                           cost.group(tasks, lambda r: f"{r.project} · {r.task}")[:10]],
+        meters=[{"label": m.label, "window": m.window, "state": m.state, "word": m.word, "shape": m.shape,
+                 "used": m.figure(m.used), "limit": m.figure(m.limit), "pct": m.pct, "hard": m.hard} for m in found])

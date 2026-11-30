@@ -180,6 +180,7 @@ class Desk:
         self.github = github or repos.GitHub()
         self._flows: dict[tuple[str, str], tuple[float, ops.FlowView]] = {}  # (repo, process) -> (read at, view)
         self._flows_lock = threading.Lock()
+        self._costs: tuple[float, ops.CostsView] | None = None
         self.loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self.loop.run_forever, name="desk-temporal", daemon=True)
         self._thread.start()
@@ -260,6 +261,18 @@ class Desk:
         view = ops.flow_view(settings, repo_name, process)
         with self._flows_lock:
             self._flows[key] = (now, view)
+        return view
+
+    def costs(self, settings: EngineSettings) -> ops.CostsView:
+        """The costs view, kept FLOW_FRESH seconds: it reads every transcript the usage store has."""
+        now = time.monotonic()
+        with self._flows_lock:
+            have = self._costs
+        if have and now - have[0] < FLOW_FRESH:
+            return have[1]
+        view = ops.costs_view(settings)
+        with self._flows_lock:
+            self._costs = (now, view)
         return view
 
     def waiting(self) -> list[dict[str, Any]]:
@@ -374,6 +387,12 @@ class Desk:
             notice = (pages.flow_notice(args.get("pr", ""), args.get("step", ""), prs, view.process)
                       if done == "sdlc-set" else "")
             return Response(200, pages.flow_page(settings, view, prs, form, notice))
+        if path == "/costs":
+            try:
+                spend = self.costs(settings)
+            except Exception as e:  # noqa: BLE001 — the reason, never a traceback
+                return Response(500, pages.error_page(settings, "Costs", _short(e)))
+            return Response(200, pages.costs_page(settings, spend))
         if path == "/runs":
             return Response(200, pages.runs_page(settings, self.live(settings, pages.RECENT_RUNS)))
         if path == "/engine":
