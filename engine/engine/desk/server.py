@@ -51,7 +51,7 @@ from engine import settings as settings_mod
 from engine.activities.repo import run_log, team_logs
 from engine.activities.teams import team_dir
 from engine.desk import pages, repos
-from engine.factory import install
+from engine.factory import install, runlog
 from engine.settings import EngineSettings
 
 T = TypeVar("T")
@@ -394,7 +394,8 @@ class Desk:
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
             return Response(200, pages.costs_page(settings, spend))
         if path == "/runs":
-            return Response(200, pages.runs_page(settings, self.live(settings, pages.RECENT_RUNS)))
+            return Response(200, pages.runs_page(settings, self.live(settings, pages.RECENT_RUNS),
+                                                 runlog.recent(pages.RECENT_RUNS)))
         if path == "/engine":
             live = self.live(settings)
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),

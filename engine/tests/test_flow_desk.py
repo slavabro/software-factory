@@ -18,7 +18,7 @@ from engine import ops
 from engine import settings as settings_mod
 from engine.desk import pages
 from engine.desk.repos import PR, Read
-from engine.factory import install
+from engine.factory import install, runlog
 from tests.repo_fixture import git, make_repo
 from tests.test_desk import Isolated, Served
 
@@ -187,6 +187,24 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("Approved as is 10 times in a row: it can stop asking", html)
         self.assertIn('name="key" value="trusted_since"', html)
         self.assertIn("offers to stop asking after 10", pages.inbox_html([dict(trusted, streak=3)], settings, "tok"))
+
+
+class RunsPageTest(unittest.TestCase):
+    def test_flow_runs_come_first_with_where_they_ran_and_what_started_them(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        done = runlog.Run(id="f-1", project="demo", root="/x", process="feature", task="T-7", session="s",
+                          executor="session", billing="plan", started="2026-11-29T10:00:00+00:00",
+                          ended="2026-11-29T10:04:00+00:00", result="ok")
+        waiting = runlog.Run(id="f-2", project="demo", root="/y", process="after", task="", session="",
+                             executor="engine", billing="plan", started="2026-11-30T09:00:00+00:00", event="pr.merged")
+        live = pages.Live(snap=None, error="down")
+        html = pages.runs_page(settings, live, [waiting, done])
+        self.assertLess(html.index("<h2>Flow runs</h2>"), html.index("f-2"))
+        self.assertIn('href="/run?repo=demo&amp;process=feature&amp;id=f-1">T-7</a>', html)
+        self.assertIn("engine · pr.merged", html)
+        self.assertIn("Waiting", html)  # an open run with no open step waits for a person
+        self.assertIn("4 min", html)
+        self.assertIn("No flow has run yet", pages.runs_page(settings, live, []))
 
 
 class CostsRenderTest(unittest.TestCase):
