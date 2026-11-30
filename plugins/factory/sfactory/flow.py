@@ -56,7 +56,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     entry: dict[str, Any] = {
         "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or (block.name if block.ref.startswith("repo:")
                                               else step["id"].replace("-", " ").capitalize()),
-        "does": block.does, "group": group, "condition": step.get("condition", ""),
+        "does": block.does, "group": group,
         "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
     }
     value = {k: v for k, (v, _) in values.items()}
@@ -67,7 +67,9 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     if block.kind == "agent":
         runs = "subagent" if value.get("fresh_context") else "conversation"
         entry.update(skill=invoked(block), runs=runs,
-                     model=value.get("model", "") if runs == "subagent" else "",  # else: the conversation's model
+                     # the resolved model: a session uses it for a step on its own context (else the conversation's
+                     # model), the engine for every step (each is its own session there)
+                     model=value.get("model", ""),
                      instructions=value.get("instructions", ""),
                      before=value.get("before", []), after=value.get("after", []))
     elif block.kind in ("check", "command"):
@@ -97,12 +99,9 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
 
 
 def session_problems(entries: list[dict[str, Any]]) -> list[str]:
-    """What a developer's session can't run yet: event steps (the engine delivers events) and `condition`s."""
-    found = [f"step `{e['id']}`: an {e['kind']} step runs in the engine, not a session" for e in entries
-             if e["kind"] in SESSION_UNSUPPORTED]
-    found += [f"step `{e['id']}`: a `condition` is evaluated by the engine, not a session" for e in entries
-              if e["condition"]]
-    return found
+    """What a developer's session can't run: event steps (the engine delivers events)."""
+    return [f"step `{e['id']}`: an {e['kind']} step runs in the engine, not a session" for e in entries
+            if e["kind"] in SESSION_UNSUPPORTED]
 
 
 # ---- what runs next ------------------------------------------------------------------------------------------------
@@ -166,6 +165,15 @@ def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             run = _reload(run.id)
             continue
         return _view(entry, run.attempts(target) + 1, False)
+
+
+def step_minutes(entry: dict[str, Any], process: dict[str, Any]) -> int:
+    """An agent step's time budget: its own or its block's, else the process's `limits.budget_minutes`, else the
+    catalog's default for the kind."""
+    own = entry["settings"].get("budget_minutes", {})
+    if own.get("from") in ("step", "block"):
+        return int(own["value"])
+    return int(process.get("limits", {}).get("budget_minutes") or own.get("value") or 30)
 
 
 def passes(entry: dict[str, Any]) -> bool:
@@ -234,14 +242,15 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     return True, results
 
 
-def begin(project: sdlc.Project, run_id: str, step: str, model: str = "") -> dict[str, Any]:
-    """An agent step starts: recorded with its model (its own on a subagent, the conversation's as given), then its
-    `before` actions run. A blocking failure ends the step as failed."""
+def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False) -> dict[str, Any]:
+    """An agent step starts: recorded with its model (its own on a subagent or in a session of its own, as every
+    engine step is; else the conversation's, as given), then its `before` actions run. A blocking failure ends the
+    step as failed."""
     run = _reload(run_id)
     entry = _expect(project, run, step, ("agent",))
     if run.open_step is not None:
         return {"step": step, "ok": True, "already": True, "hooks": []}
-    used = entry["model"] if entry["runs"] == "subagent" else model
+    used = entry["model"] if entry["runs"] == "subagent" or own_session else model
     row = runlog.begin(run_id, step, used)
     ok, results = _actions(run, row.seq, row.attempt, step, "before", entry["before"])
     if not ok:
@@ -570,18 +579,8 @@ SPECIAL_STEPS = {"approve": "a person approves (asks always; changes go back to 
 
 
 def skill_descriptions(texts: dict[str, str]) -> dict[str, str]:
-    """skill name -> its description's first sentence, from SKILL.md texts (the parser skillcheck uses)."""
-    from skillcheck import frontmatter
-
-    out = {}
-    for name, text in sorted(texts.items()):
-        fm = frontmatter.parse(text)
-        desc = str(fm.data.get("description") or "") if fm.present and not fm.error else ""
-        what = desc.split(" Use when")[0].strip()  # a skill's description: what it does, then when to use it
-        if len(what) > 220:
-            what = what[:220].rsplit(" ", 1)[0].rstrip(",;:— ") + "…"
-        out[name] = what or f"Runs the {name} skill."
-    return out
+    """skill name -> what it does, from SKILL.md texts (sdlc.skill_summary, the one reader)."""
+    return {name: sdlc.skill_summary(name, text) for name, text in sorted(texts.items())}
 
 
 def skills_in(root: Path, skills_dirs: list[str]) -> dict[str, str]:

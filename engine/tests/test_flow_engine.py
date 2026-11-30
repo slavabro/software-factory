@@ -53,6 +53,12 @@ AFTER = {
 }
 
 
+LOOP = {  # a flow that, on its own event, emits it again: a chain the depth guard must stop
+    "name": "Loop", "runs_in": ["engine"], "triggers": [{"event": "demo.loop"}],
+    "stages": [{"name": "All", "steps": ["plan", "again"]}],
+    "steps": [{"id": "plan", "type": "agent", "block": "repo:plan"},
+              {"id": "again", "type": "event", "block": "factory:emit", "event": "demo.loop"}],
+}
 ON_MERGE = {
     "name": "On merge", "runs_in": ["engine"], "triggers": [{"event": "pr.merged"}],
     "stages": [{"name": "All", "steps": ["note"]}],
@@ -83,6 +89,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory/processes/demo.json").write_text(json.dumps(DEMO, indent=2))
     (repo / ".factory/processes/after.json").write_text(json.dumps(AFTER, indent=2))
     (repo / ".factory/processes/on-merge.json").write_text(json.dumps(ON_MERGE, indent=2))
+    (repo / ".factory/processes/loop.json").write_text(json.dumps(LOOP, indent=2))
     (repo / ".gitignore").write_text("built\n")
     git("add", "-A", cwd=repo)
     git("commit", "-q", "-m", "init", cwd=repo)
@@ -144,17 +151,18 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((item["run"], item["step"], item["step_name"], item["executor"]),
                              (run_id, "approve", "Approve the plan", "engine"))
             self.assertIn("approved", item["outcomes"])
-            self.assertEqual(self.calls(), ["/write-plan T-1"])  # the conversation-step agent, no model of its own
+            # in the engine every step is its own session, on its resolved model (here the catalog's default)
+            self.assertEqual(self.calls(), ["/write-plan T-1 --model sonnet"])
             with self.assertRaises(ops.OpError):
                 await ops.answer_flow(self.client, self.settings, run_id, "build", "approved")  # not what it waits for
             second = await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved")
             done = await self.result(second)
             self.assertEqual((done["state"], done["run_id"]), ("ok", run_id))
-            self.assertEqual(self.calls(), ["/write-plan T-1", "/build-note T-1 --model haiku"])
+            self.assertEqual(self.calls(), ["/write-plan T-1 --model sonnet", "/build-note T-1 --model haiku"])
             self.assertEqual(ops.inbox(self.settings), [])
             run = runlog.get(run_id)
             self.assertEqual([(s.step, s.result, s.model) for s in run.steps], [
-                ("plan", "ok", ""), ("approve", "approved", ""), ("build", "ok", "haiku"), ("verify", "ok", ""),
+                ("plan", "ok", "sonnet"), ("approve", "approved", ""), ("build", "ok", "haiku"), ("verify", "ok", ""),
                 ("announce", "ok", "")])
             self.assertEqual((run.executor, run.result, run.task), ("engine", "ok", "T-1"))
             self.assertTrue(run.root.endswith(f"/worktrees/demo/flow-demo/{run_id}"))
@@ -180,6 +188,25 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             emitted = await ops.emit_event(self.client, self.settings, "demo.built", str(self.repo), {"task": "T-3"})
             self.assertEqual(len(emitted.started), 1)
             self.assertEqual((await ops.emit_event(self.client, self.settings, "nobody.listens")).started, [])
+
+    async def test_a_chain_of_flows_starting_each_other_stops_at_the_catalogs_depth(self):
+        async with self.worker:
+            await self.current()
+            emitted = await ops.emit_event(self.client, self.settings, "demo.loop", str(self.repo), {"pr": "12"})
+            ids = list(emitted.started)
+            for _ in range(10):  # follow the chain: each run's event step starts the next, one level deeper
+                await self.result(ids[-1])
+                nxt = [w.id async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
+                       if w.id.startswith("flow/demo/loop/") and w.id not in ids]
+                if not nxt:
+                    break
+                ids += nxt
+            runs = sorted((r for r in runlog.runs("demo", "loop")), key=lambda r: r.depth)
+            self.assertEqual([r.depth for r in runs], [0, 1, 2, 3])  # the catalog's chain_depth is 3
+            self.assertEqual((runs[0].event, runs[0].data), ("demo.loop", {"pr": "12"}))
+            log = "\n".join(self.calls())  # the agent's argv: the prompt (on lines), then the model
+            self.assertIn("/write-plan\n\nStarted by demo.loop: pr 12 --model sonnet", log)  # what started it
+            self.assertIn("/write-plan\n\nStarted by demo.loop --model sonnet", log)  # a chained run: no data to give
 
     async def test_the_spend_switch_off_starts_nothing(self):
         self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = false\n')

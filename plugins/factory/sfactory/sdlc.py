@@ -51,8 +51,10 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
     "human": frozenset({"asks", "ask_when", "shows", "exits", "timeout_hours", "trusted_since"}),
     "event": frozenset({"event"}),
 }
-COMMON_KEYS = frozenset({"id", "type", "block", "condition", "description"})
-PARALLEL_KEYS = frozenset({"id", "type", "steps", "condition", "description"})
+# No `condition` key (on a step or a trigger) until an executor evaluates one: a check that accepted it would promise
+# a branch that never happens.
+COMMON_KEYS = frozenset({"id", "type", "block", "description"})
+PARALLEL_KEYS = frozenset({"id", "type", "steps", "description"})
 BLOCK_KEYS = frozenset({
     "kind", "name", "does", "status", "task", "skill", "run", "run_from", "inputs", "outputs", "emits", "runs_in",
     "needs", "tools", "touches", "defaults",
@@ -272,22 +274,30 @@ def load_blocks(directory: Path, prefix: str, catalog: Catalog) -> tuple[dict[st
     return blocks, problems
 
 
+def skill_summary(name: str, text: str) -> str:
+    """What a skill does, from its SKILL.md: its description's first part (before "Use when"), cut at a word."""
+    from skillcheck import frontmatter  # the parser skillcheck uses for SKILL.md files
+
+    fm = frontmatter.parse(text)
+    desc = str(fm.data.get("description") or "") if fm.present and not fm.error else ""
+    what = desc.split(" Use when")[0].strip()
+    if len(what) > 220:
+        what = what[:220].rsplit(" ", 1)[0].rstrip(",;:— ") + "…"
+    return what or f"Runs the {name} skill."
+
+
 def skill_blocks(cfg: Config) -> dict[str, Block]:
     """Every skill of the repo as an agent block, `skill:<name>`: a step names a skill directly, and the skill's own
     SKILL.md stays the one owner of what it does (no block file restating it). A repo block (`repo:<id>`) is only
     for defaults of its own (a model, a budget) on top of a skill."""
-    from skillcheck import frontmatter  # the parser skillcheck uses for SKILL.md files
-
     out: dict[str, Block] = {}
     for d in cfg.sdlc.skills_dirs:
         for md in sorted((cfg.root / d).glob("*/SKILL.md")):
             name = md.parent.name
             if not ID.fullmatch(name) or f"skill:{name}" in out:
                 continue
-            fm = frontmatter.parse(md.read_text())
-            desc = str(fm.data.get("description") or "") if fm.present and not fm.error else ""
             out[f"skill:{name}"] = Block(ref=f"skill:{name}", kind="agent", name=name.replace("-", " ").capitalize(),
-                                         does=desc.split(" Use when")[0].strip() or f"Runs the {name} skill.", path=md,
+                                         does=skill_summary(name, md.read_text()), path=md,
                                          skill=name, runs_in=list(KNOWN_EXECUTORS))
     return out
 
@@ -545,14 +555,12 @@ def _trigger_problems(triggers: Any, cat: Catalog, known_events: set[str]) -> li
         if len(kinds) != 1:
             found.append(f"{where}: exactly one of event, schedule, manual")
             continue
-        extra = set(trigger) - kinds - ({"condition"} if "event" in kinds else set())
+        extra = set(trigger) - kinds
         found += [f"{where}: unknown key `{k}`" for k in sorted(extra)]
         if "event" in trigger:
             event = trigger["event"]
             if event not in known_events:
                 found.append(f"{where}: unknown event `{event}` (the catalog's, [sdlc] extra_events, or one a process emits)")
-            if "condition" in trigger and (not isinstance(trigger["condition"], str) or not trigger["condition"].strip()):
-                found.append(f"{where}: condition must be an expression")
         elif "schedule" in trigger:
             if problem := cron_problem(trigger["schedule"]):
                 found.append(f"{where}: {problem}")

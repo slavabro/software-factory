@@ -699,7 +699,8 @@ class FlowView:
     models: tuple[str, ...]
     stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (stage name, its step ids), in order
     triggers: tuple[dict[str, Any], ...] = ()  # what starts it: {"manual": …}, {"schedule": cron}, {"event": name}
-    engine: bool = False  # it may run in the engine (runs_in), not only in a developer's session
+    engine: bool = False  # it may run in the engine (runs_in)
+    session: bool = True  # it may run in a developer's session (runs_in): only there does a step share a conversation
 
 
 def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
@@ -740,10 +741,12 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowVie
             stages = tuple((str(st.get("name", "")), tuple(str(x) for x in st.get("steps", [])))
                            for st in project.processes[process].get("stages", []) if isinstance(st, dict))
             triggers = tuple(t for t in project.processes[process].get("triggers", []) if isinstance(t, dict))
-            engine_ok = "engine" in project.processes[process].get("runs_in", [])
+            runs_in = project.processes[process].get("runs_in", [])
+            engine_ok, session_ok = "engine" in runs_in, "session" in runs_in
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok)
+    return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
+                    session_ok)
 
 
 def set_step(settings: EngineSettings, repo_name: str, process: str, step: str, key: str, value: str,

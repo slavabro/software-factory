@@ -140,7 +140,7 @@ autonomy = "pr"
   "description": "…",
   "template": "upgrade",
   "runs_in": ["engine", "session"],
-  "triggers": [{"schedule": "0 6 * * 1"}, {"event": "pr.merged", "condition": "…"}, {"manual": {"inputs": {"task": "task"}}}],
+  "triggers": [{"schedule": "0 6 * * 1"}, {"event": "pr.merged"}, {"manual": {"inputs": {"task": "task"}}}],
   "limits": {"concurrent": 1, "budget_minutes": 120},
   "stages": [{"name": "Upgrade", "steps": ["upgrade"]}],
   "steps": [{"id": "upgrade", "type": "agent", "block": "factory:upgrade", "model": "opus"}]
@@ -150,8 +150,12 @@ autonomy = "pr"
 - **Triggers:** exactly one of `event` (a catalog event, an `[sdlc] extra_events` name, or one a process emits),
   `schedule` (five numeric cron fields, in the engine's time zone) or `manual` (with typed `inputs`).
 - **Stages** list every top-level step once, in the order of `steps`.
-- **Steps:** each has `id`, `type` (the block's kind, or `parallel`), `block` and, optionally, `condition` (the
-  runtime's expression syntax) and `description`. A `parallel` step has two or more `steps`, which run at once.
+- **Steps:** each has `id`, `type` (the block's kind, or `parallel`), `block` and, optionally, `description`. A
+  `parallel` step groups two or more `steps`; both executors run them one after another today (running them at once
+  is layer 1 of the roadmap, F-26). No `condition` key yet: `check` refuses one until an executor evaluates it.
+- **Event runs** keep the event, its data (names, numbers, branches, links) and their depth in a chain of flows
+  starting each other; an agent step's prompt says what started the run, and an event step starts the next flows one
+  level deeper, up to the catalog's `chain_depth`.
 - **Settings per kind:**
 
 | Kind | Settings |
@@ -196,6 +200,5 @@ only to a gate that asks `until-trusted` (D-7). A gate can't take a floor's id.
 
 ## Who checks what
 
-`factory sdlc check` owns the factory's meaning: blocks, settings, triggers, outputs, autonomy and gates. The
-runtime's process validator (`factory_runtime.process`) owns how steps execute: `condition` syntax and
-placeholders. The engine runs both before it runs a process.
+`factory sdlc check` owns the factory's meaning: blocks, settings, triggers, outputs, autonomy and gates, and is
+what a product's CI runs. The engine reads only what `check` accepts, from the default branch.
