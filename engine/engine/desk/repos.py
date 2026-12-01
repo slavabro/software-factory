@@ -1,9 +1,9 @@
 """What the desk shows about a repo beyond the engine: the factory commit it pins (local git, on its already-fetched
 default branch), its default branch's CI and its open factory PRs (`gh`, cached per repo for ten minutes).
 
-A `gh` read that fails never fails a page: the page gets the last good value with its age and the reason, or
-"unknown" and the reason when there is none yet. A failed read is tried again after a minute, so a page doesn't wait
-on a dead network at every load.
+Reads are kept and refreshed behind the pages (kept.py): only a repo's first read is waited for. A `gh` read that fails
+never fails a page: the page gets the last good value with its age and the reason, or "unknown" and the reason when
+there is none yet; it is tried again after a minute.
 """
 
 from __future__ import annotations
@@ -12,15 +12,16 @@ import json
 import os
 import re
 import subprocess
-import threading
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Generic, TypeVar
+from typing import Any, TypeVar
 
 from engine.factory import config
+
+from .kept import Kept
+from .kept import Read as Read  # the pages' type for a kept read
 
 GH_TIMEOUT = 15  # seconds a `gh` call may take
 FRESH = 600  # a good read is kept this long
@@ -54,19 +55,6 @@ class PR:
     url: str
     branch: str
     draft: bool
-
-
-@dataclass(frozen=True)
-class Read(Generic[T]):
-    """One cached read: the last good value and when it was read, and why the latest try failed ("" if it didn't)."""
-
-    value: T | None = None
-    read_at: float | None = None
-    error: str = ""
-    tried_at: float = 0.0
-
-    def age(self, now: float | None = None) -> float | None:
-        return None if self.read_at is None else (now or time.time()) - self.read_at
 
 
 @dataclass(frozen=True)
@@ -151,41 +139,32 @@ def factory_pins(root: Path) -> tuple[str, ...] | None:
 
 
 class GitHub:
-    """The per-repo `gh` cache, shared by the desk's request threads."""
+    """The per-repo `gh` reads, kept and refreshed behind the pages (kept.py), shared by the desk's request threads."""
 
-    def __init__(self, fresh: float = FRESH, retry: float = RETRY) -> None:
-        self.fresh, self.retry = fresh, retry
-        self._lock = threading.Lock()  # guards the two dicts
-        self._reads: dict[tuple[str, str], Read[Any]] = {}
-        self._key_locks: dict[tuple[str, str], threading.Lock] = {}
+    def __init__(self, fresh: float = FRESH, retry: float = RETRY, background: bool = True) -> None:
+        self._kept: Kept[Any] = Kept(fresh, retry, background)
+        self._fetchers: dict[tuple[str, str], Callable[[], Any]] = {}
 
     def _get(self, root: Path, kind: str, fetch: Callable[[Path], T]) -> Read[T]:
         key = (str(root), kind)
-        with self._lock:
-            key_lock = self._key_locks.setdefault(key, threading.Lock())
-        with key_lock:  # pages loading at once run `gh` once per key; the others wait for its answer
-            now = time.time()
-            with self._lock:
-                have: Read[T] = self._reads.get(key, Read())
-            if have.read_at is not None and not have.error and now - have.read_at < self.fresh:
-                return have
-            if have.error and now - have.tried_at < self.retry:
-                return have
+
+        def read() -> T:
             try:
-                got: Read[T] = Read(fetch(root), time.time(), "", now)
-            except GhError as e:
-                got = Read(have.value, have.read_at, str(e), now)
-            except Exception as e:  # noqa: BLE001 — never fail the page over one repo's read
-                got = Read(have.value, have.read_at, f"could not read: {e}"[:200], now)
-            with self._lock:
-                self._reads[key] = got
-            return got
+                return fetch(root)
+            except GhError:
+                raise
+            except Exception as e:  # never fail the page over one repo's read
+                raise GhError(f"could not read: {e}"[:200]) from e
+
+        self._fetchers[key] = read
+        got: Read[T] = self._kept.get(key, read)
+        return got
 
     def forget(self, root: Path) -> None:
-        """Drop a repo's cached reads, so the next page reads GitHub again (after a change opened a PR there)."""
-        with self._lock:
-            for key in [k for k in self._reads if k[0] == str(root)]:
-                del self._reads[key]
+        """Read a repo's GitHub again behind the pages (after a change opened a PR there)."""
+        for key, read in list(self._fetchers.items()):
+            if key[0] == str(root):
+                self._kept.refresh(key, read)
 
     def repo(self, root: Path) -> RepoGitHub:
         return RepoGitHub(self._get(root, "ci", read_ci), self._get(root, "prs", read_prs))

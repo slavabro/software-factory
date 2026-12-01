@@ -24,9 +24,10 @@ import os
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -480,19 +481,45 @@ def estimate(spend: dict[str, Any], models: Iterable[str]) -> dict[str, Any]:
                                      int(per["cache_read"]))[0], 2) for m in models}}
 
 
-def project_spend(project: sdlc.Project, pid: str, since: dt.datetime) -> dict[str, Any]:
-    """`spend` over the usage store and the run log, priced and attributed as the costs page does."""
+@dataclass(frozen=True)
+class Usage:
+    """The project's turns since `since`, priced and staged as the costs page does: the slow part of a process's
+    spend (every transcript the usage store has). Its runs are read each time (the run log is quick), and spend is
+    worked out from both for any shape of the flow, a draft's included."""
+    since: dt.datetime
+    records: tuple[Any, ...]
+    # spend already worked out from these turns, by everything it depends on besides them (the flow's steps as
+    # spend sees them, the models, the runs): a page shown again, or a draft that changes no step's skill, reuses it
+    worked_out: dict[Any, dict[str, Any]] = field(default_factory=dict, compare=False, repr=False)
+
+
+def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
     from . import cost  # the costs page's settings: its prices and org, so the totals agree with it
 
     settings = cost.load(project.cfg.root)
     records = cost.session_records(settings, since, stage_skills={project.cfg.name: stage_skills(project)})
-    runs = runlog.runs(project.cfg.name, pid, since)
-    out = spend(project, pid, records, runs)
-    out["since"] = since.isoformat(timespec="seconds")
-    out["runs"] = run_timelines(runs, [r for r in records if r.project == project.cfg.name])
+    return Usage(since, tuple(r for r in records if r.project == project.cfg.name))
+
+
+def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usage | None = None) -> dict[str, Any]:
+    """`spend` over the usage store and the run log (`read`: what `usage` read already, for this process)."""
+    read = read or usage(project, pid, since)
+    runs = runlog.runs(project.cfg.name, pid, read.since)
     models = list(project.catalog.models)
+    key = (pid, str(project.processes[pid].get("name", pid)),
+           tuple((e["id"], e["name"], e["kind"], e.get("skill")) for e in plan(project, pid)), tuple(models),
+           tuple((r.id, r.ended, r.billing, tuple((x.step, x.begun, x.ended) for x in r.steps)) for r in runs))
+    if (kept := read.worked_out.get(key)) is not None:
+        return kept
+    records = list(read.records)
+    out = spend(project, pid, records, runs)
+    out["since"] = read.since.isoformat(timespec="seconds")
+    out["runs"] = run_timelines(runs, records)
     for step in out["steps"]:
         step["estimate"] = estimate(step["spend"], models)
+    if len(read.worked_out) >= 32:
+        read.worked_out.clear()
+    read.worked_out[key] = out
     return out
 
 
@@ -996,25 +1023,69 @@ def _words(value: Any) -> str:
 
 # ---- reading a project as committed --------------------------------------------------------------------------------
 
-@contextlib.contextmanager
-def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
-    """The project as committed at `ref` (e.g. origin/main): what its runs use, whatever the checkout holds."""
-    cfg0 = config_mod.load_ref(root, ref)
+@dataclass
+class _Tree:
+    """A commit's config, flows and skills, extracted once; read-only (nothing ever writes into it)."""
+    folder: tempfile.TemporaryDirectory[str]
+    name: str
+    users: int = 0
+
+
+_TREES: dict[tuple[str, str], _Tree] = {}  # (repo, commit) -> its tree, the most recent last
+_TREES_LOCK = threading.Lock()
+_TREES_KEPT = 8
+
+
+def _extract(root: Path, commit: str) -> _Tree:
+    cfg0 = config_mod.load_ref(root, commit)
     wanted = [config_mod.CONFIG_NAME, cfg0.sdlc.dir, *cfg0.sdlc.skills_dirs]  # skills: a step may name one
-    listed = subprocess.run(["git", "ls-tree", "--name-only", ref, "--", *wanted], cwd=root, capture_output=True,
+    listed = subprocess.run(["git", "ls-tree", "--name-only", commit, "--", *wanted], cwd=root, capture_output=True,
                             text=True)
     present = [p for p in listed.stdout.split() if p] if listed.returncode == 0 else []
-    with tempfile.TemporaryDirectory(prefix="factory-sdlc-ref-") as tmp:
-        if present:
-            archive = subprocess.run(["git", "archive", "--format=tar", ref, "--", *present], cwd=root,
-                                     capture_output=True)
-            if archive.returncode:
-                raise FlowError(f"git archive {ref} failed")
-            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-                tar.extractall(tmp, filter="data")
-        cfg = config_mod.load(Path(tmp))
-        cfg.name = cfg0.name
+    folder = tempfile.TemporaryDirectory(prefix="factory-sdlc-ref-")
+    if present:
+        archive = subprocess.run(["git", "archive", "--format=tar", commit, "--", *present], cwd=root,
+                                 capture_output=True)
+        if archive.returncode:
+            folder.cleanup()
+            raise FlowError(f"git archive {commit} failed")
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(folder.name, filter="data")
+    return _Tree(folder, cfg0.name)
+
+
+@contextlib.contextmanager
+def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
+    """The project as committed at `ref` (e.g. origin/main): what its runs use, whatever the checkout holds. Each
+    commit is extracted once and kept (the last few), so reading it again is quick until `ref` moves; every call
+    gets its own Project, so a change made to one in memory is never seen by another."""
+    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
+                           capture_output=True, text=True)
+    if found.returncode:
+        config_mod.load_ref(root, ref)  # its own words for a ref that isn't there
+        raise FlowError(f"{ref} is not a commit in {root}")
+    key = (str(root), found.stdout.strip())
+    with _TREES_LOCK:
+        tree = _TREES.pop(key, None)
+        if tree is not None:
+            _TREES[key] = tree  # the most recent last
+            tree.users += 1
+    if tree is None:
+        made = _extract(root, key[1])
+        with _TREES_LOCK:
+            tree = _TREES.setdefault(key, made)
+            tree.users += 1
+            for old in [k for k, t in _TREES.items() if t.users == 0][:max(0, len(_TREES) - _TREES_KEPT)]:
+                _TREES.pop(old).folder.cleanup()
+        if tree is not made:
+            made.folder.cleanup()
+    try:
+        cfg = config_mod.load(Path(tree.folder.name))
+        cfg.name = tree.name
         yield sdlc.load(cfg)
+    finally:
+        with _TREES_LOCK:
+            tree.users -= 1
 
 
 # ---- triggers and the inbox: what starts a flow, and what waits for a person ---------------------------------------

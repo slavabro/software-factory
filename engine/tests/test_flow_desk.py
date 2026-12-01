@@ -362,7 +362,6 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         run = runlog.start("demo", str(self.repo), "feature", task="T-9", session="s-none")
         runlog.begin(run.id, "design")
         runlog.end(run.id, "ok")
-        self.desk.flow(settings_mod.load(), "demo", "feature", fresh=True)
         status, _, page = self.get(f"/run?repo=demo&process=feature&id={run.id}")
         self.assertEqual(status, 200, page)
         self.assertIn("for <strong>T-9</strong>", page)
@@ -374,6 +373,8 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual((status, headers["content-type"].split(";")[0]), (200, "text/javascript"))
         self.assertIn('ev.key === "Escape"', script)
         self.assertIn("form[data-dirty]", script)  # a save comes alive once something in its form changes
+        self.assertIn("f.dataset.sent", script)  # a change is sent once, and its button says it is working
+        self.assertIn('b.setAttribute("aria-busy", "true")', script)
         # the skill, read from the default branch by step, never by path
         status, _, skill = self.get("/skill?repo=demo&process=feature&step=build")
         self.assertEqual(status, 200, skill)
@@ -429,6 +430,16 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         git("merge", "-q", "--ff-only", f"origin/{branch}", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
         self.assertIn("on Haiku in its own context", ops_page(self))
+
+    def test_a_draft_change_never_reads_the_transcripts_again(self):
+        self.assertEqual(self.get("/flow?repo=demo&process=feature")[0], 200)  # the one slow read
+        with mock.patch.object(ops, "flow_usage", side_effect=AssertionError("read again")) as read:
+            self.follow("draft-add", repo="demo", process="feature", step="build", **{"f.model": "haiku"})
+            self.follow("draft-undo", repo="demo", process="feature", index="0")
+            self.follow("draft-add", repo="demo", process="feature", step="build", op="move", to="earlier")
+            body = self.follow("draft-discard", repo="demo", process="feature")
+        self.assertEqual(read.call_count, 0)
+        self.assertNotIn("not published", body)
 
     def test_a_draft_gathers_structure_and_settings_then_publishes_as_one_pr(self):
         status, _, page = self.get("/add-step?repo=demo&process=feature&stage=0")
@@ -515,7 +526,6 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
 
 
 def ops_page(case: FlowDeskTest) -> str:
-    case.desk.flow(settings_mod.load(), "demo", "feature", fresh=True)
     return case.get("/flow?repo=demo&process=feature")[2]
 
 

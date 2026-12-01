@@ -595,6 +595,10 @@ def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
     raise OpError(f"{repo_name} is not one of the engine's repos (or has no .factory.toml on its default branch)")
 
 
+def repo_root(settings: EngineSettings, repo_name: str) -> Path:
+    return _sdlc_repo(settings, repo_name)[0]
+
+
 def processes(root: str | Path) -> dict[str, str]:
     """(id, name) of each process a repo's default branch defines; [] when it has none."""
     root = Path(root)
@@ -602,10 +606,27 @@ def processes(root: str | Path) -> dict[str, str]:
         return {pid: str(proc.get("name", pid)) for pid, proc in sorted(project.processes.items())}
 
 
-def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft: bool = True) -> FlowView:
+def flow_usage(settings: EngineSettings, repo_name: str, process: str) -> factory_flow.Usage:
+    """What a flow's spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (every transcript), which
+    the Desk keeps and refreshes behind its pages; staged by the flow as merged, since that is what ran."""
+    root, cfg = _sdlc_repo(settings, repo_name)
+    ref = f"origin/{cfg.default_branch}"
+    try:
+        with factory_flow.at_ref(root, ref) as project:
+            if process not in project.processes:
+                raise OpError(f"{repo_name} has no process {process} on {ref}")
+            return factory_flow.usage(project, process,
+                                      datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+
+
+def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft: bool = True,
+              usage: factory_flow.Usage | None = None, with_spend: bool = True) -> FlowView:
     """A process as its default branch defines it, with its draft applied when it has one: its steps in order, with
     their settings, and each step's tokens and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as
-    `factory sdlc show --spend`)."""
+    `factory sdlc show --spend`), worked out from `usage` (read here when not given). `with_spend=False` is the
+    flow's shape alone (`spend` empty), for a change that only needs to check it."""
     root, cfg = _sdlc_repo(settings, repo_name)
     ref = f"origin/{cfg.default_branch}"
     since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
@@ -623,7 +644,7 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft
                 except factory_flow.FlowError as e:
                     draft_error = str(e)
             plan = factory_flow.plan(project, process)
-            spend = factory_flow.project_spend(project, process, since)
+            spend = factory_flow.project_spend(project, process, since, usage) if with_spend else {}
             models = tuple(project.catalog.models)
             name = str(project.processes[process].get("name", process))
             stages = tuple((name, tuple(ids)) for name, ids in factory_sdlc.stages(project.processes[process]["steps"]))
@@ -838,7 +859,7 @@ def _value_words(value: Any, key: str = "") -> str:
 def preview_change(settings: EngineSettings, repo_name: str, process: str, step: str,
                    form: dict[str, str]) -> ChangePreview:
     """What the form would change, validated as the project's check would; nothing is written."""
-    view = flow_view(settings, repo_name, process, with_draft=False)
+    view = flow_view(settings, repo_name, process, with_draft=False, with_spend=False)
     changes = form_changes(view, step, form)
     root, cfg = _sdlc_repo(settings, repo_name)
     try:
@@ -941,7 +962,7 @@ def _checked(settings: EngineSettings, repo_name: str, process: str, ops: list[A
 def add_to_draft(settings: EngineSettings, repo_name: str, process: str, step: str, form: dict[str, str],
                  who: Who = "cli") -> list[Any]:
     """The form's changes added to the flow's draft (validated with all of it); nothing is published."""
-    view = flow_view(settings, repo_name, process)
+    view = flow_view(settings, repo_name, process, with_spend=False)
     if view.draft_error:
         raise OpError(f"the draft no longer applies ({view.draft_error}): discard it, or undo what breaks it")
     new = form_ops(view, step, form)
@@ -977,7 +998,7 @@ def draft_preview(settings: EngineSettings, repo_name: str, process: str) -> Cha
     ops = draft_ops(settings, repo_name, process)
     if not ops:
         raise OpError("the draft is empty")
-    base = flow_view(settings, repo_name, process, with_draft=False)
+    base = flow_view(settings, repo_name, process, with_draft=False, with_spend=False)
     return change_preview(base, _checked(settings, repo_name, process, ops))
 
 
@@ -1117,7 +1138,7 @@ def form_ops(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
 def skill_text(settings: EngineSettings, repo_name: str, process: str, step: str) -> tuple[str, str, str]:
     """(skill, where it comes from, its SKILL.md as the default branch has it) of an agent step; looked up by step,
     never by a path from the client."""
-    view = flow_view(settings, repo_name, process)
+    view = flow_view(settings, repo_name, process, with_spend=False)
     entry = next((e for e in view.plan if e["id"] == step and e["kind"] == "agent"), None)
     if entry is None or not entry.get("skill"):
         raise OpError(f"{process} has no agent step {step} with a skill")
@@ -1139,7 +1160,8 @@ def skill_text(settings: EngineSettings, repo_name: str, process: str, step: str
 def stop_trusting(settings: EngineSettings, repo_name: str, process: str, step: str, who: Who = "cli") -> None:
     """D-8 by hand: a trusted step asks again from its next run, at once (run state, not a PR). Trust comes back
     through a new `trusted_since`, once a person's approvals have built the streak again."""
-    entry = next((e for e in flow_view(settings, repo_name, process).plan if e["id"] == step), None)
+    entry = next((e for e in flow_view(settings, repo_name, process, with_spend=False).plan if e["id"] == step),
+                 None)
     if entry is None:
         raise OpError(f"{process} has no step {step}")
     if entry["kind"] != "human" or entry.get("asks") != "until-trusted" or not entry.get("trusted_since"):

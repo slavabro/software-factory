@@ -79,9 +79,14 @@ onto them, so the desk and the CLI share one owner per action:
   start is said in words and the deploy goes on to retire and reconcile.
   Under systemd without a desktop session, `gh`'s keyring may be locked: the desk then shows CI as unknown with the
   reason.
-- **Reads**: Temporal live (cheap and local); `engine.toml`, notebooks and logs from disk; `gh` (CI, PRs) cached per
-  repo for 10 minutes. When a `gh` read fails, the page keeps the last value with its age, or shows "CI: unknown"
-  plus the reason, and never fails the page.
+- **Reads**: Temporal live (cheap and local); `engine.toml`, notebooks, logs and the run log from disk. A page never
+  waits for a slow read it has made before (`desk/kept.py`): `gh` (CI, PRs; 10 minutes), each flow's usage (every
+  transcript, the slow part of its spend; 2 minutes) and the costs view are kept, and a stale one is read again behind
+  the page; the desk makes them all as it starts. Spend is worked out from a flow's usage for any shape of it, so a
+  change to a draft never reads transcripts; a committed flow is extracted once per commit (`flow.at_ref`). When a
+  read fails, the page keeps the last value with its age, or shows "unknown" plus the reason, and never fails.
+- **Buttons say they are working**: a change, once sent, shows "Working…" (or what it does, "Opening the PR…") and
+  can't be sent twice.
 
 - **Panels** (the data-presentation skill's "Layout and interaction"): a block links to `#step-<id>`, and its panel is
   an `<aside class="drawer">` that slides in while the address points at it (CSS `:target`): no script needed, and a
