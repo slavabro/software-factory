@@ -1,13 +1,15 @@
-"""Against a real local Temporal server (the SDK's dev server, namespace `factory`, the search attributes
-registered): schedules reconcile from config, a paused schedule holds wakes back, and a versioned worker runs a
-team pinned to its Build ID."""
+"""Against a real local Temporal server (the SDK's dev server, namespace `factory`): flows' schedules reconcile from
+each repo's default branch, and a versioned worker runs a flow pinned to its Build ID."""
 
 from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 import unittest
 import uuid
+from pathlib import Path
+from unittest import mock
 
 from temporalio.client import Client
 from temporalio.common import VersioningBehavior
@@ -15,61 +17,66 @@ from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
 from engine import schedules
-from engine.activities.teams import REPO_KEY, TEAM_KEY, schedule_paused, wake
+from engine import ops
 from engine.cli import COMMANDS, parser
-from engine.models import TeamRef, TeamResult, Wake, WakeTeamInput
+from engine.factory import install
 from engine.settings import DEPLOYMENT, NAMESPACE, EngineSettings
 from engine.worker import make_worker
-from tests.fakes import Fakes
-from tests.repo_fixture import make_repo
+from tests.repo_fixture import QA_SCHEDULE, git, make_repo
+
+SID = QA_SCHEDULE
 
 
 class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = await WorkflowEnvironment.start_local(
-            namespace=NAMESPACE, data_converter=data_converter(), search_attributes=[REPO_KEY, TEAM_KEY]
-        )
+            namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.repo, _, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
-        self.ref = TeamRef(repo=str(self.repo.resolve()), repo_name="demo", team="qa")
+        tmp_toml = tempfile.TemporaryDirectory()  # the spend switch as this test sets it, never the machine's
+        self.addCleanup(tmp_toml.cleanup)
+        self.toml = Path(tmp_toml.name) / "engine.toml"
+        self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = false\n')
+        patch = mock.patch.object(install, "SETTINGS", self.toml)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    async def state(self) -> tuple[bool, str]:
+        st = (await self.client.get_schedule_handle(SID).describe()).schedule.state
+        return st.paused, st.note or ""
 
     async def test_schedules_follow_the_config_and_keep_their_pause(self):
         report = await schedules.reconcile(self.client, self.settings)
-        self.assertIn("created schedule/demo/qa", report[0])
-        self.assertTrue(any("schedule/demo/upgrade" in line for line in report))  # [upgrade] is on by default
-        paused, note = await schedule_paused(self.client, self.ref)
-        self.assertTrue(paused)
-        self.assertEqual(note, schedules.NEW_NOTE)
-        await self.client.get_schedule_handle(self.ref.schedule_id).unpause(note="first run was good")
-        await schedules.reconcile(self.client, self.settings)  # an update keeps the team's own state
-        self.assertEqual(await schedule_paused(self.client, self.ref), (False, "first run was good"))
-        desc = await self.client.get_schedule_handle(self.ref.schedule_id).describe()
+        self.assertEqual(report, [f"created {SID} (0 2 * * *, paused until a first run by hand)"])  # nothing else
+        self.assertEqual(await self.state(), (True, schedules.NEW_FLOW_NOTE))
+        await self.client.get_schedule_handle(SID).unpause(note="first run was good")
+        await schedules.reconcile(self.client, self.settings)  # an update keeps a person's pause and note
+        self.assertEqual(await self.state(), (False, "first run was good"))
+        desc = await self.client.get_schedule_handle(SID).describe()
         nxt = desc.info.next_action_times[0]  # the server keeps cron as calendars; 02:00 UTC plus up to 5 min jitter
         self.assertEqual((nxt.hour, nxt.minute < 6), (2, True))
         self.settings = EngineSettings(repos=())
         report = await schedules.reconcile(self.client, self.settings)
-        self.assertIn("deleted schedule/demo/qa (no longer in config)", report)
+        self.assertIn(f"deleted {SID} (no longer in config)", report)
 
     async def test_an_unchanged_schedule_is_left_alone_and_a_changed_one_updated(self):
         await schedules.reconcile(self.client, self.settings)
-        handle = self.client.get_schedule_handle(self.ref.schedule_id)
+        handle = self.client.get_schedule_handle(SID)
         before = (await handle.describe()).info.last_updated_at
         self.assertEqual(await schedules.reconcile(self.client, self.settings), [])  # nothing changed, nothing said
         self.assertEqual((await handle.describe()).info.last_updated_at, before)  # and the server was not written to
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="Asia/Jerusalem")
         report = await schedules.reconcile(self.client, self.settings)
-        self.assertIn("updated schedule/demo/qa (0 2 * * *)", report)
-        from tests.repo_fixture import git
-
-        (self.repo / ".factory.toml").write_text((self.repo / ".factory.toml").read_text()
-                                                 .replace('schedule = "0 2 * * *"', 'schedule = "0 3 * * *"'))
+        self.assertIn(f"updated {SID} (0 2 * * *)", report)
+        flow_file = self.repo / ".factory/processes/qa.json"
+        flow_file.write_text(flow_file.read_text().replace('"0 2 * * *"', '"0 3 * * *"'))
         git("commit", "-qam", "later", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
-        self.assertEqual(await schedules.reconcile(self.client, self.settings), ["updated schedule/demo/qa (0 3 * * *)"])
+        self.assertEqual(await schedules.reconcile(self.client, self.settings), [f"updated {SID} (0 3 * * *)"])
         self.assertEqual(await schedules.reconcile(self.client, self.settings), [])
 
     async def test_a_schedule_edited_on_the_server_is_set_back(self):
@@ -78,48 +85,33 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         from temporalio.client import ScheduleUpdate
 
         await schedules.reconcile(self.client, self.settings)
-        handle = self.client.get_schedule_handle(self.ref.schedule_id)
+        handle = self.client.get_schedule_handle(SID)
 
         def edit(inp):  # as someone might in Temporal's UI: the digest stays, the time zone changes
             s = inp.description.schedule
             return ScheduleUpdate(schedule=replace(s, spec=replace(s.spec, time_zone_name="Asia/Tokyo")))
 
         await handle.update(edit)
-        self.assertEqual(await schedules.reconcile(self.client, self.settings), ["updated schedule/demo/qa (0 2 * * *)"])
+        self.assertEqual(await schedules.reconcile(self.client, self.settings), [f"updated {SID} (0 2 * * *)"])
         self.assertEqual((await handle.describe()).schedule.spec.time_zone_name, "UTC")
         self.assertEqual(await schedules.reconcile(self.client, self.settings), [])
 
     async def test_schedules_follow_the_engine_time_zone(self):
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="Asia/Jerusalem")
         await schedules.reconcile(self.client, self.settings)
-        desc = await self.client.get_schedule_handle(self.ref.schedule_id).describe()
+        desc = await self.client.get_schedule_handle(SID).describe()
         nxt = desc.info.next_action_times[0].astimezone(__import__("zoneinfo").ZoneInfo("Asia/Jerusalem"))
         self.assertEqual((nxt.hour, nxt.minute < 6), (2, True))  # 02:00 there, whatever UTC says
 
     async def test_a_repo_without_a_factory_toml_gets_no_schedules(self):
-        from tests.repo_fixture import git
-
         (self.repo / ".factory.toml").unlink()
         git("commit", "-qam", "opt out", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
         self.assertEqual(await schedules.reconcile(self.client, self.settings), [])
 
-    async def test_a_paused_team_is_not_woken_except_by_hand(self):
-        await schedules.reconcile(self.client, self.settings)  # created paused
-        held = await wake(self.client, self.settings, WakeTeamInput(ref=self.ref, wake=Wake(reason="ci_red", event_id="e1")))
-        self.assertFalse(held.woken)
-        self.assertIn("paused", held.reason)
-        by_hand = await wake(self.client, self.settings,
-                             WakeTeamInput(ref=self.ref, wake=Wake(reason="manual", event_id="e2"), bypass_pause=True))
-        self.assertTrue(by_hand.woken)
-        desc = await self.client.get_workflow_handle(self.ref.workflow_id).describe()
-        self.assertEqual(desc.typed_search_attributes.get(TEAM_KEY), "qa")
-        await self.client.get_workflow_handle(self.ref.workflow_id).terminate("test over")
-
-    async def test_a_versioned_worker_runs_the_team_pinned_to_its_build(self):
-        fakes = Fakes()
+    async def test_a_versioned_worker_runs_a_flow_pinned_to_its_build(self):
         build = f"test-{uuid.uuid4().hex[:8]}"
-        worker = make_worker(self.client, self.settings, build=build, activities=fakes.activities())
+        worker = make_worker(self.client, self.settings, build=build)
         async with worker:
             args = parser().parse_args(["set-current", "--build-id", build])
             for _ in range(50):  # the version exists once the worker has polled
@@ -128,11 +120,10 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
                     break
                 except Exception:
                     await asyncio.sleep(0.2)
-            await wake(self.client, self.settings,
-                       WakeTeamInput(ref=self.ref, wake=Wake(reason="manual", event_id="m1"), bypass_pause=True))
-            handle = self.client.get_workflow_handle(self.ref.workflow_id)
-            result = TeamResult.model_validate(await handle.result())
-            self.assertEqual(result.outcome, "done")
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "qa")
+            handle = self.client.get_workflow_handle(wid)
+            result = await asyncio.wait_for(handle.result(), timeout=60)
+            self.assertEqual(result["state"], "skipped")  # the spend switch is off: it stops before a session
             desc = await handle.describe()
             info = desc.raw_description.workflow_execution_info.versioning_info
             self.assertEqual(info.behavior, VersioningBehavior.PINNED.value)

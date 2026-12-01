@@ -1,5 +1,5 @@
 """The factory's standard-library package (`sfactory`, in plugins/factory) from this engine's checkout: the runner
-and the config reader the activities reuse, so a team run behaves like `factory run`."""
+and the config reader the activities reuse, so an engine run behaves like one in a session."""
 
 from __future__ import annotations
 

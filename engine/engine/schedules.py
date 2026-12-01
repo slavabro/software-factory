@@ -1,10 +1,10 @@
-"""Temporal Schedules from each repo's .factory.toml (docs/designs/engine.md, section 4).
+"""Temporal Schedules from each repo's flows (docs/designs/engine.md, section 4; docs/factory-sdlc.md).
 
-One Schedule per (repo, team) with a schedule, ID `schedule/<repo>/<team>`, starting a ScheduleTick: cron in the
-engine's time zone (engine.toml `time_zone`, default the home machine's; Temporal handles daylight saving),
-overlap SKIP (a tick takes a second; the team serialises its runs), catchup window one day (a laptop that slept
-through the time runs once on waking), jitter 5 minutes. New schedules start paused until the team has run once by
-hand. Reconciling creates, updates (keeping paused and its note) and deletes schedules to match the config. A repo
+One Schedule per `schedule:` trigger of a flow that runs in the engine, ID `schedule/<repo>/flow-<process>-<index>`
+(FlowRef.schedule_id), starting a FlowWorkflow: cron in the engine's time zone (engine.toml `time_zone`, default the
+home machine's; Temporal handles daylight saving), overlap SKIP (one run of a flow at a time), catchup window one
+day (a laptop that slept through the time runs once on waking), jitter 5 minutes. New schedules start paused until
+the flow has run once by hand. Reconciling creates, updates (keeping paused and its note) and deletes schedules to match the config. A repo
 that can't be read this time (no network, a broken config) keeps its schedules untouched and is reported.
 
 An unchanged schedule is left alone and not reported. The server keeps a cron as calendars, so the cron as described
@@ -41,23 +41,21 @@ from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError
 
 from engine.factory import config, events, flow
-from engine.models import FlowInput, FlowRef, TeamRef, TickInput
+from engine.models import FlowInput, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
 
 PREFIX = "schedule/"
 CATCHUP = timedelta(days=1)
 JITTER = timedelta(minutes=5)
-NEW_NOTE = "new: run the team once by hand (factory engine run-now), then resume"
 NEW_FLOW_NOTE = "new: run the flow once by hand (factory engine flow run), then resume"
 DIGEST = "factory_schedule"  # the action memo key holding `spec_digest`
 
 
 @dataclass(frozen=True)
 class Desired:
-    ref: TeamRef
+    flow: FlowRef
+    index: int  # which of the flow's triggers
     cron: str
-    flow: FlowRef | None = None  # a flow's `schedule:` trigger: the schedule starts the FlowWorkflow itself
-    index: int = 0  # which of the flow's triggers
 
 
 @dataclass
@@ -87,8 +85,8 @@ def committed_config(root: Path) -> tuple[str, object | None]:
 
 
 def desired(settings: EngineSettings) -> Wanted:
-    """Every scheduled team in the configured repos, as each repo's default branch configures it (fetched first:
-    reconciling is an action)."""
+    """Every flow schedule in the configured repos, as each repo's default branch has it (fetched first: reconciling
+    is an action)."""
     out = Wanted()
     for root in settings.repo_paths():
         try:
@@ -103,10 +101,6 @@ def desired(settings: EngineSettings) -> Wanted:
             continue
         if cfg is None:
             continue  # not opted in
-        for team, spec in cfg.teams().items():  # type: ignore[attr-defined]
-            if spec.schedule and spec.schedule != "off":
-                team_ref = TeamRef(repo=str(root), repo_name=name, team=team)
-                out.schedules[team_ref.schedule_id] = Desired(team_ref, spec.schedule)
         try:  # each flow's `schedule:` triggers, as the default branch has them (sfactory/flow.py `scheduled`)
             with flow.at_ref(root, f"origin/{cfg.default_branch}") as project:  # type: ignore[attr-defined]
                 found = [(pid, i, cron) for pid, i, cron in flow.scheduled(project)
@@ -117,14 +111,13 @@ def desired(settings: EngineSettings) -> Wanted:
             continue
         for pid, i, cron in found:
             fref = FlowRef(repo=str(root), repo_name=name, process=pid)
-            team_ref = fref.team()
-            out.schedules[fref.schedule_id(i)] = Desired(team_ref, cron, flow=fref, index=i)
+            out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron)
     return out
 
 
 def spec_digest(schedule: Schedule) -> str:
     """What reconcile set, as a digest: everything in the schedule but its state (paused and the note are the
-    team's) and the digest itself."""
+    person's) and the digest itself."""
     action = schedule.action
     assert isinstance(action, ScheduleActionStartWorkflow)
     bare = replace(schedule, state=ScheduleState(), action=replace(action, memo=None))
@@ -132,13 +125,9 @@ def spec_digest(schedule: Schedule) -> str:
 
 
 def build(want: Desired, paused: bool, note: str, time_zone: str = "UTC") -> Schedule:
-    if want.flow is not None:
-        action = ScheduleActionStartWorkflow(
-            "FlowWorkflow", FlowInput(ref=want.flow, trigger="schedule"),
-            id=f"{want.flow.workflow_prefix}/schedule-{want.index}", task_queue=TASK_QUEUE)
-    else:
-        action = ScheduleActionStartWorkflow(
-            "ScheduleTick", TickInput(ref=want.ref), id=f"tick/{want.ref.repo_name}/{want.ref.team}", task_queue=TASK_QUEUE)
+    action = ScheduleActionStartWorkflow(
+        "FlowWorkflow", FlowInput(ref=want.flow, trigger="schedule"),
+        id=f"{want.flow.workflow_prefix}/schedule-{want.index}", task_queue=TASK_QUEUE)
     schedule = Schedule(
         action=action,
         spec=ScheduleSpec(cron_expressions=[want.cron], jitter=JITTER, time_zone_name=time_zone),
@@ -215,15 +204,14 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     for sid, w in sorted(want.schedules.items()):
         try:
             if sid not in have:
-                note = NEW_FLOW_NOTE if w.flow is not None else NEW_NOTE
-                await client.create_schedule(sid, build(w, paused=True, note=note, time_zone=settings.time_zone))
+                await client.create_schedule(sid, build(w, paused=True, note=NEW_FLOW_NOTE, time_zone=settings.time_zone))
                 report.append(f"created {sid} ({w.cron}, paused until a first run by hand)")
                 continue
 
             changed: list[bool] = []
 
             def update(inp: ScheduleUpdateInput, w: Desired = w, changed: list[bool] = changed) -> ScheduleUpdate | None:
-                state = inp.description.schedule.state  # keep paused and its note: the team's, not the config's
+                state = inp.description.schedule.state  # keep paused and its note: a person's, not the config's
                 new = build(w, paused=state.paused, note=state.note or "", time_zone=settings.time_zone)
                 have = inp.description.schedule
                 if described_digest(client, have) == spec_digest(new) and not drifted(client, have, new):

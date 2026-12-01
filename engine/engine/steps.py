@@ -29,12 +29,12 @@ def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
 
 
 def prepare(inp: StepInput) -> tuple[int, str]:
-    cfg = config.load(Path(inp.ref.repo))
+    cfg = config.load(Path(inp.repo))
     Path(inp.paths.worktree).parent.mkdir(parents=True, exist_ok=True)
     Path(inp.paths.log).parent.mkdir(parents=True, exist_ok=True)
     env = run_env(cfg, inp.paths, Path(inp.paths.worktree).name)
     with open(inp.paths.log, "a") as log:
-        log.write(f"factory engine: {inp.ref.team} run in {inp.paths.worktree}\n")
+        log.write(f"factory engine: run in {inp.paths.worktree}\n")
         code, _ = runner.prepare_worktree(cfg, Path(inp.paths.worktree), inp.paths.branch, env, log, reuse=True)
     messages = {
         0: "",

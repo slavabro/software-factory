@@ -1,11 +1,21 @@
-"""A throwaway repo with an origin and a .factory.toml whose agent is a shell command, so activities run for real."""
+"""A throwaway repo with an origin, a .factory.toml whose agent is a shell command (so activities run for real) and
+one flow on a schedule, `qa` (its Temporal Schedule: QA_SCHEDULE)."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
 from pathlib import Path
+
+
+QA_FLOW = {
+    "name": "QA", "runs_in": ["engine"], "triggers": [{"schedule": "0 2 * * *"}, {"manual": {}}],
+    "stages": [{"name": "Check", "steps": ["check"]}],
+    "steps": [{"id": "check", "type": "check", "block": "factory:verify"}],
+}
+QA_SCHEDULE = "schedule/demo/flow-qa-0"
 
 
 def git(*args: str, cwd: Path) -> None:
@@ -22,9 +32,10 @@ def make_repo(agent_script: str, extra_toml: str = "") -> tuple[Path, Path, temp
     for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
         git("config", key, value, cwd=repo)
     (repo / ".factory.toml").write_text(
-        f'[repo]\nname = "demo"\n\n[agent]\ncommand = ["sh", "-c", {agent_script!r}]\n\n'
-        f'[teams.qa]\nprompt = "/factory:qa"\nschedule = "0 2 * * *"\nwake_on = ["ci_red"]\nbudget_minutes = 5\n{extra_toml}'
+        f'[repo]\nname = "demo"\n\n[agent]\ncommand = ["sh", "-c", {agent_script!r}]\n{extra_toml}'
     )
+    (repo / ".factory/processes").mkdir(parents=True)
+    (repo / ".factory/processes/qa.json").write_text(json.dumps(QA_FLOW, indent=2))
     git("add", ".", cwd=repo)
     git("commit", "-q", "-m", "init", cwd=repo)
     git("remote", "add", "origin", str(origin), cwd=repo)

@@ -14,7 +14,7 @@
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `upgrade`);
                                            scheduled and event-driven runs belong to the engine
-    factory engine ...                     the factory engine: install, upgrade, status, run-now … (`factory engine --help`)
+    factory engine ...                     the factory engine: install, upgrade, status, flow run … (`factory engine --help`)
     factory cost ...                       agent spend by department, agent, task, repo, session or model; budgets;
                                            the costs page (`factory cost --help`, sfactory/cost.py)
 

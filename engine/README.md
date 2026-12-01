@@ -1,14 +1,16 @@
 # factory-engine
 
-The factory's own always-on program: standing teams as Temporal workflows on the factory's own Temporal server.
+The factory's own always-on program: projects' flows as Temporal workflows on the factory's own Temporal server, by
+hand, on schedules and on events.
 Design: [docs/designs/engine.md](../docs/designs/engine.md). Uses `runtime/` (factory-runtime) and the factory's
 standard-library runner (`plugins/factory/sfactory`), so it runs from the factory checkout:
 
 ```sh
 factory engine install --repo ~/Dev/FamilyOffice     # Docker project, this build's worker, schedules
-factory engine status                                # schedules, running teams, recent runs, whether the desk is up
+factory engine status                                # schedules, recent flow runs, whether the desk is up
 factory engine desk --open                           # sign this browser in to the Factory Desk
-factory engine run-now --repo ~/Dev/FamilyOffice --team upgrade
+factory engine flow run --repo ~/Dev/FamilyOffice --process upgrade
+factory engine resume --repo ~/Dev/FamilyOffice --flow upgrade   # after its first run by hand: its schedule runs
 factory engine spend off                             # the spend switch: no new agent session starts
 factory engine repo add ~/Dev/OtherRepo              # needs a .factory.toml on its default branch; reconciles
 factory engine upgrade                               # deploy a new build; retire drained ones (one at a time)
@@ -23,19 +25,19 @@ its own virtualenv and worker service (`sfactory/engine.py`). The Factory Desk i
 | Module | Holds |
 |--------|-------|
 | `engine/models.py` | every workflow, activity and message input and output |
-| `engine/workflows/team.py` | `TeamWorkflow`: one per (repo, team), woken by `wake`, alive only while it has work |
-| `engine/workflows/tick.py` | `ScheduleTick`: a Schedule's bridge to a team |
-| `engine/activities/` | resolve, prepare, agent session, deliver, clean, budget, outcome, wake |
+| `engine/workflows/flow.py` | `FlowWorkflow`: one run of a flow, a thin loop over the run log's state machine (sfactory/flow.py) |
+| `engine/workflows/events.py` | `EventPoll`: GitHub's events, read every two minutes while some flow listens for one |
+| `engine/activities/` | the flow steps (`flows.py`), and prepare, agent session, report and clean (`repo.py`, `agent.py`) |
 | `engine/process.py` | process groups, pidfile with start time, the worktree lock, keep-awake, sleep detection |
 | `engine/steps.py` | prepare in a child process, so a cancel can stop the repo's setup |
 | `engine/infra/` | the Docker Compose project: Temporal server, Postgres, UI, one-shot setup |
-| `engine/schedules.py` | Temporal Schedules reconciled from each repo's `.factory.toml` |
+| `engine/schedules.py` | Temporal Schedules reconciled from each repo's flows (`schedule:` triggers) |
 | `engine/worker.py` | the worker (task queue `factory`, Worker Versioning, Build ID from the code) |
 | `engine/ops.py` | the reads (`snapshot`) and actions the CLI and the desk share; changes go to `state/actions.jsonl`; the desk's deploy (`start_deploy`, logs in `state/deploys/`) |
-| `engine/cli.py` | `signal`, `run-now`, `pause`, `resume`, `reconcile`, `status`, `spend`, `repo`, `build-id`, `set-current`, `drained`: parsing and output only |
+| `engine/cli.py` | `flow run\|answer\|untrust`, `inbox`, `emit`, `pause`, `resume`, `reconcile`, `status`, `spend`, `repo`, `build-id`, `set-current`, `drained`: parsing and output only |
 | `engine/desk/` | the Factory Desk ([design](../docs/designs/desk.md)), `python -m engine.desk`: `server.py` (Host, token, Origin and form-token checks, CSP, the Temporal loop, the changes), `pages.py` (HTML in the shared status words, forms and confirm pages), `repos.py` (factory pin, CI and factory PRs, `gh` cached) |
 | `engine/settings.py` | `~/.config/software-factory/engine.toml` |
 
-Tests (`cd engine && python -m unittest discover -s tests -t .`): workflows on the time-skipping test server,
-activities against a real git repo and real processes, schedules and versioning on a real local server (downloaded
+Tests (`cd engine && python -m unittest discover -s tests -t .`): flows, schedules and versioning on a real local
+server, activities against a real git repo and real processes (downloaded
 by the SDK on first use). Type check: `cd engine && python -m mypy engine`.

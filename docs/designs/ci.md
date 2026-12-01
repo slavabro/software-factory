@@ -186,7 +186,7 @@ once no older build is installed does the admin add the table by hand.
 A separate task queue `factory-ci` and a second worker process (`python -m engine.ci_worker`, own Worker Versioning
 deployment `factory-ci`, system unit under the pool's service user), same Temporal server and namespace. Why not
 the main worker: the pool needs `docker` (root-equivalent) and a `gh` login with runner rights; the main worker
-runs agent sessions on an admin's account, and a pool fault or restart must not touch team runs. Workflows follow the
+runs agent sessions on an admin's account, and a pool fault or restart must not touch flow runs. Workflows follow the
 engine's house rules (models in `engine.models`, activities by name with `result_type`, bounded retries).
 
 | Workflow | Lifetime | Does |

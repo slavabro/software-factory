@@ -8,23 +8,17 @@ from temporalio.client import Client
 
 from engine.activities.agent import run_agent_session
 from engine.activities.flows import FlowActivities
-from engine.activities.repo import deliver_report, prepare_worktree, remove_worktree, resolve_team
-from engine.activities.teams import TeamActivities
+from engine.activities.repo import deliver_report, prepare_worktree, remove_worktree
 from engine.settings import EngineSettings
 
 
 def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..., Any]]:
-    team = TeamActivities(client, settings)
     flows = FlowActivities(client, settings)
     return [
-        resolve_team,
         prepare_worktree,
         run_agent_session,
         deliver_report,
         remove_worktree,
-        team.check_budget,
-        team.record_outcome,
-        team.wake_team,
         flows.flow_start,
         flows.flow_next,
         flows.flow_begin,

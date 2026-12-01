@@ -1,7 +1,7 @@
 """Activities of a flow run in the engine (FlowWorkflow): the same plan, state machine, actions and run log as a
 developer's session (sfactory/flow.py, runlog.py), with the project read from its default branch at every step, so
-a run always follows what is merged (D-14). Worktrees and agent sessions reuse the team activities (repo.py,
-agent.py) under the pseudo-team `flow-<process>`.
+a run always follows what is merged (D-14). Worktrees and agent sessions are the repo activities (repo.py,
+agent.py), under `flow-<process>` in the state's worktrees and logs.
 
     flow_start   the spend switch and budgets, then a run in the run log (its root: the run's worktree)
     flow_next    what the run does next (flow.advance), with the prompt and model of an agent step
@@ -49,16 +49,16 @@ from engine.models import (
 )
 from engine.settings import TASK_QUEUE, EngineSettings
 
-PAUSE_AFTER_FAILURES = 3  # failed runs in a row that pause a flow's (or a standing team's) schedules
+PAUSE_AFTER_FAILURES = 3  # failed runs in a row that pause a flow's schedules
 
 
 def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
     """A run's worktree, branch and log, all named by its run log id (an answer continues in the same worktree)."""
-    team = f"flow-{ref.process}"
-    logs = settings.state / "logs" / ref.repo_name / team
+    kind = f"flow-{ref.process}"
+    logs = settings.state / "logs" / ref.repo_name / kind
     return RunPaths(
-        worktree=str(settings.state / "worktrees" / ref.repo_name / team / run_id),
-        branch=f"factory/{team}/{run_id}",
+        worktree=str(settings.state / "worktrees" / ref.repo_name / kind / run_id),
+        branch=f"factory/{kind}/{run_id}",
         log=str(logs / f"{run_id}.log"),
         report=str(logs / f"{run_id}.report.md"),
     )
@@ -182,7 +182,7 @@ class FlowActivities:
     @activity.defn(name="flow_close")
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
         """A run has ended: after PAUSE_AFTER_FAILURES failed engine runs of the process in a row, pause its
-        schedules with a note, as a standing team's schedule pauses (a person looks, then resumes it)."""
+        schedules with a note (a person looks, then resumes them)."""
         run = runlog.get(inp.run_id)
         assert run is not None
         failures = await asyncio.to_thread(runlog.failed_in_a_row, run.project, run.process)

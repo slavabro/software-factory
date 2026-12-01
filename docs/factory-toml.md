@@ -40,16 +40,14 @@ model_args = ["--model", "{model}"]   # appended when a flow step names a model;
 [report]
 with = ""                     # command run with {file} = the run's digest (e.g. post it somewhere); empty = path in the log
 
-[upgrade]
-enabled = true
-schedule = "0 6 * * 1"        # cron (minute hour day month weekday) in the engine's time zone; "off" = no schedule
+[upgrade]                     # what an upgrade run works on; when it runs is a flow (factory sdlc new upgrade --from upgrade)
 ecosystems = ["pip", "npm", "docker"]
 manifests = []                # empty = auto-detect requirements*.txt, pyproject.toml, package.json, compose, Dockerfile
 risky = []                    # package-name globs that become tasks, never PRs (databases, workflow servers…)
 ignore = []                   # package-name globs never touched
 install = []                  # install the changed manifests in the worktree (pip install -r …, npm ci)
 deprecation_check = []        # commands whose output shows deprecation warnings (tests with warnings on, a build)
-max_prs = 3                   # per run; the upgrade capability is also the engine's team `upgrade`
+max_prs = 3                   # per run
 
 [specs]                       # capability specs: what each capability promises today, proven by tests
 dir = "specs"                 # repo-relative folder of <capability>.md files; keep it out of every workflow's paths-ignore
@@ -61,9 +59,8 @@ skills_dirs = [".claude/skills"]  # where a repo agent block's skill lives
 extra_models = []             # model aliases beyond the factory catalog's
 extra_events = []             # event names this repo's sources deliver, beyond the catalog's
 
-[efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md)
-enabled = false               # true = the engine's team `efficiency`; `factory efficiency scan` works either way
-schedule = "0 7 * * 1"        # cron in the engine's time zone; "off" = manual runs only
+[efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md); when it runs is a flow
+                              # (factory sdlc new efficiency --from efficiency); `factory efficiency scan` works either way
 scope = "repo"                # "repo": this repo, its worktrees and `repos` · "all": every project on the machine
 since = "7d"                  # the window a run looks back over (7d, 24h, 2w or a date)
 sources = ["sessions", "runs", "runtime"]   # dev sessions, the factory's own runs, the app's runtime usage
@@ -79,13 +76,11 @@ poll_commands = ["gh pr checks", "gh run view", "gh run watch", "gh run list", "
 corrections = []              # regexes for a prompt that corrects the agent; empty = the built-in patterns
 expensive_models = ["*opus*"] # model globs that count as top tier for runtime jobs
 max_tasks = 5                 # tasks or PRs one run files
-
-[teams.qa]                    # a standing team the engine runs (docs/designs/engine.md); one table per team
-prompt = "/factory:qa"        # required: what the agent session is asked to do
-schedule = "0 2 * * *"        # cron in the engine's time zone; "off" (default) = events and `factory engine run-now` only
-budget_minutes = 90           # one run's agent time, across retries
-wake_on = ["ci_red"]          # events that wake it: ci_red, deploy_failed, incident, merged
 ```
+
+What runs unattended, and when, is not here: it is the repo's flows (`.factory/processes/*.json`, with `schedule:` and
+`event:` triggers; [factory-sdlc.md](factory-sdlc.md)). Standing teams became flows (D-10): `[teams.*]`,
+`[upgrade] schedule|enabled` and `[efficiency] schedule|enabled` are refused with where each moved.
 
 ## Capability specs (`[specs]`)
 
@@ -140,7 +135,7 @@ across the departments. The same sections live in two places:
 
 The default org ships with the factory (`plugins/factory/sfactory/org.toml`), in the shape of a product's org
 registry: each department has an `id`, `name`, `description`, `reports_to` and owns `skills` (as invoked:
-`factory:upgrade`, `fleet`), `agents` (subagent types) and `capabilities` (`factory run` / engine teams).
+`factory:upgrade`, `fleet`), `agents` (subagent types) and `capabilities` (`factory run` / engine flows).
 
 | id | Department | Owns by default |
 |----|------------|-----------------|
@@ -290,8 +285,8 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 | `factory cost page [--since …] [--out PATH] [--open] [--no-landed]` | the costs page, one self-contained HTML file (default `~/.cache/software-factory/usage/costs.html`) |
 | `factory cost org [--json]` | the org as resolved: each department and the skills, subagent types and capabilities it owns |
 | `factory cost check --capability C` | exit 1 with the reason when a hard budget stops this repo's C runs |
-| `factory engine install --repo PATH` | the engine runs this repo's teams: each team's `schedule` becomes a Temporal Schedule (in the engine's time zone, `engine.toml` `time_zone`, default the machine's), paused until its first run by hand |
-| `factory engine run-now --repo PATH --team T` · `status` · `pause` · `resume` · `signal` | run a team now, see schedules and recent runs, pause or resume a team, wake teams on an event ([engine/README.md](../engine/README.md)) |
+| `factory engine install --repo PATH` | the engine runs this repo's flows: each flow's `schedule:` trigger becomes a Temporal Schedule (in the engine's time zone, `engine.toml` `time_zone`, default the machine's), paused until its first run by hand |
+| `factory engine flow run` · `status` · `pause` · `resume` · `emit` · `inbox` | run a flow now, see schedules and recent flow runs, pause or resume a flow's schedules (`--repo R --flow P`), send an event, see what waits for you ([engine/README.md](../engine/README.md)) |
 
 ## Moving to another machine or runner
 

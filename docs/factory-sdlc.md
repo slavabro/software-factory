@@ -65,8 +65,7 @@ delivers its report once at the end (`[report] with`). After three failed engine
 schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
 --repo R --flow P`; `pause` likewise). A schedule starts paused until the flow has run once by hand (**Run once
 now…** on the Desk). The factory's templates `upgrade`, `efficiency` and `skills-review` are such one-step flows
-(`factory sdlc new P --from upgrade`). These are what a standing team does, so a team is a
-one-step flow on a schedule (D-10).
+(`factory sdlc new P --from upgrade`): standing teams became such flows (D-10).
 
 **Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `ci.failed`, `ci.passed`,
 `issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule `events/poll`;

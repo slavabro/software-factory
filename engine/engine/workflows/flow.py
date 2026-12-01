@@ -68,7 +68,7 @@ class FlowWorkflow:
             self.run_id = started.run_id
             self.state = "preparing"
             prepared = await workflow.execute_activity(
-                "prepare_worktree", StepInput(ref=ref.team(), paths=started.paths), result_type=StepResult,
+                "prepare_worktree", StepInput(repo=ref.repo, paths=started.paths), result_type=StepResult,
                 start_to_close_timeout=timedelta(minutes=35), heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
                 cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                 summary="fresh worktree and the repo's setup")
@@ -87,17 +87,17 @@ class FlowWorkflow:
             this = step_in.model_copy(update={"step": nxt.step})
             if nxt.state == "done":
                 self.state = "cleaning"
-                if paths is not None and agents:  # the run's report, once, as a standing team delivers its own
+                if paths is not None and agents:  # the run's report, once
                     try:
                         await workflow.execute_activity(
-                            "deliver_report", StepInput(ref=ref.team(), paths=paths), result_type=StepResult,
+                            "deliver_report", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
                             start_to_close_timeout=timedelta(minutes=5), retry_policy=PATIENT,
                             summary="collect and send the run's report")
                     except ActivityError:
                         pass  # a report that couldn't be sent never changes the run's result
                 if paths is not None:
                     await workflow.execute_activity(
-                        "remove_worktree", StepInput(ref=ref.team(), paths=paths), result_type=StepResult,
+                        "remove_worktree", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
                         start_to_close_timeout=timedelta(minutes=5), retry_policy=SHORT,
                         summary="remove the run's worktree (keeps unpushed work)")
                 await self._state("flow_close", step_in, FlowStepResult)
@@ -124,7 +124,7 @@ class FlowWorkflow:
             timed_out = False
             try:
                 await workflow.execute_activity(
-                    "run_agent_session", StepInput(ref=ref.team(), paths=paths, prompt=nxt.prompt, model=nxt.model),
+                    "run_agent_session", StepInput(repo=ref.repo, paths=paths, prompt=nxt.prompt, model=nxt.model),
                     result_type=StepResult, start_to_close_timeout=budget,
                     schedule_to_close_timeout=budget + timedelta(minutes=30), heartbeat_timeout=HEARTBEAT_TIMEOUT,
                     retry_policy=RetryPolicy(maximum_attempts=2, non_retryable_error_types=["AgentFailed",
