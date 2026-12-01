@@ -1,10 +1,10 @@
 """What a change does to a project's SDLC (`factory sdlc diff BASE [HEAD]`): settings only, or what runs.
 
-A product's gate uses the verdict (F-62). A change that only moves a step's model, time budget, name or description
-is **settings**: the flow still runs the same commands in the same order, behind the same people, so it needs only
-`factory sdlc check`. Anything else in the SDLC folder (a command, a script, an action before or after an agent, the
-steps or their order, triggers, who is asked and when, autonomy, tools, gates, a block's commands) is **runs**: it is
-code and takes the product's full review. A file outside the SDLC folder is **outside**. When in doubt, it is runs.
+A product's gate uses the verdict (F-62). A change that only moves a step's model, time budget, name, description or
+stage is **settings**: the flow still runs the same commands in the same order, behind the same people, so it needs
+only `factory sdlc check`. Anything else in the SDLC folder (a command, a script, an action before or after an
+agent, the steps or their order, triggers, who is asked, a block's commands) is **runs**: it is code and takes the
+product's full review. A file outside the SDLC folder is **outside**. When in doubt, it is runs.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any
 from .config import Config
 from .sdlc import _all_steps
 
-SETTINGS_STEP_KEYS = frozenset({"model", "budget_minutes", "timeout_hours", "description"})
+SETTINGS_STEP_KEYS = frozenset({"model", "budget_minutes", "description", "stage"})
 SETTINGS_PROCESS_KEYS = frozenset({"name", "description"})
 SETTINGS_BLOCK_KEYS = frozenset({"name", "does"})
 ORDER = {"none": 0, "settings": 1, "runs": 2, "outside": 3}
@@ -48,7 +48,7 @@ def _process_changes(rel: str, old: Any, new: Any) -> list[dict[str, Any]]:
         return changes
     for a, b in zip(old_steps, new_steps):
         for key in sorted(set(a) | set(b)):
-            if a.get(key) != b.get(key) and not (key == "steps" and a.get("type") == "parallel"):
+            if a.get(key) != b.get(key) and not (key == "steps" and "steps" in a):
                 kind = "settings" if key in SETTINGS_STEP_KEYS else "runs"
                 changes.append({"file": rel, "step": a.get("id"), "what": key, "from": a.get(key), "to": b.get(key),
                                 "kind": kind})

@@ -1,16 +1,23 @@
 {
   "name": "Efficiency",
   "description": "Finds where agent sessions and model calls waste tokens, and files the fixes.",
-  "runs_in": ["engine", "session"],
-  "triggers": [
-    {"schedule": "0 7 * * 1"},
-    {"manual": {}}
+  "runs_in": [
+    "engine",
+    "session"
   ],
-  "limits": {"concurrent": 1},
-  "stages": [
-    {"name": "Review", "steps": ["efficiency"]}
+  "triggers": [
+    {
+      "schedule": "0 7 * * 1"
+    },
+    {
+      "manual": true
+    }
   ],
   "steps": [
-    {"id": "efficiency", "type": "agent", "block": "factory:efficiency"}
+    {
+      "id": "efficiency",
+      "block": "factory:efficiency",
+      "stage": "Review"
+    }
   ]
 }

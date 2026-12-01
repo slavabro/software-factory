@@ -1,4 +1,4 @@
-"""The SDLC layer: the factory catalog, blocks and templates, a project's processes and gates, and the CLI.
+"""The SDLC layer: the factory catalog, blocks and templates, a project's processes, and the CLI.
 Run: python3 -m unittest discover -s tests"""
 
 import contextlib
@@ -20,14 +20,9 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
 
 def process(**over):
-    """A minimal valid process: one check step in one stage, started by a click."""
-    base = {
-        "name": "Sample",
-        "runs_in": ["engine"],
-        "triggers": [{"manual": {}}],
-        "stages": [{"name": "Checks", "steps": ["verify"]}],
-        "steps": [{"id": "verify", "type": "check", "block": "factory:verify"}],
-    }
+    """A minimal valid process: one check step, started by hand."""
+    base = {"name": "Sample", "runs_in": ["engine"], "triggers": [{"manual": True}],
+            "steps": [{"id": "verify", "block": "factory:verify"}]}
     base.update(over)
     return base
 
@@ -69,16 +64,12 @@ class FactoryLayer(unittest.TestCase):
         blocks = sdlc.factory_blocks(catalog)
         self.assertIn("factory:upgrade", blocks)
         self.assertEqual({b.kind for b in blocks.values()} - set(sdlc.KINDS), set())
+        self.assertEqual(catalog.executors, ["session", "engine"])  # only what runs flows
 
-    def test_every_available_agent_runs_a_skill_that_exists(self):
+    def test_every_agent_runs_a_skill_that_exists(self):
         for block in sdlc.factory_blocks().values():
-            if block.kind == "agent" and not block.planned:
+            if block.kind == "agent":
                 self.assertTrue((PLUGIN / "skills" / block.skill / "SKILL.md").is_file(), block.ref)
-
-    def test_every_planned_block_names_its_task(self):
-        for block in sdlc.factory_blocks().values():
-            if block.planned:
-                self.assertRegex(block.task, r"^F-\d+$", block.ref)
 
     def test_run_from_names_a_config_setting(self):
         names = {f.name for f in fields(config.Config)}
@@ -96,9 +87,9 @@ class FactoryLayer(unittest.TestCase):
 
     def test_a_broken_catalog_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            text = (sdlc.FACTORY_DIR / "catalog.toml").read_text().replace('pr = "pr"', 'pr = "admin"')
+            text = (sdlc.FACTORY_DIR / "catalog.toml").read_text().replace("[defaults.check]", "[defaults.check]\nautonomy = 1")
             (Path(tmp) / "catalog.toml").write_text(text)
-            with self.assertRaisesRegex(sdlc.SdlcError, "autonomy level"):
+            with self.assertRaisesRegex(sdlc.SdlcError, "autonomy: not a check setting"):
                 sdlc.load_catalog(Path(tmp))
 
 
@@ -117,41 +108,35 @@ class Processes(Project):
         self.proc("sample", process())
         self.assertEqual(self.errors(), [])
 
-    def test_unknown_keys_and_types(self):
-        self.proc("sample", process(colour="blue"))
+    def test_only_what_runs_is_accepted(self):
+        # a step's kind is its block's, its stage its own key; settings nothing runs are simply unknown
+        self.proc("sample", process(colour="blue", stages=[]))
         self.assertProblem("unknown key `colour`")
-        self.proc("sample", process(steps=[{"id": "verify", "type": "robot", "block": "factory:verify"}]))
-        self.assertProblem("`type` is one of")
+        self.assertProblem("a step's stage is its own `stage`")
+        self.proc("sample", process(steps=[{"id": "verify", "type": "check", "block": "factory:verify"}]))
+        self.assertProblem("unknown key `type`")
+        steps = [{"id": "up", "block": "factory:upgrade", "autonomy": "pr", "tools": [], "fresh_context": True}]
+        self.proc("sample", process(steps=steps))
+        for key in ("autonomy", "tools", "fresh_context"):
+            self.assertProblem(f"unknown key `{key}`")
+        self.proc("sample", process(limits={"concurrent": 1}))
+        self.assertProblem("limits: unknown `concurrent`")
 
-    def test_block_must_exist_match_and_be_available(self):
-        self.proc("sample", process(steps=[{"id": "verify", "type": "check", "block": "factory:nope"}]))
+    def test_block_must_exist_and_run_where_the_process_runs(self):
+        self.proc("sample", process(steps=[{"id": "verify", "block": "factory:nope"}]))
         self.assertProblem("block `factory:nope` not found")
-        self.proc("sample", process(steps=[{"id": "verify", "type": "agent", "block": "factory:verify"}]))
-        self.assertProblem("is a check, the step's type is agent")
-        self.proc("sample", process(steps=[{"id": "verify", "type": "agent", "block": "factory:architect"}]))
-        self.assertProblem("planned (F-11)")
+        self.proc("sample", process(runs_in=["ci"], steps=[{"id": "up", "block": "factory:upgrade"}]))
+        self.assertProblem("runs_in: unknown executor `ci`")
 
-    def test_block_must_run_where_the_process_runs(self):
-        self.proc("sample", process(runs_in=["ci"], stages=[{"name": "A", "steps": ["up"]}],
-                                    steps=[{"id": "up", "type": "agent", "block": "factory:upgrade"}]))
-        self.assertProblem("can't run in ci")
-
-    def test_settings_are_checked_against_the_catalog_and_block(self):
-        steps = [{"id": "up", "type": "agent", "block": "factory:upgrade", "model": "gpt", "tools": ["browser"],
-                  "outputs": {"pr": 9, "deploy": 1}, "budget_minutes": 0}]
-        self.proc("sample", process(stages=[{"name": "A", "steps": ["up"]}], steps=steps))
-        for needle in ("model: `gpt`", "tools: `browser`", "outputs.pr: 9 is more", "outputs: `deploy`", "budget_minutes"):
+    def test_settings_are_checked_against_the_catalog(self):
+        self.proc("sample", process(steps=[{"id": "up", "block": "factory:upgrade", "model": "gpt", "budget_minutes": 0}]))
+        for needle in ("model: `gpt`", "budget_minutes"):
             self.assertProblem(needle)
 
-    def test_autonomy_cap_and_output_autonomy(self):
-        self.write(".factory/gates.json", {"autonomy_cap": "edit"})
-        self.proc("sample", process(stages=[{"name": "A", "steps": ["up"]}],
-                                    steps=[{"id": "up", "type": "agent", "block": "factory:upgrade"}]))
-        self.assertProblem("autonomy `pr` is above the project's cap `edit`")
-        self.write(".factory/gates.json", {})
-        self.proc("sample", process(stages=[{"name": "A", "steps": ["up"]}],
-                                    steps=[{"id": "up", "type": "agent", "block": "factory:upgrade", "autonomy": "read"}]))
-        self.assertProblem("output `pr` needs autonomy `pr`")
+    def test_a_model_means_its_own_context(self):
+        # a session-capable flow may name a model on any agent step: that step runs as a fresh subagent on it
+        self.proc("sample", process(runs_in=["session"], steps=[{"id": "up", "block": "factory:upgrade", "model": "opus"}]))
+        self.assertEqual(self.errors(), [])
 
     def test_triggers(self):
         self.proc("sample", process(triggers=[{"schedule": "0 25 * * *"}]))
@@ -160,36 +145,43 @@ class Processes(Project):
         self.assertProblem("unknown event `nothing.happened`")
         self.proc("sample", process(triggers=[{"event": "pr.merged", "schedule": "0 1 * * *"}]))
         self.assertProblem("exactly one of event, schedule, manual")
-        self.proc("sample", process(triggers=[{"manual": {"inputs": {"what": "colour"}}}]))
-        self.assertProblem("unknown type `colour`")
+        self.proc("sample", process(triggers=[{"manual": {"inputs": {"task": "task"}}}]))
+        self.assertProblem('by hand is {"manual": true}')
 
-    def test_stages_hold_every_top_level_step_once_in_order(self):
-        steps = [{"id": "a", "type": "check", "block": "factory:verify"},
-                 {"id": "b", "type": "check", "block": "factory:tasks"}]
-        self.proc("sample", process(steps=steps, stages=[{"name": "A", "steps": ["a"]}]))
-        self.assertProblem("step `b` is in no stage")
-        self.proc("sample", process(steps=steps, stages=[{"name": "A", "steps": ["b", "a"]}]))
-        self.assertProblem("different order")
-        self.proc("sample", process(steps=steps, stages=[{"name": "A", "steps": ["a", "b", "zz"]}]))
-        self.assertProblem("`zz`, which is not a top-level step")
+    def test_a_steps_stage_starts_a_stage_until_the_next(self):
+        steps = [{"id": "a", "block": "factory:verify", "stage": "Check"}, {"id": "b", "block": "factory:tasks"},
+                 {"id": "c", "block": "factory:specs", "stage": "More"}]
+        self.assertEqual(sdlc.stages(steps), [("Check", ["a", "b"]), ("More", ["c"])])
+        self.assertEqual(sdlc.stages([{"id": "a"}, {"id": "b", "stage": "Later"}]), [("", ["a"]), ("Later", ["b"])])
+        self.proc("sample", process(steps=steps))
+        self.assertEqual(self.errors(), [])
+        steps[2]["stage"] = "Check"
+        self.proc("sample", process(steps=steps))
+        self.assertProblem("stage `Check` starts twice")
+        steps[2]["stage"] = ""
+        self.proc("sample", process(steps=steps))
+        self.assertProblem("stage must be a name")
 
-    def test_human_exits_and_check_on_fail(self):
-        steps = [{"id": "a", "type": "check", "block": "factory:verify", "on_fail": {"back_to": "b", "retries": 2}},
-                 {"id": "b", "type": "human", "block": "factory:approve", "exits": {"approved": "nowhere", "maybe": "end"}}]
-        self.proc("sample", process(steps=steps, stages=[{"name": "A", "steps": ["a", "b"]}]))
-        for needle in ("on_fail.back_to: `b` is not an earlier step", "exits.approved: `nowhere`", "exits: `maybe`"):
+    def test_human_exits_trust_and_check_on_fail(self):
+        steps = [{"id": "a", "block": "factory:verify", "on_fail": {"back_to": "b", "retries": 2}},
+                 {"id": "b", "block": "factory:approve", "exits": {"approved": "nowhere", "maybe": "end"},
+                  "trusted_since": "2026-12-01"}]
+        self.proc("sample", process(steps=steps))
+        for needle in ("on_fail.back_to: `b` is not an earlier step", "exits.approved: `nowhere`", "exits: `maybe`",
+                       "belongs only to a step that asks until-trusted"):
             self.assertProblem(needle)
-        steps[1] = {"id": "b", "type": "human", "block": "factory:approve", "asks": "when"}
-        self.proc("sample", process(steps=steps, stages=[{"name": "A", "steps": ["a", "b"]}]))
-        self.assertProblem("asks `when` needs `ask_when`")
+        steps[1] = {"id": "b", "block": "factory:approve", "asks": "when"}
+        self.proc("sample", process(steps=steps))
+        self.assertProblem("asks: `when` is not one of always, until-trusted, never")
 
     def test_parallel_steps(self):
-        steps = [{"id": "both", "type": "parallel", "steps": [{"id": "x", "type": "check", "block": "factory:verify"}]}]
-        self.proc("sample", process(steps=steps, stages=[{"name": "A", "steps": ["both"]}]))
+        steps = [{"id": "both", "steps": [{"id": "x", "block": "factory:verify"}]}]
+        self.proc("sample", process(steps=steps))
         self.assertProblem("two or more `steps`")
-        steps[0]["steps"].append({"id": "x", "type": "check", "block": "factory:tasks"})
-        self.proc("sample", process(steps=steps, stages=[{"name": "A", "steps": ["both"]}]))
+        steps[0]["steps"].append({"id": "x", "block": "factory:tasks", "stage": "Inner"})
+        self.proc("sample", process(steps=steps))
         self.assertProblem("step id `x` is used twice")
+        self.assertProblem("takes the group's stage")
 
     def test_needs_a_config_setting(self):
         self.write(".factory.toml", "[verify]\ncommands = []\n")
@@ -197,12 +189,11 @@ class Processes(Project):
         self.assertProblem("needs `verify` set in .factory.toml")
 
     def test_an_event_cycle_is_a_warning(self):
-        def loop(name, on, emits):
-            return process(triggers=[{"event": on}], stages=[{"name": "A", "steps": ["v", "e"]}],
-                           steps=[{"id": "v", "type": "check", "block": "factory:verify"},
-                                  {"id": "e", "type": "event", "block": "factory:emit", "event": emits}])
-        self.proc("one", loop("one", "a.done", "b.done"))
-        self.proc("two", loop("two", "b.done", "a.done"))
+        def loop(on, emits):
+            return process(triggers=[{"event": on}], steps=[{"id": "v", "block": "factory:verify"},
+                                                            {"id": "e", "block": "factory:emit", "event": emits}])
+        self.proc("one", loop("a.done", "b.done"))
+        self.proc("two", loop("b.done", "a.done"))
         report = sdlc.check(config.load(self.root))
         self.assertEqual(report.errors, [])
         self.assertEqual(len(report.warnings), 1)
@@ -210,28 +201,30 @@ class Processes(Project):
 
 
 class ProjectLayer(Project):
-    def test_project_blocks_and_their_skills(self):
+    def test_project_blocks_and_skills(self):
         self.write(".factory/blocks/design.toml", textwrap.dedent("""
             kind = "agent"
             name = "Design"
             does = "Writes a design."
             skill = "design-task"
             runs_in = ["session"]
-            outputs = { files = 1 }
             [defaults]
-            autonomy = "edit"
+            model = "opus"
         """))
-        self.proc("sample", process(runs_in=["session"], stages=[{"name": "A", "steps": ["d"]}],
-                                    steps=[{"id": "d", "type": "agent", "block": "repo:design"}]))
+        self.proc("sample", process(runs_in=["session"], steps=[{"id": "d", "block": "repo:design"}]))
         self.assertProblem("skill `design-task` not found in .claude/skills")
-        self.write(".claude/skills/design-task/SKILL.md", "---\nname: design-task\n---\n")
+        self.write(".claude/skills/design-task/SKILL.md", "---\nname: design-task\ndescription: Designs.\n---\n")
         self.assertEqual(self.errors(), [])
+        self.proc("sample", process(runs_in=["session"], steps=[{"id": "d", "block": "skill:design-task"}]))
+        self.assertEqual(self.errors(), [])  # the skill itself, no block file
+        self.write(".factory/blocks/old.toml", 'kind = "agent"\nname = "O"\ndoes = "o"\nskill = "design-task"\n'
+                                              'runs_in = ["session"]\ntools = ["github-read"]\n')
+        self.assertProblem("unknown key `tools`")
 
     def test_sdlc_settings_extend_the_catalog(self):
         self.write(".factory.toml", '[sdlc]\ndir = "ops/factory"\nextra_models = ["local"]\nextra_events = ["deploy.paged"]\n')
         self.write("ops/factory/processes/sample.json", json.dumps(process(
-            triggers=[{"event": "deploy.paged"}], stages=[{"name": "A", "steps": ["up"]}],
-            steps=[{"id": "up", "type": "agent", "block": "factory:upgrade", "model": "local"}])))
+            triggers=[{"event": "deploy.paged"}], steps=[{"id": "up", "block": "factory:upgrade", "model": "local"}])))
         self.assertEqual(self.errors(), [])
 
     def test_sdlc_dir_must_stay_inside_the_repo(self):
@@ -239,32 +232,17 @@ class ProjectLayer(Project):
         with self.assertRaisesRegex(config.ConfigError, "sdlc.dir"):
             config.load(self.root)
 
-    def test_gates(self):
-        self.write(".factory/gates.json", {"autonomy_cap": "root", "gates": [
-            {"id": "merge", "name": "Merge", "on": "merge", "asks": "always", "trusted_since": "2026-12-01"},
-            {"id": "factory-config", "name": "Mine", "on": "merge"},
-            {"id": "ship", "name": "Ship", "on": "launch", "asks": "until-trusted", "trusted_since": "soon"}]})
-        for needle in ("autonomy_cap", "belongs only to a gate that asks until-trusted", "is a factory floor",
-                       "`on` is one of", "a date, YYYY-MM-DD"):
-            self.assertProblem(needle)
-
-    def test_default_gates_apply_without_a_file(self):
-        project = sdlc.load(config.load(self.root))
-        self.assertEqual([g["id"] for g in project.gates["gates"]], ["merge", "production"])
-        self.assertEqual(sdlc.gates_problems(project), [])
-
 
 class Cli(Project):
     def test_new_from_a_template_then_check_and_show(self):
         code, out, _ = self.run_cli("new", "upgrade", "--from", "upgrade")
         self.assertEqual(code, 0, out)
         written = json.loads((self.root / ".factory/processes/upgrade.json").read_text())
-        self.assertEqual(written["template"], "upgrade")
+        self.assertEqual(written["steps"], [{"id": "upgrade", "block": "factory:upgrade", "stage": "Upgrade"}])
         self.assertEqual(self.run_cli("check")[0], 0)
         code, out, _ = self.run_cli("show", "upgrade", "--json")
-        settings = json.loads(out)["steps"][0]["settings"]
-        self.assertEqual(settings["autonomy"], {"value": "pr", "from": "block"})
-        self.assertEqual(settings["fresh_context"], {"value": False, "from": "catalog"})
+        step = json.loads(out)["steps"][0]
+        self.assertEqual((step["type"], step["settings"]["model"]), ("agent", {"value": "sonnet", "from": "block"}))
         self.assertEqual(self.run_cli("new", "upgrade", "--from", "upgrade")[0], 1)  # never overwrites
 
     def test_block_card_lists_where_it_is_used(self):

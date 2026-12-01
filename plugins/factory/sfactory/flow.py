@@ -68,10 +68,10 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                                                        "human": "gate"}.get(block.kind, block.kind))
     entry["touches"] = (f"{block.touches}: {value.get('env') or 'production'}" if block.touches == "deploy" else "")
     if block.kind == "agent":
-        runs = "subagent" if value.get("fresh_context") else "conversation"
-        entry.update(skill=invoked(block), runs=runs,
-                     # the resolved model: a session uses it for a step on its own context (else the conversation's
-                     # model), the engine for every step (each is its own session there)
+        # a model the step or its block names runs it on its own context in a session; without one it runs in
+        # the conversation. The engine runs every step on the resolved model (the catalog's when none is named).
+        own = values.get("model", (None, ""))[1] in ("step", "block")
+        entry.update(skill=invoked(block), runs="subagent" if own else "conversation",
                      model=value.get("model", ""),
                      instructions=value.get("instructions", ""),
                      before=value.get("before", []), after=value.get("after", []))
@@ -80,7 +80,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         entry.update(commands=commands, on_fail=value.get("on_fail"), blocking=value.get("blocking", True))
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
-                     ask_when=value.get("ask_when", ""), outcomes=list(project.catalog.human_outcomes),
+                     outcomes=list(project.catalog.human_outcomes),
                      trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after)
     elif block.kind == "event":
         entry.update(event=value.get("event", ""))
@@ -94,7 +94,7 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
         raise FlowError(f"no process `{pid}` in {project.dir / 'processes'}")
     out = []
     for step in proc.get("steps", []):
-        if step.get("type") == sdlc.PARALLEL:
+        if "steps" in step:
             out += [_entry(project, sub, step["id"]) for sub in step.get("steps", [])]
         else:
             out.append(_entry(project, step, ""))
@@ -550,11 +550,12 @@ def _get(process: dict[str, Any], change: Change) -> Any:
     return process.get(change.key)
 
 
-def _set(process: dict[str, Any], change: Change) -> None:
+def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None:
     if change.step:
         target = _find(process, change.step)
-        kind = target.get("type")
-        allowed = sdlc.KIND_SETTINGS.get(kind, frozenset()) | {"description"}  # its name on the Desk and in a run
+        block = project.blocks.get(target.get("block", ""))
+        kind = block.kind if block else "parallel"
+        allowed = sdlc.KIND_SETTINGS.get(kind, frozenset()) | {"description", "stage"}  # its name, its stage
         if change.key not in allowed:
             raise FlowError(f"`{change.key}` is not a setting of a {kind} step ({', '.join(sorted(allowed))})")
         if change.value is None:
@@ -592,7 +593,7 @@ def preview(project: sdlc.Project, pid: str, changes: Iterable[Change]) -> tuple
     for change in changes:
         old = _get(changed, change)
         if old != change.value:
-            _set(changed, change)
+            _set(changed, change, project)
             done.append((change, old))
     if not done:
         raise FlowError("nothing changes")
@@ -728,20 +729,20 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
     for item, model in steps:
         if model and model not in models:
             raise FlowError(f"`{item}:{model}`: {model} is not a model the catalog knows ({', '.join(models)})")
-        agents = [s["id"] for s in proc_steps if s["type"] == "agent"]
+        agents = [s["id"] for s in proc_steps if s["block"].startswith("skill:")]
         if item == "approve":
-            step: dict[str, Any] = {"id": "approve", "type": "human", "block": "factory:approve",
+            step: dict[str, Any] = {"id": "approve", "block": "factory:approve",
                                     "description": "Approve", "asks": "always", "exits": {"rejected": "end"}}
             if proc_steps:
                 step["exits"] = {"changes": proc_steps[0]["id"], "rejected": "end"}
         elif item == "verify":
-            step = {"id": "verify", "type": "check", "block": "factory:verify"}
+            step = {"id": "verify", "block": "factory:verify"}
             if agents:
                 step["on_fail"] = {"back_to": agents[-1], "retries": 2}
         elif item in skills:
-            step = {"id": item, "type": "agent", "block": f"skill:{item}"}  # the skill itself: no block file
+            step = {"id": item, "block": f"skill:{item}"}  # the skill itself: no block file
             if model:
-                step.update(fresh_context=True, model=model)
+                step["model"] = model  # its own context, on that model
         else:
             known = ", ".join(sorted(skills)) or "none found"
             raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve or verify")
@@ -751,8 +752,7 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
             raise FlowError(f"`{item}` takes no model")
         proc_steps.append(step)
     process = {"name": name, "description": f"{name}: " + " → ".join(s["id"] for s in proc_steps) + ".",
-               "runs_in": ["session"], "triggers": [{"manual": {"inputs": {"task": "task"}}}],
-               "stages": [{"name": name, "steps": [s["id"] for s in proc_steps]}], "steps": proc_steps}
+               "runs_in": ["session"], "triggers": [{"manual": True}], "steps": proc_steps}
     return process
 
 

@@ -1059,7 +1059,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
     whole = total["cost"]["plan"] + total["cost"]["billed"]
     names = {x["id"]: x["name"] for x in view.plan}
     by_id = {x["id"]: x for x in view.plan}
-    stages = [st for st in view.stages if st[1]] or [("Steps", tuple(by_id))]
+    stages = [st for st in view.stages if st[1]] or [("", tuple(by_id))]
     numbers = {x["id"]: i for i, x in enumerate(view.plan, 1)}
 
     def cost_of(i: str) -> float:
@@ -1106,7 +1106,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                       f'<span class="cost">{usd(cost) if cost else ""}{share}</span></a>')
             drawers += drawer(f"step-{i}", f'{numbers[i]} · {face(entry)}', entry["name"],
                               _panel(view, entry, spends[i], estimates.get(i), step_prs, names, form, settings))
-        blocks += f'<section class="stage"><h2 class="stage-name">{e(stage)}</h2><div class="blocks">{cards}</div></section>'
+        head = f'<h2 class="stage-name">{e(stage)}</h2>' if stage else ""
+        blocks += f'<section class="stage">{head}<div class="blocks">{cards}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
     body = (notice + f'<p class="lede">{finding}</p>{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
@@ -1148,10 +1149,10 @@ def confirm_setup(settings: EngineSettings, repo_name: str, values: dict[str, st
                   form: str) -> str:
     rows = ""
     for i, step in enumerate(process["steps"], 1):
-        if step["type"] == "agent":
-            how = (f'Agent, on its own context · {e(model_word(step["model"]))}' if step.get("fresh_context")
+        if step["block"].startswith("skill:"):
+            how = (f'Agent, on its own context · {e(model_word(step["model"]))}' if step.get("model")
                    else "Agent, in your conversation")
-        elif step["type"] == "human":
+        elif step["block"] == "factory:approve":
             how = "You decide"
         else:
             how = "Check: the repo’s [verify] commands"
@@ -1494,7 +1495,8 @@ div.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;color:var(--
 .hint{margin:0 0 6px}
 section.stage{margin:14px 0}
 .blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
-h2.blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+h2.stage-name{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;
+margin:0 0 6px}
 a.block{display:grid;gap:3px;padding:12px 14px;min-height:44px;background:var(--card);border:1px solid var(--border);
 border-radius:12px;color:var(--fg);text-decoration:none}
 a.block:hover,a.block:focus-visible{border-color:var(--ink);background:var(--track)}

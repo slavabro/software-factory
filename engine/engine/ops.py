@@ -613,8 +613,7 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowVie
             spend = factory_flow.project_spend(project, process, since)
             models = tuple(project.catalog.models)
             name = str(project.processes[process].get("name", process))
-            stages = tuple((str(st.get("name", "")), tuple(str(x) for x in st.get("steps", [])))
-                           for st in project.processes[process].get("stages", []) if isinstance(st, dict))
+            stages = tuple((name, tuple(ids)) for name, ids in factory_sdlc.stages(project.processes[process]["steps"]))
             triggers = tuple(t for t in project.processes[process].get("triggers", []) if isinstance(t, dict))
             runs_in = project.processes[process].get("runs_in", [])
             engine_ok, session_ok = "engine" in runs_in, "session" in runs_in
@@ -645,15 +644,19 @@ MODEL_HELP = "Opus: deepest, costliest · Sonnet: everyday · Haiku: fastest, ch
 def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
     kind, out = entry["kind"], []
     if kind == "agent":
-        default = entry["settings"].get("model", {})
-        default_word = default.get("value") if default.get("from") != "step" else ""
-        out.append(Field("model", "Model", "choice", MODEL_HELP,
-                         options=(("", f"Default{f' ({default_word})' if default_word else ''}"),
-                                  *((m, m.capitalize()) for m in view.models))))
-        if view.session:
-            out.append(Field("fresh_context", "Context", "choice",
-                             "Own: a fresh subagent on the model above · Conversation: sees what came before",
-                             options=(("own", "Its own context"), ("conversation", "Your conversation"))))
+        held = entry["settings"].get("model", {})
+        # "" = the step names none: its block's model, else (in a session) your conversation, else the catalog's
+        if held.get("from") == "block":
+            unset = f"Its default ({held.get('value')})"
+        elif view.session:
+            unset = "Your conversation" + (f" · {held.get('value')} in the engine" if view.engine and held.get("value")
+                                           else "")
+        else:
+            unset = f"Default ({held.get('value')})"
+        out.append(Field("model", "Runs on", "choice",
+                         ("Your conversation keeps what came before; a model runs it as a fresh subagent. "
+                          if view.session else "") + MODEL_HELP,
+                         options=(("", unset), *((m, m.capitalize()) for m in view.models))))
         if view.engine:
             out.append(Field("budget_minutes", "Time budget", "number",
                              "An engine run stops the session after this long.", "min"))
@@ -704,8 +707,6 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
         return entry["name"], ""
     held = entry["settings"].get(f.key, {})
     value, source = held.get("value"), "" if held.get("from") == "step" else "default"
-    if f.key == "fresh_context":
-        return ("own" if value else "conversation"), source
     if f.key == "blocking":
         return ("no" if value is False else "yes"), source
     if f.key == "model" and source:
@@ -798,7 +799,8 @@ class ChangePreview:
 
 def _value_words(value: Any, key: str = "") -> str:
     if value is None:
-        return "none" if key in ("instructions", "before", "after") else "default"
+        return ("none" if key in ("instructions", "before", "after", "stage") else
+                "its default" if key == "model" else "default")
     if key == "model":
         return str(value).capitalize()
     if isinstance(value, bool):
@@ -826,7 +828,7 @@ def preview_change(settings: EngineSettings, repo_name: str, process: str, step:
     labels = {f.key: f.label for f in (step_fields(view, next(e for e in view.plan if e["id"] == step))
                                        if step else flow_fields(view))}
     labels |= {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure",
-               "fresh_context": "Own context"}
+               "stage": "Stage"}
     rows = tuple((labels.get(c.key, c.key) + (f" · {next(e['name'] for e in view.plan if e['id'] == c.step)}"
                                               if c.step else ""), _value_words(old, c.key), _value_words(c.value, c.key))
                  for c, old in done)

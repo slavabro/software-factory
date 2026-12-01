@@ -31,13 +31,12 @@ BLOCKS = {
     "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "implement-feature"\nruns_in = ["session"]\n',
 }
 FEATURE = {
-    "name": "Feature delivery", "runs_in": ["session"], "triggers": [{"manual": {}}],
-    "stages": [{"name": "All", "steps": ["design", "approve", "build"]}],
+    "name": "Feature delivery", "runs_in": ["session"], "triggers": [{"manual": True}],
     "steps": [
-        {"id": "design", "type": "agent", "block": "repo:design",
+        {"id": "design", "block": "repo:design",
          "before": [{"name": "task is ready", "script": "scripts/ready.sh"}]},
-        {"id": "approve", "type": "human", "block": "factory:approve"},
-        {"id": "build", "type": "agent", "block": "repo:build", "fresh_context": True, "model": "sonnet",
+        {"id": "approve", "block": "factory:approve"},
+        {"id": "build", "block": "repo:build", "model": "sonnet",
          "after": [{"name": "skills check", "run": "true", "blocking": False}]},
     ],
 }
@@ -141,7 +140,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Sonnet 5.5 1.5K", html)  # model names and counts in words
         self.assertEqual(html.count('<select name="f.model"'), 2)  # every agent step: its model, or its default
         self.assertIn('<option value="sonnet" selected>Sonnet</option>', html)
-        self.assertIn('<option value="" selected>Default</option>', html)  # design: no model of its own
+        self.assertIn('<option value="" selected>Your conversation</option>', html)  # design: no model of its own
         self.assertIn('href="/skill?repo=demo&amp;process=feature&amp;step=build"', html)
         self.assertNotIn("<script>", html)
 
@@ -192,7 +191,7 @@ class FlowRenderTest(unittest.TestCase):
 class FlowSettingsTest(unittest.TestCase):
     def test_the_flows_own_settings_become_changes_and_show_closed_in_one_line(self):
         from dataclasses import replace
-        v = replace(view(), triggers=({"schedule": "0 6 * * 1"}, {"manual": {}}), engine=True,
+        v = replace(view(), triggers=({"schedule": "0 6 * * 1"}, {"manual": True}), engine=True,
                     limits={"budget_usd": 5.0}, tools=(("Read", "Edit"), ("Bash(sudo *)",)))
         C = factory_flow.Change
         self.assertEqual(ops.form_changes(v, "", {"f.schedule.0": "0 7 * * 1", "f.limits.budget_usd": "5",
@@ -384,11 +383,10 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
             status, _, page = self.get("/confirm?" + urlencode({"action": "flow-change", "repo": "demo",
                                                                 "process": "feature", **fields}))
             return status, page
-        # refused on the confirm page, with the reason: a model the catalog doesn't know, a model on a step that runs
-        # in the conversation of a session-only flow, and a change to the value it already has
+        # refused on the confirm page, with the reason: a model the catalog doesn't know and a change to the value it
+        # already has
         for fields, reason in (({"step": "build", "f.model": "gpt"}, "not one of the choices"),
-                               ({"step": "design", "f.model": "opus"}, "runs in the conversation"),
-                               ({"step": "build", "f.model": "sonnet"}, "nothing changes")):
+                               ({"step": "build", "f.description": "Build", "f.model": "sonnet"}, "nothing changes")):
             status, page = confirm(**fields)
             self.assertEqual(status, 409, fields)
             self.assertIn(reason, page)
