@@ -248,6 +248,12 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(desc.schedule.action.workflow, "FlowWorkflow")
         self.assertTrue(desc.schedule.state.paused)
         self.assertEqual(desc.schedule.state.note, schedules.NEW_FLOW_NOTE)
+        self.assertEqual(await ops.flow_schedule_ids(self.client, str(self.repo), "after"), [sid])
+        await ops.resume(self.client, self.settings, sid, "looked at it")
+        self.assertFalse((await self.client.get_schedule_handle(sid).describe()).schedule.state.paused)
+        with self.assertRaises(ops.OpError):
+            await ops.pause(self.client, self.settings, "team/demo/x")  # only the engine's schedules
+        await ops.pause(self.client, self.settings, sid, schedules.NEW_FLOW_NOTE)  # as reconcile left it
         again = await schedules.reconcile(self.client, self.settings)
         self.assertFalse(any(sid in line for line in again), again)  # unchanged: left alone
         self.assertTrue(any("events/poll" in line for line in report), report)  # GitHub's events every 2 min

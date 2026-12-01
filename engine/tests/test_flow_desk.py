@@ -208,6 +208,36 @@ class InboxRenderTest(unittest.TestCase):
         self.assertNotIn('action="/act/trust-stop"', html)
 
 
+class FlowScheduleTest(unittest.TestCase):
+    def test_a_paused_flow_schedule_needs_you_and_its_page_says_so_with_resume(self):
+        from datetime import datetime, timezone
+        from engine import schedules
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        sid = "schedule/demo/flow-nightly-check-1"
+        found = ops.flow_schedules("demo", {sid: ops.ScheduleView(sid, "demo", "flow-nightly-check-1", True,
+                                                                  schedules.NEW_FLOW_NOTE, None),
+                                            "schedule/demo/qa": ops.ScheduleView("schedule/demo/qa", "demo", "qa",
+                                                                                 False, "", None)})
+        self.assertEqual([(f.process, f.index) for f in found], [("nightly-check", 1)])  # a dash in the id is fine
+        repo = ops.RepoView("/r/demo", "/r/demo", "demo", (), flows=found)
+        snap = ops.EngineSnapshot(settings, (repo,), (), (), (), (), "b1")
+        html = pages.needs_you(snap, form="tok")
+        self.assertIn("demo · nightly-check</a></strong> is paused until its first run by hand", html)
+        self.assertIn("flow-run", html)  # Run once now…, through its confirm page
+        self.assertIn('name="schedule" value="schedule/demo/flow-nightly-check-1"', html)
+        line = pages.schedule_words(list(found), settings, "tok")
+        self.assertIn("Schedule paused", line)
+        self.assertIn('action="/act/resume"', line)
+        running = ops.FlowSchedule("demo", "nightly-check", 1, ops.ScheduleView(
+            sid, "demo", "x", False, "", datetime(2026, 12, 7, 6, 0, tzinfo=timezone.utc)))
+        line = pages.schedule_words([running], settings, "tok")
+        self.assertIn("Scheduled", line)
+        self.assertIn('action="/act/pause"', line)
+        confirm = pages.confirm_flow_run(settings, "demo", "nightly-check", "tok")
+        self.assertIn("this spends money", confirm)
+        self.assertIn("flow-run", pages.CONFIRM)
+
+
 class RunsPageTest(unittest.TestCase):
     def test_flow_runs_come_first_with_where_they_ran_and_what_started_them(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")

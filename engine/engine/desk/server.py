@@ -48,6 +48,7 @@ from temporalio.client import Client
 from factory_runtime.temporal import get_client
 from engine import ops
 from engine import settings as settings_mod
+from engine.activities import flows as flow_acts
 from engine.activities.repo import run_log, team_logs
 from engine.activities.teams import team_dir
 from engine.desk import pages, repos
@@ -387,7 +388,13 @@ class Desk:
             notice = (pages.flow_notice(args.get("pr", ""), args.get("step", ""), prs, view.process)
                       if done == "sdlc-set" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
                       else "")
-            return Response(200, pages.flow_page(settings, view, prs, form, notice))
+            live = self.live(settings)
+            scheduled = [fs for r in (live.snap.repos if live.snap else ()) if r.name == view.repo_name
+                         for fs in r.flows if fs.process == view.process]
+            if done in ("pause", "resume"):
+                notice = pages.notice("paused" if done == "pause" else "active",
+                                      "Paused" if done == "pause" else "Resumed", "the flow's schedule")
+            return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled))
         if path == "/costs":
             try:
                 spend = self.costs(settings)
@@ -429,6 +436,12 @@ class Desk:
         action = args.get("action", "")
         if action == "spend-on":
             return Response(200, pages.confirm_spend_on(settings, form))
+        if action == "flow-run":
+            try:
+                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
+            return Response(200, pages.confirm_flow_run(settings, view.repo_name, view.process, form))
         if action == "run-now":
             team = self.find_team(settings, args.get("team", ""))
             if team is None:
@@ -506,15 +519,30 @@ class Desk:
         if action in ("spend-on", "spend-off"):
             ops.set_unattended(settings, action == "spend-on", who="desk")
             return "/?done=spend"
+        if action in ("pause", "resume") and fields.get("schedule"):  # a flow's schedule
+            sid = fields["schedule"]
+            flow = next(((name, sid[len(f"schedule/{name}/flow-"):].rpartition("-")[0])
+                         for _, name in flow_acts.repo_refs(settings) if sid.startswith(f"schedule/{name}/flow-")), None)
+            if flow is None:
+                raise ops.OpError("no such flow schedule in the engine's repos")
+            note = fields.get("note", "").strip()[:NOTE_CHARS] or None
+            act = ops.pause if action == "pause" else ops.resume
+            self.on_engine(settings, lambda c: act(c, settings, sid, note, who="desk"))
+            return pages.flow_url(*flow) + "&" + urlencode({"done": action})
+        if action == "flow-run":
+            repo_name, process = fields.get("repo", ""), fields.get("process", "")
+            root = ops._flow_root(settings, repo_name)
+            self.on_engine(settings, lambda c: ops.run_flow(c, settings, str(root), process, who="desk"))
+            return "/runs?" + urlencode({"done": "flow-run"})
         if action in ("pause", "resume", "run-now"):
             team = self.find_team(settings, fields.get("team", ""))
             if team is None:
                 raise ops.OpError("no such team in the engine's repos")
             ref, note = team.ref, fields.get("note", "").strip()[:NOTE_CHARS] or None
             if action == "pause":
-                self.on_engine(settings, lambda c: ops.pause(c, settings, ref, note, who="desk"))
+                self.on_engine(settings, lambda c: ops.pause(c, settings, ref.schedule_id, note, who="desk"))
             elif action == "resume":
-                self.on_engine(settings, lambda c: ops.resume(c, settings, ref, note, who="desk"))
+                self.on_engine(settings, lambda c: ops.resume(c, settings, ref.schedule_id, note, who="desk"))
             else:
                 self.on_engine(settings, lambda c: ops.run_now(c, settings, ref, who="desk"))
             return pages.team_url(ref.workflow_id) + "&" + urlencode({"done": action})
