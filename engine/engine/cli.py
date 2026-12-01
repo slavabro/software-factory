@@ -174,6 +174,10 @@ async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespa
         if not settings_mod.load().unattended:
             print("the spend switch is off (factory engine spend on): the run stops before it starts")
         return 0
+    if a.flow_action == "untrust":
+        ops.stop_trusting(settings, a.repo, a.process, a.step)
+        print(f"{a.step} asks you again from its next run")
+        return 0
     wid = await ops.answer_flow(client, settings, a.run, a.step, a.outcome)
     print(f"{wid}: answered {a.step} with {a.outcome}; the run goes on")
     return 0
@@ -240,6 +244,10 @@ def parser() -> argparse.ArgumentParser:
     fa.add_argument("run")
     fa.add_argument("step")
     fa.add_argument("outcome")
+    fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")
+    fu.add_argument("--repo", required=True)
+    fu.add_argument("--process", required=True)
+    fu.add_argument("step")
     sub.add_parser("inbox", help="every decision a flow run waits for")
     em = sub.add_parser("emit", help="an event: every flow listening for it starts")
     em.add_argument("event")

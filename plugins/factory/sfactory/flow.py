@@ -95,6 +95,10 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
             out += [_entry(project, sub, step["id"]) for sub in step.get("steps", [])]
         else:
             out.append(_entry(project, step, ""))
+    for entry in out:  # D-8: a trusted step that lost its trust since asks again, with the reason
+        if entry["kind"] == "human" and entry.get("trusted_since"):
+            lost = runlog.trust_lost(project.cfg.name, pid, entry["id"])
+            entry["trust_lost"] = lost if lost and lost["at"][:10] >= str(entry["trusted_since"]) else None
     return out
 
 
@@ -157,11 +161,12 @@ def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
         target = order[0] if not run.steps else _after(run, by, order)
         if isinstance(target, tuple):
             run = runlog.finish(run.id, target[1])
+            miss(run, by)
             continue
         entry = by[target]
         if entry["kind"] == "human" and passes(entry):
             runlog.begin(run.id, target)
-            runlog.end(run.id, "approved")
+            runlog.end(run.id, "approved", auto=True)
             run = _reload(run.id)
             continue
         return _view(entry, run.attempts(target) + 1, False)
@@ -177,8 +182,28 @@ def step_minutes(entry: dict[str, Any], process: dict[str, Any]) -> int:
 
 
 def passes(entry: dict[str, Any]) -> bool:
-    """A human step that doesn't ask: `asks: never`, or `until-trusted` once the principal has trusted it (D-7)."""
-    return entry["asks"] == "never" or (entry["asks"] == "until-trusted" and bool(entry.get("trusted_since")))
+    """A human step that doesn't ask: `asks: never`, or `until-trusted` once the principal has trusted it (D-7) and
+    it hasn't lost that trust since (D-8)."""
+    return entry["asks"] == "never" or (entry["asks"] == "until-trusted" and bool(entry.get("trusted_since"))
+                                        and not entry.get("trust_lost"))
+
+
+NOT_A_MISS = ("ok", "stopped", "budget")  # a person stopping a run, or its cost cap, says nothing about a checkpoint
+
+
+def miss(run: runlog.Run, by: dict[str, dict[str, Any]]) -> list[str]:
+    """D-8: a run that ends anything but ok after a trusted step approved itself takes that trust away, at once:
+    the checkpoint let through something that went wrong. Returns the steps that lost it."""
+    if run.result in NOT_A_MISS:
+        return []
+    lost = []
+    for row in run.steps:
+        entry = by.get(row.step)
+        if row.auto and entry and entry.get("asks") == "until-trusted" and row.step not in lost:
+            runlog.lose_trust(run.project, run.process, row.step,
+                              f"run {run.id} ended {run.result} after this step approved itself", run.id)
+            lost.append(row.step)
+    return lost
 
 
 def _reload(run_id: str) -> runlog.Run:
@@ -756,6 +781,7 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
         return None
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),
             "streak": runlog.streak(run.project, run.process, entry["id"]), "trust_after": entry.get("trust_after", 10),
+            "trust_lost": entry.get("trust_lost"),
             "name": project.processes[run.process].get("name", run.process), "task": run.task,
             "step": entry["id"], "step_name": entry["name"], "shows": entry.get("shows", ""),
             "outcomes": entry.get("outcomes", []), "exits": entry.get("exits", {}), "since": open_step.begun,

@@ -631,6 +631,29 @@ class EventTests(Base):
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")  # approved itself
+            self.assertTrue(runlog.get(run.id).steps[-1].auto)  # marked: never a person's approval
+            self.assertEqual(runlog.streak("shop", "feature", "approve"), 2)
+            # D-8: what it let through went wrong, so it loses its trust at once, with the reason
+            flow.begin(p, run.id, "build")
+            flow.end(p, run.id, "build", "failed")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+        lost = runlog.trust_lost("shop", "feature", "approve")
+        self.assertIn(f"run {run.id} ended failed after this step approved itself", lost["reason"])
+        self.assertEqual(runlog.streak("shop", "feature", "approve"), 0)  # the streak starts again
+        run = runlog.start("shop", str(trusted), "feature")
+        with flow.at_ref(trusted, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["how"], "ask")  # asks again
+            gate = next(e for e in flow.plan(p, "feature") if e["id"] == "approve")
+            self.assertEqual(gate["trust_lost"]["run"], lost["run"])  # what the Desk and the inbox show
+            self.assertFalse(flow.passes(gate))
+            flow.answer(p, run.id, "approve", "approved")
+        self.assertEqual(runlog.streak("shop", "feature", "approve"), 1)
+        # a run stopped by hand says nothing about the checkpoint
+        flow_run = runlog.start("shop", str(trusted), "feature")
+        runlog.finish(flow_run.id, "stopped")
+        self.assertEqual(flow.miss(runlog.get(flow_run.id), {}), [])
         bad = json.loads(json.dumps(FEATURE))
         bad["steps"][1]["trusted_since"] = "soon"
         errors = "\n".join(sdlc.check(config.load(make_project(self.base / "b", {"feature": bad}))).errors)

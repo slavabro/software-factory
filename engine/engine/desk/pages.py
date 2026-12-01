@@ -242,7 +242,7 @@ def team_state(team: ops.TeamView) -> tuple[str, str] | None:
 # whose form posts with confirmed=yes.
 
 ACTIONS = ("spend-on", "spend-off", "pause", "resume", "run-now", "add-repo", "remove-repo", "deploy", "sdlc-set",
-           "sdlc-init", "answer")
+           "sdlc-init", "answer", "trust-stop")
 CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy", "sdlc-set", "sdlc-init")
 
 
@@ -434,10 +434,10 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
             act = ""
         link_html = link(f'/run?repo={quote(i["project"])}&process={quote(i["process"])}&id={quote(i["run"])}',
                          "Open the run")
-        trust = ""
+        trust = f'<p class="note">{trust_words(i.get("trust_lost"))}</p>' if i.get("trust_lost") else ""
         if i.get("asks") == "until-trusted":
             streak, after = int(i.get("streak") or 0), int(i.get("trust_after") or 10)
-            trust = f'<p class="note">Approved as is {streak} time{"" if streak == 1 else "s"} in a row'
+            trust += f'<p class="note">Approved as is {streak} time{"" if streak == 1 else "s"} in a row'
             if streak >= after and form:
                 today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 trust += (": it can stop asking (D-7). "
@@ -449,6 +449,18 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
         rows += f'<li>{head}{shows}{act}{trust}<p class="note">{link_html}</p></li>'
     return (f'<section class="inbox"><h2>Waiting for you <span class="count">{len(items)}</span></h2>'
             f'<ul class="plain needs">{rows}</ul></section>')
+
+
+def untrust_notice(step: str) -> str:
+    return notice("paused", "Asks again", f"{step} asks you again from its next run. Trust it again once your "
+                                          "approvals have built the streak back.")
+
+
+def trust_words(lost: dict[str, Any] | None) -> str:
+    """Why a trusted step asks again (D-8), or ""."""
+    if not lost:
+        return ""
+    return f'Asks again since {e(str(lost["at"])[:10])}: {e(lost["reason"])}.'
 
 
 def answer_notice(args: dict[str, str]) -> str:
@@ -891,6 +903,15 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
              and k != "model"  # the model is shown, and changed, below
              and not (k == "budget_minutes" and not view.engine)]  # a time budget binds only in the engine
     change = ""
+    if entry["kind"] == "human" and entry.get("asks") == "until-trusted" and entry.get("trusted_since"):
+        if entry.get("trust_lost"):
+            rows.append(("Trust", trust_words(entry["trust_lost"])))
+        else:
+            rows.append(("Trust", f'approves itself since {e(entry["trusted_since"])}'))
+            if form:
+                change = (f'<div class="change">' + post_form("trust-stop", {"repo": view.repo_name,
+                          "process": view.process, "step": entry["id"]}, "Stop trusting", form)
+                          + '<span class="note">it asks you again from its next run</span></div>')
     if entry["kind"] == "agent" and (entry.get("runs") == "subagent" or not view.session):
         change = f'<div class="change"><span class="label">Model</span> {_model(view, entry, prs, form)}</div>'
     return f'<div class="panel">{facts(rows)}{change}</div>'
@@ -1034,7 +1055,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                 own = entry.get("runs") == "subagent" or not view.session  # in the engine every step is its own session
                 sub = e(model_word(entry["model"])) if own else "your conversation"
             elif entry["kind"] == "human":
-                sub = "approves itself (trusted)" if entry.get("trusted_since") else "asks you"
+                sub = ("asks you again (trust lost)" if entry.get("trust_lost") else "approves itself (trusted)"
+                       if entry.get("trusted_since") and entry.get("asks") == "until-trusted" else "asks you")
             else:
                 sub = e(", ".join(entry.get("commands", [])) or entry.get("event", ""))
             share = _bar(cost, whole) if entry["kind"] == "agent" and cost else ""
