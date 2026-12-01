@@ -37,6 +37,17 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
    ids, flags) as the main label.
 6. **The way back is at the top:** breadcrumbs above the title.
 
+## Layout and interaction
+
+- **A list item's details open in a panel from the right,** over the list, which stays in view on a desk (dimmed);
+  on a phone the panel takes the full width. One panel at a time; it closes with ×, the backdrop and Esc, and its
+  address opens it again (a link to the item reopens its panel), so back and forward work.
+- **A panel leads with one sentence** saying what the item is and does, then parts that each show their one key fact
+  closed and open on demand. The part a person acts on comes first and opens by default; long text (a document, a
+  list of dozens) is a count first, the rest one click away or on its own page.
+- **Controls go where the thing is shown**, with the current value, where it comes from, and a one-line hint; no
+  separate settings page for something a panel already shows.
+
 ## Numbers
 
 - Precision matches the decision: whole dollars above $10, cents below; counts in K, M, B to three figures.
