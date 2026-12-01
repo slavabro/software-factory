@@ -209,12 +209,14 @@ def draft_button(fields: dict[str, str], label: str, form: str, danger: bool = F
             f'<button type="submit" class="{css}">{text}</button></form>')
 
 
-def post_form(action: str, fields: dict[str, str], label: str, form: str, inputs: str = "", css: str = "") -> str:
+def post_form(action: str, fields: dict[str, str], label: str, form: str, inputs: str = "", css: str = "",
+              busy: str = "") -> str:
     """A button that makes the change (`inputs`: the form's own fields, HTML); `css` "secondary" for one that isn't
-    the page's main action."""
+    the page's main action; `busy` what it says while the change is made (desk.js; "Working…" by default)."""
     cls = f' class="{e(css)}"' if css else ""
+    says = f' data-busy="{e(busy)}"' if busy else ""
     return (f'<form method="post" action="/act/{e(action)}" class="act">{hidden({**fields, "form": form})}{inputs}'
-            f'<button type="submit"{cls}>{e(label)}</button></form>')
+            f'<button type="submit"{cls}{says}>{e(label)}</button></form>')
 
 
 def confirm_url(action: str, fields: dict[str, str]) -> str:
@@ -1397,6 +1399,20 @@ SCRIPT = r"""document.addEventListener("keydown", (ev) => {
     document.querySelector(`a.block[href="#${id}"]`)?.focus();
   }
 });
+// a change being made says so, and can't be sent twice (a second click would, say, open a second PR)
+document.addEventListener("submit", (ev) => {
+  const f = ev.target;
+  if (!(f instanceof HTMLFormElement)) return;
+  const post = f.method.toLowerCase() === "post";
+  if (f.dataset.sent) { ev.preventDefault(); return; }
+  f.dataset.sent = "yes";
+  const b = ev.submitter || f.querySelector('button[type="submit"]');
+  if (!b) return;
+  b.setAttribute("aria-busy", "true");
+  b.textContent = b.dataset.busy || (post ? "Working…" : "Opening…");
+  setTimeout(() => { b.disabled = true; }, 0);  // after the browser has read the button into the request
+});
+window.addEventListener("pageshow", (ev) => { if (ev.persisted) location.reload(); });
 document.querySelectorAll("form[data-dirty]").forEach((f) => {
   const save = f.querySelector('button[type="submit"]');
   if (!save) return;
@@ -1548,7 +1564,8 @@ def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live:
 
 def confirm_page(settings: EngineSettings, title: str, body: str, action: str, fields: dict[str, str], label: str,
                  form: str, back: str) -> str:
-    go = post_form(action, {**fields, "confirmed": "yes"}, label, form)
+    busy = "Opening the PR…" if label == "Open the PR" else ""
+    go = post_form(action, {**fields, "confirmed": "yes"}, label, form, busy=busy)
     return layout(title, "", settings, None, f'<section class="card confirm">{body}'
                                              f'{actions(go, link(back, "Cancel"))}</section>')
 
@@ -1829,6 +1846,12 @@ svg.bar rect.track{fill:var(--track)}
 form.inline{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0}
 form.inline select{min-height:36px}
 button.secondary{background:transparent;color:var(--ink);border:1px solid var(--ink);font-weight:600}
+button[aria-busy="true"]{cursor:progress;opacity:.75}
+button[aria-busy="true"]::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.45em;
+vertical-align:-.1em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
+animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){button[aria-busy="true"]::before{animation:none;border-right-color:currentColor}}
 button.secondary:disabled{color:var(--muted);border-color:var(--border);cursor:default}
 button.danger{background:transparent;color:var(--danger);border:1px solid var(--danger);font-weight:600}
 .place-row{gap:8px}

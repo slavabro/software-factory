@@ -32,11 +32,11 @@ import http.client
 import re
 import sys
 import threading
-import time
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
+from functools import partial
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,10 +46,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import ops
+from engine import ops, schedules
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import pages, repos
+from engine.desk.kept import Kept
+from engine.factory import flow as factory_flow
 from engine.factory import install, runlog
 from engine.models import FlowRef
 from engine.settings import EngineSettings
@@ -58,7 +60,7 @@ T = TypeVar("T")
 
 CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
-FLOW_FRESH = 120  # seconds a flow page's spend is kept
+FLOW_FRESH = 120  # seconds before a flow's usage, or the costs view, is read again behind the pages
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
 BODY_LIMIT = 16 * 1024  # bytes a form may have
 NOTE_CHARS = 300  # a pause or resume note
@@ -169,13 +171,14 @@ class Desk:
     """The pages and their reads. `handle` is the whole request path: checks first, then the page."""
 
     def __init__(self, load_settings: Callable[[], EngineSettings] = settings_mod.load,
-                 github: repos.GitHub | None = None) -> None:
+                 github: repos.GitHub | None = None, background: bool = True) -> None:
         self.load_settings = load_settings
-        self.github = github or repos.GitHub()
-        self._flows: dict[tuple[str, str], tuple[float, ops.FlowView]] = {}  # (repo, process) -> (read at, view)
+        self.github = github or repos.GitHub(background=background)
+        # the slow reads (every transcript), kept and refreshed behind the pages: a flow's usage by (repo, process)
+        self._usage: Kept[factory_flow.Usage] = Kept(FLOW_FRESH, background=background)
+        self._costs: Kept[ops.CostsView] = Kept(FLOW_FRESH, background=background)
         self._flows_lock = threading.Lock()
         self._refused: dict[tuple[str, str, str], str] = {}  # a draft change refused: shown once, in its panel
-        self._costs: tuple[float, ops.CostsView] | None = None
         self.loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self.loop.run_forever, name="desk-temporal", daemon=True)
         self._thread.start()
@@ -238,29 +241,36 @@ class Desk:
         roots = [Path(r.root) for r in live.snap.repos if not r.problem] if live.snap else []
         return self.github.repos(roots), {str(r): repos.factory_pins(r) for r in roots}
 
-    def flow(self, settings: EngineSettings, repo_name: str, process: str, fresh: bool = False) -> ops.FlowView:
-        """A process's flow and spend, kept FLOW_FRESH seconds: its spend reads every transcript the store has."""
-        key, now = (repo_name, process), time.monotonic()
-        with self._flows_lock:
-            have = self._flows.get(key)
-        if have and not fresh and now - have[0] < FLOW_FRESH:
-            return have[1]
-        view = ops.flow_view(settings, repo_name, process)
-        with self._flows_lock:
-            self._flows[key] = (now, view)
-        return view
+    def flow(self, settings: EngineSettings, repo_name: str, process: str) -> ops.FlowView:
+        """A process as merged, with its draft, and its spend worked out from its kept usage (only a flow's first page
+        waits for its transcripts; a change to the draft never reads them again)."""
+        got = self._usage.get((repo_name, process), lambda: ops.flow_usage(settings, repo_name, process))
+        if got.value is None:
+            raise ops.OpError(got.error)
+        return ops.flow_view(settings, repo_name, process, usage=got.value)
 
     def costs(self, settings: EngineSettings) -> ops.CostsView:
-        """The costs view, kept FLOW_FRESH seconds: it reads every transcript the usage store has."""
-        now = time.monotonic()
-        with self._flows_lock:
-            have = self._costs
-        if have and now - have[0] < FLOW_FRESH:
-            return have[1]
-        view = ops.costs_view(settings)
-        with self._flows_lock:
-            self._costs = (now, view)
-        return view
+        got = self._costs.get("costs", lambda: ops.costs_view(settings))
+        if got.value is None:
+            raise ops.OpError(got.error)
+        return got.value
+
+    def warm(self) -> None:
+        """Every slow read made once, behind the pages, as the desk starts: its first pages don't wait either."""
+        try:
+            settings = self.load_settings()
+        except Exception:  # noqa: BLE001 — a broken engine.toml is the pages' to say
+            return
+        self._costs.refresh("costs", lambda: ops.costs_view(settings))
+        for entry in settings.repos:
+            root = Path(entry).expanduser().resolve()
+            try:
+                repo_name, _ = schedules.committed_config(root)
+                flows = ops.processes(root)
+            except Exception:  # noqa: BLE001 — that repo's page says what's wrong
+                continue
+            for process in flows:
+                self._usage.refresh((repo_name, process), partial(ops.flow_usage, settings, repo_name, process))
 
     def waiting(self) -> list[dict[str, Any]]:
         try:
@@ -561,14 +571,12 @@ class Desk:
         if action == "trust-stop":
             repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
             ops.stop_trusting(settings, repo_name, process, step, who="desk")
-            self.flow(settings, repo_name, process, fresh=True)
             return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "trust-stop", "step": step})
         if action in ("draft-add", "draft-undo", "draft-discard", "draft-publish"):
             repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
             back = pages.flow_url(repo_name, process)
             if action == "draft-add":
                 ops.add_to_draft(settings, repo_name, process, step, fields, who="desk")
-                self.flow(settings, repo_name, process, fresh=True)
                 return back + "&" + urlencode({"done": "draft", "step": step}) + (
                     f"#step-{step}" if step and fields.get("op") != "remove" else "")
             if action == "draft-undo":
@@ -581,16 +589,13 @@ class Desk:
                 ops.discard_draft(settings, repo_name, process, who="desk")
             else:
                 made = ops.publish_draft(settings, repo_name, process, who="desk")
-                view = self.flow(settings, repo_name, process, fresh=True)
-                self.github.forget(Path(view.root))
+                self.github.forget(ops.repo_root(settings, repo_name))
                 return back + "&" + urlencode({"done": "flow-change", "pr": made["url"]})
-            self.flow(settings, repo_name, process, fresh=True)
             return back
         if action == "flow-change":
             repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
             made = ops.change_flow(settings, repo_name, process, step, fields, who="desk")
-            view = self.flow(settings, repo_name, process, fresh=True)
-            self.github.forget(Path(view.root))
+            self.github.forget(ops.repo_root(settings, repo_name))
             return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "flow-change", "step": step,
                                                                          "pr": made["url"]})
         raise ops.OpError(f"no such change: {action}")

@@ -65,6 +65,8 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
   container, or stacks into labelled rows); text never cut off.
 - Tap targets at least 44 px; inputs at least 16 px text on a phone.
 - Every action shows what it will change before it changes it; the result is read back, not assumed.
+- **Fast, or says so.** A page never waits for a slow read it has made before: keep it, show it with its age, read it
+  again behind the page. An action shows it is working at once and can't be sent twice.
 - Light and dark both designed, from the same tokens.
 - Render it and look at it before calling it done: no clipped or colliding labels, nothing touching an edge.
 

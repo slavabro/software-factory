@@ -161,6 +161,45 @@ class RenderTest(unittest.TestCase):
                                                     EngineSettings(time_zone="Asia/Jerusalem")))
 
 
+class KeptTest(unittest.TestCase):
+    """A page waits only for a read it has never made; after that it gets the last answer at once."""
+
+    def test_only_the_first_read_waits_and_a_stale_one_is_refreshed_behind_the_page(self):
+        from engine.desk.kept import Kept
+        kept: Kept[int] = Kept(fresh=0)  # every read is stale at once
+        calls, gate = [], threading.Event()
+
+        def fetch() -> int:
+            calls.append(1)
+            if len(calls) > 1:
+                gate.wait(5)  # a slow refresh
+            return len(calls)
+
+        self.assertEqual(kept.get("k", fetch).value, 1)  # the first read is waited for
+        started = time.time()
+        self.assertEqual(kept.get("k", fetch).value, 1)  # the last answer, at once, while the refresh runs
+        self.assertEqual(kept.get("k", fetch).value, 1)  # one refresh at a time
+        self.assertLess(time.time() - started, 1)
+        gate.set()
+        for _ in range(100):
+            if kept.peek("k").value == 2:
+                break
+            time.sleep(0.02)
+        self.assertEqual((kept.peek("k").value, len(calls)), (2, 2))
+
+    def test_a_failed_refresh_keeps_the_last_answer_with_why(self):
+        from engine.desk.kept import Kept
+        kept: Kept[str] = Kept(fresh=0, background=False)
+        self.assertEqual(kept.get("k", lambda: "good").value, "good")
+
+        def broken() -> str:
+            raise RuntimeError("offline")
+
+        got = kept.get("k", broken)
+        self.assertEqual((got.value, got.error), ("good", "offline"))
+        self.assertIsNotNone(got.read_at)
+
+
 class GitHubReadTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -178,7 +217,7 @@ class GitHubReadTest(unittest.TestCase):
         self.assertEqual(repos.ci_from_runs([]).state, "none")
 
     def test_a_failed_read_keeps_the_last_value_and_is_cached(self):
-        gh = repos.GitHub(fresh=0, retry=3600)
+        gh = repos.GitHub(fresh=0, retry=3600, background=False)
         with mock.patch.object(repos, "run_gh", return_value=[]), \
              mock.patch.object(repos, "default_branch", return_value="main"):
             first = gh.repo(self.root)
@@ -242,7 +281,7 @@ class Served:
     def serve(self, case: unittest.TestCase, settings: EngineSettings | None = None) -> None:
         """With `settings` fixed, else read from engine.toml at each request (as the desk does)."""
         load = settings_mod.load if settings is None else (lambda: settings)
-        self.desk = Desk(load_settings=load, github=repos.GitHub())
+        self.desk = Desk(load_settings=load, github=repos.GitHub(background=False), background=False)
         self.server = make_server(self.desk, 0)
         self.port = self.server.server_port
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
