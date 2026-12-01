@@ -94,11 +94,11 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_pause_and_resume_show_in_the_snapshot_and_the_log(self):
         await ops.reconcile(self.client, self.settings)
-        await ops.resume(self.client, self.settings, self.ref, "first run was good")
+        await ops.resume(self.client, self.settings, self.ref.schedule_id, "first run was good")
         snap = await ops.snapshot(self.client, self.settings)
         qa = next(s for s in snap.schedules if s.schedule_id == self.ref.schedule_id)
         self.assertEqual((qa.paused, qa.note), (False, "first run was good"))
-        await ops.pause(self.client, self.settings, self.ref, who="desk")
+        await ops.pause(self.client, self.settings, self.ref.schedule_id, who="desk")
         snap = await ops.snapshot(self.client, self.settings)
         qa = next(s for s in snap.schedules if s.schedule_id == self.ref.schedule_id)
         self.assertEqual((qa.paused, qa.note), (True, "paused by hand"))
@@ -109,7 +109,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_pausing_a_team_without_a_schedule_is_refused(self):
         with self.assertRaises(ops.OpError) as caught:
-            await ops.pause(self.client, self.settings, self.ref)
+            await ops.pause(self.client, self.settings, self.ref.schedule_id)
         self.assertIn("no such schedule", str(caught.exception))
 
     async def test_run_now_opens_a_run_even_while_paused_and_says_when_spend_is_off(self):

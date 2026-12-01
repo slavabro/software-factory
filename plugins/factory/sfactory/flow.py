@@ -175,10 +175,10 @@ def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
 
 
 def step_minutes(entry: dict[str, Any], process: dict[str, Any]) -> int:
-    """An agent step's time budget: its own or its block's, else the process's `limits.budget_minutes`, else the
-    catalog's default for the kind."""
+    """An agent step's time budget: its own, else the process's `limits.budget_minutes` (its author's choice for every
+    step), else its block's default, else the catalog's."""
     own = entry["settings"].get("budget_minutes", {})
-    if own.get("from") in ("step", "block"):
+    if own.get("from") == "step":
         return int(own["value"])
     return int(process.get("limits", {}).get("budget_minutes") or own.get("value") or 30)
 

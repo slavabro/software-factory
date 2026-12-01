@@ -52,10 +52,18 @@ async def cmd_run_now(client: Client, settings: EngineSettings, a: argparse.Name
 
 
 async def cmd_pause(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    ref = ops.team_ref(a.repo, a.team)
+    if bool(a.team) == bool(a.flow):
+        raise SystemExit("give --team or --flow")
     act = ops.pause if a.command == "pause" else ops.resume
-    change = await act(client, settings, ref, a.note)
-    print(f"{change.target}: {a.command}d")
+    if a.flow:  # every schedule of the flow (one per `schedule:` trigger)
+        ids = await ops.flow_schedule_ids(client, a.repo, a.flow)
+        if not ids:
+            raise SystemExit(f"{a.flow} has no schedule in the engine (no `schedule:` trigger, or reconcile hasn't run)")
+    else:
+        ids = [ops.team_ref(a.repo, a.team).schedule_id]
+    for sid in ids:
+        change = await act(client, settings, sid, a.note)
+        print(f"{change.target}: {a.command}d")
     return 0
 
 
@@ -220,9 +228,10 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--repo", required=True)
     r.add_argument("--team", required=True)
     for name in ("pause", "resume"):
-        q = sub.add_parser(name, help=f"{name} a team's schedule")
+        q = sub.add_parser(name, help=f"{name} a flow's schedule (or a standing team's)")
         q.add_argument("--repo", required=True)
-        q.add_argument("--team", required=True)
+        q.add_argument("--flow", help="the process id: all its schedules")
+        q.add_argument("--team")
         q.add_argument("--note")
     sub.add_parser("reconcile", help="make the schedules match every repo's .factory.toml")
     st = sub.add_parser("status", help="schedules, running teams, recent runs")

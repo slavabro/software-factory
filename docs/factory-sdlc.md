@@ -62,7 +62,10 @@ answer RUN STEP OUTCOME`, or one click on the Desk) continues it. `limits.budget
 spend switch and the hard budgets stop a run before it starts. An agent session that times out while the machine
 slept ends the run `interrupted` (no verdict on the step: it neither fails nor counts). A run that had an agent step
 delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
-schedules pause with a note; a person looks, then resumes them. These are what a standing team does, so a team is a
+schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
+--repo R --flow P`; `pause` likewise). A schedule starts paused until the flow has run once by hand (**Run once
+now…** on the Desk). The factory's templates `upgrade`, `efficiency` and `skills-review` are such one-step flows
+(`factory sdlc new P --from upgrade`). These are what a standing team does, so a team is a
 one-step flow on a schedule (D-10).
 
 **Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `ci.failed`, `ci.passed`,

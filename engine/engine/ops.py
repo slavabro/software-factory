@@ -87,12 +87,33 @@ class TeamView:
 
 
 @dataclass(frozen=True)
+class FlowSchedule:
+    """One `schedule:` trigger of a flow, as its Temporal Schedule has it."""
+    repo_name: str
+    process: str
+    index: int
+    schedule: ScheduleView
+
+
+@dataclass(frozen=True)
 class RepoView:
     entry: str  # as engine.toml has it
     root: str
     name: str
     teams: tuple[TeamView, ...] = ()
     problem: str = ""  # why its teams can't be listed (not opted in, origin/<default> missing, a broken config)
+    flows: tuple[FlowSchedule, ...] = ()  # its flows' schedules
+
+
+def flow_schedules(name: str, scheduled: dict[str, ScheduleView]) -> tuple[FlowSchedule, ...]:
+    """A repo's flow schedules (`schedule/<repo>/flow-<process>-<index>`, FlowRef.schedule_id)."""
+    prefix, out = f"{schedules.PREFIX}{name}/flow-", []
+    for sid, view in sorted(scheduled.items()):
+        if sid.startswith(prefix):
+            process, _, index = sid[len(prefix):].rpartition("-")
+            if process and index.isdigit():
+                out.append(FlowSchedule(name, process, int(index), view))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -258,13 +279,14 @@ def _repo_view(settings: EngineSettings, entry: str, scheduled: dict[str, Schedu
     except Exception as e:  # noqa: BLE001 — one repo's problem must not fail the page
         return RepoView(entry, str(root), root.name, problem=str(e)[:200])
     if cfg is None:
-        return RepoView(entry, str(root), name, problem="not opted in: no .factory.toml on its default branch")
+        return RepoView(entry, str(root), name, problem="not opted in: no .factory.toml on its default branch",
+                        flows=flow_schedules(name, scheduled))
     teams = []
     for team, spec in sorted(cfg.teams().items()):  # type: ignore[attr-defined]
         ref = TeamRef(repo=str(root), repo_name=name, team=team)
         teams.append(TeamView(ref, spec.schedule or "", tuple(spec.wake_on), failures_in_a_row(settings, ref),
                               scheduled.get(ref.schedule_id), prompt=spec.prompt, budget_minutes=spec.budget_minutes))
-    return RepoView(entry, str(root), name, tuple(teams))
+    return RepoView(entry, str(root), name, tuple(teams), flows=flow_schedules(name, scheduled))
 
 
 def find_team(settings: EngineSettings, workflow_id: str) -> TeamView | None:
@@ -412,31 +434,40 @@ async def snapshot(client: Client, settings: EngineSettings, recent: int = 10) -
 
 # ---- actions ------------------------------------------------------------------------------------------------------
 
-async def _schedule_state(client: Client, ref: TeamRef) -> dict[str, Any]:
+async def _schedule_state(client: Client, schedule_id: str) -> dict[str, Any]:
+    if not schedule_id.startswith(schedules.PREFIX):
+        raise OpError(f"{schedule_id}: not one of the engine's schedules")
     try:
-        desc = await client.get_schedule_handle(ref.schedule_id).describe()
+        desc = await client.get_schedule_handle(schedule_id).describe()
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
-            raise OpError(f"{ref.schedule_id}: no such schedule (the team runs on events only, or reconcile has not "
-                          "run yet)") from e
+            raise OpError(f"{schedule_id}: no such schedule (it runs on events only, or reconcile has not run yet)") from e
         raise
     return {"paused": desc.schedule.state.paused, "note": desc.schedule.state.note or ""}
 
 
-async def pause(client: Client, settings: EngineSettings, ref: TeamRef, note: str | None = None,
+async def flow_schedule_ids(client: Client, repo: str, process: str) -> list[str]:
+    """Every Temporal Schedule of a flow of the repo at `repo` (a path or a configured repo's name)."""
+    _, name, _ = _committed(repo, fetch=False)
+    views = {s.schedule_id: s for s in await schedule_views(client)}
+    return [f.schedule.schedule_id for f in flow_schedules(name, views) if f.process == process]
+
+
+async def pause(client: Client, settings: EngineSettings, schedule_id: str, note: str | None = None,
                 who: Who = "cli") -> Change:
-    before = await _schedule_state(client, ref)
+    """Pause a schedule (a flow's `schedule:` trigger, or a standing team's) with a note."""
+    before = await _schedule_state(client, schedule_id)
     note = note or "paused by hand"
-    await client.get_schedule_handle(ref.schedule_id).pause(note=note)
-    return log_action(settings, who, "pause", ref.schedule_id, before, {"paused": True, "note": note})
+    await client.get_schedule_handle(schedule_id).pause(note=note)
+    return log_action(settings, who, "pause", schedule_id, before, {"paused": True, "note": note})
 
 
-async def resume(client: Client, settings: EngineSettings, ref: TeamRef, note: str | None = None,
+async def resume(client: Client, settings: EngineSettings, schedule_id: str, note: str | None = None,
                  who: Who = "cli") -> Change:
-    before = await _schedule_state(client, ref)
+    before = await _schedule_state(client, schedule_id)
     note = note or "resumed by hand"
-    await client.get_schedule_handle(ref.schedule_id).unpause(note=note)
-    return log_action(settings, who, "resume", ref.schedule_id, before, {"paused": False, "note": note})
+    await client.get_schedule_handle(schedule_id).unpause(note=note)
+    return log_action(settings, who, "resume", schedule_id, before, {"paused": False, "note": note})
 
 
 async def run_now(client: Client, settings: EngineSettings, ref: TeamRef, who: Who = "cli") -> RunNow:

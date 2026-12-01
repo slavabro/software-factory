@@ -134,11 +134,12 @@ class PlanTests(Base):
                        "script `scripts/plain.sh` is not executable"):
             self.assertIn(needle, errors)
 
-    def test_a_steps_time_budget_its_own_then_the_processs_then_the_catalogs(self):
+    def test_a_steps_time_budget_its_own_then_the_processs_then_its_blocks(self):
         def entry(value, source):
             return {"settings": {"budget_minutes": {"value": value, "from": source}}}
         self.assertEqual(flow.step_minutes(entry(10, "step"), {"limits": {"budget_minutes": 120}}), 10)
-        self.assertEqual(flow.step_minutes(entry(45, "block"), {"limits": {"budget_minutes": 120}}), 45)
+        self.assertEqual(flow.step_minutes(entry(45, "block"), {"limits": {"budget_minutes": 120}}), 120)
+        self.assertEqual(flow.step_minutes(entry(45, "block"), {}), 45)
         self.assertEqual(flow.step_minutes(entry(30, "catalog"), {"limits": {"budget_minutes": 120}}), 120)
         self.assertEqual(flow.step_minutes(entry(30, "catalog"), {}), 30)
 

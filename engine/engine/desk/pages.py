@@ -242,8 +242,8 @@ def team_state(team: ops.TeamView) -> tuple[str, str] | None:
 # whose form posts with confirmed=yes.
 
 ACTIONS = ("spend-on", "spend-off", "pause", "resume", "run-now", "add-repo", "remove-repo", "deploy", "sdlc-set",
-           "sdlc-init", "answer", "trust-stop")
-CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy", "sdlc-set", "sdlc-init")
+           "sdlc-init", "answer", "trust-stop", "flow-run")
+CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy", "sdlc-set", "sdlc-init", "flow-run")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -357,6 +357,18 @@ def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
             items.append(f'<li>{mark("paused")} <strong>{link(team_url(team.ref.workflow_id), f"{repo.name} · {team.ref.team}")}'
                          f'</strong> {e(title)}<div class="note">{e(detail)}</div>'
                          f'<div class="note">Its note: {e(note or "none")}</div>{buttons}</li>')
+    for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
+        for fs in repo.flows:
+            if not fs.schedule.paused:
+                continue
+            new = fs.schedule.note == schedules.NEW_FLOW_NOTE
+            title = "is paused until its first run by hand" if new else "has its schedule paused"
+            buttons = actions(confirm_button("flow-run", {"repo": repo.name, "process": fs.process}, "Run once now…"),
+                              post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form)
+                              ) if form else ""
+            items.append(f'<li>{mark("paused")} <strong>{link(flow_url(repo.name, fs.process), f"{repo.name} · {fs.process}")}'
+                         f'</strong> {e(title)}<div class="note">Its note: {e(fs.schedule.note or "none")}</div>'
+                         f'{buttons}</li>')
     body = f'<ul class="plain needs">{"".join(items)}</ul>' if items else '<p class="note">Nothing needs you right now.</p>'
     return f'<section><h2>Needs you</h2>{body}</section>'
 
@@ -1009,8 +1021,23 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     return layout(f"Run · {run['task'] or run['id']}", "/projects", settings, None, body, crumbs)
 
 
+def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, form: str) -> str:
+    """A flow's schedules in the engine: paused (with its note and Resume) or the next run (with Pause)."""
+    out = []
+    for fs in scheduled:
+        s = fs.schedule
+        if s.paused:
+            act = post_form("resume", {"schedule": s.schedule_id}, "Resume", form) if form else ""
+            out.append(f'{mark("paused", "Schedule paused")} <span class="note">{e(s.note)}</span> {act}')
+        else:
+            nxt = f"next {when(s.next_run, settings)}" if s.next_run else "no next run"
+            act = post_form("pause", {"schedule": s.schedule_id}, "Pause", form) if form else ""
+            out.append(f'{mark("active", "Scheduled")} <span class="note">{nxt}</span> {act}')
+    return "".join(f'<div class="schedule">{x}</div>' for x in out)
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
-              notice: str = "") -> str:
+              notice: str = "", scheduled: list[ops.FlowSchedule] | None = None) -> str:
     """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
     one sentence and one line of numbers; every explanation behind an ⓘ."""
     spends = {s["id"]: s["spend"] for s in view.spend["steps"]}
@@ -1069,7 +1096,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
         blocks += f'<section class="stage"><h2 class="stage-name">{e(stage)}</h2><div class="blocks">{cards}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
-    body = (notice + f'<p class="lede">{finding}</p>{meta}'
+    body = (notice + f'<p class="lede">{finding}</p>{meta}{schedule_words(scheduled or [], settings, form)}'
             + f'<p class="note hint">Open a block for how it runs, what it costs and what you can change.</p>{blocks}'
             + runs_html(view, runs, settings))
     return layout(view.name, "/projects", settings, None, body, crumbs)
@@ -1328,6 +1355,16 @@ def confirm_spend_on(settings: EngineSettings, form: str) -> str:
     return confirm_page(settings, "Turn unattended agent runs on?", body, "spend-on", {}, "Turn on", form, "/")
 
 
+def confirm_flow_run(settings: EngineSettings, repo_name: str, process: str, form: str) -> str:
+    body = (f"<p>Run the flow <strong>{e(repo_name)} · {e(process)}</strong> now in the engine, past its schedule's "
+            "pause. Its agent steps start sessions: this spends money.</p>")
+    if not settings.unattended:
+        body += (f'<p class="alert">{mark("paused", "Spend switch off")} The run would stop at once, before it starts '
+                 "a session. Turn the spend switch on first to have it work.</p>")
+    return confirm_page(settings, f"Run {repo_name} · {process} now?", body, "flow-run",
+                        {"repo": repo_name, "process": process}, "Run now", form, flow_url(repo_name, process))
+
+
 def confirm_run_now(settings: EngineSettings, team: ops.TeamView, form: str) -> str:
     ref = team.ref
     body = (f"<p>Run <strong>{e(ref.repo_name)} · {e(ref.team)}</strong> now, past its schedule's pause. It starts "
@@ -1447,6 +1484,8 @@ figure.days svg{width:100%;height:120px;display:block}
 figure.days rect{fill:var(--ink)}
 figure.days figcaption{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
 ul.meters li{display:grid;gap:2px;padding:6px 0}
+div.schedule{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-8px 0 14px;font-size:14px}
+div.schedule form.act{margin:0}
 div.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;color:var(--muted);font-size:14px;margin:-4px 0 18px}
 .hint{margin:0 0 6px}
 section.stage{margin:14px 0}
