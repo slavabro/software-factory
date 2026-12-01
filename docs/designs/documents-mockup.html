@@ -1,0 +1,385 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Documents, templates and reviews · mockup</title><style>
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);
+--track:hsl(0 0% 93%);--ok:hsl(0 0% 11% / .55);--warn:hsl(36 92% 40%);--danger:hsl(345 70% 46%);--ink:hsl(213 53% 45%);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);
+--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--track:hsl(0 0% 18%);--ok:hsl(0 0% 98% / .55);--warn:hsl(38 92% 55%);
+--danger:hsl(345 72% 63%);--ink:hsl(213 60% 62%)}}
+.mark{display:inline-flex;align-items:center;gap:4px;font-size:12px}
+.mark svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mark.neutral{color:var(--muted)}.mark.info{color:var(--ink)}.mark.attention{color:var(--warn)}
+.mark.negative{color:var(--danger);font-weight:600}
+
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--sans)}
+a{color:var(--ink)}
+code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.wrap{max-width:1100px;margin:0 auto;padding:12px 16px}
+header.top{border-bottom:1px solid var(--border);background:var(--card)}
+header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
+.brand{font-family:var(--serif);font-size:20px;font-weight:600;color:var(--fg);text-decoration:none}
+header.top nav{display:flex;flex-wrap:wrap;gap:4px}
+header.top nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;color:var(--fg);
+text-decoration:none}
+header.top nav a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:600}
+.health{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-left:auto;font-size:14px;color:var(--muted)}
+h1{font-family:var(--serif);font-size:26px;font-weight:600;margin:20px 0 8px}
+h2{font-size:17px;margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+section{margin:22px 0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.alert{border:1px solid var(--border);border-radius:12px;padding:10px 14px;background:var(--card)}
+.note{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.grid .card{margin:0}
+dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
+dl.facts dt{color:var(--muted);font-size:13px;padding-top:2px}
+dl.facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
+ul.plain{list-style:none;padding:0;margin:4px 0}
+ul.plain li{padding:4px 0}
+ul.needs li{padding:10px 0;border-bottom:1px solid var(--border)}
+ul.runs{list-style:none;padding:0;margin:0}
+ul.runs li{display:grid;gap:3px;padding:10px 0;border-bottom:1px solid var(--border)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.links{display:flex;flex-wrap:wrap;gap:14px;font-size:13px}
+.summary{white-space:pre-wrap;overflow-wrap:anywhere}
+.scroll{overflow-x:auto;margin-top:12px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--border);padding:6px 8px}
+td{border-bottom:1px solid var(--border);padding:8px;vertical-align:top}
+h3{font-size:14px;margin:14px 0 4px}
+.notice{border:1px solid var(--border);border-left:4px solid var(--ink);border-radius:12px;padding:10px 14px;
+background:var(--card)}
+.actions{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
+form.act{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin:0}
+.field{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.field.wide{flex:1 1 100%}
+.field.wide input{width:100%}
+table.plain-table{min-width:0}
+td.nowrap code{white-space:nowrap;overflow-wrap:normal}
+input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;
+min-height:44px;padding:0 10px;min-width:min(320px,100%)}
+button{font:inherit;font-weight:600;color:var(--bg);background:var(--fg);border:0;border-radius:8px;min-height:44px;
+padding:0 16px;cursor:pointer}
+.actions a{display:inline-flex;align-items:center;min-height:44px}
+.crumbs{font-size:13px;color:var(--muted);margin:18px 0 -14px}
+figure.days{margin:8px 0 0}
+figure.days svg{width:100%;height:120px;display:block}
+figure.days rect{fill:var(--ink)}
+figure.days figcaption{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+ul.meters li{display:grid;gap:2px;padding:6px 0}
+div.schedule{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-8px 0 14px;font-size:14px}
+div.schedule form.act{margin:0}
+div.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;color:var(--muted);font-size:14px;margin:-4px 0 18px}
+.hint{margin:0 0 6px}
+section.stage{margin:14px 0}
+.blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+h2.stage-name{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;
+margin:0 0 6px}
+a.block{display:grid;gap:3px;padding:12px 14px;min-height:44px;background:var(--card);border:1px solid var(--border);
+border-radius:12px;color:var(--fg);text-decoration:none}
+a.block:hover,a.block:focus-visible{border-color:var(--ink);background:var(--track)}
+a.block .name{font-size:15px}
+a.block .sub{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+a.block .cost{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:13px}
+a.block.kind-production{border-color:var(--danger)}
+a.block .top{display:flex;align-items:center;gap:8px}
+.drawer{position:fixed;inset:0;z-index:50;visibility:hidden;pointer-events:none}
+.drawer:target{visibility:visible;pointer-events:auto}
+.drawer .scrim{position:absolute;inset:0;background:rgb(0 0 0 / .28);opacity:0;transition:opacity .18s}
+.drawer:target .scrim{opacity:1}
+.drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(640px,100vw);box-sizing:border-box;overflow:auto;
+background:var(--bg);border-left:1px solid var(--border);box-shadow:-12px 0 32px rgb(0 0 0 / .14);
+padding:0 22px 28px;transform:translateX(100%);transition:transform .2s ease-out}
+.drawer:target .drawer-panel{transform:none}
+.drawer-head{position:sticky;top:0;z-index:1;background:var(--bg);padding:16px 0 10px;border-bottom:1px solid var(--border);
+display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 12px}
+.drawer-head h2{grid-column:1;margin:0;font-family:var(--serif);font-size:22px}
+.drawer-head .kicker{font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.drawer-head .close{grid-column:2;grid-row:1/3;display:inline-flex;align-items:center;justify-content:center;
+min-width:44px;min-height:44px;font-size:26px;color:var(--fg);text-decoration:none;border-radius:22px}
+.drawer-head .close:hover{background:var(--track)}
+.panel dl.facts{font-size:13px;margin-top:10px}
+.panel .sentence{font-size:15px;margin:14px 0 6px}
+.panel h3{font-size:13px;margin:12px 0 4px}
+ul.tool-groups li{padding:4px 0}
+ul.tool-groups .label,details.more .label{font-size:13px;font-weight:600}
+details.more>summary{cursor:pointer;min-height:32px;display:flex;align-items:center;gap:6px;list-style:none}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"▸";color:var(--muted);width:1em}
+details.more[open]>summary::before{content:"▾"}
+@media (prefers-reduced-motion:reduce){.drawer .scrim,.drawer-panel{transition:none}}
+details.sub{border-top:1px solid var(--border)}
+details.sub>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;justify-content:space-between;
+gap:12px;padding:10px 0;min-height:44px;box-sizing:border-box}
+details.sub>summary::-webkit-details-marker{display:none}
+details.sub>summary .sub-title{font-weight:600;font-size:14px}
+details.sub>summary .sub-title::before{content:"▸";display:inline-block;width:1.1em;color:var(--muted)}
+details.sub[open]>summary .sub-title::before{content:"▾"}
+details.sub>summary .sub-fact{font-size:13px;color:var(--muted);text-align:right;overflow-wrap:anywhere}
+details.sub>.sub-body{padding:0 0 14px 1.1em;font-size:14px}
+details.flow-settings{margin:-6px 0 18px;border-bottom:1px solid var(--border)}
+form.settings,div.settings{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px 20px;
+margin:2px 0 4px}
+.setting{display:flex;flex-direction:column;gap:4px;min-width:0}
+.setting.wide{grid-column:1/-1}
+.setting.submit{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px}
+.setting>label,.setting>.label{font-size:13px;color:var(--muted)}
+.setting select,.setting input[type=text],.setting textarea{width:100%;box-sizing:border-box}
+.setting input,.setting textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);
+border-radius:8px;min-height:44px;padding:0 10px}
+.setting textarea{padding:8px 10px;min-height:56px;resize:vertical;max-width:760px}
+.with-unit{display:inline-flex;align-items:center;gap:6px}
+.with-unit input{width:110px}
+.unit{font-size:13px;color:var(--muted)}
+.src{margin-left:6px;font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:9px;padding:0 6px}
+.help{font-size:12px;color:var(--muted);max-width:60ch}
+ul.actions-list li{display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px;align-items:baseline;
+padding:8px 0;border-bottom:1px solid var(--border)}
+ul.actions-list .phase{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+ul.actions-list code,ul.actions-list .note{grid-column:2}
+ul.actions-list form{grid-column:3;grid-row:1}
+details.add{margin-top:10px}
+a.block.add-tile{border-style:dashed;color:var(--ink);align-content:center;justify-items:start;background:transparent}
+a.block.add-tile .plus{font-size:22px;line-height:1}
+a.add-stage{display:inline-flex;align-items:center;min-height:44px}
+.draft-mark{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--ink);
+border:1px solid var(--ink);border-radius:9px;padding:0 6px}
+.draft-strip{margin:12px 0 4px;padding:10px 12px;border:1px solid var(--ink);border-radius:10px;background:var(--card)}
+.draft-strip p{margin:0 0 6px}
+.draft-strip form.act{margin:0}
+section.draft-bar{position:sticky;top:0;z-index:20;background:var(--card);border:1px solid var(--ink);border-radius:12px;
+padding:10px 14px;margin:0 0 16px}
+.draft-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.draft-head form.act,.draft-list form.act{margin:0}
+ul.draft-list li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:4px 0;border-bottom:1px solid var(--border)}
+ul.draft-list li form{margin-left:auto}
+.stage-head{display:flex;align-items:baseline;gap:10px}
+details.stage-tools>summary{cursor:pointer;font-size:12px;color:var(--ink);list-style:none;min-height:28px;display:flex;
+align-items:center}
+details.stage-tools>summary::-webkit-details-marker{display:none}
+details.stage-tools[open]{flex:1}
+.stage-tools-body{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:end;margin:6px 0}
+form.inline-form{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));margin:8px 0}
+.danger-zone{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
+form.add-step fieldset.choices{border:0;padding:0;margin:0 0 14px}
+form.add-step legend{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;
+margin-bottom:6px}
+.choice-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
+label.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:start;padding:10px 12px;
+border:1px solid var(--border);border-radius:10px;cursor:pointer;background:var(--card);min-height:44px;
+box-sizing:border-box}
+label.choice[hidden]{display:none}
+input.filter{font:inherit;width:100%;max-width:520px;min-height:44px;padding:0 12px;margin:0 0 12px;box-sizing:border-box;
+border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg)}
+.sticky-submit{position:sticky;bottom:0;display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 0;
+background:var(--bg);border-top:1px solid var(--border)}
+label.choice:has(input:checked){border-color:var(--ink)}
+label.choice input{margin-top:4px;grid-row:1/3}
+.choice-name{font-weight:600}
+.choice-does{font-size:13px;color:var(--muted);grid-column:2;display:-webkit-box;-webkit-line-clamp:2;
+-webkit-box-orient:vertical;overflow:hidden}
+details.add>summary{cursor:pointer;color:var(--ink);font-size:14px;min-height:44px;display:flex;align-items:center}
+ul.chips{list-style:none;padding:0;margin:4px 0 10px;display:flex;flex-wrap:wrap;gap:6px}
+ul.chips li code{font-size:12px;border:1px solid var(--border);border-radius:6px;padding:2px 6px;display:inline-block}
+pre.text.small{font-size:12px;padding:8px 10px;margin:4px 0}
+.panel .change{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+.panel .change .label{font-size:13px;color:var(--muted)}
+.pill{font-size:12px}
+details.info{display:inline-block;position:relative}
+details.info>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
+min-width:28px;min-height:28px;border-radius:14px;color:var(--ink)}
+details.info>summary::-webkit-details-marker{display:none}
+details.info[open]>.info-body{position:absolute;z-index:5;left:0;top:30px;width:min(520px,80vw);background:var(--card);
+border:1px solid var(--border);border-radius:10px;padding:10px 14px;font-size:13px;color:var(--fg);
+box-shadow:0 6px 24px rgb(0 0 0 / .12)}
+.inbox h2 .count{font-size:13px;font-weight:600;border:1px solid var(--border);border-radius:10px;padding:0 8px}
+.inbox .calm{color:var(--muted)}
+.inbox li{display:grid;gap:4px}
+div.lede,.lede{font-family:var(--serif);font-size:19px;line-height:1.45;max-width:62ch;margin:4px 0 18px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border-top:1px solid var(--border);
+border-bottom:1px solid var(--border)}
+.stat{padding:12px 16px 12px 0}
+.stat+.stat{padding-left:16px;border-left:1px solid var(--border)}
+.stat .label{font-size:12px;color:var(--muted)}
+.stat .value{font-family:var(--serif);font-size:26px;font-variant-numeric:tabular-nums;line-height:1.2}
+.stage-name{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:0 0 6px}
+.n{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.face{font-size:13px;font-weight:600;white-space:nowrap}
+.face-agent{color:var(--ink)}.face-gate{color:var(--warn)}.face-production{color:var(--danger)}
+.face-script,.face-event{color:var(--muted)}
+table.flowt{font-size:14px;min-width:980px}
+table.flowt th,table.flowt td{padding:10px 10px 10px 0;vertical-align:top}
+table.flowt td.num,table.flowt th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+table.flowt td.n{padding-right:12px;padding-top:12px}
+.share{display:inline-flex;align-items:center;gap:6px}
+svg.bar{width:90px;height:8px;display:block}
+svg.bar rect{fill:var(--ink)}
+svg.bar rect.track{fill:var(--track)}
+.pct{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;min-width:30px}
+form.inline{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0}
+form.inline select{min-height:36px}
+button.secondary{background:transparent;color:var(--ink);border:1px solid var(--ink);font-weight:600}
+button[aria-busy="true"]{cursor:progress;opacity:.75}
+button[aria-busy="true"]::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.45em;
+vertical-align:-.1em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
+animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){button[aria-busy="true"]::before{animation:none;border-right-color:currentColor}}
+button.secondary:disabled{color:var(--muted);border-color:var(--border);cursor:default}
+button.danger{background:transparent;color:var(--danger);border:1px solid var(--danger);font-weight:600}
+.place-row{gap:8px}
+form.move-to{display:inline-flex;gap:6px;align-items:center;margin:0}
+form.move-to select{min-height:44px}
+.strip-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
+button.quiet{background:transparent;color:var(--ink);border:1px solid var(--border);min-height:36px;padding:0 10px;
+font-weight:500}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;
+min-height:44px;padding:0 10px}
+pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
+background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px}
+@media (max-width:640px){
+form.settings,div.settings{grid-template-columns:1fr}
+ul.actions-list li{grid-template-columns:1fr}
+ul.actions-list code,ul.actions-list .note,ul.actions-list form{grid-column:1;grid-row:auto}
+.health{margin-left:0}
+dl.facts{grid-template-columns:1fr;gap:0}
+dl.facts dd{margin-bottom:8px}
+.stats{grid-template-columns:1fr 1fr}
+.stat,.stat+.stat{padding:10px 8px 10px 0;border-left:0}
+.lede{font-size:17px}
+table.flowt{min-width:0}
+table.flowt thead{display:none}
+table.flowt tr{display:block;padding:10px 0;border-bottom:1px solid var(--border)}
+table.flowt td,table.flowt th{display:block;border:0;padding:2px 0;text-align:left}
+table.flowt td.num{text-align:left}
+table.flowt td.n{display:none}
+table.flowt td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
+}
+
+body{background:var(--track)}
+.mock-top{background:var(--bg);border-bottom:1px solid var(--border);padding:22px 0 14px}
+.mock-top h1{margin:0 0 4px}
+.mock-nav{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;margin-top:10px}
+.screen{margin:34px auto;max-width:1180px;padding:0 16px}
+.screen>h2{font-family:var(--serif);font-size:22px;margin:0 0 4px}
+.screen>p.why{color:var(--muted);margin:0 0 12px;max-width:78ch}
+.frame{border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--bg);
+box-shadow:0 8px 30px rgb(0 0 0 / .08)}
+.bar{display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--card);
+font-size:12px;color:var(--muted)}
+.bar i{width:10px;height:10px;border-radius:50%;background:var(--border);display:inline-block}
+.bar code{margin-left:8px;background:var(--track);padding:2px 8px;border-radius:6px}
+.frame header.top .wrap,.frame main.wrap{max-width:none}
+.frame main.wrap{padding-bottom:0}
+.facts-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 22px;padding:12px 0 16px;
+border-bottom:1px solid var(--border);margin-bottom:6px}
+.facts-strip div{display:grid;gap:2px}
+.facts-strip .k{font-size:12px;color:var(--muted)}
+.facts-strip .v{font-family:var(--serif);font-size:19px}
+.facts-strip .n{font-size:12px;color:var(--muted)}
+.rsec{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:16px 0;border-bottom:1px solid var(--border)}
+.rsec-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.rsec-head h3{margin:0;font-size:16px}
+.src{font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:1px 8px}
+.src.you{color:var(--ink);border-color:var(--ink)}
+.rsec-head .grow{flex:1}
+.chip-changed{font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--ink);border:1px solid var(--ink);
+border-radius:999px;padding:1px 7px}
+.rsec ul{margin:2px 0 0;padding-left:20px}.rsec li{margin:3px 0}
+.rsec .absent{color:var(--muted);font-style:italic}
+button.small,a.small{min-height:32px;font-size:13px;padding:0 10px}
+.pageframe{border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.pageframe .tabs{display:flex;gap:6px;padding:6px;border-bottom:1px solid var(--border);background:var(--card);font-size:13px}
+.pageframe .tabs span{padding:3px 10px;border-radius:6px}
+.pageframe .tabs span.on{background:var(--fg);color:var(--bg)}
+.mini{display:grid;grid-template-columns:200px 1fr;min-height:190px;font-size:13px}
+.mini aside{border-right:1px solid var(--border);padding:10px;display:grid;gap:6px;align-content:start;background:var(--card)}
+.mini aside b{font-size:12px;color:var(--muted);font-weight:600}
+.mini aside span{padding:5px 8px;border-radius:6px;border:1px solid var(--border)}
+.mini section{padding:12px;display:grid;gap:8px;align-content:start}
+.mini .search{border:1px solid var(--border);border-radius:8px;padding:7px 10px;color:var(--muted)}
+.mini .row{display:flex;justify-content:space-between;border-bottom:1px solid var(--border);padding:6px 0}
+.answerbar{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--border);padding:12px 0;
+display:flex;flex-wrap:wrap;gap:10px;align-items:center;box-shadow:0 -8px 20px rgb(0 0 0 / .05)}
+.answerbar .hint{font-size:13px;color:var(--muted)}
+.answerbar input{flex:1;min-width:220px}
+button.reject{background:transparent;color:var(--danger);border:1px solid var(--danger)}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--ink)}
+button[disabled].main{opacity:.45;cursor:not-allowed}
+.check{display:flex;gap:8px;align-items:flex-start;padding:4px 0}
+.check .box{width:18px;height:18px;border:2px solid var(--fg);border-radius:4px;display:inline-grid;place-items:center;
+font-size:13px;line-height:1;flex:none;margin-top:2px}
+.notebox{border:1px solid var(--ink);border-radius:10px;padding:10px;display:grid;gap:6px;background:var(--card)}
+.notebox textarea{font:inherit;min-height:64px;border:1px solid var(--border);border-radius:8px;padding:8px;
+background:var(--bg);color:var(--fg)}
+.notebox .note{display:flex;justify-content:space-between}
+table.mini-t{width:100%;border-collapse:collapse;font-size:13px}
+table.mini-t td,table.mini-t th{padding:5px 8px}
+.bar-in{display:inline-block;height:6px;background:var(--ink);border-radius:3px;vertical-align:middle}
+.split{display:grid;grid-template-columns:minmax(0,1fr) 520px;min-height:640px}
+.split .behind{padding:0 22px;opacity:.45;filter:saturate(.6);pointer-events:none}
+.split .panel{border-left:1px solid var(--border);padding:0 20px 20px;background:var(--bg);
+box-shadow:-12px 0 32px rgb(0 0 0 / .10)}
+.panel-head{padding:16px 0 10px;border-bottom:1px solid var(--border);display:grid;gap:2px}
+.panel-head .kicker{font-size:13px;color:var(--muted)}
+.panel-head h2{margin:0;font-family:var(--serif);font-size:22px;display:flex;justify-content:space-between}
+.tabs2{display:flex;gap:4px;margin:12px 0;border-bottom:1px solid var(--border)}
+.tabs2 span{padding:8px 12px;font-size:14px;color:var(--muted);border-bottom:2px solid transparent}
+.tabs2 span.on{color:var(--fg);border-bottom-color:var(--fg);font-weight:600}
+.secrow{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);font-size:14px}
+.secrow .num{color:var(--muted);width:18px}
+.secrow .words{color:var(--muted);font-size:13px}
+.secrow .grow{flex:1;display:grid;gap:2px}
+.handle{color:var(--muted);font-size:13px;display:flex;gap:4px}
+.handle span{border:1px solid var(--border);border-radius:6px;padding:1px 7px}
+.secedit{border:1px solid var(--ink);border-radius:12px;padding:12px;margin:8px 0;display:grid;
+grid-template-columns:1fr 1fr;gap:10px 12px;background:var(--card)}
+.secedit .wide{grid-column:1/-1}
+.secedit>*{min-width:0}
+.secedit input,.secedit select,.secedit textarea{width:100%;box-sizing:border-box}
+.secedit .row2 input{width:70px;flex:none}.secedit .row2 select{flex:1}
+.secedit label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.secedit select,.secedit input,.secedit textarea{font:inherit;font-size:14px;color:var(--fg);background:var(--bg);
+border:1px solid var(--border);border-radius:8px;min-height:38px;padding:0 10px}
+.secedit textarea{min-height:70px;padding:8px 10px}
+.secedit .hint{font-size:12px;color:var(--muted)}
+.secedit .row2{display:flex;gap:6px}
+.secedit .row2 input{width:70px}
+.draftstrip{margin:12px 0;padding:10px 12px;border:1px solid var(--ink);border-radius:10px;display:flex;
+justify-content:space-between;align-items:center;gap:10px;font-size:14px;background:var(--card)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.tile{border:1px solid var(--border);border-radius:12px;padding:14px;display:grid;gap:8px;background:var(--card);
+align-content:start}
+.tile h3{margin:0;font-size:16px}
+.tile.on{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.drop{border:2px dashed var(--border);border-radius:10px;padding:18px;text-align:center;color:var(--muted);font-size:13px}
+.lib{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:0;align-items:stretch}
+.lib>.c{padding-left:18px;display:flex;align-items:center;justify-content:flex-end}
+.lib>div{padding:10px 0;border-bottom:1px solid var(--border)}
+.lib .t b{display:block}
+.lib .t span{font-size:13px;color:var(--muted)}
+.lib .c{font-size:13px;color:var(--muted);text-align:right}
+.libhead{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:18px 0 2px}
+.part{border-top:1px solid var(--border);padding:12px 0}
+.part h3{margin:0 0 8px;font-size:15px;display:flex;justify-content:space-between}
+.part h3 span{font-weight:400;color:var(--muted);font-size:13px}
+.docrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:8px 0;border-bottom:1px solid var(--border);
+font-size:14px}
+.docrow code{font-size:12px}
+.docrow .sub{grid-column:1/-1;font-size:12px;color:var(--muted)}
+.timeline{list-style:none;padding:0;margin:0}
+.timeline li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 14px;padding:10px 0;border-bottom:1px solid var(--border)}
+.timeline .when{font-size:13px;color:var(--muted)}
+.opt table{width:100%;border-collapse:collapse;font-size:14px;background:var(--bg)}
+.opt td code,.opt th code{white-space:nowrap}
+.opt h3{font-size:16px;margin:22px 0 6px}
+.phone{width:390px;margin:0 auto}
+.phone .frame{border-radius:28px;border-width:8px;border-color:var(--fg)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:24px;align-items:start}
+.two .tiles{grid-template-columns:1fr}
+.flowrow{font-size:13px;color:var(--muted)}
+@media (max-width:900px){.split,.two{grid-template-columns:minmax(0,1fr)}.split .behind{display:none}
+.secedit{grid-template-columns:1fr}.mini{grid-template-columns:1fr}.mini aside{display:none}}
+</style></head><body><div class="mock-top"><div class="wrap"><h1>Documents, templates and reviews</h1><p class="note">Mockup for <a href="documents.md">documents.md</a> (F-73), in the Desk’s own styles. Example: task 2.14 “Saved searches” in a project called Atlas.</p><nav class="mock-nav"><a href="#review">1 · The review</a><a href="#asking">2 · Asking for changes</a><a href="#phone">3 · On a phone</a><a href="#templates">4 · Templates</a><a href="#panel">5 · Editing a template</a><a href="#new">6 · New template</a><a href="#step">7 · A step’s panel</a><a href="#run">8 · The run</a><a href="#options">9 · Every option</a></nav></div></div><section class="screen" id="review"><h2>1 · The review</h2><p class="why">What “Approve the design” shows: the template’s sections in its order, each with where it comes from; facts in the strip; sections changed since you last asked are marked; the answers stay in view.</p><div class="frame "><div class="bar"><i></i><i></i><i></i><code>/review?run=41</code></div><header class="top"><div class="wrap"><span class="brand">Factory Desk</span><nav><a href="#" aria-current=page>Overview</a><a href="#">Projects</a><a href="#">Runs</a><a href="#">Costs</a><a href="#">Engine</a></nav></div></header><main class="wrap"><p class="crumbs"><a href="#">Overview</a> › Waiting for you</p><h1>Approve the design</h1><div class="meta">Feature delivery · Atlas · task <strong>2.14 Saved searches</strong> · <span class="mark attention" data-state="paused"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M10 15V9"/><path d="M14 15V9"/></svg><span>Waiting for you</span></span></div><div class="facts-strip"><div><span class="k">Cost so far</span><span class="v">$14.20</span><span class="n">of about $31 for the run</span></div><div><span class="k">Steps</span><span class="v">3 of 8</span><span class="n">Design · Review · Compact</span></div><div><span class="k">Waiting</span><span class="v">2 h</span><span class="n">second round, after your notes</span></div><div><span class="k">Since you asked</span><span class="v">2 changed</span><span class="n">of 8 sections</span></div><div><span class="k">PR</span><span class="v"><a href="#">#212</a></span><span class="n"><span class="mark neutral" data-state="done"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span>CI passing</span></span></span></div></div><div class="rsec"><div class="rsec-head"><h3>What this does</h3><span class="src">written by Design</span> <span class="chip-changed">CHANGED</span> <a class="note" href="#">what it said before</a><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li>Lets a person save a search and open it again from the sidebar.</li><li>Saved searches are per person, and can be renamed or deleted.</li><li>Opening one runs it fresh, never a stale copy.</li></ul></div><div class="rsec"><div class="rsec-head"><h3>Mockup</h3><span class="src">from mockup.html</span><span class="grow"></span><button class="quiet small">Comment</button></div><div class="pageframe"><div class="tabs"><span class="on">Desk 1280</span><span>Phone 390</span><span style="margin-left:auto"><a href="#">Open full size ↗</a></span></div><div class="mini"><aside><b>SAVED</b><span>★ Overdue invoices</span><span>★ Clients in Haifa</span><span>★ Large transfers</span><b style="margin-top:6px">+ Save this search</b></aside><section><div class="search">status:overdue  amount:&gt;5000</div><div class="row"><span>Invoice 1043 · Kaplan Ltd</span><span>$7,420</span></div><div class="row"><span>Invoice 1051 · Orion</span><span>$5,980</span></div><div class="row"><span>Invoice 1060 · Gefen</span><span>$12,300</span></div></section></div></div></div><div class="rsec"><div class="rsec-head"><h3>Stored data</h3><span class="src">written by Design</span><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li><code>saved_searches</code> (new): who, name, the query, created. Needed so a search survives a reload.</li></ul></div><div class="rsec"><div class="rsec-head"><h3>Key decisions</h3><span class="src">written by Design</span> <span class="chip-changed">CHANGED</span> <a class="note" href="#">what it said before</a><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li><strong>Why a table, not a column on users?</strong> — Searches are listed, renamed and deleted one by one.</li><li><strong>Why run it fresh on open?</strong> — Results go stale within the hour.</li></ul></div><div class="rsec"><div class="rsec-head"><h3>Risks and open questions</h3><span class="src">written by Design</span><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li>A query that names a removed field: shown with a warning, not dropped.</li><li>Open: a limit per person? Proposed 50.</li></ul></div><div class="rsec"><div class="rsec-head"><h3>Files</h3><span class="src">from design.md › Files</span><span class="grow"></span><button class="quiet small">Comment</button></div><p>14 files: 6 new, 8 changed <a href="#">Show all</a></p></div><div class="rsec"><div class="rsec-head"><h3>Cost so far</h3><span class="src">fact · run.cost</span><span class="grow"></span></div><table class="mini-t"><tbody><tr><td>Design</td><td>Opus</td><td style="text-align:right">$9.80</td><td><span class="bar-in" style="width:120px"></span></td></tr><tr><td>Design review</td><td>Opus</td><td style="text-align:right">$3.90</td><td><span class="bar-in" style="width:48px"></span></td></tr><tr><td>Compact design</td><td>Sonnet</td><td style="text-align:right">$0.50</td><td><span class="bar-in" style="width:6px"></span></td></tr></tbody></table><p class="note">The rest (Build, Verify, Docs, Land): about $17, from their last 30 days.</p></div><div class="rsec"><div class="rsec-head"><h3>Not in this review</h3><span class="src">if it applies</span><span class="grow"></span></div><p class="absent">No API changes: “Not applicable — the search runs through the existing endpoint.”</p></div><div class="rsec"><div class="rsec-head"><h3>Before you approve</h3><span class="src you">by you</span><span class="grow"></span></div><div class="check"><span class="box">✓</span><span>I looked at the mockup at phone width</span></div><div class="check"><span class="box"></span><span>Nothing here is hard to undo</span></div></div><div class="answerbar"><button class="main" disabled>✓ Approve</button><button class="ghost">↩ Ask for changes</button><button class="reject">✕ Reject</button><input type="text" placeholder="A note for Build, the next step (optional)"><span class="hint">Approve waits for 1 more item under “Before you approve”.</span></div></main></div></section><section class="screen" id="asking"><h2>2 · Asking for changes</h2><p class="why">Comment on any section; each note goes back to the step that wrote it. The run returns with what changed marked.</p><div class="frame "><div class="bar"><i></i><i></i><i></i><code>/review?run=41</code></div><header class="top"><div class="wrap"><span class="brand">Factory Desk</span><nav><a href="#" aria-current=page>Overview</a><a href="#">Projects</a><a href="#">Runs</a><a href="#">Costs</a><a href="#">Engine</a></nav></div></header><main class="wrap"><p class="crumbs"><a href="#">Overview</a> › Waiting for you</p><h1>Approve the design</h1><div class="meta">Feature delivery · Atlas · task <strong>2.14 Saved searches</strong> · <span class="mark attention" data-state="paused"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M10 15V9"/><path d="M14 15V9"/></svg><span>Waiting for you</span></span></div><div class="facts-strip"><div><span class="k">Cost so far</span><span class="v">$14.20</span><span class="n">of about $31 for the run</span></div><div><span class="k">Steps</span><span class="v">3 of 8</span><span class="n">Design · Review · Compact</span></div><div><span class="k">Waiting</span><span class="v">2 h</span><span class="n">second round, after your notes</span></div><div><span class="k">Since you asked</span><span class="v">2 changed</span><span class="n">of 8 sections</span></div><div><span class="k">PR</span><span class="v"><a href="#">#212</a></span><span class="n"><span class="mark neutral" data-state="done"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span>CI passing</span></span></span></div></div><div class="rsec"><div class="rsec-head"><h3>What this does</h3><span class="src">written by Design</span> <span class="chip-changed">CHANGED</span> <a class="note" href="#">what it said before</a><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li>Lets a person save a search and open it again from the sidebar.</li><li>Saved searches are per person, and can be renamed or deleted.</li><li>Opening one runs it fresh, never a stale copy.</li></ul></div><div class="rsec"><div class="rsec-head"><h3>Mockup</h3><span class="src">from mockup.html</span><span class="grow"></span><button class="quiet small">Comment</button></div><div class="pageframe"><div class="tabs"><span class="on">Desk 1280</span><span>Phone 390</span><span style="margin-left:auto"><a href="#">Open full size ↗</a></span></div><div class="mini"><aside><b>SAVED</b><span>★ Overdue invoices</span><span>★ Clients in Haifa</span><span>★ Large transfers</span><b style="margin-top:6px">+ Save this search</b></aside><section><div class="search">status:overdue  amount:&gt;5000</div><div class="row"><span>Invoice 1043 · Kaplan Ltd</span><span>$7,420</span></div><div class="row"><span>Invoice 1051 · Orion</span><span>$5,980</span></div><div class="row"><span>Invoice 1060 · Gefen</span><span>$12,300</span></div></section></div></div></div><div class="rsec"><div class="rsec-head"><h3>Stored data</h3><span class="src">written by Design</span><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li><code>saved_searches</code> (new): who, name, the query, created. Needed so a search survives a reload.</li></ul></div><div class="rsec"><div class="rsec-head"><h3>Key decisions</h3><span class="src">written by Design</span> <span class="chip-changed">CHANGED</span> <a class="note" href="#">what it said before</a><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li><strong>Why a table, not a column on users?</strong> — Searches are listed, renamed and deleted one by one.</li><li><strong>Why run it fresh on open?</strong> — Results go stale within the hour.</li></ul><div class="notebox"><div class="note"><strong>Note to Design</strong><span>goes back with the run</span></div><textarea>Why a new table rather than a JSON column on users? Say what we lose.</textarea></div></div><div class="rsec"><div class="rsec-head"><h3>Risks and open questions</h3><span class="src">written by Design</span><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li>A query that names a removed field: shown with a warning, not dropped.</li><li>Open: a limit per person? Proposed 50.</li></ul></div><div class="rsec"><div class="rsec-head"><h3>Files</h3><span class="src">from design.md › Files</span><span class="grow"></span><button class="quiet small">Comment</button></div><p>14 files: 6 new, 8 changed <a href="#">Show all</a></p></div><div class="rsec"><div class="rsec-head"><h3>Cost so far</h3><span class="src">fact · run.cost</span><span class="grow"></span></div><table class="mini-t"><tbody><tr><td>Design</td><td>Opus</td><td style="text-align:right">$9.80</td><td><span class="bar-in" style="width:120px"></span></td></tr><tr><td>Design review</td><td>Opus</td><td style="text-align:right">$3.90</td><td><span class="bar-in" style="width:48px"></span></td></tr><tr><td>Compact design</td><td>Sonnet</td><td style="text-align:right">$0.50</td><td><span class="bar-in" style="width:6px"></span></td></tr></tbody></table><p class="note">The rest (Build, Verify, Docs, Land): about $17, from their last 30 days.</p></div><div class="rsec"><div class="rsec-head"><h3>Not in this review</h3><span class="src">if it applies</span><span class="grow"></span></div><p class="absent">No API changes: “Not applicable — the search runs through the existing endpoint.”</p></div><div class="rsec"><div class="rsec-head"><h3>Before you approve</h3><span class="src you">by you</span><span class="grow"></span></div><div class="check"><span class="box">✓</span><span>I looked at the mockup at phone width</span></div><div class="check"><span class="box"></span><span>Nothing here is hard to undo</span></div></div><div class="answerbar"><button class="main">Send 2 notes back to Design</button><button class="quiet">Cancel</button><span class="hint">The run goes back to Design with your notes, section by section; when it is back, what changed is marked.</span></div></main></div></section><section class="screen" id="phone"><h2>3 · On a phone</h2><p class="why">The same page at 390 px: the strip wraps, a mockup shows its phone tab first, the answers stay at the bottom.</p><div class="phone"><div class="frame"><header class="top"><div class="wrap"><span class="brand">Factory Desk</span><nav><a href="#" aria-current=page>Overview</a><a href="#">Projects</a><a href="#">Runs</a><a href="#">Costs</a><a href="#">Engine</a></nav></div></header><main class="wrap"><h1>Approve the design</h1><div class="meta">Atlas · 2.14 Saved searches</div><div class="facts-strip"><div><span class="k">Cost so far</span><span class="v">$14.20</span></div><div><span class="k">Since you asked</span><span class="v">2 changed</span></div></div><div class="rsec"><div class="rsec-head"><h3>What this does</h3><span class="src">Design</span> <span class="chip-changed">CHANGED</span> <a class="note" href="#">what it said before</a><span class="grow"></span><button class="quiet small">Comment</button></div><ul><li>Lets a person save a search and open it again.</li><li>Per person; rename or delete.</li></ul></div><div class="rsec"><div class="rsec-head"><h3>Mockup</h3><span class="src">mockup.html</span><span class="grow"></span><button class="quiet small">Comment</button></div><div class="pageframe"><div class="tabs"><span>Desk</span><span class="on">Phone</span></div><div class="mini"><section><div class="search">status:overdue</div><div class="row"><span>Invoice 1043</span><span>$7,420</span></div><div class="row"><span>Invoice 1051</span><span>$5,980</span></div></section></div></div></div><div class="rsec"><p class="note">6 more sections below</p></div><div class="answerbar"><button class="main" disabled>✓ Approve</button><button class="ghost">↩ Changes</button><button class="reject">✕ Reject</button></div></main></div></div></section><section class="screen" id="templates"><h2>4 · Templates</h2><p class="why">A project’s templates and the factory’s library, each with what it’s for and where it’s used.</p><div class="frame "><div class="bar"><i></i><i></i><i></i><code>/templates?repo=atlas</code></div><header class="top"><div class="wrap"><span class="brand">Factory Desk</span><nav><a href="#">Overview</a><a href="#" aria-current=page>Projects</a><a href="#">Runs</a><a href="#">Costs</a><a href="#">Engine</a></nav></div></header><main class="wrap"><p class="crumbs"><a href="#">Projects</a> › <a href="#">Atlas</a> › Templates</p><h1>Templates</h1><div class="meta">The shapes this project’s documents and reviews take. 2 of its own, 8 from the factory. <button class="small" style="margin-left:auto">+ New template</button></div><p class="libhead">This project’s</p><div class="lib"><div class="t"><b>Design review</b><span>Copy of factory:design-review · what you need to approve a design</span></div><div class="c">8 sections</div><div class="c">Approve the design</div><div class="t"><b>Design doc</b><span>An implementable design for the build agent</span></div><div class="c">9 sections</div><div class="c">Design writes it</div></div><p class="libhead">The factory’s library</p><div class="lib"><div class="t"><b><code>factory:design-review</code></b><span>Approving a design in two minutes</span></div><div class="c">7 sections</div><div class="c"><a href="#">Customize</a></div><div class="t"><b><code>factory:design-doc</code></b><span>What, files, technical design, constraints, tests, checklist</span></div><div class="c">9 sections</div><div class="c"><a href="#">Customize</a></div><div class="t"><b><code>factory:pr-review</code></b><span>Approving a change: summary, risk, diff, CI, what was tested</span></div><div class="c">6 sections</div><div class="c"><a href="#">Customize</a></div><div class="t"><b><code>factory:release-signoff</code></b><span>Approving a production deploy: what ships, migrations, rollback</span></div><div class="c">6 sections</div><div class="c"><a href="#">Customize</a></div><div class="t"><b><code>factory:decision-record</code></b><span>Context, options, the choice, consequences</span></div><div class="c">5 sections</div><div class="c"><a href="#">Customize</a></div><div class="t"><b><code>factory:changelog</code></b><span>Keep a Changelog entries</span></div><div class="c">4 sections</div><div class="c"><a href="#">Customize</a></div><div class="t"><b><code>factory:whats-new</code></b><span>Release notes for users, only promised behaviour</span></div><div class="c">3 sections</div><div class="c"><a href="#">Customize</a></div><div class="t"><b><code>factory:incident-report</code></b><span>What happened, impact, cause, fix, follow-ups</span></div><div class="c">6 sections</div><div class="c"><a href="#">Customize</a></div></div><p></p></main></div></section><section class="screen" id="panel"><h2>5 · Editing a template</h2><p class="why">A template opens in a panel from the right. Each section is a row of words; clicking one edits it with plain controls. Edits go into a draft, published as one PR.</p><div class="frame "><div class="bar"><i></i><i></i><i></i><code>/templates?repo=atlas#design-review</code></div><header class="top"><div class="wrap"><span class="brand">Factory Desk</span><nav><a href="#">Overview</a><a href="#" aria-current=page>Projects</a><a href="#">Runs</a><a href="#">Costs</a><a href="#">Engine</a></nav></div></header><div class="split"><div class="behind"><h1 style="margin-top:20px">Templates</h1><div class="lib"><div class="t"><b>Design review</b><span>Copy of factory:design-review</span></div><div class="c">8</div><div class="c">1</div><div class="t"><b>Design doc</b><span>An implementable design</span></div><div class="c">9</div><div class="c">1</div></div></div><div class="panel"><div class="panel-head"><span class="kicker">Template · this project’s · copy of factory:design-review</span><h2>Design review <span>✕</span></h2><span class="note">What the principal needs to approve a design: a two-minute read</span></div><div class="draftstrip"><span>2 changes not published</span><button class="small">Review and open the PR…</button></div><div class="tabs2"><span class="on">Sections 8</span><span>Preview</span><span>As Markdown</span><span>Used by 1</span></div><div class="secrow"><span class="num">1</span><span class="grow"><strong>What this does</strong><span class="words">required · list · ≤ 4 items · written</span></span><span class="handle"><span>↑</span><span>↓</span></span></div><div class="secrow"><span class="num">2</span><span class="grow"><strong>Mockup</strong><span class="words">if it applies · from mockup</span></span><span class="handle"><span>↑</span><span>↓</span></span></div><div class="secrow" style="border:0"><span class="num">3</span><span class="grow"><strong>Stored data</strong><span class="words">editing</span></span></div><div class="secedit"><label class="wide">Name<input value="Stored data"></label><label>Must it be there?<select><option>If it applies — or say why not</option></select><span class="hint">Required · Optional · If it applies</span></label><label>Shape<select><option>A list</option></select><span class="hint">Text · List · Table · Checklist · Code · Diagram · Image · Link · Page</span></label><label>Size<span class="row2"><input value="6"><select><option>items at most</option></select></span><span class="hint">Lines · items · rows · words; empty = no limit</span></label><label>Comes from<select><option>Written by whoever writes the document</option></select><span class="hint">Written · From a document or its section · From a fact · By you, while deciding</span></label><label class="wide">Guidance for the writer<textarea>Every table or column added, changed or dropped, with why.</textarea></label><label class="wide" style="display:flex;gap:8px;align-items:center"><span class="box" style="width:16px;height:16px;border:2px solid var(--fg);border-radius:4px"></span>Only warn when it’s missing (don’t send the document back)</label><div class="wide" style="display:flex;gap:8px;align-items:center"><button class="secondary small" style="background:transparent;color:var(--ink);border:1px solid var(--ink)">Add to the draft</button><span class="handle"><span>↑ Earlier</span><span>↓ Later</span></span><span style="flex:1"></span><button class="reject small">✕ Remove section</button></div></div><div class="secrow"><span class="num">4</span><span class="grow"><strong>Key decisions</strong><span class="words">optional · list · ≤ 3 items · written</span></span><span class="handle"><span>↑</span><span>↓</span></span></div><div class="secrow"><span class="num">5</span><span class="grow"><strong>Risks and open questions</strong><span class="words">required · list · written</span></span><span class="handle"><span>↑</span><span>↓</span></span></div><div class="secrow"><span class="num">6</span><span class="grow"><strong>Files</strong><span class="words">from design › Files</span></span><span class="handle"><span>↑</span><span>↓</span></span></div><div class="secrow"><span class="num">7</span><span class="grow"><strong>Cost so far</strong><span class="words">from run.cost</span></span><span class="handle"><span>↑</span><span>↓</span></span></div><div class="secrow"><span class="num">8</span><span class="grow"><strong>Before you approve</strong><span class="words">by you · checklist · 2 items</span></span><span class="handle"><span>↑</span><span>↓</span></span></div><p><a href="#">+ Add a section</a></p></div></div></div></section><section class="screen" id="new"><h2>6 · New template</h2><p class="why">Blank, a copy of a factory template, or from a document you already have.</p><div class="frame "><div class="bar"><i></i><i></i><i></i><code>/templates/new?repo=atlas</code></div><header class="top"><div class="wrap"><span class="brand">Factory Desk</span><nav><a href="#">Overview</a><a href="#" aria-current=page>Projects</a><a href="#">Runs</a><a href="#">Costs</a><a href="#">Engine</a></nav></div></header><main class="wrap"><p class="crumbs"><a href="#">Templates</a></p><h1>New template</h1><div class="meta">Start from nothing, from the factory’s, or from a document you already have.</div><div class="two"><div class="tiles"><div class="tile"><h3>Blank</h3><p class="note">A name and a first section; add the rest in the panel.</p><label class="field">Name<input type="text" value=""></label></div><div class="tile"><h3>Copy a factory template</h3><p class="note">Yours to change; the factory’s stays as it is.</p><label class="field">Template<select><option>factory:pr-review</option></select></label></div><div class="tile on"><h3>From a document</h3><div class="drop"><strong>release-checklist.docx</strong><br>Drop a file, or paste its text<br><br>Markdown, Word or HTML convert at once.<br>Anything else (PDF, slides): an agent drafts it, about $0.20, asked first.</div></div></div><div class="card"><strong>Found 6 sections</strong><p class="note">From release-checklist.docx’s headings; the text under each became its guidance. Check the shapes, then open it.</p><div class="secrow"><span class="num">1</span><span class="grow"><strong>What ships</strong><span class="words">required · list</span></span></div><div class="secrow"><span class="num">2</span><span class="grow"><strong>Migrations</strong><span class="words">if it applies · list</span></span></div><div class="secrow"><span class="num">3</span><span class="grow"><strong>Rollback plan</strong><span class="words">required · text</span></span></div><div class="secrow"><span class="num">4</span><span class="grow"><strong>Health checks</strong><span class="words">required · checklist · 5 items</span></span></div><div class="secrow"><span class="num">5</span><span class="grow"><strong>Who is on call</strong><span class="words">required · text</span></span></div><div class="secrow"><span class="num">6</span><span class="grow"><strong>Sign-off</strong><span class="words">by you · checklist</span></span></div><p><button>Open it</button></p></div></div><p></p></main></div></section><section class="screen" id="step"><h2>7 · A step’s panel</h2><p class="why">An agent step says what it writes, with each document’s template and last check; a “You decide” step says what its review is laid out by.</p><div class="frame "><div class="bar"><i></i><i></i><i></i><code>/flow?repo=atlas&process=feature#step-design</code></div><header class="top"><div class="wrap"><span class="brand">Factory Desk</span><nav><a href="#">Overview</a><a href="#" aria-current=page>Projects</a><a href="#">Runs</a><a href="#">Costs</a><a href="#">Engine</a></nav></div></header><div class="split"><div class="behind"><h1 style="margin-top:20px">Feature delivery</h1><p class="flowrow">DESIGN</p><div class="tiles"><div class="tile"><b>Design</b></div><div class="tile"><b>Design review</b></div><div class="tile"><b>Approve the design</b></div></div></div><div class="panel"><div class="panel-head"><span class="kicker">1 · ◆ Agent</span><h2>Design <span>✕</span></h2><span class="note">Runs /design-task on Opus in your conversation.</span></div><div class="part"><h3>Settings <span>Opus</span></h3></div><div class="part"><h3>Writes <span>3 documents</span></h3><div class="docrow"><span><strong>design</strong> · <code>docs/tasks/active/{task}*/design.md</code></span><span><span class="mark neutral" data-state="done"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span>Passed · run 41</span></span></span><span class="sub">Template: design-doc</span></div><div class="docrow"><span><strong>review</strong> · <code>docs/tasks/active/{task}*/REVIEW.md</code></span><span><span class="mark attention" data-state="approaching"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg><span>1 warning · run 41</span></span></span><span class="sub">Template: Design review (this project’s)</span></div><div class="docrow"><span><strong>mockup</strong> · <code>docs/tasks/active/{task}*/mockup.html</code></span><span><span class="mark neutral" data-state="done"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span>Written · run 41</span></span></span><span class="sub">Template: none · optional</span></div><p class="note">Each is asked for in the prompt with its template, and checked before Design review runs; one that fails goes back to Design with what’s missing.</p><p><a href="#">+ Add a document</a></p></div><div class="part"><h3>The skill <span>/design-task</span></h3></div><div class="part"><h3>Access <span>80 tools</span></h3></div><hr style="border:0;border-top:2px solid var(--border);margin:18px 0"><div class="panel-head" style="border:0;padding-top:0"><span class="kicker">4 · ✋ You decide</span><h2>Approve the design <span></span></h2></div><div class="part"><h3>Review <span>Design review</span></h3><p>8 sections: 5 written by Design (in REVIEW.md), 2 pulled (the mockup, design.md › Files), cost so far from the run, 1 for you.</p><label class="field">Laid out by<select><option>Design review (this project’s)</option></select></label><p><a href="#">Preview with run 41 ↗</a> · <a href="#">Edit the template</a></p><p class="note">Ask for changes goes back to Design; notes on the mockup or Files go to Design too, since it wrote them.</p></div></div></div></div></section><section class="screen" id="run"><h2>8 · The run</h2><p class="why">Every document with its check, and every decision with its notes and what was decided on.</p><div class="frame "><div class="bar"><i></i><i></i><i></i><code>/run?id=41</code></div><header class="top"><div class="wrap"><span class="brand">Factory Desk</span><nav><a href="#">Overview</a><a href="#">Projects</a><a href="#" aria-current=page>Runs</a><a href="#">Costs</a><a href="#">Engine</a></nav></div></header><main class="wrap"><p class="crumbs"><a href="#">Feature delivery</a> › run 41</p><h1>Run 41 · 2.14 Saved searches</h1><div class="meta"><span class="mark attention" data-state="paused"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M10 15V9"/><path d="M14 15V9"/></svg><span>Waiting for you</span></span> · Approve the design · $14.20 so far</div><h2 style="font-size:18px">Documents</h2><table><thead><tr><th>Document</th><th>Written by</th><th>Template</th><th>Check</th></tr></thead><tbody><tr><td><a href="#">design.md</a></td><td>Design</td><td>design-doc</td><td><span class="mark neutral" data-state="done"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span>Passed</span></span></td></tr><tr><td><a href="#">REVIEW.md</a></td><td>Design</td><td>Design review</td><td><span class="mark attention" data-state="approaching"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg><span>1 warning: Key decisions has 4 items, at most 3</span></span></td></tr><tr><td><a href="#">mockup.html</a></td><td>Design</td><td>—</td><td><span class="mark neutral" data-state="done"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg><span>Written</span></span></td></tr></tbody></table><h2 style="font-size:18px;margin-top:22px">Decisions</h2><ul class="timeline"><li><span class="when">Today 09:12<br>round 1</span><span><span class="mark attention" data-state="paused"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M10 15V9"/><path d="M14 15V9"/></svg><span>Asked for changes</span></span> by you · 2 notes, sent back to Design<br><span class="note">Key decisions: “Why a new table rather than a JSON column? Say what we lose.” · What this does: “Say that searches are per person.”</span><br><span class="note">Reviewed: design.md and REVIEW.md at 3f9c2a1 · posted on PR #212</span></span></li><li><span class="when">Today 11:40<br>round 2</span><span><span class="mark neutral" data-state="active"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg><span>Waiting</span></span> · 2 sections changed since round 1 <a href="#">Open the review</a></span></li></ul><p></p></main></div></section><section class="screen" id="options"><h2>9 · Every option</h2><p class="why">Everything a template, a step and a repo can say, in one place.</p><div class="frame "><div class="bar"><i></i><i></i><i></i><code>documents.md</code></div><main class="wrap opt"><h3>A template’s sections: the line under each heading</h3><table><thead><tr><th>Option</th><th>Words</th><th>Means</th><th>Default</th></tr></thead><tbody><tr><td>Presence</td><td><code>required</code> · <code>optional</code> · <code>if it applies</code></td><td>must be there · may be left out · there, or “Not applicable: why”</td><td>required</td></tr><tr><td>Shape</td><td><code>text</code> <code>list</code> <code>table</code> <code>checklist</code> <code>code</code> <code>diagram</code> <code>image</code> <code>link</code> <code>page</code></td><td>how it’s written and shown; <code>page</code> = HTML in a frame (mockups)</td><td>text</td></tr><tr><td>Size</td><td><code>at most N lines|items|rows|words</code></td><td>a limit the check enforces</td><td>none</td></tr><tr><td>Source</td><td><code>from &lt;document&gt;</code> · <code>from &lt;document&gt;#&lt;section&gt;</code> · <code>from &lt;fact&gt;</code> · <code>by you</code></td><td>pulled when shown · filled in while deciding</td><td>written</td></tr><tr><td>Severity</td><td><code>warn</code></td><td>reported, never sent back</td><td>blocks</td></tr></tbody></table><h3>A template’s front matter</h3><table><thead><tr><th>Key</th><th>Means</th></tr></thead><tbody><tr><td><code>name</code></td><td>its name on the Desk</td></tr><tr><td><code>about</code></td><td>one line in the library</td></tr><tr><td><code>check = "warn"</code></td><td>every section only warns</td></tr></tbody></table><h3>Facts: <code>from &lt;fact&gt;</code></h3><table><thead><tr><th>Fact</th><th>Shape</th><th>What</th></tr></thead><tbody><tr><td><code>task</code></td><td>text</td><td>id, title, description</td></tr><tr><td><code>run.cost</code></td><td>table</td><td>cost so far per step, and the estimate for the rest</td></tr><tr><td><code>run.steps</code></td><td>table</td><td>each step: result, retries, time</td></tr><tr><td><code>run.decisions</code></td><td>list</td><td>earlier answers and their notes</td></tr><tr><td><code>change.summary</code></td><td>text</td><td>files, lines added and removed</td></tr><tr><td><code>change.files</code></td><td>list</td><td>changed files by folder</td></tr><tr><td><code>change.diff</code></td><td>code</td><td>the diff, folded by file</td></tr><tr><td><code>change.pr</code></td><td>link</td><td>the PR and its CI, in words</td></tr><tr><td><code>flow.next</code></td><td>list</td><td>what runs on Approve, where Ask for changes goes</td></tr></tbody></table><h3>On a flow’s steps</h3><table><thead><tr><th>Key</th><th>On</th><th>Means</th></tr></thead><tbody><tr><td><code>writes</code></td><td>agent steps (and blocks, as defaults)</td><td>documents: <code>id</code>, <code>path</code> (glob, <code>{inputs}</code>), <code>template</code>, <code>optional</code></td></tr><tr><td><code>review</code></td><td>“You decide” steps</td><td>the template its review page is laid out by</td></tr><tr><td><code>exits.changes</code></td><td>“You decide” steps</td><td>where Ask for changes sends the run (as today)</td></tr></tbody></table><h3>In <code>.factory.toml</code></h3><table><thead><tr><th>Key</th><th>Means</th></tr></thead><tbody><tr><td><code>[documents] "&lt;glob&gt;" = "&lt;template&gt;"</code></td><td>documents people write, checked in CI</td></tr><tr><td><code>[reviews] post_to_pr</code></td><td>post each decision and its notes on the run’s PR (default on)</td></tr></tbody></table><h3>Commands</h3><table><thead><tr><th>Command</th><th>Does</th></tr></thead><tbody><tr><td><code>factory doc check &lt;file&gt; --template &lt;ref&gt;</code></td><td>one document against one template</td></tr><tr><td><code>factory doc check</code></td><td>every <code>[documents]</code> mapping (CI)</td></tr><tr><td><code>factory doc template check &lt;ref&gt;</code></td><td>a template’s own words and sources</td></tr><tr><td><code>factory sdlc check</code></td><td>also proves every review’s sections have a source</td></tr></tbody></table><h3>Answers on a review</h3><table><thead><tr><th>Answer</th><th>What happens</th></tr></thead><tbody><tr><td>✓ Approve</td><td>waits for every “by you” item; an optional note goes forward to the next agent step</td></tr><tr><td>↩ Ask for changes</td><td>a note per section; each goes to the step that wrote it; the run goes where <code>exits.changes</code> says and comes back with what changed marked</td></tr><tr><td>✕ Reject</td><td>asks why; the run goes where <code>exits.rejected</code> says</td></tr></tbody></table><p></p></main></div></section></body></html>
