@@ -182,9 +182,9 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
     return out + (' <span class="note">(its pins differ)</span>' if len(pins) > 1 else "")
 
 
-ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "sdlc-set",
+ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "flow-change",
            "sdlc-init", "answer", "trust-stop", "flow-run")
-CONFIRM = ("spend-on", "remove-repo", "deploy", "sdlc-set", "sdlc-init", "flow-run")
+CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -360,8 +360,9 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
             if streak >= after and form:
                 today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 trust += (": it can stop asking (D-7). "
-                          + confirm_button("sdlc-set", {"repo": i["project"], "process": i["process"], "step": i["step"],
-                                                        "key": "trusted_since", "value": today}, "Trust it…", quiet=True))
+                          + confirm_button("flow-change", {"repo": i["project"], "process": i["process"],
+                                                           "step": i["step"], "f.trusted_since": today}, "Trust it…",
+                                           quiet=True))
             else:
                 trust += f" (it offers to stop asking after {after})"
             trust += "</p>"
@@ -621,75 +622,11 @@ def step_open_prs(read: Read[tuple[PR, ...]] | None, process: str, step: str) ->
     return [pr for pr in (read.value or ()) if pr.branch.startswith(prefix)] if read else []
 
 
-def _how(entry: dict[str, Any]) -> str:
-    kind = entry["kind"]
-    if kind == "agent":
-        where = "in your conversation" if entry.get("runs", "conversation") == "conversation" else "on its own context"
-        return f'{face(entry)} <span class="note">{where}</span>'
-    if kind == "human":
-        if entry.get("trusted_since"):
-            asks = f' <span class="note">(trusted since {e(entry["trusted_since"])}: approves itself)</span>'
-        elif entry.get("asks") == "until-trusted":
-            asks = f' <span class="note">(asks until trusted: after {e(entry.get("trust_after", 10))} approvals as is)</span>'
-        else:
-            asks = "" if entry.get("asks") == "always" else f' <span class="note">(asks {e(entry.get("asks"))})</span>'
-        return face(entry) + asks
-    commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", []))
-    touches = f'<div class="note">{e(entry["touches"])}</div>' if entry.get("touches") else ""
-    return f"{face(entry)} {commands or '—'}{touches}"
-
-
-def _around(entry: dict[str, Any], names: dict[str, str]) -> str:
-    """The deterministic things around a step, in plain words: its actions, where a failure or an answer leads."""
-    items = []
-    for phase in ("before", "after"):
-        for action in entry.get(phase) or []:
-            kind = "script" if "script" in action else "command"
-            text = action.get("script") or action.get("run")
-            soft = ", doesn't block" if action.get("blocking") is False else ""
-            items.append(f'{phase.capitalize()}: <span title="{e(text)}">{e(action.get("name") or text)}</span> '
-                         f'<span class="note">({kind}{soft})</span>')
-    if entry.get("on_fail"):
-        fail = entry["on_fail"]
-        items.append(f'On failure: back to {e(names.get(fail["back_to"], fail["back_to"]))}, '
-                     f'up to {e(fail.get("retries", 1))}×')
-    if entry["kind"] == "human":
-        exits = {"approved": "next", **(entry.get("exits") or {})}
-        words = [f'{OUTCOME_WORDS.get(o, o)} → {"next step" if t == "next" else "stop" if t == "end" else e(names.get(t, t))}'
-                 for o, t in exits.items()]
-        items.append(" · ".join(words))
-    return "<br>".join(items) if items else '<span class="note">—</span>'
-
-
-def _model(view: ops.FlowView, entry: dict[str, Any], prs: list[PR], form: str) -> str:
-    if entry["kind"] != "agent":
-        return '<span class="note">—</span>'
-    if entry.get("runs") != "subagent" and view.session:
-        return '<span class="note">your conversation’s</span>'
-    if prs:
-        return (f'{e(model_word(entry["model"]))}<div>{mark("running", "change open")} '
-                + " ".join(link(pr.url, f"PR #{pr.number}", external=True) for pr in prs) + "</div>")
-    if not form:
-        return e(model_word(entry["model"]))
-    options = "".join(f'<option value="{e(m)}"{" selected" if m == entry.get("model") else ""}>{e(model_word(m))}</option>'
-                      for m in view.models)
-    fields = {"repo": view.repo_name, "process": view.process, "step": entry["id"], "key": "model"}
-    return (f'<form method="post" action="/act/sdlc-set" class="inline">{hidden({**fields, "form": form})}'
-            f'<label><span class="sr">Model for {e(entry["name"])}</span><select name="value">{options}</select></label>'
-            f'<button type="submit" class="quiet">Change…</button></form>')
-
-
 def estimate_words(est: dict[str, Any] | None) -> str:
     if not est or not est.get("tokens"):
         return ""
     return (f'≈ {count(est["tokens"])} tokens a session: ' +
             " · ".join(f'{e(model_word(m))} {usd(v)}' for m, v in est["per_model"].items()))
-
-
-# Settings that take effect today, as the principal names them; the others stay in the files until an executor
-# enforces them (autonomy, tools, outputs), so the Desk never shows a setting that does nothing.
-SHOWN_SETTINGS = {"model": "Model", "budget_minutes": "Time budget (min)", "asks": "Asks", "timeout_hours":
-                  "Waits up to (h)", "trusted_since": "Trusted since", "instructions": "Extra instructions"}
 
 
 def plural(n: int, word: str) -> str:
@@ -702,12 +639,180 @@ def info(text: str) -> str:
             f'<div class="info-body">{text}</div></details>')
 
 
+def section(title: str, fact: str, body: str, opened: bool = False) -> str:
+    """One part of a panel: its title and the one fact worth seeing closed; the rest opens on demand."""
+    return (f'<details class="sub"{" open" if opened else ""}><summary><span class="sub-title">{e(title)}</span>'
+            f'<span class="sub-fact">{fact}</span></summary><div class="sub-body">{body}</div></details>')
+
+
+def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, str]) -> str:
+    """What the step does, in one sentence a person reads first."""
+    kind = entry["kind"]
+    if kind == "agent":
+        own = entry.get("runs") == "subagent" or not view.session
+        where = (f"on {e(model_word(entry['model']))} in its own context" if own and entry.get("model")
+                 else "in its own context" if own else "in your conversation, on its model")
+        budget = entry["settings"].get("budget_minutes", {}).get("value")
+        limit = f", up to {e(budget)} min" if view.engine and budget else ""
+        return f'Runs <code>/{e(entry.get("skill", ""))}</code> {where}{limit}.'
+    if kind == "human":
+        exits = {"approved": "next", **(entry.get("exits") or {})}
+        routes = ", ".join(f'{OUTCOME_WORDS.get(o, o).lower()} → '
+                           f'{"the next step" if t == "next" else "stop" if t == "end" else e(names.get(t, t))}'
+                           for o, t in exits.items())
+        return f"Asks you to decide: {routes}."
+    if kind in ("check", "command"):
+        commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", [])) or "its commands"
+        fail = entry.get("on_fail")
+        then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, up to "
+                f"{e(fail.get('retries', 1))}×" if fail else "; a failure stops the flow"
+                if entry.get("blocking", True) else "; a failure is noted and the flow goes on")
+        touches = f' It touches {e(entry["touches"].replace("deploy: ", ""))}.' if entry.get("touches") else ""
+        return f"Runs {commands}{then}.{touches}"
+    return f'Sends <code>{e(entry.get("event", ""))}</code>: every flow listening for it starts.'
+
+
+def field_control(f: ops.Field, value: str, label_for: str) -> str:
+    name = f"f.{f.key}"
+    if f.widget == "choice":
+        options = "".join(f'<option value="{e(v)}"{" selected" if v == value else ""}>{e(w)}</option>'
+                          for v, w in f.options)
+        return f'<select name="{e(name)}" id="{e(label_for)}">{options}</select>'
+    if f.widget == "longtext":
+        return f'<textarea name="{e(name)}" id="{e(label_for)}" rows="2">{e(value)}</textarea>'
+    kind = "number" if f.widget == "number" else "text"
+    step = ' step="0.01" min="0"' if f.unit == "$" else ' step="1" min="0"' if kind == "number" else ""
+    unit = f'<span class="unit">{e(f.unit)}</span>' if f.unit else ""
+    control = (f'<input type="{kind}" name="{e(name)}" id="{e(label_for)}" value="{e(value)}"{step}'
+               f'{" placeholder=&quot;default&quot;" if kind == "number" else ""}>')
+    return f'<span class="with-unit">{control}{unit}</span>' if unit else control
+
+
+def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -> str:
+    """The settings a person controls, as a form that goes to a confirm page (before → after, then one PR); read-only
+    without the form token."""
+    fields = ops.step_fields(view, entry) if entry is not None else ops.flow_fields(view)
+    rows = ""
+    for f in fields:
+        value, source = ops.field_now(view, entry, f)
+        fid = f"{entry['id'] if entry else 'flow'}-{f.key}".replace(".", "-")
+        tag = '<span class="src">default</span>' if source and (value or f.widget == "choice") else ""
+        help_line = f'<span class="help">{e(f.help)}</span>' if f.help else ""
+        wide = " wide" if f.widget == "longtext" else ""
+        if form:
+            rows += (f'<div class="setting{wide}"><label for="{e(fid)}">{e(f.label)}{tag}</label>'
+                     f'{field_control(f, value, fid)}{help_line}</div>')
+        else:
+            shown = dict(f.options).get(value, value) if f.widget == "choice" else (value or "—")
+            rows += (f'<div class="setting{wide}"><span class="label">{e(f.label)}{tag}</span>'
+                     f'<span>{e(shown)}</span></div>')
+    if not form:
+        return f'<div class="settings">{rows}</div>'
+    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"] if entry else "",
+             "action": "flow-change"}
+    return (f'<form method="get" action="/confirm" class="settings">{hidden(where)}{rows}'
+            '<div class="setting wide submit"><button type="submit">Review the change…</button>'
+            '<span class="help">Nothing changes yet: the next page shows before and after, then opens one PR.</span>'
+            '</div></form>')
+
+
+def settings_fact(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    """The settings in a few words, for the closed section."""
+    words = []
+    for f in ops.step_fields(view, entry):
+        if f.key in ("description", "instructions"):
+            continue
+        value, _ = ops.field_now(view, entry, f)
+        if f.widget == "choice":
+            word = dict(f.options).get(value, value)
+            words.append(word.split(" (")[0] if value else word)
+        elif value:
+            words.append(f"{value} {f.unit}" if f.unit else f"{f.label.lower()} {value}")
+    if ops.field_now(view, entry, ops.Field("instructions", "", "longtext"))[0]:
+        words.append("extra instructions")
+    return e(" · ".join(words))
+
+
+def actions_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
+    """The deterministic checks around an agent step, each in full, with remove and add (both through a confirm)."""
+    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"]}
+    rows = ""
+    for phase in ("before", "after"):
+        for index, action in enumerate(entry.get(phase) or []):
+            kind = "script" if "script" in action else "command"
+            text = action.get("script") or action.get("run")
+            args = " ".join(str(a) for a in action.get("args", []))
+            facts_ = [kind, "blocks the step when it fails" if action.get("blocking", True) else "doesn't block",
+                      f'{action["timeout_seconds"]} s at most' if action.get("timeout_seconds") else ""]
+            remove = (confirm_button("flow-change", {**where, "op": "remove-action", "phase": phase,
+                                                     "index": str(index)}, "Remove…", quiet=True) if form else "")
+            rows += (f'<li><span class="phase">{phase.capitalize()}</span><strong>{e(action.get("name") or text)}</strong>'
+                     f'<code>{e(text)}{(" " + e(args)) if args else ""}</code>'
+                     f'<span class="note">{e(" · ".join(x for x in facts_ if x))}</span>{remove}</li>')
+    listed = f'<ul class="plain actions-list">{rows}</ul>' if rows else '<p class="note">None yet.</p>'
+    if not form:
+        return listed
+    add = (f'<details class="add"><summary>Add a check…</summary><form method="get" action="/confirm" class="settings">'
+           f'{hidden({**where, "action": "flow-change", "op": "add-action"})}'
+           '<div class="setting"><label>When</label><select name="phase"><option value="before">Before the agent'
+           '</option><option value="after">After the agent</option></select></div>'
+           '<div class="setting"><label>Name</label><input type="text" name="name" required '
+           'placeholder="the tests pass"></div>'
+           '<div class="setting"><label>Runs</label><select name="how"><option value="run">A command</option>'
+           '<option value="script">A script in the repo</option></select></div>'
+           '<div class="setting"><label>Command or script</label><input type="text" name="command" required '
+           'placeholder="make test"></div>'
+           '<div class="setting"><label>If it fails</label><select name="blocking"><option value="yes">The step fails'
+           '</option><option value="no">Note it and go on</option></select></div>'
+           '<div class="setting"><label>Time limit</label><span class="with-unit"><input type="number" name="timeout" '
+           'min="1" step="1" placeholder="default"><span class="unit">s</span></span></div>'
+           '<div class="setting wide submit"><button type="submit">Review the change…</button></div></form></details>')
+    return listed + add
+
+
+def prompt_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    asked = f'/{entry.get("skill", "")} <task>'
+    if entry.get("instructions"):
+        asked += "\n\n" + str(entry["instructions"])
+    where = ("In the engine it is the session's whole prompt, with what started the run (an event's PR, branch …) "
+             "added." if view.engine else "")
+    session = ("In your session, <code>/factory:run</code> runs it " +
+               ("as a fresh subagent." if entry.get("runs") == "subagent" else "in your conversation.")
+               if view.session else "")
+    return f'<pre class="text small">{e(asked)}</pre><p class="note">{session} {where}</p>'
+
+
+def skill_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    source = "the factory, the same in every repo" if entry["block"].startswith("factory:") else f"{view.repo_name}"
+    url = "/skill?" + urlencode({"repo": view.repo_name, "process": view.process, "step": entry["id"]})
+    return (f'<p>{e(entry.get("does", "")) or "—"}</p><p class="note">From {e(source)} · '
+            f'{link(url, "Read the whole skill")}</p>')
+
+
+def step_runs_html(view: ops.FlowView, entry: dict[str, Any], settings: EngineSettings) -> tuple[str, str]:
+    """(the fact, the table) of this step in the latest runs."""
+    found = [(r, s) for r in view.spend.get("runs", []) for s in r["steps"] if s["step"] == entry["id"]]
+    if not found:
+        return "none yet", '<p class="note">This step hasn’t run through <code>/factory:run</code> or the engine yet.</p>'
+    last = found[0][1]
+    fact = f'{plural(len({r["id"] for r, _ in found}), "run")} · last {RESULT_MARKS.get(last["result"] or "", ("", "running"))[1].lower()}'
+    rows = "".join(
+        f'<tr><td>{link(run_url(view, r["id"]), r["task"] or r["id"])}</td>'
+        f'<td>{when(datetime.fromisoformat(s["begun"]), settings)}</td><td>{result_mark(s["result"])}</td>'
+        f'<td class="num">{took(s["seconds"])}</td><td>{e(model_word(s["model"])) if s["model"] else "—"}</td>'
+        f'<td class="num">{usd(s["cost"])}</td></tr>' for r, s in found[:5])
+    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("Task", ""), ("Started", ""), ("Result", ""),
+                                                               ("Took", ' class="num"'), ("Model", ""),
+                                                               ("Cost", ' class="num"')))
+    more = f'<p class="note">The latest 5 of {len(found)}.</p>' if len(found) > 5 else ""
+    return fact, (f'<div class="scroll"><table class="flowt plain-table"><thead><tr>{head}</tr></thead><tbody>{rows}'
+                  f'</tbody></table></div>{more}')
+
+
 def _spend_rows(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any] | None) -> list[tuple[str, str]]:
-    if not spend["tokens"]:
-        return [("Spend", '<span class="note">none recorded in 30 days</span>')]
     models = ", ".join(f"{e(model_word(m))} {count(n)}" for m, n in sorted(spend["models"].items(), key=lambda kv: -kv[1]))
-    rows = [("Spend, 30 days", f'{usd(spend["cost"]["plan"] + spend["cost"]["billed"])} · {count(spend["tokens"])} tokens · '
-                               f'{plural(spend["sessions"], "session")}' + (f' · {plural(spend["runs"], "run")}' if spend["runs"] else "")),
+    rows = [("30 days", f'{usd(spend["cost"]["plan"] + spend["cost"]["billed"])} · {count(spend["tokens"])} tokens · '
+                        f'{plural(spend["sessions"], "session")}' + (f' · {plural(spend["runs"], "run")}' if spend["runs"] else "")),
             ("Models used", models)]
     if entry["kind"] == "agent" and estimate_words(est):
         rows.append(("One session on each model", estimate_words(est)))
@@ -717,36 +822,39 @@ def _spend_rows(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any
 
 
 def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None,
-           prs: list[PR], names: dict[str, str], form: str) -> str:
-    """What opens under a block: how it runs, the checks around it, its spend, and what can change."""
-    rows: list[tuple[str, str]] = [("Does", e(entry.get("does", "")) or "—"), ("How it runs", _how(entry))]
-    if entry.get("skill"):
-        rows.append(("Skill", f'<code>/{e(entry["skill"])}</code>'))
-    around = _around(entry, names)
-    if "—" not in around:
-        rows.append(("Around it", around))
-    if entry["kind"] == "agent":
-        rows += _spend_rows(spend, entry, est)
-    source = {"step": "set here", "block": "its default", "catalog": "the factory's default"}
-    rows += [(label, f'{e(entry["settings"][k]["value"])} '
-                     f'<span class="note">({source.get(entry["settings"][k]["from"], entry["settings"][k]["from"])})</span>')
-             for k, label in SHOWN_SETTINGS.items()
-             if k in entry.get("settings", {}) and entry["settings"][k]["value"] not in ({}, [], "", None)
-             and k != "model"  # the model is shown, and changed, below
-             and not (k == "budget_minutes" and not view.engine)]  # a time budget binds only in the engine
-    change = ""
+           prs: list[PR], names: dict[str, str], form: str, settings: EngineSettings) -> str:
+    """What opens under a block: one sentence, then parts that each show one fact closed and open on demand —
+    settings first (what a person changes), then the skill, its prompt, the checks around it, spend and runs."""
+    parts = [f'<p class="sentence">{step_sentence(view, entry, names)}</p>']
+    if prs:
+        parts.append(f'<p class="note">{mark("running", "Change open")} ' +
+                     " ".join(link(pr.url, f"PR #{pr.number}", external=True) for pr in prs) +
+                     ": it applies once merged.</p>")
+    trust = ""
     if entry["kind"] == "human" and entry.get("asks") == "until-trusted" and entry.get("trusted_since"):
         if entry.get("trust_lost"):
-            rows.append(("Trust", trust_words(entry["trust_lost"])))
+            trust = f'<p class="note">{trust_words(entry["trust_lost"])}</p>'
         else:
-            rows.append(("Trust", f'approves itself since {e(entry["trusted_since"])}'))
-            if form:
-                change = ('<div class="change">' + post_form("trust-stop", {"repo": view.repo_name,
-                          "process": view.process, "step": entry["id"]}, "Stop trusting", form)
-                          + '<span class="note">it asks you again from its next run</span></div>')
-    if entry["kind"] == "agent" and (entry.get("runs") == "subagent" or not view.session):
-        change = f'<div class="change"><span class="label">Model</span> {_model(view, entry, prs, form)}</div>'
-    return f'<div class="panel">{facts(rows)}{change}</div>'
+            stop = (post_form("trust-stop", {"repo": view.repo_name, "process": view.process, "step": entry["id"]},
+                              "Stop trusting", form) if form else "")
+            trust = (f'<div class="change"><span class="note">Approves itself since {e(entry["trusted_since"])}.</span>'
+                     f'{stop}</div>')
+    parts.append(section("Settings", settings_fact(view, entry), settings_form(view, entry, form) + trust,
+                         opened=True))
+    if entry["kind"] == "agent":
+        parts.append(section("The skill", f'<code>/{e(entry.get("skill", ""))}</code>', skill_html(view, entry)))
+        parts.append(section("What it’s asked", "", prompt_html(view, entry)))
+        n_before, n_after = len(entry.get("before") or []), len(entry.get("after") or []),
+        checks = " · ".join(x for x in (f"{n_before} before" if n_before else "", f"{n_after} after" if n_after else "")
+                            if x) or "none"
+        parts.append(section("Checks around it", e(checks), actions_html(view, entry, form)))
+        cost = spend["cost"]["plan"] + spend["cost"]["billed"]
+        parts.append(section("Spend", f"{usd(cost)} in 30 days" if spend["tokens"] else "none in 30 days",
+                             facts(_spend_rows(spend, entry, est)) if spend["tokens"]
+                             else '<p class="note">No session counted for this step in 30 days.</p>'))
+    fact, table = step_runs_html(view, entry, settings)
+    parts.append(section("Recent runs", e(fact), table))
+    return f'<div class="panel">{"".join(parts)}</div>'
 
 
 def _bar(part: float, whole: float) -> str:
@@ -862,6 +970,36 @@ def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, 
     return "".join(f'<div class="schedule">{x}</div>' for x in out)
 
 
+def tools_html(view: ops.FlowView) -> str:
+    """What every agent of this repo may use, and what it is kept from: counts first, the lists one click away."""
+    allowed, denied = view.tools
+    if not allowed and not denied:
+        return ""
+
+    def chips(items: tuple[str, ...]) -> str:
+        return "".join(f"<li><code>{e(t)}</code></li>" for t in items)
+
+    return section("What its agents may use", f"{len(allowed)} allowed · {len(denied)} kept from",
+                   f'<p class="note">For every agent step of {e(view.repo_name)}: <code>[agent]</code> in its '
+                   '.factory.toml (a repo change, reviewed as code).</p>'
+                   f'<h3>Allowed</h3><ul class="chips">{chips(allowed)}</ul>'
+                   f'<h3>Kept from</h3><ul class="chips">{chips(denied)}</ul>')
+
+
+def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], settings: EngineSettings,
+                       form: str) -> str:
+    """The flow's own settings, closed to one line: when it runs, its limits, where it runs."""
+    facts_ = [cron_words(str(t["schedule"])) for t in view.triggers if "schedule" in t]
+    if view.engine and view.limits.get("budget_usd"):
+        facts_.append(f"cost cap ${float(view.limits['budget_usd']):g}")
+    facts_.append("engine or session" if view.engine and view.session else "engine only" if view.engine
+                  else "session only")
+    body = (schedule_words(scheduled, settings, form) + settings_form(view, None, form) + tools_html(view))
+    return (f'<details class="sub flow-settings"><summary><span class="sub-title">Flow settings</span>'
+            f'<span class="sub-fact">{e(" · ".join(facts_))}</span></summary><div class="sub-body">{body}</div>'
+            '</details>')
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None) -> str:
     """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
@@ -918,11 +1056,11 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                       f'<summary><span class="top"><span class="n">{numbers[i]}</span>{face(entry)}{flag}</span>'
                       f'<strong class="name">{e(entry["name"])}</strong><span class="sub">{sub}</span>'
                       f'<span class="cost">{usd(cost) if cost else ""}{share}</span></summary>'
-                      f'{_panel(view, entry, spends[i], estimates.get(i), step_prs, names, form)}</details>')
+                      f'{_panel(view, entry, spends[i], estimates.get(i), step_prs, names, form, settings)}</details>')
         blocks += f'<section class="stage"><h2 class="stage-name">{e(stage)}</h2><div class="blocks">{cards}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
-    body = (notice + f'<p class="lede">{finding}</p>{meta}{schedule_words(scheduled or [], settings, form)}'
+    body = (notice + f'<p class="lede">{finding}</p>{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
             + f'<p class="note hint">Open a block for how it runs, what it costs and what you can change.</p>{blocks}'
             + runs_html(view, runs, settings))
     return layout(view.name, "/projects", settings, None, body, crumbs)
@@ -991,36 +1129,44 @@ def flow_notice(made_url: str, step: str, prs: Read[tuple[PR, ...]] | None, proc
     return notice("running", "PR opened", f"{step}: the change is opened as {made_url}; it applies once merged.")
 
 
-def confirm_step_setting(settings: EngineSettings, view: ops.FlowView, entry: dict[str, Any], key: str, value: str,
-                         form: str) -> str:
-    old = entry.get("settings", {}).get(key, {}).get("value")
-    est = next((s.get("estimate") for s in view.spend["steps"] if s["id"] == entry["id"]), None)
+def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str, shown: ops.ChangePreview,
+                        fields: dict[str, str], form: str) -> str:
+    """Before and after, what it costs where a model changes, and how the project lands it; then one PR."""
+    rows = "".join(f'<tr><th scope="row">{e(what)}</th><td>{e(now)}</td><td><strong>{e(after)}</strong></td></tr>'
+                   for what, now, after in shown.rows)
+    table = (f'<div class="scroll"><table class="flowt plain-table"><thead><tr><th scope="col"></th>'
+             f'<th scope="col">Now</th><th scope="col">After</th></tr></thead><tbody>{rows}</tbody></table></div>')
     compare = ""
-    if est and est.get("per_model") and key == "model":
-        before, after = est["per_model"].get(str(old)), est["per_model"].get(value)
+    est = next((x.get("estimate") for x in view.spend["steps"] if x["id"] == step), None)
+    model = next((c for c in shown.changes if c.key == "model" and c.value), None)
+    entry = next((x for x in view.plan if x["id"] == step), None)
+    if model and est and est.get("per_model") and entry is not None:
+        before, after = est["per_model"].get(str(entry.get("model"))), est["per_model"].get(str(model.value))
         if before is not None and after is not None:
             direction = "less" if after < before else "more" if after > before else "the same"
-            compare = (f'<p>At this step’s recent size (≈ {count(est["tokens"])} tokens a session), one session costs '
-                       f'about <strong>{usd(before)}</strong> on {e(model_word(str(old)))} and <strong>{usd(after)}</strong> '
-                       f'on {e(model_word(value))}: {usd(abs(after - before))} {direction}.</p>')
-    if key == "trusted_since":
-        body = (f"<p><strong>{e(entry['name'])}</strong> in <strong>{e(view.repo_name)} · {e(view.name)}</strong> was "
-                "approved as is every time recently. Trusting it means it approves itself from now on; a change, a "
-                "revert or a rollback makes it ask again (D-7, D-8).</p>"
-                f"<p>This opens a PR in {e(view.repo_name)} that adds <code>trusted_since: {e(value)}</code> to the "
-                "step. It changes who is asked, so it is reviewed as code.</p>")
-        fields = {"repo": view.repo_name, "process": view.process, "step": entry["id"], "key": key, "value": value}
-        return confirm_page(settings, "Stop asking?", body, "sdlc-set", fields, "Open the PR", form,
-                            flow_url(view.repo_name, view.process))
-    change = (f"<p>Change <strong>{e(entry['name'])}</strong> (<code>{e(entry['id'])}</code>) in "
-              f"<strong>{e(view.repo_name)} · {e(view.name)}</strong>: {e(key)} <strong>{e(old)}</strong> → "
-              f"<strong>{e(value)}</strong>.</p>")
-    body = (change + compare + f"<p>This opens a PR in {e(view.repo_name)} that changes only "
-            f"<code>.factory/processes/{e(view.process)}.json</code>. A change to the SDLC folder always asks: "
-            "you merge it, and the next run uses it.</p>")
-    fields = {"repo": view.repo_name, "process": view.process, "step": entry["id"], "key": key, "value": value}
-    return confirm_page(settings, "Open a PR for this change?", body, "sdlc-set", fields, "Open the PR", form,
-                        flow_url(view.repo_name, view.process))
+            compare = (f'<p>At this step’s recent size (≈ {count(est["tokens"])} tokens a session) one session costs '
+                       f'about <strong>{usd(before)}</strong> now and <strong>{usd(after)}</strong> after: '
+                       f'{usd(abs(after - before))} {direction}.</p>')
+    trust = ("<p>Trusting it means it approves itself from now on; a run that goes wrong after it, or Stop trusting, "
+             "makes it ask again (D-7, D-8).</p>" if any(c.key == "trusted_since" for c in shown.changes) else "")
+    lands = (f'<p>{mark("done", "Settings only")} The project’s SDLC check is enough to land it.</p>' if shown.light
+             else f'<p>{mark("paused", "Changes what runs")} {e(view.repo_name)} reviews it as code before it '
+                  'lands.</p>')
+    body = (f'<p><strong>{e(view.repo_name)} · {e(view.name)}</strong></p>{table}{compare}{trust}{lands}'
+            f'<p class="note">This opens one PR that changes only <code>.factory/processes/{e(view.process)}.json'
+            '</code>. Runs read the default branch, so the next run uses it once you merge it.</p>')
+    back = flow_url(view.repo_name, view.process) + (f"#step-{step}" if step else "")
+    title = "Open a PR for this change?" if len(shown.rows) == 1 else f"Open a PR for these {len(shown.rows)} changes?"
+    return confirm_page(settings, title, body, "flow-change", fields, "Open the PR", form, back)
+
+
+def skill_page(settings: EngineSettings, view: ops.FlowView, step: str, skill: str, source: str, text: str) -> str:
+    """A step's skill as its repo or the factory has it: what it says, escaped, as it is."""
+    back = flow_url(view.repo_name, view.process) + f"#step-{step}"
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, view.name)} › /{e(skill)}</p>')
+    body = (f'<p class="note">From {e(source)}, as {e(view.ref)} has it. A change to it is a change to the skill, '
+            f'made in its repo.</p><pre class="text">{e(text)}</pre>')
+    return layout(f"/{skill}", "/projects", settings, None, body, crumbs)
 
 
 # ---- costs ---------------------------------------------------------------------------------------------------------
@@ -1294,6 +1440,42 @@ details.block .cost{display:flex;align-items:center;gap:8px;font-variant-numeric
 details.block.kind-production{border-color:var(--danger)}
 details.block .top{display:flex;align-items:center;gap:8px}
 details.block .panel dl.facts{font-size:13px;margin-top:10px}
+details.block .panel .sentence{font-size:15px;margin:12px 0 6px}
+details.sub{border-top:1px solid var(--border)}
+details.sub>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;justify-content:space-between;
+gap:12px;padding:10px 0;min-height:44px;box-sizing:border-box}
+details.sub>summary::-webkit-details-marker{display:none}
+details.sub>summary .sub-title{font-weight:600;font-size:14px}
+details.sub>summary .sub-title::before{content:"▸";display:inline-block;width:1.1em;color:var(--muted)}
+details.sub[open]>summary .sub-title::before{content:"▾"}
+details.sub>summary .sub-fact{font-size:13px;color:var(--muted);text-align:right;overflow-wrap:anywhere}
+details.sub>.sub-body{padding:0 0 14px 1.1em;font-size:14px}
+details.flow-settings{margin:-6px 0 18px;border-bottom:1px solid var(--border)}
+form.settings,div.settings{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px 20px;
+margin:2px 0 4px}
+.setting{display:flex;flex-direction:column;gap:4px;min-width:0}
+.setting.wide{grid-column:1/-1}
+.setting.submit{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px}
+.setting>label,.setting>.label{font-size:13px;color:var(--muted)}
+.setting select,.setting input[type=text],.setting textarea{width:100%;box-sizing:border-box}
+.setting input,.setting textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);
+border-radius:8px;min-height:44px;padding:0 10px}
+.setting textarea{padding:8px 10px;min-height:56px;resize:vertical;max-width:760px}
+.with-unit{display:inline-flex;align-items:center;gap:6px}
+.with-unit input{width:110px}
+.unit{font-size:13px;color:var(--muted)}
+.src{margin-left:6px;font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:9px;padding:0 6px}
+.help{font-size:12px;color:var(--muted);max-width:60ch}
+ul.actions-list li{display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px;align-items:baseline;
+padding:8px 0;border-bottom:1px solid var(--border)}
+ul.actions-list .phase{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+ul.actions-list code,ul.actions-list .note{grid-column:2}
+ul.actions-list form{grid-column:3;grid-row:1}
+details.add{margin-top:10px}
+details.add>summary{cursor:pointer;color:var(--ink);font-size:14px;min-height:44px;display:flex;align-items:center}
+ul.chips{list-style:none;padding:0;margin:4px 0 10px;display:flex;flex-wrap:wrap;gap:6px}
+ul.chips li code{font-size:12px;border:1px solid var(--border);border-radius:6px;padding:2px 6px;display:inline-block}
+pre.text.small{font-size:12px;padding:8px 10px;margin:4px 0}
 details.block .panel{padding:4px 14px 14px;border-top:1px solid var(--border)}
 details.block .change{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
 details.block .change .label{font-size:13px;color:var(--muted)}
@@ -1339,6 +1521,9 @@ min-height:44px;padding:0 10px}
 pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
 background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px}
 @media (max-width:640px){
+form.settings,div.settings{grid-template-columns:1fr}
+ul.actions-list li{grid-template-columns:1fr}
+ul.actions-list code,ul.actions-list .note,ul.actions-list form{grid-column:1;grid-row:auto}
 .health{margin-left:0}
 dl.facts{grid-template-columns:1fr;gap:0}
 dl.facts dd{margin-bottom:8px}

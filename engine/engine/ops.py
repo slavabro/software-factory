@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -45,6 +45,7 @@ from engine.factory import usage as factory_usage
 from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
+from engine.factory import sdlcdiff as factory_sdlcdiff
 from engine.factory import config as factory_config
 from engine.factory import install
 from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
@@ -554,10 +555,9 @@ def _start_deploy(settings: EngineSettings, who: Who) -> DeployRun:
     return DeployRun(deploy_id, "", "running", None, meta)
 
 
-# ---- each project's SDLC: its processes, a flow's steps and spend, one setting changed by PR ------------------------
+# ---- each project's SDLC: its processes, a flow's steps and spend, settings changed by PR -------------------------
 
 FLOW_WINDOW_DAYS = 30  # the spend a flow page shows
-DESK_SETTINGS = ("model", "trusted_since")  # what the desk changes on a step (`factory sdlc set` changes any)
 
 
 @dataclass(frozen=True)
@@ -574,6 +574,9 @@ class FlowView:
     triggers: tuple[dict[str, Any], ...] = ()  # what starts it: {"manual": …}, {"schedule": cron}, {"event": name}
     engine: bool = False  # it may run in the engine (runs_in)
     session: bool = True  # it may run in a developer's session (runs_in): only there does a step share a conversation
+    limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd, budget_minutes
+    tools: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())  # what its agents may and may not use ([agent])
+    time_zone: str = "UTC"  # what its schedules mean
 
 
 def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
@@ -615,40 +618,257 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowVie
             triggers = tuple(t for t in project.processes[process].get("triggers", []) if isinstance(t, dict))
             runs_in = project.processes[process].get("runs_in", [])
             engine_ok, session_ok = "engine" in runs_in, "session" in runs_in
+            limits = dict(project.processes[process].get("limits", {}))
+            tools = (tuple(project.cfg.agent_allowed_tools), tuple(project.cfg.agent_disallowed_tools))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
-                    session_ok)
+                    session_ok, limits, tools, settings.time_zone)
 
 
-def set_step(settings: EngineSettings, repo_name: str, process: str, step: str, key: str, value: str,
-             who: Who = "cli") -> dict[str, str]:
-    """Change one setting of one step as a PR in the repo (sfactory/flow.py `publish`, the same as `factory sdlc set
-    --pr`): a branch off its default branch with only the process file changed. Logged with before and after."""
-    if key not in DESK_SETTINGS:
-        raise OpError(f"the desk changes {', '.join(DESK_SETTINGS)}; use `factory sdlc set` for {key}")
-    root, cfg = _sdlc_repo(settings, repo_name)
-    view = flow_view(settings, repo_name, process)
-    entry = next((e for e in view.plan if e["id"] == step), None)
+# What a person controls on a step and on a flow, and how each is asked: only settings an executor applies today
+# (autonomy, tools and outputs wait for theirs, D-28). The Desk renders these; a form's answer becomes Changes.
+
+@dataclass(frozen=True)
+class Field:
+    key: str  # a step setting, `on_fail.retries`, or a flow setting (flow.PROCESS_SETTINGS, schedule.<n>)
+    label: str
+    widget: Literal["choice", "number", "text", "longtext"]
+    help: str = ""
+    unit: str = ""
+    options: tuple[tuple[str, str], ...] = ()  # (form value, words); "" = the default
+
+
+MODEL_HELP = "Opus: deepest, costliest · Sonnet: everyday · Haiku: fastest, cheapest"
+
+
+def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
+    kind, out = entry["kind"], []
+    if kind == "agent":
+        default = entry["settings"].get("model", {})
+        default_word = default.get("value") if default.get("from") != "step" else ""
+        out.append(Field("model", "Model", "choice", MODEL_HELP,
+                         options=(("", f"Default{f' ({default_word})' if default_word else ''}"),
+                                  *((m, m.capitalize()) for m in view.models))))
+        if view.session:
+            out.append(Field("fresh_context", "Context", "choice",
+                             "Own: a fresh subagent on the model above · Conversation: sees what came before",
+                             options=(("own", "Its own context"), ("conversation", "Your conversation"))))
+        if view.engine:
+            out.append(Field("budget_minutes", "Time budget", "number",
+                             "An engine run stops the session after this long.", "min"))
+        out.append(Field("description", "Name", "text"))
+        out.append(Field("instructions", "Extra instructions", "longtext",
+                         "Added after what the skill is asked, e.g. “keep the PR under 400 lines”."))
+        return out
+    elif kind == "check":
+        out.append(Field("blocking", "When it fails", "choice", options=(
+            ("yes", "Stop the flow there"), ("no", "Note it and go on"))))
+        if entry.get("on_fail"):
+            back = next((x["name"] for x in view.plan if x["id"] == entry["on_fail"].get("back_to")), "")
+            out.append(Field("on_fail.retries", "Retries", "number",
+                             f"Times a failure goes back to {back} before the run fails."))
+    elif kind == "human":
+        out.append(Field("asks", "Asks you", "choice", options=(
+            ("always", "Every time"), ("until-trusted", "Until you trust it"), ("never", "Never: it approves itself"))))
+    out.append(Field("description", "Name", "text"))
+    return out
+
+
+def flow_fields(view: FlowView) -> list[Field]:
+    out = [Field(f"schedule.{i}", "Schedule", "text",
+                 f"Five cron fields in {view.time_zone}, e.g. 0 6 * * 1 = Mondays 06:00.")
+           for i, t in enumerate(view.triggers) if "schedule" in t]
+    if view.engine:
+        out.append(Field("limits.budget_usd", "Cost cap per run", "number",
+                         "An engine run stops before its next agent step once it has spent this much.", "$"))
+        out.append(Field("limits.budget_minutes", "Time budget per agent step", "number",
+                         "Unless a step sets its own.", "min"))
+    out.append(Field("runs_in", "Runs in", "choice", options=(
+        ("both", "The engine or your session"), ("engine", "The engine only"), ("session", "Your session only"))))
+    return out
+
+
+def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[str, str]:
+    """(the form's value now, where it comes from: "" when set here, else "default")."""
     if entry is None:
-        raise OpError(f"{process} has no step {step}")
-    if key == "trusted_since":
-        if entry["kind"] != "human" or entry.get("asks") != "until-trusted":
-            raise OpError(f"{step} doesn't ask until trusted")
-    if key == "model":
-        if value not in view.models:
-            raise OpError(f"{value} is not a model the catalog knows ({', '.join(view.models)})")
-        if entry["kind"] != "agent" or entry.get("runs") != "subagent":
-            raise OpError(f"{step} runs in the conversation and uses its model; only a step with its own context "
-                          "takes a model")
-    before = entry.get("settings", {}).get(key, {}).get("value")
+        if f.key.startswith("schedule."):
+            return str(view.triggers[int(f.key.split(".")[1])]["schedule"]), ""
+        if f.key.startswith("limits."):
+            value = view.limits.get(f.key.split(".")[1])
+            return ("" if value is None else f"{value:g}" if isinstance(value, float) else str(value)), ""
+        return ("both" if view.engine and view.session else "engine" if view.engine else "session"), ""
+    if f.key == "on_fail.retries":
+        return str((entry.get("on_fail") or {}).get("retries", 1)), ""
+    if f.key == "description":
+        return entry["name"], ""
+    held = entry["settings"].get(f.key, {})
+    value, source = held.get("value"), "" if held.get("from") == "step" else "default"
+    if f.key == "fresh_context":
+        return ("own" if value else "conversation"), source
+    if f.key == "blocking":
+        return ("no" if value is False else "yes"), source
+    if f.key == "model" and source:
+        return "", source  # the default option says which
+    return ("" if value in (None, "", [], {}) else str(value)), source
+
+
+def _number(f: Field, raw: str) -> int | float | None:
+    if not raw.strip():
+        return None
     try:
-        made: dict[str, str] = factory_flow.publish(cfg, process, step, key, value)
+        value = float(raw) if f.unit == "$" else int(raw)
+    except ValueError:
+        raise OpError(f"{f.label}: give a number") from None
+    if value <= 0 and f.key != "on_fail.retries":
+        raise OpError(f"{f.label}: more than 0")
+    return value
+
+
+def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
+    """The Changes a settings form (fields `f.<key>`) or an action form (`op`) asks for; unchanged fields drop out."""
+    Change = factory_flow.Change
+    entry = next((e for e in view.plan if e["id"] == step), None) if step else None
+    if step and entry is None:
+        raise OpError(f"{view.process} has no step {step}")
+    if form.get("op") in ("add-action", "remove-action"):
+        if entry is None or entry["kind"] != "agent":
+            raise OpError("actions run around an agent step")
+        phase = form.get("phase", "")
+        if phase not in ("before", "after"):
+            raise OpError("an action runs before or after the step")
+        actions = [dict(a) for a in entry.get(phase) or []]
+        if form["op"] == "remove-action":
+            try:
+                actions.pop(int(form.get("index", "")))
+            except (ValueError, IndexError):
+                raise OpError("no such action") from None
+        else:
+            name, command = form.get("name", "").strip(), form.get("command", "").strip()
+            if not name or not command:
+                raise OpError("give the check a name and a command (or a script in the repo)")
+            action: dict[str, Any] = ({"script": command} if form.get("how") == "script" else {"run": command})
+            action = {"name": name, **action}
+            if form.get("blocking") == "no":
+                action["blocking"] = False
+            if form.get("timeout", "").strip():
+                action["timeout_seconds"] = _number(Field("timeout", "Timeout", "number"), form["timeout"])
+            actions.append(action)
+        return [Change(step, phase, actions or None)]
+    out = []
+    if "f.trusted_since" in form:  # Trust it… (D-7): only a step that asks until trusted, and isn't trusted yet
+        if (entry is None or entry["kind"] != "human" or entry.get("asks") != "until-trusted"
+                or (entry.get("trusted_since") and not entry.get("trust_lost"))):
+            raise OpError("only a step that asks until trusted, and isn't trusted now, can be trusted")
+        out.append(Change(step, "trusted_since", form["f.trusted_since"]))
+    for f in (step_fields(view, entry) if entry is not None else flow_fields(view)):
+        raw = form.get(f"f.{f.key}")
+        if raw is None or raw == field_now(view, entry, f)[0]:
+            continue
+        value: Any
+        if f.widget == "number":
+            value = _number(f, raw)
+        elif f.widget == "choice":
+            if raw not in {v for v, _ in f.options}:
+                raise OpError(f"{f.label}: not one of the choices")
+            value = {"own": True, "conversation": False, "yes": True, "no": False}.get(raw, raw or None)
+        else:
+            value = raw.strip() or None
+        if f.key == "on_fail.retries":
+            assert entry is not None
+            out.append(Change(step, "on_fail", {**entry["on_fail"], "retries": value if value is not None else 1}))
+        elif f.key == "runs_in":
+            out.append(Change("", "runs_in", {"both": ["engine", "session"], "engine": ["engine"],
+                                              "session": ["session"]}[raw]))
+        elif f.key.startswith("schedule.") and value is None:
+            raise OpError("give the schedule as five cron fields, or pause it instead")
+        else:
+            out.append(Change(step, f.key, value))
+    if not out:
+        raise OpError("nothing changes")
+    return out
+
+
+@dataclass(frozen=True)
+class ChangePreview:
+    rows: tuple[tuple[str, str, str], ...]  # (what, now, after) in words
+    light: bool  # settings only: the project's SDLC check is enough to land it (sdlc diff, F-62)
+    changes: tuple[Any, ...]  # flow.Change
+
+
+def _value_words(value: Any, key: str = "") -> str:
+    if value is None:
+        return "none" if key in ("instructions", "before", "after") else "default"
+    if key == "model":
+        return str(value).capitalize()
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, list) and value and isinstance(value[0], dict):
+        return "; ".join(str(a.get("name", "")) for a in value)
+    if isinstance(value, list):
+        return ", ".join(str(v) for v in value)
+    if isinstance(value, dict):
+        return ", ".join(f"{k} {v}" for k, v in value.items())
+    return str(value)
+
+
+def preview_change(settings: EngineSettings, repo_name: str, process: str, step: str,
+                   form: dict[str, str]) -> ChangePreview:
+    """What the form would change, validated as the project's check would; nothing is written."""
+    view = flow_view(settings, repo_name, process)
+    changes = form_changes(view, step, form)
+    root, cfg = _sdlc_repo(settings, repo_name)
+    try:
+        with factory_flow.at_ref(root, view.ref) as project:
+            _, done = factory_flow.preview(project, process, changes)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    log_action(settings, who, "sdlc-set", f"{repo_name}/{process}/{step}.{key}", before,
-               {"value": value, "pr": made["url"]})
+    labels = {f.key: f.label for f in (step_fields(view, next(e for e in view.plan if e["id"] == step))
+                                       if step else flow_fields(view))}
+    labels |= {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure",
+               "fresh_context": "Own context"}
+    rows = tuple((labels.get(c.key, c.key) + (f" · {next(e['name'] for e in view.plan if e['id'] == c.step)}"
+                                              if c.step else ""), _value_words(old, c.key), _value_words(c.value, c.key))
+                 for c, old in done)
+    light = all(c.step and c.key in factory_sdlcdiff.SETTINGS_STEP_KEYS for c, _ in done)
+    return ChangePreview(rows, light, tuple(c for c, _ in done))
+
+
+def change_flow(settings: EngineSettings, repo_name: str, process: str, step: str, form: dict[str, str],
+                who: Who = "cli") -> dict[str, str]:
+    """The form's changes as one PR in the repo (sfactory/flow.py `publish`): only the process file changes, off the
+    default branch. Logged with each setting before and after."""
+    shown = preview_change(settings, repo_name, process, step, form)
+    root, cfg = _sdlc_repo(settings, repo_name)
+    try:
+        made: dict[str, str] = factory_flow.publish(cfg, process, list(shown.changes))
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    log_action(settings, who, "flow-change", f"{repo_name}/{process}{'/' + step if step else ''}",
+               [list(r) for r in shown.rows], {"pr": made["url"]})
     return made
+
+
+def skill_text(settings: EngineSettings, repo_name: str, process: str, step: str) -> tuple[str, str, str]:
+    """(skill, where it comes from, its SKILL.md as the default branch has it) of an agent step; looked up by step,
+    never by a path from the client."""
+    view = flow_view(settings, repo_name, process)
+    entry = next((e for e in view.plan if e["id"] == step and e["kind"] == "agent"), None)
+    if entry is None or not entry.get("skill"):
+        raise OpError(f"{process} has no agent step {step} with a skill")
+    skill = str(entry["skill"]).removeprefix("factory:")
+    if entry["block"].startswith("factory:"):
+        path = factory_sdlc.FACTORY_DIR.parent / "skills" / skill / "SKILL.md"
+        if not path.is_file():
+            raise OpError(f"the factory has no skill {skill}")
+        return skill, "the factory (every repo has it)", path.read_text()
+    root, cfg = _sdlc_repo(settings, repo_name)
+    for d in cfg.sdlc.skills_dirs:
+        shown = subprocess.run(["git", "show", f"{view.ref}:{d}/{skill}/SKILL.md"], cwd=root, capture_output=True,
+                               text=True)
+        if shown.returncode == 0:
+            return skill, f"{repo_name}, {d}/{skill}", shown.stdout
+    raise OpError(f"{repo_name} has no skill {skill} on {view.ref}")
 
 
 def stop_trusting(settings: EngineSettings, repo_name: str, process: str, step: str, who: Who = "cli") -> None:
