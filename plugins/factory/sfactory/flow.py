@@ -128,6 +128,8 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
     if entry is None:
         return ("end", "failed")  # the process changed under the run
     result, kind = last.result or "", entry["kind"]
+    if result == "interrupted":  # the machine slept, not the step: the run ends without a verdict on it
+        return ("end", "interrupted")
     if kind == "human":
         target = (entry.get("exits") or {}).get(result, "next" if result == "approved" else "end")
         if target == "end":
@@ -188,7 +190,7 @@ def passes(entry: dict[str, Any]) -> bool:
                                         and not entry.get("trust_lost"))
 
 
-NOT_A_MISS = ("ok", "stopped", "budget")  # a person stopping a run, or its cost cap, says nothing about a checkpoint
+NOT_A_MISS = ("ok", "stopped", "budget", "interrupted")  # a person stopping a run, or its cost cap, says nothing about a checkpoint
 
 
 def miss(run: runlog.Run, by: dict[str, dict[str, Any]]) -> list[str]:
@@ -285,8 +287,8 @@ def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_se
 
 def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str, Any]:
     """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed."""
-    if result not in ("ok", "failed"):
-        raise FlowError("an agent step ends ok or failed")
+    if result not in ("ok", "failed", "interrupted"):
+        raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
     run = _reload(run_id)
     open_step = run.open_step
     if open_step is None or open_step.step != step:

@@ -266,6 +266,23 @@ def streak(project: str, process: str, step: str) -> int:
     return count
 
 
+def failed_in_a_row(project: str, process: str, executor: str = "engine") -> int:
+    """Failed runs of a process in a row, newest first: an ok run ends the count; an interrupted, stopped, skipped or
+    person-ended run neither counts nor ends it (the engine pauses a flow's schedules at PAUSE_AFTER_FAILURES)."""
+    con = connect()
+    try:
+        rows = con.execute("SELECT result FROM runs WHERE project=? AND process=? AND executor=? AND ended IS NOT NULL "
+                           "ORDER BY ended DESC LIMIT 200", (project, process, executor)).fetchall()
+    finally:
+        con.close()
+    count = 0
+    for (result,) in rows:
+        if result == "ok":
+            break
+        count += result == "failed"
+    return count
+
+
 def lose_trust(project: str, process: str, step: str, reason: str, run: str = "") -> None:
     """D-8: a trusted human step asks again from now on, with the reason; trust comes back only through a new
     `trusted_since` after it, once a person's approvals have built the streak again."""

@@ -161,6 +161,21 @@ class PlanTests(Base):
             runlog.set_root(new.id, "/y")
             self.assertEqual(runlog.get(new.id).root, "/y")
 
+    def test_failed_runs_in_a_row_and_an_interrupted_step_ends_the_run_without_a_verdict(self):
+        def done(result, executor="engine"):
+            run = runlog.start("shop", "/x", "nightly", executor=executor)
+            runlog.finish(run.id, result)
+        for result in ("failed", "ok", "failed", "interrupted", "failed", "stopped"):
+            done(result)
+        done("failed", executor="session")  # a developer's session is not the engine's record
+        self.assertEqual(runlog.failed_in_a_row("shop", "nightly"), 2)  # newest first, to the last ok
+        repo = make_project(self.base)
+        run = runlog.start("shop", str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            self.assertEqual(flow.end(p, run.id, "design", "interrupted")["result"], "interrupted")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "interrupted")
+
     def test_a_session_cant_run_event_steps(self):
         entries = [{"id": "a", "kind": "event"}, {"id": "b", "kind": "agent"}]
         self.assertEqual(len(flow.session_problems(entries)), 1)

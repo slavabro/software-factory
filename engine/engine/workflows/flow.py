@@ -7,7 +7,9 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
         check/command: flow_exec            event: flow_emit (starts the flows listening)
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
-    done → remove_worktree (unpushed work is kept)
+    done → deliver_report (once, when an agent ran) → remove_worktree (unpushed work is kept) → flow_close (a run of
+           failures pauses the flow's schedules)
+    An agent session that times out while the machine slept ends the run `interrupted`: no verdict on the step.
 
 Started by hand (`factory engine flow run`), by a Temporal Schedule (a `schedule:` trigger, engine/schedules.py) or
 by an event (`emit_event`: an `event:` trigger)."""
@@ -18,7 +20,7 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, TimeoutError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import (
@@ -34,6 +36,7 @@ with workflow.unsafe.imports_passed_through():
     )
 
 SHORT = RetryPolicy(maximum_attempts=3)
+PATIENT = RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=5), backoff_coefficient=2)
 HEARTBEAT_TIMEOUT = timedelta(minutes=3)
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 COMMANDS = timedelta(hours=2)  # a check's or command's commands (each has its own timeout)
@@ -76,6 +79,7 @@ class FlowWorkflow:
             await self._state("flow_answer", step_in.model_copy(update={"step": inp.answer_step,
                                                                         "outcome": inp.answer}), FlowStepResult)
         paths: RunPaths | None = None
+        agents = 0  # agent sessions this workflow ran: a run that had one delivers its report
         while True:
             nxt = await self._state("flow_next", step_in, FlowNext)
             assert isinstance(nxt, FlowNext)
@@ -83,11 +87,20 @@ class FlowWorkflow:
             this = step_in.model_copy(update={"step": nxt.step})
             if nxt.state == "done":
                 self.state = "cleaning"
+                if paths is not None and agents:  # the run's report, once, as a standing team delivers its own
+                    try:
+                        await workflow.execute_activity(
+                            "deliver_report", StepInput(ref=ref.team(), paths=paths), result_type=StepResult,
+                            start_to_close_timeout=timedelta(minutes=5), retry_policy=PATIENT,
+                            summary="collect and send the run's report")
+                    except ActivityError:
+                        pass  # a report that couldn't be sent never changes the run's result
                 if paths is not None:
                     await workflow.execute_activity(
                         "remove_worktree", StepInput(ref=ref.team(), paths=paths), result_type=StepResult,
                         start_to_close_timeout=timedelta(minutes=5), retry_policy=SHORT,
                         summary="remove the run's worktree (keeps unpushed work)")
+                await self._state("flow_close", step_in, FlowStepResult)
                 self.state = nxt.result
                 return FlowResult(state=nxt.result, run_id=self.run_id)
             self.state = f"{nxt.step} ({nxt.how})"
@@ -107,6 +120,8 @@ class FlowWorkflow:
                 continue  # a blocking action failed (the step is recorded failed) or the cost cap ended the run
             assert paths is not None
             budget = timedelta(minutes=nxt.budget_minutes)
+            agents += 1
+            timed_out = False
             try:
                 await workflow.execute_activity(
                     "run_agent_session", StepInput(ref=ref.team(), paths=paths, prompt=nxt.prompt, model=nxt.model),
@@ -117,6 +132,7 @@ class FlowWorkflow:
                     cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                     summary=f"agent: {nxt.prompt.splitlines()[0][:80]}")
                 result = "ok"
-            except ActivityError:
-                result = "failed"
-            await self._state("flow_end", this.model_copy(update={"result": result}), FlowStepResult)
+            except ActivityError as e:
+                result, timed_out = "failed", isinstance(e.cause, TimeoutError)
+            await self._state("flow_end", this.model_copy(update={"result": result, "timed_out": timed_out}),
+                              FlowStepResult)
