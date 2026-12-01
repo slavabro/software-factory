@@ -656,6 +656,10 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                         break
                     except RPCError:
                         await asyncio.sleep(0.2)
+                for _ in range(100):  # the server lists a poller a moment after the worker starts polling
+                    if build in await ops.pollers(self.client):
+                        break
+                    await asyncio.sleep(0.1)
                 overview = await self.page("/")
                 self.assertIn("<span>Engine running</span>", overview)
                 self.assertIn("demo · qa", overview)  # needs you: new, paused until a first run by hand
