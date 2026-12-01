@@ -154,6 +154,13 @@ class ConfigAndTaskTests(Repo):
         with self.assertRaises(config.ConfigError):
             config.load(self.root)
 
+    def test_the_default_branch_is_read_leniently_from_the_checkout(self):
+        write(self.root, ".factory.toml", '[repo]\ndefault_branch = "trunk"\n[teams.qa]\nprompt = "/x"\n')
+        self.assertEqual(config.default_branch(self.root), "trunk")  # a key that moved doesn't stop this read
+        write(self.root, ".factory.toml", "not = [toml")
+        self.assertEqual(config.default_branch(self.root), "main")
+        self.assertEqual(config.repo_name(self.root), self.root.resolve().name)
+
     def test_what_a_standing_team_was_configured_with_says_where_it_moved(self):
         for body, needle in (('[teams.qa]\nprompt = "/factory:qa"\n', "each team is a flow now"),
                              ('[upgrade]\nschedule = "0 6 * * 1"\n', "factory sdlc new upgrade --from upgrade"),

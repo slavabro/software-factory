@@ -269,6 +269,37 @@ def load_ref(root: Path, ref: str) -> Config:
     return parse(root, shown.stdout if shown.returncode == 0 else None, Path(f"{ref}:{CONFIG_NAME}"))
 
 
+def _lenient_repo_key(root: Path, key: str) -> str:
+    """`[repo] <key>` of the checkout's .factory.toml, or "" when it is missing, broken or not a string."""
+    try:
+        value = tomllib.loads((root / CONFIG_NAME).read_text()).get("repo", {}).get(key)
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+def repo_name(root: Path) -> str:
+    """The repo's name when its committed config can't be read (to name what was left alone): leniently, else the
+    directory's name."""
+    return _lenient_repo_key(root, "name") or root.resolve().name
+
+
+def default_branch(root: Path) -> str:
+    """The repo's default branch, the one thing read from the checkout itself: its `.factory.toml` `[repo]
+    default_branch` read leniently (a stale or broken working-tree config never blocks what is merged), else origin's
+    HEAD, else "main". Everything else comes from that branch as committed (`load_committed`)."""
+    if value := _lenient_repo_key(root, "default_branch"):
+        return value
+    head = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd=root,
+                          capture_output=True, text=True)
+    return head.stdout.strip().removeprefix("origin/") if head.returncode == 0 and head.stdout.strip() else "main"
+
+
+def load_committed(root: Path) -> Config:
+    """The config as the default branch has it (origin/<default>, as last fetched): what every unattended run uses."""
+    return load_ref(root, f"origin/{default_branch(root.resolve())}")
+
+
 def committed(root: Path, ref: str) -> bool:
     """Whether `ref` has a .factory.toml: a repo without one is not opted in to unattended factory work."""
     return subprocess.run(["git", "cat-file", "-e", f"{ref}:{CONFIG_NAME}"], cwd=root, capture_output=True).returncode == 0
