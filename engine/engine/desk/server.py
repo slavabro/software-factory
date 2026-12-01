@@ -353,6 +353,13 @@ class Desk:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
             return Response(200, pages.setup_page(settings, repo_name, skills, form, values))
+        if path == "/add-step":
+            try:
+                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                choices = ops.step_choices(settings, view.repo_name, view.process)
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Add a step", str(e), "/projects"))
+            return Response(200, pages.add_step_page(settings, view, args.get("stage", ""), choices, form))
         if path == "/skill":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
@@ -382,6 +389,8 @@ class Desk:
             live = self.live(settings)
             scheduled = [fs for r in (live.snap.repos if live.snap else ()) if r.name == view.repo_name
                          for fs in r.flows if fs.process == view.process]
+            if done == "draft":
+                notice = pages.notice("active", "In the draft", "nothing is published until you review it")
             if done in ("pause", "resume"):
                 notice = pages.notice("paused" if done == "pause" else "active",
                                       "Paused" if done == "pause" else "Resumed", "the flow's schedule")
@@ -436,6 +445,14 @@ class Desk:
                 back = "/setup?" + urlencode({"repo": repo_name, **values})
                 return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
             return Response(200, pages.confirm_setup(settings, repo_name, values, process, form))
+        if action == "draft-publish":
+            try:
+                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                shown = ops.draft_preview(settings, view.repo_name, view.process)
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Review", str(e), "/projects"))
+            fields = {"repo": view.repo_name, "process": view.process}
+            return Response(200, pages.confirm_flow_change(settings, view, "", shown, fields, form, "draft-publish"))
         if action == "flow-change":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
@@ -528,6 +545,29 @@ class Desk:
             ops.stop_trusting(settings, repo_name, process, step, who="desk")
             self.flow(settings, repo_name, process, fresh=True)
             return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "trust-stop", "step": step})
+        if action in ("draft-add", "draft-undo", "draft-discard", "draft-publish"):
+            repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
+            back = pages.flow_url(repo_name, process)
+            if action == "draft-add":
+                ops.add_to_draft(settings, repo_name, process, step, fields, who="desk")
+                self.flow(settings, repo_name, process, fresh=True)
+                return back + "&" + urlencode({"done": "draft"}) + (f"#step-{step}" if step and fields.get("op") != "remove"
+                                                                   else "")
+            if action == "draft-undo":
+                try:
+                    index = int(fields.get("index", ""))
+                except ValueError:
+                    raise ops.OpError("no such change in the draft") from None
+                ops.undo_draft(settings, repo_name, process, index, who="desk")
+            elif action == "draft-discard":
+                ops.discard_draft(settings, repo_name, process, who="desk")
+            else:
+                made = ops.publish_draft(settings, repo_name, process, who="desk")
+                view = self.flow(settings, repo_name, process, fresh=True)
+                self.github.forget(Path(view.root))
+                return back + "&" + urlencode({"done": "flow-change", "pr": made["url"]})
+            self.flow(settings, repo_name, process, fresh=True)
+            return back
         if action == "flow-change":
             repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
             made = ops.change_flow(settings, repo_name, process, step, fields, who="desk")

@@ -429,6 +429,49 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         git("push", "-q", "origin", "main", cwd=self.repo)
         self.assertIn("on Haiku in its own context", ops_page(self))
 
+    def test_a_draft_gathers_structure_and_settings_then_publishes_as_one_pr(self):
+        status, _, page = self.get("/add-step?repo=demo&process=feature&stage=0")
+        self.assertEqual(status, 200, page)
+        self.assertIn("<legend>Checks <span", page)
+        self.assertIn('value="factory:verify"', page)
+        self.assertIn("<legend>You decide <span", page)
+        # a check added in a new stage, Build moved earlier, a setting: each into the draft, nothing published
+        body = self.follow("draft-add", repo="demo", process="feature", step="", op="insert", block="factory:verify",
+                           stage="new", new_stage="Prove", name="Prove it")
+        self.assertIn("2 changes not published", body)  # the step, then its new stage
+        self.follow("draft-add", repo="demo", process="feature", step="build", op="move", to="earlier")
+        body = self.follow("draft-add", repo="demo", process="feature", step="build", **{"f.model": "haiku"})
+        self.assertIn("4 changes not published", body)  # the insert is two: the step, then its stage
+        self.assertIn('<span class="draft-mark">new</span>', body)
+        self.assertIn('<span class="draft-mark">moved</span>', body)
+        self.assertIn('<h2 class="stage-name">Prove</h2>', body)
+        self.assertNotIn('"create"', self.gh_log.read_text())
+        # undo the model change; a refused edit says why and leaves the draft as it was
+        body = self.follow("draft-undo", repo="demo", process="feature", index="3")
+        self.assertIn("3 changes not published", body)
+        status, _, page = self.post("draft-add", repo="demo", process="feature", step="design", op="move", to="earlier")
+        self.assertEqual(status, 409)
+        self.assertIn("the first step already", page)
+        # reviewed, then one PR with the new shape
+        status, _, review = self.get("/confirm?action=draft-publish&repo=demo&process=feature")
+        self.assertEqual(status, 200, review)
+        self.assertIn("Open a PR for these 3 changes?", review)
+        self.assertIn("Changes what runs", review)
+        body = self.follow("draft-publish", repo="demo", process="feature", confirmed="yes")
+        self.assertIn("PR open", body)
+        self.assertNotIn("not published", body)  # the draft is cleared
+        created = [json.loads(line) for line in self.gh_log.read_text().splitlines() if line.startswith('["pr", "create"')]
+        branch = created[-1][5]
+        shown = json.loads(subprocess.run(["git", "show", f"origin/{branch}:.factory/processes/feature.json"],
+                                          cwd=self.repo, capture_output=True, text=True).stdout)
+        self.assertEqual([s["id"] for s in shown["steps"]], ["design", "build", "approve", "verify"])
+        self.assertEqual(shown["steps"][3], {"id": "verify", "block": "factory:verify", "description": "Prove it",
+                                             "stage": "Prove"})
+        # discard drops a draft without publishing anything
+        self.follow("draft-add", repo="demo", process="feature", step="approve", **{"f.asks": "never"})
+        body = self.follow("draft-discard", repo="demo", process="feature")
+        self.assertNotIn("not published", body)
+
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
         for skill in ("write-plan", "ship-it"):
             (self.repo / ".claude/skills" / skill).mkdir(parents=True)

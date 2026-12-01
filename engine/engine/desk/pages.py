@@ -183,12 +183,27 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 
 
 ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "flow-change",
+           "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run")
-CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run")
+CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "draft-publish")
 
 
 def hidden(fields: dict[str, str]) -> str:
     return "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in fields.items())
+
+
+def draft_form(fields: dict[str, str], inner: str, label: str, form: str, css: str = "settings",
+               note: str = "") -> str:
+    """A form whose answer goes into the flow's draft (nothing is published until the draft is reviewed)."""
+    note_html = f'<span class="help">{e(note)}</span>' if note else ""
+    return (f'<form method="post" action="/act/draft-add" class="{css}">{hidden({**fields, "form": form})}{inner}'
+            f'<div class="setting wide submit"><button type="submit">{e(label)}</button>{note_html}</div></form>')
+
+
+def draft_button(fields: dict[str, str], label: str, form: str, quiet: bool = True) -> str:
+    """One click into the draft (moves and removals: undoable there, reviewed before anything is published)."""
+    return (f'<form method="post" action="/act/draft-add" class="act">{hidden({**fields, "form": form})}'
+            f'<button type="submit"{" class=quiet" if quiet else ""}>{e(label)}</button></form>')
 
 
 def post_form(action: str, fields: dict[str, str], label: str, form: str, inputs: str = "") -> str:
@@ -770,12 +785,9 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -
                      f'<span>{e(shown)}</span></div>')
     if not form:
         return f'<div class="settings">{rows}</div>'
-    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"] if entry else "",
-             "action": "flow-change"}
-    return (f'<form method="get" action="/confirm" class="settings">{hidden(where)}{rows}'
-            '<div class="setting wide submit"><button type="submit">Review the change…</button>'
-            '<span class="help">Nothing changes yet: the next page shows before and after, then opens one PR.</span>'
-            '</div></form>')
+    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"] if entry else ""}
+    return draft_form(where, rows, "Add to the draft", form,
+                      note="Nothing is published yet: the draft gathers changes, you review them, one PR opens.")
 
 
 def settings_fact(view: ops.FlowView, entry: dict[str, Any]) -> str:
@@ -806,16 +818,16 @@ def actions_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
             args = " ".join(str(a) for a in action.get("args", []))
             facts_ = [kind, "blocks the step when it fails" if action.get("blocking", True) else "doesn't block",
                       f'{action["timeout_seconds"]} s at most' if action.get("timeout_seconds") else ""]
-            remove = (confirm_button("flow-change", {**where, "op": "remove-action", "phase": phase,
-                                                     "index": str(index)}, "Remove…", quiet=True) if form else "")
+            remove = (draft_button({**where, "op": "remove-action", "phase": phase, "index": str(index)}, "Remove",
+                                   form) if form else "")
             rows += (f'<li><span class="phase">{phase.capitalize()}</span><strong>{e(action.get("name") or text)}</strong>'
                      f'<code>{e(text)}{(" " + e(args)) if args else ""}</code>'
                      f'<span class="note">{e(" · ".join(x for x in facts_ if x))}</span>{remove}</li>')
     listed = f'<ul class="plain actions-list">{rows}</ul>' if rows else '<p class="note">None yet.</p>'
     if not form:
         return listed
-    add = (f'<details class="add"><summary>Add a check…</summary><form method="get" action="/confirm" class="settings">'
-           f'{hidden({**where, "action": "flow-change", "op": "add-action"})}'
+    add = ('<details class="add"><summary>Add a check…</summary>' + draft_form(
+           {**where, "op": "add-action"},
            '<div class="setting"><label>When</label><select name="phase"><option value="before">Before the agent'
            '</option><option value="after">After the agent</option></select></div>'
            '<div class="setting"><label>Name</label><input type="text" name="name" required '
@@ -827,8 +839,8 @@ def actions_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
            '<div class="setting"><label>If it fails</label><select name="blocking"><option value="yes">The step fails'
            '</option><option value="no">Note it and go on</option></select></div>'
            '<div class="setting"><label>Time limit</label><span class="with-unit"><input type="number" name="timeout" '
-           'min="1" step="1" placeholder="default"><span class="unit">s</span></span></div>'
-           '<div class="setting wide submit"><button type="submit">Review the change…</button></div></form></details>')
+           'min="1" step="1" placeholder="default"><span class="unit">s</span></span></div>', "Add to the draft", form)
+           + '</details>')
     return listed + add
 
 
@@ -849,6 +861,33 @@ def skill_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
     url = "/skill?" + urlencode({"repo": view.repo_name, "process": view.process, "step": entry["id"]})
     return (f'<p>{e(entry.get("does", "")) or "—"}</p><p class="note">From {e(source)} · '
             f'{link(url, "Read the whole skill")}</p>')
+
+
+def place_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
+    """Where the step sits, and moving or removing it: each into the draft, undoable there."""
+    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"]}
+    stages = [name for name, ids in view.stages if ids]
+    here = next((g for g, (_, ids) in enumerate(view.stages) if entry["id"] in ids), 0)
+    ids = view.stages[here][1] if view.stages else ()
+    first = here == 0 and ids and ids[0] == entry["id"]
+    last = here == len(view.stages) - 1 and ids and ids[-1] == entry["id"]
+    moves = "".join(b for b in (
+        "" if first else draft_button({**where, "op": "move", "to": "earlier"}, "↑ Earlier", form),
+        "" if last else draft_button({**where, "op": "move", "to": "later"}, "↓ Later", form)) if b)
+    other = [(str(g), name or f"Stage {g + 1}") for g, name in enumerate(stages) if g != here]
+    move_to = draft_form({**where, "op": "move"}, '<div class="setting"><label>Move to</label><select name="to">'
+                         + "".join(f'<option value="{e(v)}">{e(w)}</option>' for v, w in other) + "</select></div>",
+                         "Move", form, css="settings inline-form") if other else ""
+    split = "" if ids and ids[0] == entry["id"] else draft_form(
+        {**where, "op": "split-stage"}, '<div class="setting"><label>Start a new stage here, named</label>'
+        '<input type="text" name="name" required placeholder="Review"></div>', "Start the stage", form,
+        css="settings inline-form")
+    remove = draft_button({**where, "op": "remove"}, "Remove from the flow", form)
+    stage_name = view.stages[here][0] if view.stages else ""
+    body = (f'<div class="change">{moves}</div>{move_to}{split}<div class="change danger-zone">{remove}'
+            '<span class="note">It goes into the draft: you can undo it there before anything is published.</span></div>')
+    return section("Place in the flow", e(f"{stage_name or 'Stage'} · {ids.index(entry['id']) + 1} of {len(ids)}"
+                                         if entry["id"] in ids else ""), body)
 
 
 def step_runs_html(view: ops.FlowView, entry: dict[str, Any], settings: EngineSettings) -> tuple[str, str]:
@@ -918,6 +957,8 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
                              else '<p class="note">No session counted for this step in 30 days.</p>'))
     fact, table = step_runs_html(view, entry, settings)
     parts.append(section("Recent runs", e(fact), table))
+    if form and not entry.get("group"):
+        parts.append(place_html(view, entry, form))
     return f'<div class="panel">{"".join(parts)}</div>'
 
 
@@ -1048,6 +1089,92 @@ def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], se
             '</details>')
 
 
+def add_url(view: ops.FlowView, stage: str) -> str:
+    return "/add-step?" + urlencode({"repo": view.repo_name, "process": view.process, "stage": stage})
+
+
+def stage_head(view: ops.FlowView, g: int, name: str, form: str) -> str:
+    """A stage's name, with renaming it and joining it to the one before (into the draft)."""
+    title = f'<h2 class="stage-name">{e(name)}</h2>' if name else ""
+    if not form:
+        return title
+    where = {"repo": view.repo_name, "process": view.process, "step": "", "index": str(g)}
+    rename = draft_form({**where, "op": "rename-stage"},
+                        f'<div class="setting"><label>Name</label><input type="text" name="name" required '
+                        f'value="{e(name)}"></div>', "Rename", form, css="settings inline-form")
+    merge = draft_button({**where, "op": "merge-stage"}, "Join the stage before", form) if g > 0 else ""
+    tools = (f'<details class="stage-tools"><summary aria-label="Change this stage">{"Edit" if name else "Name this stage"}'
+             f'</summary><div class="stage-tools-body">{rename}{merge}</div></details>')
+    return f'<div class="stage-head">{title}{tools}</div>'
+
+
+def draft_bar(view: ops.FlowView, form: str) -> str:
+    """The flow's unpublished changes: each in words with undo; review them, then one PR; or discard them."""
+    where = {"repo": view.repo_name, "process": view.process}
+    if view.draft_error:
+        return (f'<section class="draft-bar">{mark("degraded", "Draft out of date")} <span>The draft no longer applies '
+                f'to what is merged: {e(view.draft_error)}</span>'
+                f'{post_form("draft-discard", where, "Discard the draft", form)}</section>')
+    if not view.draft:
+        return ""
+    shown = ops.change_preview(view, list(view.draft))
+    items = "".join(
+        f'<li><span>{e(what)}</span> <span class="note">{e(before)} → </span><strong>{e(after)}</strong>'
+        f'{post_form("draft-undo", {**where, "index": str(i)}, "Undo", form)}</li>'
+        for i, (what, before, after) in enumerate(shown.rows))
+    lands = "settings only" if shown.light else "changes what runs: reviewed as code"
+    review = confirm_button("draft-publish", where, "Review and open the PR…")
+    return (f'<section class="draft-bar"><div class="draft-head"><strong>{plural(len(shown.rows), "change")} not '
+            f'published</strong> <span class="note">{e(lands)}</span>{review}'
+            f'{post_form("draft-discard", where, "Discard", form)}</div>'
+            f'<details class="more"><summary><span class="label">What changes</span></summary>'
+            f'<ul class="plain draft-list">{items}</ul></details></section>')
+
+
+def add_step_page(settings: EngineSettings, view: ops.FlowView, stage: str,
+                  choices: list[tuple[str, list[ops.Choice]]], form: str) -> str:
+    """Add a step: what it does (grouped as a person looks for it, each with its one line), where, its name."""
+    stages = [(str(g), name or f"Stage {g + 1}") for g, (name, ids) in enumerate(view.stages)]
+    picked = stage if stage in {v for v, _ in stages} | {"new"} else str(len(stages) - 1)
+    def label(c: ops.Choice) -> str:  # a skill by its command, exactly as it is invoked
+        return f'<code>/{e(c.ref.split(":", 1)[1])}</code>' if c.ref.startswith("skill:") else e(c.name)
+
+    options = "".join(
+        f'<fieldset class="choices"><legend>{e(title)} <span class="note">{len(found)}</span></legend>'
+        '<div class="choice-grid">' + "".join(
+            f'<label class="choice" title="{e(c.does)}"><input type="radio" name="block" value="{e(c.ref)}" required>'
+            f'<span class="choice-name">{label(c)}</span><span class="choice-does">{e(c.does)}</span></label>'
+            for c in found) + "</div></fieldset>" for title, found in choices)
+    total = sum(len(found) for _, found in choices)
+    filter_box = ('<input type="search" class="filter" data-filter="label.choice" placeholder="Filter by name or what it '
+                  f'does ({total})" aria-label="Filter the choices" hidden>')
+    where_opts = "".join(f'<option value="{e(v)}"{" selected" if v == picked else ""}>{e(w)}</option>' for v, w in stages)
+    where_opts += f'<option value="new"{" selected" if picked == "new" else ""}>A new stage after the last</option>'
+    after_opts = '<option value="">At the end</option><option value="-">At the start</option>' + "".join(
+        f'<option value="{e(i)}">After {e(next((x["name"] for x in view.plan if x["id"] == i), i))}</option>'
+        for _, ids in view.stages for i in ids)
+    models = '<option value="">Its default (your conversation in a session)</option>' + "".join(
+        f'<option value="{e(m)}">{e(m.capitalize())}</option>' for m in view.models)
+    details = ('<div class="setting"><label>Stage</label><select name="stage">' + where_opts + '</select></div>'
+               '<div class="setting"><label>New stage’s name</label><input type="text" name="new_stage" '
+               'placeholder="only for a new stage"></div>'
+               '<div class="setting"><label>Where in the stage</label><select name="after">' + after_opts + '</select>'
+               '</div><div class="setting"><label>Name</label><input type="text" name="name" placeholder="its own name">'
+               '</div><div class="setting"><label>Runs on (an agent)</label><select name="model">' + models +
+               '</select></div><div class="setting"><label>Event (an event step)</label><input type="text" '
+               'name="event" placeholder="design.ready"></div>')
+    fields = {"repo": view.repo_name, "process": view.process, "step": "", "op": "insert"}
+    back = flow_url(view.repo_name, view.process)
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, view.name)} › Add a step</p>')
+    body = (f'<form method="post" action="/act/draft-add" class="add-step">{hidden({**fields, "form": form})}'
+            f'<section><h2>What it does</h2>{filter_box}{options}</section>'
+            f'<section><h2>Where it goes</h2><div class="settings">{details}</div></section>'
+            '<div class="sticky-submit"><button type="submit">Add to the draft</button>'
+            f'{link(back, "Cancel")}<span class="note">Nothing is published until you review the draft.</span></div>'
+            '</form>')
+    return layout("Add a step", "/projects", settings, None, body, crumbs)
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None) -> str:
     """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
@@ -1084,6 +1211,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
     meta = (f'<div class="meta">{trigger_words(view)} · {count(total["tokens"])} tokens · {total["sessions"]} sessions'
             f'{billed} · {last} {info(explain)}</div>')
     blocks = drawers = ""
+    stage_number = {(name, ids): g for g, (name, ids) in enumerate(view.stages)}
+    stage_number[stages[0]] = stage_number.get(stages[0], 0)
     for stage, ids in stages:
         cards = ""
         for i in [x for x in ids if x in by_id]:
@@ -1100,19 +1229,28 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                 sub = e(", ".join(entry.get("commands", [])) or entry.get("event", ""))
             share = _bar(cost, whole) if entry["kind"] == "agent" and cost else ""
             flag = f' <span class="pill">{mark("running", "change open")}</span>' if step_prs else ""
+            if view.marks.get(i):
+                flag += f' <span class="draft-mark">{e(view.marks[i])}</span>'
             cards += (f'<a class="block kind-{e(entry.get("face", entry["kind"]))}" href="#step-{e(i)}">'
                       f'<span class="top"><span class="n">{numbers[i]}</span>{face(entry)}{flag}</span>'
                       f'<strong class="name">{e(entry["name"])}</strong><span class="sub">{sub}</span>'
                       f'<span class="cost">{usd(cost) if cost else ""}{share}</span></a>')
             drawers += drawer(f"step-{i}", f'{numbers[i]} · {face(entry)}', entry["name"],
                               _panel(view, entry, spends[i], estimates.get(i), step_prs, names, form, settings))
-        head = f'<h2 class="stage-name">{e(stage)}</h2>' if stage else ""
-        blocks += f'<section class="stage">{head}<div class="blocks">{cards}</div></section>'
+        g = stage_number[stage, ids]
+        head = stage_head(view, g, stage, form)
+        add = (f'<a class="block add-tile" href="{e(add_url(view, str(g)))}"><span class="plus" aria-hidden="true">+</span>'
+               f'Add a step{" to " + e(stage) if stage else ""}</a>' if form else "")
+        blocks += f'<section class="stage">{head}<div class="blocks">{cards}{add}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
     body = (notice + f'<p class="lede">{finding}</p>{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
             + f'<p class="note hint">Open a block for how it runs, what it costs and what you can change.</p>{blocks}'
+            + (f'<p><a class="add-stage" href="{e(add_url(view, "new"))}">+ Add a step in a new stage</a></p>'
+               if form else "")
             + runs_html(view, runs, settings) + drawers)
+    if form:
+        body = draft_bar(view, form) + body
     return layout(view.name, "/projects", settings, None, body, crumbs)
 
 
@@ -1180,7 +1318,7 @@ def flow_notice(made_url: str, step: str, prs: Read[tuple[PR, ...]] | None, proc
 
 
 def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str, shown: ops.ChangePreview,
-                        fields: dict[str, str], form: str) -> str:
+                        fields: dict[str, str], form: str, action: str = "flow-change") -> str:
     """Before and after, what it costs where a model changes, and how the project lands it; then one PR."""
     rows = "".join(f'<tr><th scope="row">{e(what)}</th><td>{e(now)}</td><td><strong>{e(after)}</strong></td></tr>'
                    for what, now, after in shown.rows)
@@ -1188,7 +1326,7 @@ def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str,
              f'<th scope="col">Now</th><th scope="col">After</th></tr></thead><tbody>{rows}</tbody></table></div>')
     compare = ""
     est = next((x.get("estimate") for x in view.spend["steps"] if x["id"] == step), None)
-    model = next((c for c in shown.changes if c.key == "model" and c.value), None)
+    model = next((c for c in shown.changes if getattr(c, "key", "") == "model" and c.value), None)
     entry = next((x for x in view.plan if x["id"] == step), None)
     if model and est and est.get("per_model") and entry is not None:
         before, after = est["per_model"].get(str(entry.get("model"))), est["per_model"].get(str(model.value))
@@ -1198,7 +1336,7 @@ def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str,
                        f'about <strong>{usd(before)}</strong> now and <strong>{usd(after)}</strong> after: '
                        f'{usd(abs(after - before))} {direction}.</p>')
     trust = ("<p>Trusting it means it approves itself from now on; a run that goes wrong after it, or Stop trusting, "
-             "makes it ask again (D-7, D-8).</p>" if any(c.key == "trusted_since" for c in shown.changes) else "")
+             "makes it ask again (D-7, D-8).</p>" if any(getattr(c, "key", "") == "trusted_since" for c in shown.changes) else "")
     lands = (f'<p>{mark("done", "Settings only")} The project’s SDLC check is enough to land it.</p>' if shown.light
              else f'<p>{mark("paused", "Changes what runs")} {e(view.repo_name)} reviews it as code before it '
                   'lands.</p>')
@@ -1207,7 +1345,7 @@ def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str,
             '</code>. Runs read the default branch, so the next run uses it once you merge it.</p>')
     back = flow_url(view.repo_name, view.process) + (f"#step-{step}" if step else "")
     title = "Open a PR for this change?" if len(shown.rows) == 1 else f"Open a PR for these {len(shown.rows)} changes?"
-    return confirm_page(settings, title, body, "flow-change", fields, "Open the PR", form, back)
+    return confirm_page(settings, title, body, action, fields, "Open the PR", form, back)
 
 
 def skill_page(settings: EngineSettings, view: ops.FlowView, step: str, skill: str, source: str, text: str) -> str:
@@ -1221,13 +1359,23 @@ def skill_page(settings: EngineSettings, view: ops.FlowView, step: str, skill: s
 
 # What scripts add where they run: Esc closes an open panel, and focus moves into it and back. Every page works
 # without it (panels open and close through the URL); it is served from the desk itself, so the CSP allows it.
-SCRIPT = """document.addEventListener("keydown", (ev) => {
+SCRIPT = r"""document.addEventListener("keydown", (ev) => {
   const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
   if (ev.key === "Escape" && open) {
     const id = location.hash.slice(1);
     location.hash = "";
     document.querySelector(`a.block[href="#${id}"]`)?.focus();
   }
+});
+document.querySelectorAll("input.filter[data-filter]").forEach((box) => {
+  box.hidden = false;
+  box.addEventListener("input", () => {
+    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+    document.querySelectorAll(box.dataset.filter).forEach((el) => {
+      const text = el.textContent.toLowerCase() + " " + (el.title || "").toLowerCase();
+      el.hidden = !words.every((w) => text.includes(w)) && !el.querySelector("input:checked");
+    });
+  });
 });
 window.addEventListener("hashchange", () => {
   const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
@@ -1561,6 +1709,42 @@ ul.actions-list .phase{font-size:12px;color:var(--muted);text-transform:uppercas
 ul.actions-list code,ul.actions-list .note{grid-column:2}
 ul.actions-list form{grid-column:3;grid-row:1}
 details.add{margin-top:10px}
+a.block.add-tile{border-style:dashed;color:var(--ink);align-content:center;justify-items:start;background:transparent}
+a.block.add-tile .plus{font-size:22px;line-height:1}
+a.add-stage{display:inline-flex;align-items:center;min-height:44px}
+.draft-mark{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--ink);
+border:1px solid var(--ink);border-radius:9px;padding:0 6px}
+section.draft-bar{position:sticky;top:0;z-index:20;background:var(--card);border:1px solid var(--ink);border-radius:12px;
+padding:10px 14px;margin:0 0 16px}
+.draft-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.draft-head form.act,.draft-list form.act{margin:0}
+ul.draft-list li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:4px 0;border-bottom:1px solid var(--border)}
+ul.draft-list li form{margin-left:auto}
+.stage-head{display:flex;align-items:baseline;gap:10px}
+details.stage-tools>summary{cursor:pointer;font-size:12px;color:var(--ink);list-style:none;min-height:28px;display:flex;
+align-items:center}
+details.stage-tools>summary::-webkit-details-marker{display:none}
+details.stage-tools[open]{flex:1}
+.stage-tools-body{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:end;margin:6px 0}
+form.inline-form{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));margin:8px 0}
+.danger-zone{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
+form.add-step fieldset.choices{border:0;padding:0;margin:0 0 14px}
+form.add-step legend{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;
+margin-bottom:6px}
+.choice-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
+label.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:start;padding:10px 12px;
+border:1px solid var(--border);border-radius:10px;cursor:pointer;background:var(--card);min-height:44px;
+box-sizing:border-box}
+label.choice[hidden]{display:none}
+input.filter{font:inherit;width:100%;max-width:520px;min-height:44px;padding:0 12px;margin:0 0 12px;box-sizing:border-box;
+border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg)}
+.sticky-submit{position:sticky;bottom:0;display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 0;
+background:var(--bg);border-top:1px solid var(--border)}
+label.choice:has(input:checked){border-color:var(--ink)}
+label.choice input{margin-top:4px;grid-row:1/3}
+.choice-name{font-weight:600}
+.choice-does{font-size:13px;color:var(--muted);grid-column:2;display:-webkit-box;-webkit-line-clamp:2;
+-webkit-box-orient:vertical;overflow:hidden}
 details.add>summary{cursor:pointer;color:var(--ink);font-size:14px;min-height:44px;display:flex;align-items:center}
 ul.chips{list-style:none;padding:0;margin:4px 0 10px;display:flex;flex-wrap:wrap;gap:6px}
 ul.chips li code{font-size:12px;border:1px solid var(--border);border-radius:6px;padding:2px 6px;display:inline-block}

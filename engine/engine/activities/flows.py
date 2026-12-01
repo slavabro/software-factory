@@ -95,6 +95,14 @@ class FlowActivities:
                     return FlowStart(ok=False, reason=f"{ref.process} doesn't run in the engine (runs_in)")
             if not settings_mod.load().unattended:
                 return FlowStart(ok=False, reason="unattended runs are off (the spend switch)")
+            # by hand or on a schedule, one open engine run of a flow per task at a time (a scheduled run beside a
+            # manual one would do the same work twice; a run waiting for a person is open too). An event's runs are
+            # its own: two merged PRs are two runs.
+            if inp.trigger in ("manual", "schedule") and (busy := [
+                    r.id for r in runlog.open_runs() if r.project == ref.repo_name and r.process == ref.process
+                    and r.executor == "engine" and r.task == inp.task and not r.event]):
+                what = f"task {inp.task}" if inp.task else "this flow"
+                return FlowStart(ok=False, reason=f"a run of {what} is still open ({busy[0]}): it finishes first")
             over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
             if over:
                 return FlowStart(ok=False, reason="budget " + "; ".join(over))
