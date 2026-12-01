@@ -367,22 +367,38 @@ class SpendTests(Sandbox):
 
 
 class SettingTests(Base):
-    def test_set_changes_one_value_through_the_writer(self):
+    def test_changes_are_previewed_then_applied_through_the_writer(self):
         repo = make_project(self.base)
         path = repo / ".factory/processes/feature.json"
         project = sdlc.load(config.load(repo))
-        written, old = flow.set_setting(project, "feature", "build", "model", "opus")
-        self.assertEqual((written, old), (path, "sonnet"))
-        diff = git("diff", "--numstat", cwd=repo)
-        self.assertEqual(diff, "1\t1\t.factory/processes/feature.json")
+        C = flow.Change
+        changed, done = flow.preview(project, "feature", [C("build", "model", "opus"), C("build", "budget_minutes", 45),
+                                                         C("build", "model", "opus")])
+        self.assertEqual([(c.key, old) for c, old in done], [("model", "sonnet"),
+                                                              ("budget_minutes", None)])
+        self.assertEqual(git("status", "--porcelain", cwd=repo), "")  # a preview writes nothing
+        written, done = flow.apply(project, "feature", [C("build", "model", "opus"), C("build", "budget_minutes", 45)])
+        self.assertEqual(written, path)
+        self.assertEqual(git("diff", "--name-only", cwd=repo), ".factory/processes/feature.json")
+        build = json.loads(path.read_text())["steps"][2]
+        self.assertEqual((build["model"], build["budget_minutes"]), ("opus", 45))
         with self.assertRaisesRegex(flow.FlowError, "runs in the conversation"):
-            flow.set_setting(project, "feature", "design", "model", "opus")
+            flow.preview(project, "feature", [C("design", "model", "opus")])
         with self.assertRaisesRegex(flow.FlowError, "not a setting of a check step"):
-            flow.set_setting(project, "feature", "verify", "model", "opus")
-        flow.set_setting(project, "feature", "verify", "description", "Run the checks")
+            flow.preview(project, "feature", [C("verify", "model", "opus")])
+        with self.assertRaisesRegex(flow.FlowError, "nothing changes"):
+            flow.preview(project, "feature", [C("build", "model", "opus")])
+        # back to the default: the key goes, the block's or the catalog's value applies
+        flow.apply(project, "feature", [C("build", "budget_minutes", None), C("verify", "description", "Run the checks")])
+        self.assertNotIn("budget_minutes", flow._find(project.processes["feature"], "build"))
         self.assertEqual(flow.plan(project, "feature")[3]["name"], "Run the checks")
-        with self.assertRaisesRegex(flow.FlowError, "already has model opus"):
-            flow.set_setting(project, "feature", "build", "model", "opus")
+        # the flow's own settings: a cost cap, a time limit, where it runs; a schedule needs a schedule trigger
+        flow.apply(project, "feature", [C("", "limits.budget_usd", 5.0), C("", "runs_in", ["session", "engine"])])
+        self.assertEqual(project.processes["feature"]["limits"]["budget_usd"], 5.0)
+        with self.assertRaisesRegex(flow.FlowError, "trigger 0 of this flow is not a schedule"):
+            flow.preview(project, "feature", [C("", "schedule.0", "0 6 * * 1")])
+        with self.assertRaisesRegex(flow.FlowError, "not a flow setting"):
+            flow.preview(project, "feature", [C("", "stages", [])])
         self.assertEqual(flow.parse_value("true"), True)
         self.assertEqual(flow.parse_value("sonnet"), "sonnet")
         self.assertEqual((flow.usd(0), flow.usd(0.0031), flow.usd(1.256)), ("$0.00", "$0.0031", "$1.26"))
@@ -395,7 +411,7 @@ class SettingTests(Base):
         gh.write_text(f'#!/bin/sh\npython3 -c "import json,sys; json.dump(sys.argv[1:], open(\'{calls}\', \'w\'))" "$@"\n'
                       'echo https://github.com/o/shop/pull/7\n')
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
-        made = flow.publish(config.load(repo), "feature", "build", "model", "haiku", gh=str(gh))
+        made = flow.publish(config.load(repo), "feature", [flow.Change("build", "model", "haiku")], gh=str(gh))
         self.assertEqual(made["url"], "https://github.com/o/shop/pull/7")
         self.assertEqual(made["title"], "sdlc(feature): build model sonnet → haiku")
         args = json.loads(calls.read_text())
@@ -409,7 +425,7 @@ class SettingTests(Base):
         self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 0)  # the temporary worktree is gone
         self.assertNotIn(made["branch"], git("branch", cwd=repo))
         with self.assertRaisesRegex(flow.FlowError, "runs in the conversation"):
-            flow.publish(config.load(repo), "feature", "design", "model", "opus", gh=str(gh))
+            flow.publish(config.load(repo), "feature", [flow.Change("design", "model", "opus")], gh=str(gh))
         self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 0)
 
 

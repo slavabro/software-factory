@@ -853,14 +853,20 @@ def _card_text(c: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def validate_process(project: Project, pid: str, process: dict[str, Any]) -> list[str]:
+    """What is wrong with `process` as the project's `pid`, as `check` would say it; [] when it is valid."""
+    if not ID.fullmatch(pid):
+        return [f"`{pid}`: a process id is lowercase letters, digits and dashes"]
+    events = set(project.catalog.events) | emitted(process, project.blocks)
+    for other, proc in project.processes.items():
+        if other != pid:
+            events |= emitted(proc, project.blocks)
+    return process_problems(process, project, events)
+
+
 def write_process(project: Project, pid: str, process: dict[str, Any]) -> Path:
     """The one writer of a process file: validated first, then written whole (temp file, then rename)."""
-    if not ID.fullmatch(pid):
-        raise SdlcError(f"`{pid}`: a process id is lowercase letters, digits and dashes")
-    events = set(project.catalog.events) | emitted(process, project.blocks)
-    for proc in project.processes.values():
-        events |= emitted(proc, project.blocks)
-    if problems := process_problems(process, project, events):
+    if problems := validate_process(project, pid, process):
         raise SdlcError(f"{pid}: " + "; ".join(problems))
     folder = project.dir / "processes"
     folder.mkdir(parents=True, exist_ok=True)
@@ -1086,12 +1092,13 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             if not sep or not key:
                 raise flow.FlowError("give the setting as KEY=VALUE, e.g. model=sonnet")
             value = flow.parse_value(raw)
+            change = flow.Change(args.step, key, value)
             if args.pr:
-                made = flow.publish(cfg, args.process, args.step, key, value)
+                made = flow.publish(cfg, args.process, [change])
                 print(f"opened {made['url']} ({made['title']})")
             else:
-                path, old = flow.set_setting(project, args.process, args.step, key, value)
-                print(f"{args.step}: {key} {old} → {value} in {path}")
+                path, done = flow.apply(project, args.process, [change])
+                print(f"{flow.change_words(*done[0])} in {path}")
             return 0
         # run …
         if args.run_action == "start":

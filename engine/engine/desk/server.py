@@ -351,6 +351,13 @@ class Desk:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
             return Response(200, pages.setup_page(settings, repo_name, skills, form, values))
+        if path == "/skill":
+            try:
+                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                skill, source, text = ops.skill_text(settings, view.repo_name, view.process, args.get("step", ""))
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Skill", str(e), "/projects"))
+            return Response(200, pages.skill_page(settings, view, args.get("step", ""), skill, source, text))
         if path == "/run":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
@@ -368,7 +375,7 @@ class Desk:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
             prs = self.github.repo(Path(view.root)).prs
             notice = (pages.flow_notice(args.get("pr", ""), args.get("step", ""), prs, view.process)
-                      if done == "sdlc-set" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
+                      if done == "flow-change" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
                       else "")
             live = self.live(settings)
             scheduled = [fs for r in (live.snap.repos if live.snap else ()) if r.name == view.repo_name
@@ -427,29 +434,19 @@ class Desk:
                 back = "/setup?" + urlencode({"repo": repo_name, **values})
                 return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
             return Response(200, pages.confirm_setup(settings, repo_name, values, process, form))
-        if action == "sdlc-set":
+        if action == "flow-change":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Change", str(e), "/projects"))
-            step_entry = next((x for x in view.plan if x["id"] == args.get("step")), None)
-            key, value = args.get("key", ""), args.get("value", "")
-            back = pages.flow_url(view.repo_name, view.process)
-            if key == "trusted_since":
-                ok = (step_entry is not None and step_entry["kind"] == "human"
-                      and step_entry.get("asks") == "until-trusted" and not step_entry.get("trusted_since")
-                      and len(value) == 10)
-                if not ok or step_entry is None:
-                    return Response(409, pages.error_page(settings, "Change", "only a step that asks until trusted, "
-                                                          "and isn't trusted yet, can be trusted", back))
-                return Response(200, pages.confirm_step_setting(settings, view, step_entry, key, value, form))
-            if step_entry is None or key not in ops.DESK_SETTINGS or value not in view.models or step_entry.get("runs") != "subagent":
-                return Response(409, pages.error_page(settings, "Change", "the desk changes the model of a step that "
-                                                      "runs on its own context, to a model the catalog knows", back))
-            if value == step_entry.get("model"):
-                return Response(409, pages.error_page(settings, "Change", f"{step_entry['id']} already runs on {value}",
-                                                      pages.flow_url(view.repo_name, view.process)))
-            return Response(200, pages.confirm_step_setting(settings, view, step_entry, key, value, form))
+            step = args.get("step", "")
+            back = pages.flow_url(view.repo_name, view.process) + (f"#step-{step}" if step else "")
+            try:
+                shown = ops.preview_change(settings, view.repo_name, view.process, step, args)
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Change", str(e), back))
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            return Response(200, pages.confirm_flow_change(settings, view, step, shown, fields, form))
         if action == "deploy":
             plan = ops.deploy_plan(settings)
             reason = ("no deploy has recorded the source checkout yet" if plan is None else plan.refusal)
@@ -529,13 +526,12 @@ class Desk:
             ops.stop_trusting(settings, repo_name, process, step, who="desk")
             self.flow(settings, repo_name, process, fresh=True)
             return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "trust-stop", "step": step})
-        if action == "sdlc-set":
+        if action == "flow-change":
             repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
-            made = ops.set_step(settings, repo_name, process, step, fields.get("key", ""), fields.get("value", ""),
-                                who="desk")
+            made = ops.change_flow(settings, repo_name, process, step, fields, who="desk")
             view = self.flow(settings, repo_name, process, fresh=True)
             self.github.forget(Path(view.root))
-            return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "sdlc-set", "step": step,
+            return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "flow-change", "step": step,
                                                                          "pr": made["url"]})
         raise ops.OpError(f"no such change: {action}")
 

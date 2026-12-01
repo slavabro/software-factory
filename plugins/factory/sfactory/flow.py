@@ -5,8 +5,10 @@
     begin / end / execute / answer      record a step; the deterministic parts run here: an agent step's `before`
                                         and `after` actions, a check's or command's commands
     spend(project, pid, records, runs)  tokens and cost per step: by recorded run first, by stage otherwise
-    set_setting(project, pid, step, key, value)   one setting, through sdlc's one writer
-    publish(cfg, pid, step, key, value) the same change on a branch of origin's default branch, opened as a PR
+    preview(project, pid, changes)      the process with settings changed (validated, nothing written), and each
+                                        change with its old value
+    apply(project, pid, changes)        the same, written through sdlc's one writer
+    publish(cfg, pid, changes)          the same on a branch of origin's default branch, opened as one PR
 
 The run itself lives in `runlog`; the settings and their meaning in `sdlc`. Nothing here keeps state of its own.
 """
@@ -24,6 +26,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -522,27 +525,88 @@ def parse_value(text: str) -> Any:
         return text
 
 
-def set_setting(project: sdlc.Project, pid: str, step: str, key: str, value: Any) -> tuple[Path, Any]:
-    """Change one setting of one step through sdlc's one writer (validated before it writes). (file, old value)"""
+@dataclass(frozen=True)
+class Change:
+    """One setting to change. `step` "" is the process itself, whose settings are PROCESS_SETTINGS (`schedule.<n>` is
+    the cron of its n-th trigger). `value` None removes the setting: the block's or the catalog's default applies."""
+
+    step: str
+    key: str
+    value: Any
+
+
+PROCESS_SETTINGS = ("limits.budget_usd", "limits.budget_minutes", "runs_in")  # and schedule.<trigger index>
+
+
+def _get(process: dict[str, Any], change: Change) -> Any:
+    if change.step:
+        return _find(process, change.step).get(change.key)
+    if change.key.startswith("schedule."):
+        triggers = process.get("triggers", [])
+        index = int(change.key.split(".", 1)[1])
+        return triggers[index].get("schedule") if index < len(triggers) and "schedule" in triggers[index] else None
+    if change.key.startswith("limits."):
+        return process.get("limits", {}).get(change.key.split(".", 1)[1])
+    return process.get(change.key)
+
+
+def _set(process: dict[str, Any], change: Change) -> None:
+    if change.step:
+        target = _find(process, change.step)
+        kind = target.get("type")
+        allowed = sdlc.KIND_SETTINGS.get(kind, frozenset()) | {"description"}  # its name on the Desk and in a run
+        if change.key not in allowed:
+            raise FlowError(f"`{change.key}` is not a setting of a {kind} step ({', '.join(sorted(allowed))})")
+        if change.value is None:
+            target.pop(change.key, None)
+        else:
+            target[change.key] = change.value
+    elif change.key.startswith("schedule."):
+        index = int(change.key.split(".", 1)[1])
+        triggers = process.get("triggers", [])
+        if index >= len(triggers) or "schedule" not in triggers[index]:
+            raise FlowError(f"trigger {index} of this flow is not a schedule")
+        if change.value is None:
+            del triggers[index]
+        else:
+            triggers[index]["schedule"] = change.value
+    elif change.key.startswith("limits."):
+        limits = process.setdefault("limits", {})
+        if change.value is None:
+            limits.pop(change.key.split(".", 1)[1], None)
+        else:
+            limits[change.key.split(".", 1)[1]] = change.value
+    elif change.key in PROCESS_SETTINGS:
+        process[change.key] = change.value
+    else:
+        raise FlowError(f"`{change.key}` is not a flow setting ({', '.join(PROCESS_SETTINGS)}, schedule.<n>)")
+
+
+def preview(project: sdlc.Project, pid: str, changes: Iterable[Change]) -> tuple[dict[str, Any], list[tuple[Change, Any]]]:
+    """The process with `changes` applied and each one that changes something with its old value, validated as
+    `check` would; nothing is written. A change to the value it already has is left out."""
     proc = project.processes.get(pid)
     if proc is None:
         raise FlowError(f"no process `{pid}`")
-    changed = copy.deepcopy(proc)
-    target = _find(changed, step)
-    kind = target.get("type")
-    allowed = sdlc.KIND_SETTINGS.get(kind, frozenset()) | {"description"}  # its name on the Desk and in a run
-    if key not in allowed:
-        raise FlowError(f"`{key}` is not a setting of a {kind} step ({', '.join(sorted(allowed))})")
-    old = target.get(key)
-    if old == value:
-        raise FlowError(f"step `{step}` already has {key} {value}")
-    target[key] = value
-    try:
-        path = sdlc.write_process(project, pid, changed)
-    except sdlc.SdlcError as e:
-        raise FlowError(str(e)) from None
+    changed, done = copy.deepcopy(proc), []
+    for change in changes:
+        old = _get(changed, change)
+        if old != change.value:
+            _set(changed, change)
+            done.append((change, old))
+    if not done:
+        raise FlowError("nothing changes")
+    if problems := sdlc.validate_process(project, pid, changed):
+        raise FlowError("; ".join(problems))
+    return changed, done
+
+
+def apply(project: sdlc.Project, pid: str, changes: Iterable[Change]) -> tuple[Path, list[tuple[Change, Any]]]:
+    """`preview`'s result, written through sdlc's one writer. (file, each change with its old value)"""
+    changed, done = preview(project, pid, changes)
+    path = sdlc.write_process(project, pid, changed)
     project.processes[pid] = changed
-    return path, old
+    return path, done
 
 
 def _git(args: list[str], cwd: Path) -> str:
@@ -584,19 +648,28 @@ def _stamp() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
 
 
-def publish(cfg: Config, pid: str, step: str, key: str, value: Any, *, gh: str = "gh") -> dict[str, str]:
-    """The change as a PR: a branch off origin's default branch with only the process file changed, validated by
-    the same writer. The repo's floors make it ask before it merges (D-11); runs read the default branch (D-14)."""
+def change_words(change: Change, old: Any) -> str:
+    where = f"{change.step} " if change.step else ""
+    return f"{where}{change.key} {_words(old)} → {_words(change.value)}"
+
+
+def publish(cfg: Config, pid: str, changes: list[Change], *, gh: str = "gh") -> dict[str, str]:
+    """The changes as one PR: a branch off origin's default branch with only the process file changed, validated by
+    the same writer. Runs read the default branch (D-14), so the next run uses them once it merges."""
     def change(tree: Path) -> tuple[list[str], str, str]:
         project = sdlc.load(config_mod.load(tree))
-        path, old = set_setting(project, pid, step, key, value)
+        path, done = apply(project, pid, changes)
         rel = str(path.relative_to(tree))
-        body = (f"Changes one setting of the `{pid}` process, step `{step}`: `{key}` from `{_words(old)}` to "
-                f"`{_words(value)}`.\n\nOnly `{rel}` changes. Runs read the default branch, so the next run uses it "
-                "once this merges. A change to the SDLC folder always asks before it merges.")
-        return [rel], f"sdlc({pid}): {step} {key} {_words(old)} → {_words(value)}", body
+        lines = "\n".join(f"- {change_words(c, old)}" for c, old in done)
+        body = (f"Changes the `{pid}` flow:\n\n{lines}\n\nOnly `{rel}` changes. Runs read the default branch, so the "
+                "next run uses it once this merges.")
+        title = (f"sdlc({pid}): {change_words(*done[0])}" if len(done) == 1
+                 else f"sdlc({pid}): {len(done)} settings of {', '.join(sorted({c.step or 'the flow' for c, _ in done}))}")
+        return [rel], title, body
 
-    return _open_pr(cfg, f"factory/sdlc-{pid}-{step}-{key}-{_stamp()}".replace("_", "-"), change, gh)
+    first = changes[0] if changes else Change("", "flow", None)
+    slug = f"{first.step or 'flow'}-{first.key}".replace("_", "-").replace(".", "-")
+    return _open_pr(cfg, f"factory/sdlc-{pid}-{slug}-{_stamp()}", change, gh)
 
 
 # ---- setting a flow up: `factory sdlc init` -----------------------------------------------------------------------
@@ -729,7 +802,7 @@ def _words(value: Any) -> str:
 def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
     """The project as committed at `ref` (e.g. origin/main): what its runs use, whatever the checkout holds."""
     cfg0 = config_mod.load_ref(root, ref)
-    wanted = [config_mod.CONFIG_NAME, cfg0.sdlc.dir]
+    wanted = [config_mod.CONFIG_NAME, cfg0.sdlc.dir, *cfg0.sdlc.skills_dirs]  # skills: a step may name one
     listed = subprocess.run(["git", "ls-tree", "--name-only", ref, "--", *wanted], cwd=root, capture_output=True,
                             text=True)
     present = [p for p in listed.stdout.split() if p] if listed.returncode == 0 else []
