@@ -69,7 +69,14 @@ numbers, branches, titles and links read. Each starts every flow listening for i
 
 **ASK or AUTO (D-7).** A human step with `asks: until-trusted` asks until the principal trusts it: the inbox shows how
 many times in a row it was approved as is, and from the catalog's `trust_after` (10) offers **Trust it**, a PR adding
-`trusted_since: YYYY-MM-DD` to the step (reviewed as code: it changes who is asked). A trusted step approves itself.
+`trusted_since: YYYY-MM-DD` to the step (reviewed as code: it changes who is asked). A trusted step approves itself;
+the run log marks that, so a self-approval never counts toward the streak.
+
+**A miss takes trust away (D-8).** A run that ends failed, or with a person's change or rejection later on, after a
+trusted step approved itself, takes that step's trust away at once: it asks again from its next run, and the inbox
+and its block on the Desk say why. **Stop trusting** on the block (or `factory engine flow untrust --repo R --process
+P STEP`) does the same by hand. A run stopped by hand or by its cost cap is not a miss. The streak starts again after
+the loss; trust comes back through a new `trusted_since` later than it.
 
 `/factory:run PROCESS --task ID` drives a run with these commands (the session executor). Each `run` command prints
 JSON with the step it did and `next`, and exits 1 when a step or a blocking action failed or the request was refused

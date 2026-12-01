@@ -385,7 +385,8 @@ class Desk:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
             prs = self.github.repo(Path(view.root)).prs
             notice = (pages.flow_notice(args.get("pr", ""), args.get("step", ""), prs, view.process)
-                      if done == "sdlc-set" else "")
+                      if done == "sdlc-set" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
+                      else "")
             return Response(200, pages.flow_page(settings, view, prs, form, notice))
         if path == "/costs":
             try:
@@ -541,6 +542,11 @@ class Desk:
                                 fields.get("steps", "").strip(), who="desk")
             return "/projects?" + urlencode({"done": "sdlc-init", "repo": repo_name, "process": process,
                                              "pr": made["url"]}) + "#" + pages.anchor(repo_name)
+        if action == "trust-stop":
+            repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
+            ops.stop_trusting(settings, repo_name, process, step, who="desk")
+            self.flow(settings, repo_name, process, fresh=True)
+            return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "trust-stop", "step": step})
         if action == "sdlc-set":
             repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
             made = ops.set_step(settings, repo_name, process, step, fields.get("key", ""), fields.get("value", ""),

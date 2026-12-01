@@ -187,6 +187,25 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("Approved as is 10 times in a row: it can stop asking", html)
         self.assertIn('name="key" value="trusted_since"', html)
         self.assertIn("offers to stop asking after 10", pages.inbox_html([dict(trusted, streak=3)], settings, "tok"))
+        lost = {"at": "2026-12-01T09:00:00+00:00", "reason": "run r-9 ended failed after this step approved itself",
+                "run": "r-9"}
+        again = pages.inbox_html([dict(trusted, streak=0, trust_lost=lost)], settings, "tok")
+        self.assertIn("Asks again since 2026-12-01: run r-9 ended failed after this step approved itself.", again)
+
+    def test_a_trusted_block_can_stop_being_trusted_and_says_why_it_asks_again(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        gate = next(x for x in v.plan if x["id"] == "approve")
+        gate.update(asks="until-trusted", trusted_since="2026-11-30")
+        html = pages.flow_page(settings, v, None, form="tok")
+        self.assertIn("approves itself (trusted)", html)
+        self.assertIn('action="/act/trust-stop"', html)
+        self.assertIn("trust-stop", pages.ACTIONS)
+        gate["trust_lost"] = {"at": "2026-12-01T09:00:00+00:00", "reason": "stopped by you on the Desk", "run": ""}
+        html = pages.flow_page(settings, v, None, form="tok")
+        self.assertIn("asks you again (trust lost)", html)
+        self.assertIn("Asks again since 2026-12-01: stopped by you on the Desk.", html)
+        self.assertNotIn('action="/act/trust-stop"', html)
 
 
 class RunsPageTest(unittest.TestCase):

@@ -8,6 +8,7 @@ deterministic commands around its steps. The one record every executor writes (a
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
     hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a check's command
     finish(run_id, result) -> Run               the run ends: ok, failed, stopped, or a human outcome that ended it
+    lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
 
 Store: SQLite `runs.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
@@ -25,7 +26,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, task TEXT, session TEXT,
@@ -35,10 +36,13 @@ CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEG
     result TEXT, model TEXT, PRIMARY KEY(run, seq));
 CREATE TABLE IF NOT EXISTS hooks(run TEXT, seq INTEGER, phase TEXT, name TEXT, kind TEXT, code INTEGER,
     seconds REAL, ts TEXT);
+CREATE TABLE IF NOT EXISTS trust_lost(project TEXT, process TEXT, step TEXT, at TEXT, reason TEXT, run TEXT);
 """
 # Columns added after version 1, each with its default: a run started by an event keeps the event, its data and how
 # deep in a chain of flows starting each other it is, so a restart (an answer) and its own event steps know them.
 ADDED = {"event": "TEXT DEFAULT ''", "data": "TEXT DEFAULT '{}'", "depth": "INTEGER DEFAULT 0"}
+# A human step that approved itself (trusted, D-7) is marked, so it never counts as a person's approval.
+ADDED_STEPS = {"auto": "INTEGER DEFAULT 0"}
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
 
 
@@ -69,6 +73,7 @@ class StepRow:
     ended: str | None = None
     result: str | None = None
     model: str = ""
+    auto: bool = False  # a human step that passed on its own (asks never, or trusted)
 
 
 @dataclass
@@ -111,20 +116,22 @@ def connect() -> sqlite3.Connection:
     con = sqlite3.connect(path, timeout=30)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
-    have = {row[1] for row in con.execute("PRAGMA table_info(runs)")}
-    for column, decl in ADDED.items():  # the schema only grows: older files gain the new columns
-        if column not in have:
-            con.execute(f"ALTER TABLE runs ADD COLUMN {column} {decl}")
-    con.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
-    con.commit()
+    for table, added in (("runs", ADDED), ("steps", ADDED_STEPS)):  # the schema only grows: older files gain them
+        have = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+        for column, decl in added.items():
+            if column not in have:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    if con.execute("SELECT value FROM meta WHERE key='schema'").fetchone() != (str(SCHEMA_VERSION),):
+        con.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
+        con.commit()
     return con
 
 
 def _load(con: sqlite3.Connection, row: tuple) -> Run:
     *head, data, depth = row
     run = Run(*head, data=json.loads(data or "{}"), depth=int(depth or 0))
-    run.steps = [StepRow(*r) for r in con.execute(
-        "SELECT seq, step, attempt, begun, ended, result, model FROM steps WHERE run=? ORDER BY seq", (run.id,))]
+    run.steps = [StepRow(*r[:7], auto=bool(r[7])) for r in con.execute(
+        "SELECT seq, step, attempt, begun, ended, result, model, auto FROM steps WHERE run=? ORDER BY seq", (run.id,))]
     return run
 
 
@@ -183,7 +190,7 @@ def begin(run_id: str, step: str, model: str = "") -> StepRow:
     row = StepRow(seq=len(run.steps) + 1, step=step, attempt=run.attempts(step) + 1, begun=now(), model=model)
     con = connect()
     try:
-        con.execute("INSERT INTO steps VALUES(?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model) VALUES(?,?,?,?,?,?,?,?)",
                     (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model))
         con.commit()
     finally:
@@ -191,15 +198,16 @@ def begin(run_id: str, step: str, model: str = "") -> StepRow:
     return row
 
 
-def end(run_id: str, result: str) -> StepRow:
+def end(run_id: str, result: str, auto: bool = False) -> StepRow:
     run = _need(run_id)
     row = run.open_step
     if row is None:
         raise RunLogError(f"no step is open in run `{run_id}`")
-    row.ended, row.result = now(), result
+    row.ended, row.result, row.auto = now(), result, auto
     con = connect()
     try:
-        con.execute("UPDATE steps SET ended=?, result=? WHERE run=? AND seq=?", (row.ended, result, run_id, row.seq))
+        con.execute("UPDATE steps SET ended=?, result=?, auto=? WHERE run=? AND seq=?",
+                    (row.ended, result, int(auto), run_id, row.seq))
         con.commit()
     finally:
         con.close()
@@ -239,12 +247,15 @@ def finish(run_id: str, result: str) -> Run:
 
 
 def streak(project: str, process: str, step: str) -> int:
-    """How many answers to this human step in a row, newest first, were approvals as is (D-7's record)."""
+    """How many of a person's answers to this human step in a row, newest first, were approvals as is (D-7's
+    record). Self-approvals don't count, and the count starts again after the step last lost its trust (D-8)."""
+    lost = trust_lost(project, process, step)
     con = connect()
     try:
         rows = con.execute(
             "SELECT s.result FROM steps s JOIN runs r ON r.id = s.run WHERE r.project=? AND r.process=? AND s.step=? "
-            "AND s.ended IS NOT NULL ORDER BY s.ended DESC LIMIT 500", (project, process, step)).fetchall()
+            "AND s.ended IS NOT NULL AND s.auto = 0 AND s.ended > ? ORDER BY s.ended DESC LIMIT 500",
+            (project, process, step, lost["at"] if lost else "")).fetchall()
     finally:
         con.close()
     count = 0
@@ -253,6 +264,28 @@ def streak(project: str, process: str, step: str) -> int:
             break
         count += 1
     return count
+
+
+def lose_trust(project: str, process: str, step: str, reason: str, run: str = "") -> None:
+    """D-8: a trusted human step asks again from now on, with the reason; trust comes back only through a new
+    `trusted_since` after it, once a person's approvals have built the streak again."""
+    con = connect()
+    try:
+        con.execute("INSERT INTO trust_lost VALUES(?,?,?,?,?,?)", (project, process, step, now(), reason, run))
+        con.commit()
+    finally:
+        con.close()
+
+
+def trust_lost(project: str, process: str, step: str) -> dict | None:
+    """The latest time this step lost its trust ({at, reason, run}), or None."""
+    con = connect()
+    try:
+        row = con.execute("SELECT at, reason, run FROM trust_lost WHERE project=? AND process=? AND step=? "
+                          "ORDER BY at DESC LIMIT 1", (project, process, step)).fetchone()
+    finally:
+        con.close()
+    return dict(zip(("at", "reason", "run"), row)) if row else None
 
 
 def open_runs() -> list[Run]:

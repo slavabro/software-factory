@@ -779,6 +779,21 @@ def set_step(settings: EngineSettings, repo_name: str, process: str, step: str, 
     return made
 
 
+def stop_trusting(settings: EngineSettings, repo_name: str, process: str, step: str, who: Who = "cli") -> None:
+    """D-8 by hand: a trusted step asks again from its next run, at once (run state, not a PR). Trust comes back
+    through a new `trusted_since`, once a person's approvals have built the streak again."""
+    entry = next((e for e in flow_view(settings, repo_name, process).plan if e["id"] == step), None)
+    if entry is None:
+        raise OpError(f"{process} has no step {step}")
+    if entry["kind"] != "human" or entry.get("asks") != "until-trusted" or not entry.get("trusted_since"):
+        raise OpError(f"{step} isn't trusted: it asks already")
+    if entry.get("trust_lost"):
+        raise OpError(f"{step} already asks again ({entry['trust_lost']['reason']})")
+    by = "you on the Desk" if who == "desk" else "you, by hand"
+    factory_runlog.lose_trust(repo_name, process, step, f"stopped by {by}")
+    log_action(settings, who, "trust-stop", f"{repo_name}/{process}/{step}", entry["trusted_since"], "asks again")
+
+
 def flow_skills(settings: EngineSettings, repo_name: str) -> dict[str, str]:
     """The repo's own skills on its default branch (name -> what it does): what a new flow can be built from."""
     root, cfg = _sdlc_repo(settings, repo_name)
