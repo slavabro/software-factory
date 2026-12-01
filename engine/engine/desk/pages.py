@@ -233,7 +233,8 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css"></head><body>'
+        f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css">'
+        '<script src="/desk.js" defer></script></head><body>'
         f'<header class="top"><div class="wrap"><a class="brand" href="/">Factory Desk</a><nav>{nav}</nav>{top}'
         f'</div></header><main class="wrap">{crumbs}<h1>{e(title)}</h1>{body}</main></body></html>'
     )
@@ -639,6 +640,67 @@ def info(text: str) -> str:
             f'<div class="info-body">{text}</div></details>')
 
 
+def drawer(anchor_id: str, kicker: str, title: str, body: str) -> str:
+    """A panel that slides in from the right over the page while the address is #anchor_id (CSS :target, so no
+    script is needed and the URL reopens it); the page behind stays in view on a desk, the panel takes the full width
+    on a phone. Closes with ×, the backdrop, or Esc (desk.js, where scripts run)."""
+    return (f'<aside class="drawer" id="{e(anchor_id)}" aria-label="{e(title)}"><a class="scrim" href="#" tabindex="-1" '
+            f'aria-hidden="true"></a><div class="drawer-panel" role="dialog" aria-labelledby="{e(anchor_id)}-title">'
+            f'<header class="drawer-head"><span class="kicker">{kicker}</span><a class="close" href="#" '
+            f'aria-label="Close">×</a><h2 id="{e(anchor_id)}-title">{e(title)}</h2></header>{body}</div></aside>')
+
+
+TOOL_GROUPS = (("Files", ("Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit")), ("Web", ("WebFetch", "WebSearch")),
+               ("Agents and skills", ("Agent", "Skill", "TodoWrite")))
+
+
+def tool_groups(tools: tuple[str, ...]) -> list[tuple[str, list[str]]]:
+    """Tools by what they reach: files, the web, shell commands, connected services (MCP), agents and skills."""
+    groups: dict[str, list[str]] = {}
+    for t in tools:
+        name = next((g for g, members in TOOL_GROUPS if t in members), "")
+        if not name:
+            name = ("Shell commands" if t.startswith("Bash") else "Connected services" if t.startswith("mcp__")
+                    else "Other")
+        groups.setdefault(name, []).append(t)
+    order = ["Files", "Shell commands", "Web", "Connected services", "Agents and skills", "Other"]
+    return sorted(groups.items(), key=lambda kv: order.index(kv[0]))
+
+
+def access_html(view: ops.FlowView, entry: dict[str, Any]) -> tuple[str, str]:
+    """(the fact, the body) of what an agent step can reach: files, tools by kind, its environment."""
+    allowed, denied = view.tools
+
+    def chips(items: list[str] | tuple[str, ...]) -> str:
+        return f'<ul class="chips">{"".join(f"<li><code>{e(t)}</code></li>" for t in items)}</ul>'
+
+    groups = "".join(
+        (f'<li><span class="label">{e(name)}</span> <span class="note">{len(items)}</span>{chips(items)}</li>'
+         if len(items) <= 8 else
+         f'<li><details class="more"><summary><span class="label">{e(name)}</span> <span class="note">{len(items)}'
+         f'</span></summary>{chips(items)}</details></li>') for name, items in tool_groups(allowed))
+    kept = (f'<details class="more"><summary><span class="label">Kept from</span> <span class="note">{len(denied)}'
+            f'</span></summary>{chips(denied)}</details>' if denied else "")
+    files = []
+    if view.engine:
+        files.append(f"In the engine: its own worktree of {e(view.repo_name)}, fresh from the default branch, on a "
+                     f"branch of the run (<code>factory/flow-{e(view.process)}/…</code>); it pushes that branch and "
+                     "opens PRs through the repo’s landing, never merges.")
+    if view.session:
+        files.append("In your session: your checkout, with your session’s own permissions"
+                     + ("; the tools below are the engine’s." if view.engine else "."))
+    env = ("REPO", "WORKTREE", "FACTORY_RUN", "FACTORY_BRANCH", "FACTORY_REPORT", "FACTORY_DEFAULT_BRANCH")
+    body = (f'<h3>Files and where it works</h3>{"".join(f"<p>{x}</p>" for x in files)}'
+            f'<h3>{"Tools in the engine" if view.engine else "Tools it would have in the engine"}</h3>'
+            f'<ul class="plain tool-groups">{groups}</ul>{kept}'
+            f'<h3>Environment</h3><p class="note">The engine’s own, with secrets left out, plus: '
+            f'{", ".join(f"<code>{x}</code>" for x in env)}.</p>'
+            f'<p class="note">The same for every agent step of {e(view.repo_name)} today (<code>[agent]</code> in its '
+            '.factory.toml). Access set per step is F-72.</p>')
+    kinds = len(tool_groups(allowed))
+    return f"{len(allowed)} tools in {kinds} kinds · {len(denied)} kept from", body
+
+
 def section(title: str, fact: str, body: str, opened: bool = False) -> str:
     """One part of a panel: its title and the one fact worth seeing closed; the rest opens on demand."""
     return (f'<details class="sub"{" open" if opened else ""}><summary><span class="sub-title">{e(title)}</span>'
@@ -848,6 +910,8 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         checks = " · ".join(x for x in (f"{n_before} before" if n_before else "", f"{n_after} after" if n_after else "")
                             if x) or "none"
         parts.append(section("Checks around it", e(checks), actions_html(view, entry, form)))
+        reach, reach_body = access_html(view, entry)
+        parts.append(section("Access", e(reach), reach_body))
         cost = spend["cost"]["plan"] + spend["cost"]["billed"]
         parts.append(section("Spend", f"{usd(cost)} in 30 days" if spend["tokens"] else "none in 30 days",
                              facts(_spend_rows(spend, entry, est)) if spend["tokens"]
@@ -970,22 +1034,6 @@ def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, 
     return "".join(f'<div class="schedule">{x}</div>' for x in out)
 
 
-def tools_html(view: ops.FlowView) -> str:
-    """What every agent of this repo may use, and what it is kept from: counts first, the lists one click away."""
-    allowed, denied = view.tools
-    if not allowed and not denied:
-        return ""
-
-    def chips(items: tuple[str, ...]) -> str:
-        return "".join(f"<li><code>{e(t)}</code></li>" for t in items)
-
-    return section("What its agents may use", f"{len(allowed)} allowed · {len(denied)} kept from",
-                   f'<p class="note">For every agent step of {e(view.repo_name)}: <code>[agent]</code> in its '
-                   '.factory.toml (a repo change, reviewed as code).</p>'
-                   f'<h3>Allowed</h3><ul class="chips">{chips(allowed)}</ul>'
-                   f'<h3>Kept from</h3><ul class="chips">{chips(denied)}</ul>')
-
-
 def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], settings: EngineSettings,
                        form: str) -> str:
     """The flow's own settings, closed to one line: when it runs, its limits, where it runs."""
@@ -994,7 +1042,7 @@ def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], se
         facts_.append(f"cost cap ${float(view.limits['budget_usd']):g}")
     facts_.append("engine or session" if view.engine and view.session else "engine only" if view.engine
                   else "session only")
-    body = (schedule_words(scheduled, settings, form) + settings_form(view, None, form) + tools_html(view))
+    body = schedule_words(scheduled, settings, form) + settings_form(view, None, form)
     return (f'<details class="sub flow-settings"><summary><span class="sub-title">Flow settings</span>'
             f'<span class="sub-fact">{e(" · ".join(facts_))}</span></summary><div class="sub-body">{body}</div>'
             '</details>')
@@ -1035,7 +1083,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                "you merge it.</p>")
     meta = (f'<div class="meta">{trigger_words(view)} · {count(total["tokens"])} tokens · {total["sessions"]} sessions'
             f'{billed} · {last} {info(explain)}</div>')
-    blocks = ""
+    blocks = drawers = ""
     for stage, ids in stages:
         cards = ""
         for i in [x for x in ids if x in by_id]:
@@ -1052,17 +1100,18 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                 sub = e(", ".join(entry.get("commands", [])) or entry.get("event", ""))
             share = _bar(cost, whole) if entry["kind"] == "agent" and cost else ""
             flag = f' <span class="pill">{mark("running", "change open")}</span>' if step_prs else ""
-            cards += (f'<details class="block kind-{e(entry.get("face", entry["kind"]))}" id="step-{e(i)}">'
-                      f'<summary><span class="top"><span class="n">{numbers[i]}</span>{face(entry)}{flag}</span>'
+            cards += (f'<a class="block kind-{e(entry.get("face", entry["kind"]))}" href="#step-{e(i)}">'
+                      f'<span class="top"><span class="n">{numbers[i]}</span>{face(entry)}{flag}</span>'
                       f'<strong class="name">{e(entry["name"])}</strong><span class="sub">{sub}</span>'
-                      f'<span class="cost">{usd(cost) if cost else ""}{share}</span></summary>'
-                      f'{_panel(view, entry, spends[i], estimates.get(i), step_prs, names, form, settings)}</details>')
+                      f'<span class="cost">{usd(cost) if cost else ""}{share}</span></a>')
+            drawers += drawer(f"step-{i}", f'{numbers[i]} · {face(entry)}', entry["name"],
+                              _panel(view, entry, spends[i], estimates.get(i), step_prs, names, form, settings))
         blocks += f'<section class="stage"><h2 class="stage-name">{e(stage)}</h2><div class="blocks">{cards}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
     body = (notice + f'<p class="lede">{finding}</p>{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
             + f'<p class="note hint">Open a block for how it runs, what it costs and what you can change.</p>{blocks}'
-            + runs_html(view, runs, settings))
+            + runs_html(view, runs, settings) + drawers)
     return layout(view.name, "/projects", settings, None, body, crumbs)
 
 
@@ -1167,6 +1216,23 @@ def skill_page(settings: EngineSettings, view: ops.FlowView, step: str, skill: s
     body = (f'<p class="note">From {e(source)}, as {e(view.ref)} has it. A change to it is a change to the skill, '
             f'made in its repo.</p><pre class="text">{e(text)}</pre>')
     return layout(f"/{skill}", "/projects", settings, None, body, crumbs)
+
+
+# What scripts add where they run: Esc closes an open panel, and focus moves into it and back. Every page works
+# without it (panels open and close through the URL); it is served from the desk itself, so the CSP allows it.
+SCRIPT = """document.addEventListener("keydown", (ev) => {
+  const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
+  if (ev.key === "Escape" && open) {
+    const id = location.hash.slice(1);
+    location.hash = "";
+    document.querySelector(`a.block[href="#${id}"]`)?.focus();
+  }
+});
+window.addEventListener("hashchange", () => {
+  const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
+  if (open) open.querySelector(".close")?.focus({preventScroll: true});
+});
+"""
 
 
 # ---- costs ---------------------------------------------------------------------------------------------------------
@@ -1429,18 +1495,39 @@ div.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;color:var(--
 section.stage{margin:14px 0}
 .blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
 h2.blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
-details.block{background:var(--card);border:1px solid var(--border);border-radius:12px}
-details.block[open]{grid-column:1/-1;border-color:var(--ink)}
-details.block>summary{list-style:none;cursor:pointer;display:grid;gap:3px;padding:12px 14px;min-height:44px}
-details.block>summary::-webkit-details-marker{display:none}
-details.block>summary:hover{background:var(--track);border-radius:12px}
-details.block .name{font-size:15px}
-details.block .sub{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
-details.block .cost{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:13px}
-details.block.kind-production{border-color:var(--danger)}
-details.block .top{display:flex;align-items:center;gap:8px}
-details.block .panel dl.facts{font-size:13px;margin-top:10px}
-details.block .panel .sentence{font-size:15px;margin:12px 0 6px}
+a.block{display:grid;gap:3px;padding:12px 14px;min-height:44px;background:var(--card);border:1px solid var(--border);
+border-radius:12px;color:var(--fg);text-decoration:none}
+a.block:hover,a.block:focus-visible{border-color:var(--ink);background:var(--track)}
+a.block .name{font-size:15px}
+a.block .sub{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+a.block .cost{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:13px}
+a.block.kind-production{border-color:var(--danger)}
+a.block .top{display:flex;align-items:center;gap:8px}
+.drawer{position:fixed;inset:0;z-index:50;visibility:hidden;pointer-events:none}
+.drawer:target{visibility:visible;pointer-events:auto}
+.drawer .scrim{position:absolute;inset:0;background:rgb(0 0 0 / .28);opacity:0;transition:opacity .18s}
+.drawer:target .scrim{opacity:1}
+.drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(640px,100vw);box-sizing:border-box;overflow:auto;
+background:var(--bg);border-left:1px solid var(--border);box-shadow:-12px 0 32px rgb(0 0 0 / .14);
+padding:0 22px 28px;transform:translateX(100%);transition:transform .2s ease-out}
+.drawer:target .drawer-panel{transform:none}
+.drawer-head{position:sticky;top:0;z-index:1;background:var(--bg);padding:16px 0 10px;border-bottom:1px solid var(--border);
+display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 12px}
+.drawer-head h2{grid-column:1;margin:0;font-family:var(--serif);font-size:22px}
+.drawer-head .kicker{font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.drawer-head .close{grid-column:2;grid-row:1/3;display:inline-flex;align-items:center;justify-content:center;
+min-width:44px;min-height:44px;font-size:26px;color:var(--fg);text-decoration:none;border-radius:22px}
+.drawer-head .close:hover{background:var(--track)}
+.panel dl.facts{font-size:13px;margin-top:10px}
+.panel .sentence{font-size:15px;margin:14px 0 6px}
+.panel h3{font-size:13px;margin:12px 0 4px}
+ul.tool-groups li{padding:4px 0}
+ul.tool-groups .label,details.more .label{font-size:13px;font-weight:600}
+details.more>summary{cursor:pointer;min-height:32px;display:flex;align-items:center;gap:6px;list-style:none}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::before{content:"▸";color:var(--muted);width:1em}
+details.more[open]>summary::before{content:"▾"}
+@media (prefers-reduced-motion:reduce){.drawer .scrim,.drawer-panel{transition:none}}
 details.sub{border-top:1px solid var(--border)}
 details.sub>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;justify-content:space-between;
 gap:12px;padding:10px 0;min-height:44px;box-sizing:border-box}
@@ -1476,9 +1563,8 @@ details.add>summary{cursor:pointer;color:var(--ink);font-size:14px;min-height:44
 ul.chips{list-style:none;padding:0;margin:4px 0 10px;display:flex;flex-wrap:wrap;gap:6px}
 ul.chips li code{font-size:12px;border:1px solid var(--border);border-radius:6px;padding:2px 6px;display:inline-block}
 pre.text.small{font-size:12px;padding:8px 10px;margin:4px 0}
-details.block .panel{padding:4px 14px 14px;border-top:1px solid var(--border)}
-details.block .change{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
-details.block .change .label{font-size:13px;color:var(--muted)}
+.panel .change{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+.panel .change .label{font-size:13px;color:var(--muted)}
 .pill{font-size:12px}
 details.info{display:inline-block;position:relative}
 details.info>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;

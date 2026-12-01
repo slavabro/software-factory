@@ -114,7 +114,8 @@ class RenderTest(unittest.TestCase):
                      pages.projects(self.settings, live, {"/r/demo": gh}, {}),
                      pages.runs_page(self.settings, runs),
                      pages.text_page(self.settings, "Log", "/", SCRIPT)):
-            self.assertNotIn("<script", html)
+            self.assertNotIn("<script>", html)  # no inline script; desk.js is the one, from the desk
+            self.assertLessEqual(html.count("<script"), 1)
             self.assertIn("&lt;script&gt;", html)
 
     def test_change_pages_escape_what_they_show_and_need_no_script(self):
@@ -126,7 +127,8 @@ class RenderTest(unittest.TestCase):
                      pages.confirm_remove_repo(self.settings, live, SCRIPT, "f"),
                      pages.error_page(self.settings, "Not done", SCRIPT),
                      pages.needs_you(live.snap, "f")):
-            self.assertNotIn("<script", html)
+            self.assertNotIn("<script>", html)  # no inline script; desk.js is the one, from the desk
+            self.assertLessEqual(html.count("<script"), 1)
             self.assertIn("&lt;script&gt;", html)
         self.assertIn('data-state="failed"><svg', pages.deploy_page(self.settings, deploy))
         self.assertIn("<span>Failed (exit 2)</span>", pages.deploy_page(self.settings, deploy))
@@ -428,7 +430,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertIn('name="confirmed" value="yes"', confirm)
         self.assertIn(f'name="form" value="{self.form()}"', confirm)
         self.assertIn("spends money", confirm)
-        self.assertNotIn("<script", confirm)
+        self.assertNotIn("<script>", confirm)
 
         overview = self.follow("spend-on", confirmed="yes")
         self.assertTrue(settings_mod.load().unattended)

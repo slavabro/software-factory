@@ -329,6 +329,8 @@ class Desk:
 
     def page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
         done = args.get("done", "")
+        if path == "/desk.js":
+            return Response(200, pages.SCRIPT, "text/javascript; charset=utf-8")
         if path == "/desk.css":
             return Response(200, pages.STYLE, "text/css; charset=utf-8")
         if path == "/":

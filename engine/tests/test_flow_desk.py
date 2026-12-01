@@ -116,9 +116,12 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 in 30 days", html)
         self.assertIn('<p class="crumbs">', html.split("<h1>")[0])  # the way back, above the title
         blocks = html.split('<div class="blocks">')[1].split("</section>")[0]  # the blocks, in order
-        self.assertLess(blocks.index('id="step-design"'), blocks.index('id="step-approve"'))
-        self.assertLess(blocks.index('id="step-approve"'), blocks.index('id="step-build"'))
-        self.assertEqual(html.count('<details class="block '), 3)  # each a disclosure: it opens into its panel
+        self.assertLess(blocks.index('href="#step-design"'), blocks.index('href="#step-approve"'))
+        self.assertLess(blocks.index('href="#step-approve"'), blocks.index('href="#step-build"'))
+        self.assertEqual(html.count('<aside class="drawer" id="step-'), 3)  # each opens its panel from the right
+        self.assertIn('<a class="close" href="#" aria-label="Close">×</a><h2 id="step-build-title">Build</h2>', html)
+        self.assertIn('Tools it would have in the engine', html)  # access, per agent step
+        self.assertIn("F-72", html)
         self.assertIn('<details class="info">', html)  # the explanations, behind an ⓘ
         # each block opens on one sentence, then parts that show one fact closed; settings open first
         self.assertIn("Runs <code>/design-task</code> in your conversation, on its model.", html)
@@ -140,7 +143,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn('<option value="sonnet" selected>Sonnet</option>', html)
         self.assertIn('<option value="" selected>Default</option>', html)  # design: no model of its own
         self.assertIn('href="/skill?repo=demo&amp;process=feature&amp;step=build"', html)
-        self.assertNotIn("<script", html)
+        self.assertNotIn("<script>", html)
 
     def test_kinds_runs_a_run_page_and_the_estimate_before_a_change(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -203,7 +206,6 @@ class FlowSettingsTest(unittest.TestCase):
                 ops.form_changes(v, "", form)
         html = pages.flow_settings_html(v, [], settings_mod.EngineSettings(time_zone="UTC"), "tok")
         self.assertIn('<span class="sub-fact">Mondays 06:00 · cost cap $5 · engine or session</span>', html)
-        self.assertIn('<span class="sub-fact">2 allowed · 1 kept from</span>', html)  # the tool lists, one click away
         self.assertIn('name="f.limits.budget_usd"', html)
 
 
@@ -369,6 +371,9 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("<strong>task is ready</strong>", body)  # the check before Design, in full
         self.assertIn("<code>scripts/ready.sh</code>", body)
         self.assertEqual(self.get("/flow?repo=demo&process=nope")[0], 404)
+        status, headers, script = self.get("/desk.js")  # Esc closes a panel; served by the desk, so the CSP allows it
+        self.assertEqual((status, headers["content-type"].split(";")[0]), (200, "text/javascript"))
+        self.assertIn('ev.key === "Escape"', script)
         # the skill, read from the default branch by step, never by path
         status, _, skill = self.get("/skill?repo=demo&process=feature&step=build")
         self.assertEqual(status, 200, skill)

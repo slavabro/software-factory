@@ -83,6 +83,11 @@ onto them, so the desk and the CLI share one owner per action:
   repo for 10 minutes. When a `gh` read fails, the page keeps the last value with its age, or shows "CI: unknown"
   plus the reason, and never fails the page.
 
+- **Panels** (the data-presentation skill's "Layout and interaction"): a block links to `#step-<id>`, and its panel is
+  an `<aside class="drawer">` that slides in while the address points at it (CSS `:target`): no script needed, and a
+  confirm page's way back (`…#step-<id>`) reopens it. `/desk.js`, served by the desk (so the CSP allows it), only adds
+  Esc to close and focus into the panel; every page works without it.
+
 ### Deploy from the desk
 
 `factory engine upgrade` snapshots the checkout it runs from. A frozen build is not a checkout, so the desk can't call
