@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 import unittest
 import uuid
+from pathlib import Path
+from unittest import mock
 
 from temporalio.client import Client
 from temporalio.common import VersioningBehavior
@@ -16,6 +19,7 @@ from factory_runtime.temporal import data_converter
 from engine import schedules
 from engine import ops
 from engine.cli import COMMANDS, parser
+from engine.factory import install
 from engine.settings import DEPLOYMENT, NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
@@ -33,6 +37,13 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
+        tmp_toml = tempfile.TemporaryDirectory()  # the spend switch as this test sets it, never the machine's
+        self.addCleanup(tmp_toml.cleanup)
+        self.toml = Path(tmp_toml.name) / "engine.toml"
+        self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = false\n')
+        patch = mock.patch.object(install, "SETTINGS", self.toml)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     async def state(self) -> tuple[bool, str]:
         st = (await self.client.get_schedule_handle(SID).describe()).schedule.state
@@ -112,7 +123,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             wid = await ops.run_flow(self.client, self.settings, str(self.repo), "qa")
             handle = self.client.get_workflow_handle(wid)
             result = await asyncio.wait_for(handle.result(), timeout=60)
-            self.assertEqual(result["state"], "skipped")  # the spend switch is off by default: stops before a session
+            self.assertEqual(result["state"], "skipped")  # the spend switch is off: it stops before a session
             desc = await handle.describe()
             info = desc.raw_description.workflow_execution_info.versioning_info
             self.assertEqual(info.behavior, VersioningBehavior.PINNED.value)
