@@ -12,8 +12,8 @@ deterministic commands around its steps. The one record every executor writes (a
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
 
 Store: SQLite `runs.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
-`$FACTORY_RUNS_DB` overrides the file). Not the usage cache: that one is rebuilt from transcripts, runs are not, so
-this schema only ever grows. Only names, times, models, results and exit codes are kept: never a command's output.
+`$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts: runs exist only here.
+Only names, times, models, results and exit codes are kept: never a command's output.
 """
 
 from __future__ import annotations
@@ -26,23 +26,17 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA_VERSION = 3
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, task TEXT, session TEXT,
-    executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT);
+    executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT, event TEXT DEFAULT '', data TEXT DEFAULT '{}',
+    depth INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
-    result TEXT, model TEXT, PRIMARY KEY(run, seq));
+    result TEXT, model TEXT, auto INTEGER DEFAULT 0, PRIMARY KEY(run, seq));
 CREATE TABLE IF NOT EXISTS hooks(run TEXT, seq INTEGER, phase TEXT, name TEXT, kind TEXT, code INTEGER,
     seconds REAL, ts TEXT);
 CREATE TABLE IF NOT EXISTS trust_lost(project TEXT, process TEXT, step TEXT, at TEXT, reason TEXT, run TEXT);
 """
-# Columns added after version 1, each with its default: a run started by an event keeps the event, its data and how
-# deep in a chain of flows starting each other it is, so a restart (an answer) and its own event steps know them.
-ADDED = {"event": "TEXT DEFAULT ''", "data": "TEXT DEFAULT '{}'", "depth": "INTEGER DEFAULT 0"}
-# A human step that approved itself (trusted, D-7) is marked, so it never counts as a person's approval.
-ADDED_STEPS = {"auto": "INTEGER DEFAULT 0"}
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
 
 
@@ -116,14 +110,6 @@ def connect() -> sqlite3.Connection:
     con = sqlite3.connect(path, timeout=30)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
-    for table, added in (("runs", ADDED), ("steps", ADDED_STEPS)):  # the schema only grows: older files gain them
-        have = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
-        for column, decl in added.items():
-            if column not in have:
-                con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
-    if con.execute("SELECT value FROM meta WHERE key='schema'").fetchone() != (str(SCHEMA_VERSION),):
-        con.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
-        con.commit()
     return con
 
 
