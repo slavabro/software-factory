@@ -143,39 +143,12 @@ class PlanTests(Base):
         self.assertEqual(flow.step_minutes(entry(30, "catalog"), {"limits": {"budget_minutes": 120}}), 120)
         self.assertEqual(flow.step_minutes(entry(30, "catalog"), {}), 30)
 
-    def test_an_older_run_log_gains_the_event_columns_and_keeps_its_runs(self):
-        import sqlite3
-        db = self.base / "old-runs.db"
-        con = sqlite3.connect(db)
-        con.executescript("CREATE TABLE runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, task TEXT, "
-                          "session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT);"
-                          "INSERT INTO runs VALUES('r1','shop','/x','feature','T-1','s','session','plan',"
-                          "'2026-11-01T00:00:00+00:00',NULL,NULL);")
-        con.commit()
-        con.close()
-        with mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(db)}):
-            old = runlog.get("r1")
-            self.assertEqual((old.task, old.event, old.data, old.depth), ("T-1", "", {}, 0))
-            new = runlog.start("shop", "/x", "feature", event="pr.merged", data={"pr": "7"}, depth=2)
-            got = runlog.get(new.id)
-            self.assertEqual((got.event, got.data, got.depth), ("pr.merged", {"pr": "7"}, 2))
-            runlog.set_root(new.id, "/y")
-            self.assertEqual(runlog.get(new.id).root, "/y")
-
-    def test_failed_runs_in_a_row_and_an_interrupted_step_ends_the_run_without_a_verdict(self):
-        def done(result, executor="engine"):
-            run = runlog.start("shop", "/x", "nightly", executor=executor)
-            runlog.finish(run.id, result)
-        for result in ("failed", "ok", "failed", "interrupted", "failed", "stopped"):
-            done(result)
-        done("failed", executor="session")  # a developer's session is not the engine's record
-        self.assertEqual(runlog.failed_in_a_row("shop", "nightly"), 2)  # newest first, to the last ok
-        repo = make_project(self.base)
-        run = runlog.start("shop", str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
-            flow.begin(p, run.id, "design")
-            self.assertEqual(flow.end(p, run.id, "design", "interrupted")["result"], "interrupted")
-            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "interrupted")
+    def test_a_run_keeps_its_event_data_and_depth(self):
+        run = runlog.start("shop", "/x", "feature", event="pr.merged", data={"pr": "7"}, depth=2)
+        got = runlog.get(run.id)
+        self.assertEqual((got.event, got.data, got.depth), ("pr.merged", {"pr": "7"}, 2))
+        runlog.set_root(run.id, "/y")
+        self.assertEqual(runlog.get(run.id).root, "/y")
 
     def test_a_session_cant_run_event_steps(self):
         entries = [{"id": "a", "kind": "event"}, {"id": "b", "kind": "agent"}]

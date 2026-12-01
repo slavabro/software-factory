@@ -156,19 +156,10 @@ class ConfigAndTaskTests(Repo):
 
     def test_the_default_branch_is_read_leniently_from_the_checkout(self):
         write(self.root, ".factory.toml", '[repo]\ndefault_branch = "trunk"\n[teams.qa]\nprompt = "/x"\n')
-        self.assertEqual(config.default_branch(self.root), "trunk")  # a key that moved doesn't stop this read
+        self.assertEqual(config.default_branch(self.root), "trunk")  # an unknown key doesn't stop this read
         write(self.root, ".factory.toml", "not = [toml")
         self.assertEqual(config.default_branch(self.root), "main")
         self.assertEqual(config.repo_name(self.root), self.root.resolve().name)
-
-    def test_what_a_standing_team_was_configured_with_says_where_it_moved(self):
-        for body, needle in (('[teams.qa]\nprompt = "/factory:qa"\n', "each team is a flow now"),
-                             ('[upgrade]\nschedule = "0 6 * * 1"\n', "factory sdlc new upgrade --from upgrade"),
-                             ("[upgrade]\nenabled = false\n", "upgrade runs when a flow says so"),
-                             ("[efficiency]\nenabled = true\n", "factory sdlc new efficiency --from efficiency")):
-            write(self.root, ".factory.toml", body)
-            with self.assertRaisesRegex(config.ConfigError, needle, msg=body):
-                config.load(self.root)
 
     def test_default_tools_deny_merge_and_default_branch_push(self):
         argv = runner.agent_argv(config.load(self.root), "/x")

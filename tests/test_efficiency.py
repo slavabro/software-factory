@@ -425,7 +425,7 @@ class ConfigTests(Base):
                     'sources = ["logs"]\n', 'corrections = ["("]\n', 'max_tasks = "5"\n'):
             with self.assertRaises(config.ConfigError, msg=bad):
                 self.cfg(bad)
-        with self.assertRaisesRegex(config.ConfigError, "a flow now"):  # when it runs is a flow (D-10)
+        with self.assertRaisesRegex(config.ConfigError, "unknown key efficiency.schedule"):  # a flow's (D-10)
             self.cfg('schedule = "0 5 * * 2"\n')
 
     def test_command_head_keeps_names_only(self):

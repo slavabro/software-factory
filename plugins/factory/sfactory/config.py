@@ -178,12 +178,6 @@ SECTIONS = {
     "sdlc": {f.name for f in fields(Sdlc)},
     "efficiency": {f.name for f in fields(Efficiency)},
 }
-# What a standing team was configured with moved to a flow (D-10): say where, not just "unknown".
-MOVED = {"teams": "each team is a flow now: .factory/processes/<name>.json with a `schedule:` trigger",
-         "upgrade.schedule": "the upgrade's schedule is a flow now: `factory sdlc new upgrade --from upgrade`",
-         "upgrade.enabled": "the upgrade runs when a flow says so: `factory sdlc new upgrade --from upgrade`",
-         "efficiency.schedule": "the efficiency run's schedule is a flow now: `factory sdlc new efficiency --from efficiency`",
-         "efficiency.enabled": "the efficiency run is a flow now: `factory sdlc new efficiency --from efficiency`"}
 COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfactory/costconfig.py checks them
 
 
@@ -191,16 +185,12 @@ def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
         if section in COST_SECTIONS:
             continue  # parse() checks them through costconfig
-        if section in MOVED:
-            raise ConfigError(f"{path}: [{section}] moved: {MOVED[section]}")
         if section not in SECTIONS:
             known = sorted(set(SECTIONS) | set(COST_SECTIONS))
             raise ConfigError(f"{path}: unknown section [{section}] (known: {', '.join(known)})")
         if not isinstance(body, dict):
             raise ConfigError(f"{path}: [{section}] must be a table")
         for key in body:
-            if f"{section}.{key}" in MOVED:
-                raise ConfigError(f"{path}: {section}.{key} moved: {MOVED[f'{section}.{key}']}")
             if key not in SECTIONS[section]:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
     for section, defaults in (("upgrade", Upgrade()), ("specs", Specs()), ("sdlc", Sdlc()), ("efficiency", Efficiency())):

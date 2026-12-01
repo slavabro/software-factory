@@ -79,8 +79,7 @@ max_tasks = 5                 # tasks or PRs one run files
 ```
 
 What runs unattended, and when, is not here: it is the repo's flows (`.factory/processes/*.json`, with `schedule:` and
-`event:` triggers; [factory-sdlc.md](factory-sdlc.md)). Standing teams became flows (D-10): `[teams.*]`,
-`[upgrade] schedule|enabled` and `[efficiency] schedule|enabled` are refused with where each moved.
+`event:` triggers; [factory-sdlc.md](factory-sdlc.md)).
 
 ## Capability specs (`[specs]`)
 
