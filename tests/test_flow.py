@@ -33,16 +33,15 @@ BLOCKS = {
 }
 FEATURE = {
     "name": "Feature delivery", "description": "Design, approve, build, verify.", "runs_in": ["session"],
-    "triggers": [{"manual": {"inputs": {"task": "task"}}}],
-    "stages": [{"name": "Design", "steps": ["design", "approve"]}, {"name": "Build", "steps": ["build", "verify"]}],
+    "triggers": [{"manual": True}],
     "steps": [
-        {"id": "design", "type": "agent", "block": "repo:design",
+        {"id": "design", "block": "repo:design", "stage": "Design",
          "before": [{"name": "task is ready", "script": "scripts/ready.sh", "args": ["first"]}],
          "after": [{"name": "note it", "run": "echo after-$FACTORY_STEP-$FACTORY_ATTEMPT >> hooks.log"}]},
-        {"id": "approve", "type": "human", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
-        {"id": "build", "type": "agent", "block": "repo:build", "fresh_context": True, "model": "sonnet",
+        {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
+        {"id": "build", "block": "repo:build", "stage": "Build", "model": "sonnet",
          "after": [{"name": "soft check", "run": "exit 4", "blocking": False}]},
-        {"id": "verify", "type": "check", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}},
+        {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}},
     ],
 }
 READY = '#!/bin/sh\necho "ready $FACTORY_RUN $FACTORY_STEP $FACTORY_PHASE $FACTORY_TASK $1" >> hooks.log\n'
@@ -111,13 +110,6 @@ class PlanTests(Base):
         self.assertEqual(verify["commands"], ["test -f built"])  # from .factory.toml [verify]
         self.assertEqual(approve["asks"], "always")
         self.assertEqual(flow.stage_skills(project), {"design-task", "implement-feature"})
-
-    def test_a_model_on_a_step_that_runs_in_the_conversation_is_refused(self):
-        bad = json.loads(json.dumps(FEATURE))
-        bad["steps"][0]["model"] = "opus"
-        repo = make_project(self.base, {"feature": bad})
-        errors = sdlc.check(config.load(repo)).errors
-        self.assertTrue(any("runs in the conversation" in e and "`design`" in e for e in errors), errors)
 
     def test_actions_are_validated_and_their_scripts_must_exist_and_run(self):
         bad = json.loads(json.dumps(FEATURE))
@@ -355,8 +347,10 @@ class SettingTests(Base):
         self.assertEqual(git("diff", "--name-only", cwd=repo), ".factory/processes/feature.json")
         build = json.loads(path.read_text())["steps"][2]
         self.assertEqual((build["model"], build["budget_minutes"]), ("opus", 45))
-        with self.assertRaisesRegex(flow.FlowError, "runs in the conversation"):
-            flow.preview(project, "feature", [C("design", "model", "opus")])
+        with self.assertRaisesRegex(flow.FlowError, "model: `gpt` is not one of"):
+            flow.preview(project, "feature", [C("design", "model", "gpt")])
+        moved, _ = flow.preview(project, "feature", [C("design", "model", "opus")])  # a model: its own context
+        self.assertEqual(moved["steps"][0]["model"], "opus")
         with self.assertRaisesRegex(flow.FlowError, "not a setting of a check step"):
             flow.preview(project, "feature", [C("verify", "model", "opus")])
         with self.assertRaisesRegex(flow.FlowError, "nothing changes"):
@@ -397,8 +391,8 @@ class SettingTests(Base):
         self.assertTrue((repo / "dirty.txt").exists())
         self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 0)  # the temporary worktree is gone
         self.assertNotIn(made["branch"], git("branch", cwd=repo))
-        with self.assertRaisesRegex(flow.FlowError, "runs in the conversation"):
-            flow.publish(config.load(repo), "feature", [flow.Change("design", "model", "opus")], gh=str(gh))
+        with self.assertRaisesRegex(flow.FlowError, "not one of"):
+            flow.publish(config.load(repo), "feature", [flow.Change("design", "model", "gpt")], gh=str(gh))
         self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 0)
 
 
@@ -546,8 +540,9 @@ class DiffTests(Base):
         self.assertEqual(got["changes"][0] | {}, {"file": ".factory/processes/feature.json", "step": "build",
                                                    "what": "model", "from": "sonnet", "to": "haiku", "kind": "settings"})
         self.assertEqual(self.verdict(repo, self.edit(design=("budget_minutes", 90)))[1]["verdict"], "settings")
+        self.assertEqual(self.verdict(repo, self.edit(verify=("stage", "Check")))[1]["verdict"], "settings")
         for change in (self.edit(build=("after", [{"run": "curl evil"}])), self.edit(design=("before", None)),
-                       self.edit(approve=("asks", "never")), self.edit(build=("fresh_context", False)),
+                       self.edit(approve=("asks", "never")),
                        self.edit(verify=("on_fail", None))):
             code, got = self.verdict(repo, change)
             self.assertEqual((code, got["verdict"]), (1, "runs"), got)

@@ -33,34 +33,30 @@ BLOCKS = {
     "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "build-note"\nruns_in = ["engine", "session"]\n',
 }
 DEMO = {
-    "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": {}}],
-    "stages": [{"name": "All", "steps": ["plan", "approve", "build", "verify", "announce"]}],
+    "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True}],
     "steps": [
-        {"id": "plan", "type": "agent", "block": "repo:plan",
+        {"id": "plan", "block": "repo:plan",
          "before": [{"name": "has a task", "run": "test -n \"$FACTORY_TASK\""}]},
-        {"id": "approve", "type": "human", "block": "factory:approve", "description": "Approve the plan"},
-        {"id": "build", "type": "agent", "block": "repo:build", "fresh_context": True, "model": "haiku"},
-        {"id": "verify", "type": "check", "block": "factory:verify"},
-        {"id": "announce", "type": "event", "block": "factory:emit", "event": "demo.built"},
+        {"id": "approve", "block": "factory:approve", "description": "Approve the plan"},
+        {"id": "build", "block": "repo:build", "model": "haiku"},
+        {"id": "verify", "block": "factory:verify"},
+        {"id": "announce", "block": "factory:emit", "event": "demo.built"},
     ],
 }
 AFTER = {
     "name": "After a build", "runs_in": ["engine"], "triggers": [{"event": "demo.built"}, {"schedule": "0 6 * * 1"}],
-    "stages": [{"name": "All", "steps": ["note"]}],
-    "steps": [{"id": "note", "type": "check", "block": "factory:verify"}],
+    "steps": [{"id": "note", "block": "factory:verify"}],
 }
 
 
 LOOP = {  # a flow that, on its own event, emits it again: a chain the depth guard must stop
     "name": "Loop", "runs_in": ["engine"], "triggers": [{"event": "demo.loop"}],
-    "stages": [{"name": "All", "steps": ["plan", "again"]}],
-    "steps": [{"id": "plan", "type": "agent", "block": "repo:plan"},
-              {"id": "again", "type": "event", "block": "factory:emit", "event": "demo.loop"}],
+    "steps": [{"id": "plan", "block": "repo:plan"},
+              {"id": "again", "block": "factory:emit", "event": "demo.loop"}],
 }
 ON_MERGE = {
     "name": "On merge", "runs_in": ["engine"], "triggers": [{"event": "pr.merged"}],
-    "stages": [{"name": "All", "steps": ["note"]}],
-    "steps": [{"id": "note", "type": "check", "block": "factory:verify"}],
+    "steps": [{"id": "note", "block": "factory:verify"}],
 }
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys

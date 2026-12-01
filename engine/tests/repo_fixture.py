@@ -11,9 +11,8 @@ from pathlib import Path
 
 
 QA_FLOW = {
-    "name": "QA", "runs_in": ["engine"], "triggers": [{"schedule": "0 2 * * *"}, {"manual": {}}],
-    "stages": [{"name": "Check", "steps": ["check"]}],
-    "steps": [{"id": "check", "type": "check", "block": "factory:verify"}],
+    "name": "QA", "runs_in": ["engine"], "triggers": [{"schedule": "0 2 * * *"}, {"manual": True}],
+    "steps": [{"id": "check", "block": "factory:verify"}],
 }
 QA_SCHEDULE = "schedule/demo/flow-qa-0"
 

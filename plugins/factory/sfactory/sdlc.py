@@ -1,26 +1,24 @@
-"""The SDLC a project runs: processes built from blocks, started by triggers, passing gates.
+"""The SDLC a project runs: processes built from blocks, started by triggers.
 
 Every layer is data, and none names a project (reference: docs/factory-sdlc.md; design: docs/designs/sdlc.md):
 
-- the factory catalog, `plugins/factory/sdlc/catalog.toml`: the vocabularies (models, autonomy ladder, ask modes,
-  executors, outputs, tools, resources, events), the defaults per block kind, the default gates and the floors;
+- the factory catalog, `plugins/factory/sdlc/catalog.toml`: the vocabularies (models, ask modes, executors,
+  resources, events) and the defaults per block kind;
 - factory blocks, `plugins/factory/sdlc/blocks/<id>.toml`, referenced as `factory:<id>`;
 - factory templates, `plugins/factory/sdlc/processes/<id>.json`, a project's starting points;
 - the project, configured by `.factory.toml` [sdlc]: in its folder (default `.factory/`) its own blocks
-  (`blocks/<id>.toml`, referenced as `repo:<id>`), its processes (`processes/<id>.json`) and its gates
-  (`gates.json`);
+  (`blocks/<id>.toml`, referenced as `repo:<id>`) and its processes (`processes/<id>.json`);
 - the project's skills, each an agent block as it is, referenced as `skill:<name>` (its SKILL.md says what it does).
 
-`check` validates a project against all of them and names every problem with its file. This module owns the
-factory's meaning (blocks, settings, triggers, outputs, gates); the runtime's process validator owns how steps
-execute (`condition` syntax, placeholders), and the engine runs both. Values resolve step, then block defaults,
-then the catalog's defaults for the kind, and `resolve` says which one each came from.
+`check` validates a project against all of them and names every problem with its file. Only what an executor
+runs is accepted: a setting nothing reads is unknown. A step's kind is its block's; a step with `steps` is a
+parallel group; a step's `stage` starts a stage that lasts until the next one. Values resolve step, then block
+defaults, then the catalog's defaults for the kind, and `resolve` says which one each came from.
 """
 
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
 import os
 import re
@@ -36,34 +34,26 @@ from .config import Config
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
 KNOWN_EXECUTORS = ("session", "engine")  # where a skill can run as an agent step (CI runs checks only)
 KINDS = ("agent", "check", "command", "human", "event")
-PARALLEL = "parallel"  # a step that runs its `steps` at once; all must finish
+PARALLEL = "parallel"  # the kind of a step that groups `steps`: they run one after another today
 ID = re.compile(r"[a-z][a-z0-9-]*")
 EVENT = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+")
 REF = re.compile(r"(factory|repo|skill):([a-z][a-z0-9-]*)")
 EXIT_TARGETS = ("next", "end")  # besides a step id
 
-# Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS.
+# Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS. An agent step that (or
+# whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
-    "agent": frozenset({"model", "autonomy", "budget_minutes", "instructions", "tools", "outputs", "fresh_context",
-                        "before", "after"}),
+    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after"}),
     "check": frozenset({"blocking", "on_fail"}),
     "command": frozenset({"env", "on_fail"}),
-    "human": frozenset({"asks", "ask_when", "shows", "exits", "timeout_hours", "trusted_since"}),
+    "human": frozenset({"asks", "shows", "exits", "trusted_since"}),
     "event": frozenset({"event"}),
 }
-# No `condition` key (on a step or a trigger) until an executor evaluates one: a check that accepted it would promise
-# a branch that never happens.
-COMMON_KEYS = frozenset({"id", "type", "block", "description"})
-PARALLEL_KEYS = frozenset({"id", "type", "steps", "description"})
-BLOCK_KEYS = frozenset({
-    "kind", "name", "does", "status", "task", "skill", "run", "run_from", "inputs", "outputs", "emits", "runs_in",
-    "needs", "tools", "touches", "defaults",
-})
-PROCESS_KEYS = frozenset({"name", "description", "template", "runs_in", "triggers", "limits", "stages", "steps"})
-LIMIT_KEYS = frozenset({"concurrent", "budget_minutes", "budget_usd"})
-GATE_KEYS = frozenset({"id", "name", "on", "env", "requires", "asks", "ask_when", "trust_after", "trusted_since"})
-GATES_FILE_KEYS = frozenset({"autonomy_cap", "gates"})
-FLOOR_KEYS = frozenset({"id", "on", "reason", "paths", "first", "env"})
+COMMON_KEYS = frozenset({"id", "block", "stage", "description"})
+PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
+BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "touches", "defaults"})
+PROCESS_KEYS = frozenset({"name", "description", "runs_in", "triggers", "limits", "steps"})
+LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd"})
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 # A deterministic action an agent step runs before or after its agent: a shell command (`run`) or a repo script.
 HOOK_KEYS = frozenset({"name", "run", "script", "args", "blocking", "timeout_seconds"})
@@ -77,21 +67,15 @@ class SdlcError(ValueError):
 @dataclass
 class Catalog:
     models: list[str]
-    autonomy: list[str]
     asks: list[str]
     executors: list[str]
     human_outcomes: list[str]
-    input_types: list[str]
     trust_after: int
     max_retries: int
     chain_depth: int
-    outputs: dict[str, str]  # output -> least autonomy that may return it
-    tools: dict[str, str]
     resources: dict[str, str]
     events: dict[str, str]
     defaults: dict[str, dict[str, Any]]
-    default_gates: list[dict[str, Any]]
-    floors: list[dict[str, Any]]
 
 
 @dataclass
@@ -101,23 +85,13 @@ class Block:
     name: str
     does: str
     path: Path
-    status: str = "available"
-    task: str = ""  # the backlog item that builds a planned block
     skill: str = ""  # agent: the skill it runs
     run: list[str] = field(default_factory=list)  # check / command: the commands
     run_from: str = ""  # check / command: a .factory.toml setting holding the commands (e.g. "verify")
-    inputs: list[str] = field(default_factory=list)
-    outputs: dict[str, int] = field(default_factory=dict)  # output -> most per run
-    emits: list[str] = field(default_factory=list)
     runs_in: list[str] = field(default_factory=list)
     needs: list[str] = field(default_factory=list)  # .factory.toml settings that must be set
-    tools: list[str] = field(default_factory=list)
-    touches: str = ""  # a resource its steps touch (their gates apply)
+    touches: str = ""  # a resource its steps touch, shown with them (e.g. deploy)
     defaults: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def planned(self) -> bool:
-        return self.status == "planned"
 
 
 @dataclass
@@ -137,7 +111,6 @@ class Project:
     blocks: dict[str, Block]
     processes: dict[str, dict[str, Any]]  # id -> definition
     paths: dict[str, Path]  # process id -> its file
-    gates: dict[str, Any]  # the gates file, defaults filled
     report: Report  # problems found while loading
 
     @property
@@ -162,10 +135,10 @@ def _strs(value: Any) -> bool:
 def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     path = directory / "catalog.toml"
     raw = _toml(path)
-    lists = ("models", "autonomy", "asks", "executors", "human_outcomes", "input_types")
-    tables = ("outputs", "tools", "resources", "events")
+    lists = ("models", "asks", "executors", "human_outcomes")
+    tables = ("resources", "events")
     ints = ("trust_after", "max_retries", "chain_depth")
-    known = set(lists) | set(tables) | set(ints) | {"defaults", "default_gates", "floors"}
+    known = set(lists) | set(tables) | set(ints) | {"defaults"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
     for key in lists:
@@ -177,27 +150,21 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     for key in ints:
         if not isinstance(raw.get(key), int) or isinstance(raw[key], bool) or raw[key] < 1:
             raise SdlcError(f"{path}: {key} must be a whole number of at least 1")
-    if bad := [o for o, least in raw["outputs"].items() if least not in raw["autonomy"]]:
-        raise SdlcError(f"{path}: [outputs] {bad} name an autonomy level not in `autonomy`")
     if bad := [e for e in raw["events"] if not EVENT.fullmatch(e)]:
         raise SdlcError(f"{path}: event names {bad} must look like source.what (lowercase)")
     defaults = raw.get("defaults", {})
     if unknown := sorted(set(defaults) - set(KINDS)):
         raise SdlcError(f"{path}: [defaults] for unknown kinds {unknown}")
     catalog = Catalog(
-        models=raw["models"], autonomy=raw["autonomy"], asks=raw["asks"], executors=raw["executors"],
-        human_outcomes=raw["human_outcomes"], input_types=raw["input_types"], trust_after=raw["trust_after"],
-        max_retries=raw["max_retries"], chain_depth=raw["chain_depth"], outputs=raw["outputs"], tools=raw["tools"],
+        models=raw["models"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"],
+        trust_after=raw["trust_after"], max_retries=raw["max_retries"], chain_depth=raw["chain_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults,
-        default_gates=raw.get("default_gates", []), floors=raw.get("floors", []),
     )
     problems = []
     for kind, values in defaults.items():
+        problems += [f"[defaults.{kind}] {key}: not a {kind} setting" for key in values if key not in KIND_SETTINGS[kind]]
         for key, value in values.items():
-            problems += _setting_problems(kind, key, value, catalog, None, None)
-    for gate in catalog.default_gates:
-        problems += _gate_problems(gate, catalog)
-    problems += _floor_problems(catalog)
+            problems += _setting_problems(kind, key, value, catalog, None)
     if problems:
         raise SdlcError(f"{path}: " + "; ".join(problems))
     return catalog
@@ -216,32 +183,20 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     for key in ("name", "does"):
         if not isinstance(raw.get(key), str) or not raw[key].strip():
             problems.append(f"`{key}` is required (text)")
-    status = raw.get("status", "available")
-    if status not in ("available", "planned"):
-        problems.append('`status` is "available" or "planned"')
-    if status == "planned" and not isinstance(raw.get("task"), str):
-        problems.append("a planned block names the backlog `task` that builds it")
-    for key in ("inputs", "emits", "runs_in", "needs", "tools", "run"):
+    for key in ("runs_in", "needs", "run"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
-    outputs = raw.get("outputs", {})
-    if not isinstance(outputs, dict) or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in outputs.values()):
-        problems.append("`outputs` maps each output to the most per run (a whole number)")
-        outputs = {}
-    problems += [f"unknown output `{o}` (known: {', '.join(catalog.outputs)})" for o in outputs if o not in catalog.outputs]
     problems += [f"unknown executor `{x}`" for x in raw.get("runs_in", []) if x not in catalog.executors]
     if not raw.get("runs_in"):
         problems.append("`runs_in` names where it can run")
-    problems += [f"unknown tool `{t}`" for t in raw.get("tools", []) if t not in catalog.tools]
-    problems += [f"emits `{e}`: not an event name" for e in raw.get("emits", []) if not EVENT.fullmatch(e)]
     if raw.get("touches") and raw["touches"] not in catalog.resources:
         problems.append(f"touches unknown resource `{raw['touches']}`")
-    if kind == "agent" and status == "available" and not raw.get("skill"):
-        problems.append("an available agent names the `skill` it runs")
-    if kind in ("check", "command") and status == "available" and not (raw.get("run") or raw.get("run_from")):
+    if kind == "agent" and not raw.get("skill"):
+        problems.append("an agent names the `skill` it runs")
+    if kind in ("check", "command") and not (raw.get("run") or raw.get("run_from")):
         problems.append(f"a {kind} has `run` (commands) or `run_from` (a .factory.toml setting)")
-    if kind not in ("agent",) and (raw.get("skill") or raw.get("tools")):
-        problems.append("only an agent has a `skill` or `tools`")
+    if kind != "agent" and raw.get("skill"):
+        problems.append("only an agent has a `skill`")
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
         problems.append("`defaults` must be a table")
@@ -250,13 +205,12 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         if key not in KIND_SETTINGS[kind]:
             problems.append(f"defaults.{key}: not a {kind} setting (known: {', '.join(sorted(KIND_SETTINGS[kind]))})")
         else:
-            problems += [f"defaults.{p}" for p in _setting_problems(kind, key, value, catalog, None, None)]
+            problems += [f"defaults.{p}" for p in _setting_problems(kind, key, value, catalog, None)]
     block = Block(
-        ref=ref, kind=kind, name=str(raw.get("name", "")), does=str(raw.get("does", "")), path=path, status=status,
-        task=str(raw.get("task", "")), skill=str(raw.get("skill", "")), run=list(raw.get("run", [])),
-        run_from=str(raw.get("run_from", "")), inputs=list(raw.get("inputs", [])), outputs=dict(outputs),
-        emits=list(raw.get("emits", [])), runs_in=list(raw.get("runs_in", [])), needs=list(raw.get("needs", [])),
-        tools=list(raw.get("tools", [])), touches=str(raw.get("touches", "")), defaults=dict(defaults),
+        ref=ref, kind=kind, name=str(raw.get("name", "")), does=str(raw.get("does", "")), path=path,
+        skill=str(raw.get("skill", "")), run=list(raw.get("run", [])), run_from=str(raw.get("run_from", "")),
+        runs_in=list(raw.get("runs_in", [])), needs=list(raw.get("needs", [])), touches=str(raw.get("touches", "")),
+        defaults=dict(defaults),
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -322,7 +276,7 @@ def _json(path: Path) -> tuple[Any, list[str]]:
 
 
 def load(cfg: Config) -> Project:
-    """The project's SDLC: the factory's catalog and blocks, the project's blocks, processes and gates."""
+    """The project's SDLC: the factory's catalog and blocks, the project's skills, blocks and processes."""
     catalog = load_catalog()
     catalog.models = catalog.models + [m for m in cfg.sdlc.extra_models if m not in catalog.models]
     catalog.events = {**catalog.events, **{e: "this repo" for e in cfg.sdlc.extra_events}}
@@ -344,26 +298,15 @@ def load(cfg: Config) -> Project:
         report.errors += problems
         if data is not None:
             processes[path.stem], paths[path.stem] = data, path
-    gates_path = folder / "gates.json"
-    gates: dict[str, Any] = {}
-    if gates_path.is_file():
-        data, problems = _json(gates_path)
-        report.errors += problems
-        gates = data if isinstance(data, dict) else {}
-        if data is not None and not isinstance(data, dict):
-            report.errors.append(f"{gates_path}: must be an object")
-    gates = {"autonomy_cap": gates.get("autonomy_cap", catalog.autonomy[-1]),
-             "gates": gates.get("gates", catalog.default_gates), **{k: v for k, v in gates.items() if k not in ("autonomy_cap", "gates")}}
-    return Project(cfg=cfg, catalog=catalog, blocks=blocks, processes=processes, paths=paths, gates=gates, report=report)
+    return Project(cfg=cfg, catalog=catalog, blocks=blocks, processes=processes, paths=paths, report=report)
 
 
 # ------------------------------------------------------------------------------------------------------- validation
 
 
-def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, block: Block | None,
-                      step_ids: list[str] | None) -> list[str]:
-    """Problems with one setting's value. `block`: the step's block (caps outputs and tools); `step_ids`: the
-    process's earlier and all step ids, for exits and on_fail (None for a block default: not checked)."""
+def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_ids: list[str] | None) -> list[str]:
+    """Problems with one setting's value. `step_ids`: the process's earlier and all step ids, for exits and on_fail
+    (None for a block default: not checked)."""
     def one_of(options: list[str]) -> list[str]:
         return [] if value in options else [f"{key}: `{value}` is not one of {', '.join(options)}"]
 
@@ -373,37 +316,17 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, block: 
 
     if key == "model":
         return one_of(catalog.models)
-    if key == "autonomy":
-        return one_of(catalog.autonomy)
-    if key in ("budget_minutes", "timeout_hours"):
+    if key == "budget_minutes":
         return whole(1)
-    if key in ("fresh_context", "blocking"):
+    if key == "blocking":
         return [] if isinstance(value, bool) else [f"{key}: must be true or false"]
     if key == "trusted_since":
         ok = isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
         return [] if ok else ["trusted_since: the date the principal trusted it, YYYY-MM-DD (D-7)"]
-    if key in ("instructions", "shows", "ask_when", "env"):
+    if key in ("instructions", "shows", "env"):
         return [] if isinstance(value, str) and value.strip() else [f"{key}: must be text"]
     if key == "asks":
         return one_of(catalog.asks)
-    if key == "tools":
-        if not _strs(value):
-            return [f"{key}: must be a list of tool names"]
-        allowed = block.tools if block else list(catalog.tools)
-        return [f"tools: `{t}` is not one its block allows ({', '.join(allowed) or 'none'})" for t in value if t not in allowed]
-    if key == "outputs":
-        if not isinstance(value, dict):
-            return ["outputs: maps each output to the most per run"]
-        found = []
-        for name, most in value.items():
-            cap = block.outputs.get(name) if block else None
-            if block and cap is None:
-                found.append(f"outputs: `{name}` is not one its block produces ({', '.join(block.outputs) or 'none'})")
-            elif not isinstance(most, int) or isinstance(most, bool) or most < 0:
-                found.append(f"outputs.{name}: must be a whole number")
-            elif cap is not None and most > cap:
-                found.append(f"outputs.{name}: {most} is more than its block allows ({cap})")
-        return found
     if key == "event":
         return [] if isinstance(value, str) and EVENT.fullmatch(value) else [f"event: `{value}` is not an event name (source.what)"]
     if key == "exits":
@@ -485,14 +408,12 @@ def cron_problem(cron: Any) -> str | None:
 
 
 def emitted(process: dict[str, Any], blocks: dict[str, Block]) -> set[str]:
-    """Events a process may emit: its event steps and what its blocks declare."""
+    """Events a process may emit: its event steps."""
     found: set[str] = set()
     for step in _all_steps(process):
-        if step.get("type") == "event" and isinstance(step.get("event"), str):
-            found.add(step["event"])
         block = blocks.get(step.get("block", ""))
-        if block:
-            found.update(block.emits)
+        if block and block.kind == "event" and isinstance(step.get("event"), str):
+            found.add(step["event"])
     return found
 
 
@@ -501,7 +422,7 @@ def _all_steps(process: dict[str, Any]) -> list[dict[str, Any]]:
     for step in process.get("steps", []) if isinstance(process.get("steps"), list) else []:
         if isinstance(step, dict):
             out.append(step)
-            if step.get("type") == PARALLEL and isinstance(step.get("steps"), list):
+            if isinstance(step.get("steps"), list):
                 out += [s for s in step["steps"] if isinstance(s, dict)]
     return out
 
@@ -512,6 +433,8 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
         return ["must be an object"]
     cat, problems = project.catalog, []
     problems += [f"unknown key `{k}` (known: {', '.join(sorted(PROCESS_KEYS))})" for k in sorted(set(process) - PROCESS_KEYS)]
+    problems += [f"unknown key `{k}`: a step's stage is its own `stage`, and its kind is its block's"
+                 for k in ("stages",) if k in process]
     if not isinstance(process.get("name"), str) or not process["name"].strip():
         problems.append("`name` is required")
     runs_in = process.get("runs_in")
@@ -519,7 +442,7 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
         problems.append(f"`runs_in` lists where it may run ({', '.join(cat.executors)})")
         runs_in = []
     problems += [f"runs_in: unknown executor `{x}`" for x in runs_in if x not in cat.executors]
-    problems += _trigger_problems(process.get("triggers"), cat, known_events)
+    problems += _trigger_problems(process.get("triggers"), known_events)
     limits = process.get("limits", {})
     if not isinstance(limits, dict):
         problems.append("`limits` must be an object")
@@ -541,13 +464,13 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
         problems += _step_problems(step, project, runs_in, earlier, top_ids, inside=False)
         if isinstance(step, dict) and isinstance(step.get("id"), str):
             earlier.append(step["id"])
-    problems += _stage_problems(process.get("stages"), top_ids)
+    problems += _stage_problems(steps)
     return problems
 
 
-def _trigger_problems(triggers: Any, cat: Catalog, known_events: set[str]) -> list[str]:
+def _trigger_problems(triggers: Any, known_events: set[str]) -> list[str]:
     if not isinstance(triggers, list) or not triggers:
-        return ["`triggers` lists what starts it: {\"event\": …}, {\"schedule\": …} or {\"manual\": {…}}"]
+        return ["`triggers` lists what starts it: {\"event\": …}, {\"schedule\": …} or {\"manual\": true}"]
     found = []
     for n, trigger in enumerate(triggers, 1):
         where = f"triggers[{n}]"
@@ -564,36 +487,30 @@ def _trigger_problems(triggers: Any, cat: Catalog, known_events: set[str]) -> li
         elif "schedule" in trigger:
             if problem := cron_problem(trigger["schedule"]):
                 found.append(f"{where}: {problem}")
-        else:
-            manual = trigger["manual"]
-            inputs = manual.get("inputs", {}) if isinstance(manual, dict) else None
-            if not isinstance(inputs, dict) or set(manual) - {"inputs"}:
-                found.append(f"{where}: manual is {{\"inputs\": {{name: type}}}}")
-                continue
-            found += [f"{where}: input `{k}` has unknown type `{v}` ({', '.join(cat.input_types)})"
-                      for k, v in inputs.items() if v not in cat.input_types]
+        elif trigger["manual"] is not True:
+            found.append(f"{where}: by hand is {{\"manual\": true}}")
     return found
 
 
-def _stage_problems(stages: Any, top_ids: list[Any]) -> list[str]:
-    if not isinstance(stages, list) or not stages:
-        return ["`stages` groups the steps: [{\"name\": …, \"steps\": [ids]}]"]
-    found, placed, names = [], [], []
-    for stage in stages:
-        if not isinstance(stage, dict) or set(stage) != {"name", "steps"} or not _strs(stage.get("steps")) \
-                or not isinstance(stage.get("name"), str) or not stage["name"].strip():
-            found.append("each stage is {\"name\": text, \"steps\": [step ids]}")
+def stages(steps: list[Any]) -> list[tuple[str, list[str]]]:
+    """(stage name, its top-level step ids) in order: a step's `stage` starts a stage that lasts until the next
+    one; steps before the first named stage are in a stage named ""."""
+    out: list[tuple[str, list[str]]] = []
+    for step in steps:
+        if not isinstance(step, dict):
             continue
-        names.append(stage["name"])
-        placed += stage["steps"]
-    found += [f"stage `{n}` appears twice" for n in sorted({n for n in names if names.count(n) > 1})]
-    found += [f"stages name `{i}`, which is not a top-level step" for i in placed if i not in top_ids]
-    found += [f"step `{i}` is in no stage" for i in top_ids if isinstance(i, str) and i not in placed]
-    found += [f"step `{i}` is in more than one stage" for i in sorted({i for i in placed if placed.count(i) > 1})]
-    order = [i for i in top_ids if i in placed]
-    if not found and [i for i in placed] != order:
-        found.append("stages list the steps in a different order than `steps`")
-    return found
+        if isinstance(step.get("stage"), str) or not out:
+            out.append((str(step.get("stage", "")), []))
+        out[-1][1].append(str(step.get("id")))
+    return out
+
+
+def _stage_problems(steps: list[Any]) -> list[str]:
+    found = [f"step `{s.get('id')}`: stage must be a name (text)" for s in steps
+             if isinstance(s, dict) and "stage" in s and (not isinstance(s["stage"], str) or not s["stage"].strip())]
+    names = [name for name, _ in stages(steps) if name]
+    return found + [f"stage `{n}` starts twice: a stage's steps stand together" for n in sorted({n for n in names
+                                                                                               if names.count(n) > 1})]
 
 
 def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: list[str], top_ids: list[Any],
@@ -605,10 +522,9 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
     found = []
     if not isinstance(sid, str) or not ID.fullmatch(sid):
         found.append("needs an `id`: lowercase letters, digits and dashes")
-    kind = step.get("type")
-    if "condition" in step and (not isinstance(step["condition"], str) or not step["condition"].strip()):
-        found.append("condition must be an expression")
-    if kind == PARALLEL:
+    if inside and "stage" in step:
+        found.append("a step inside a parallel group takes the group's stage")
+    if "steps" in step:
         if inside:
             found.append("a parallel step can't sit inside another")
         found += [f"unknown key `{k}`" for k in sorted(set(step) - PARALLEL_KEYS)]
@@ -620,51 +536,27 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
         for sub in inner:
             problems += _step_problems(sub, project, runs_in, earlier, top_ids, inside=True)
         return problems
-    if kind not in KINDS:
-        return [f"{label}: `type` is one of {', '.join(KINDS + (PARALLEL,))}"]
-    found += [f"unknown key `{k}` (a {kind} step has: {', '.join(sorted(COMMON_KEYS | KIND_SETTINGS[kind]))})"
-              for k in sorted(set(step) - COMMON_KEYS - KIND_SETTINGS[kind])]
     ref = step.get("block")
     block = project.blocks.get(ref) if isinstance(ref, str) else None
     if block is None:
-        found.append(f"block `{ref}` not found (factory:<id>, repo:<id> or skill:<name>)")
-    else:
-        if block.kind != kind:
-            found.append(f"block `{ref}` is a {block.kind}, the step's type is {kind}")
-        if block.planned:
-            found.append(f"block `{ref}` is planned ({block.task}), not available yet")
-        if missing := [x for x in runs_in if x not in block.runs_in]:
-            found.append(f"block `{ref}` can't run in {', '.join(missing)} (it runs in {', '.join(block.runs_in)})")
-        for need in block.needs:
-            if not getattr(project.cfg, need, None):
-                found.append(f"block `{ref}` needs `{need}` set in .factory.toml")
+        return [f"{label}: " + p for p in found + [f"block `{ref}` not found (factory:<id>, repo:<id> or skill:<name>)"]]
+    kind = block.kind
+    found += [f"unknown key `{k}` (a {kind} step has: {', '.join(sorted(COMMON_KEYS | KIND_SETTINGS[kind]))})"
+              for k in sorted(set(step) - COMMON_KEYS - KIND_SETTINGS[kind])]
+    if missing := [x for x in runs_in if x not in block.runs_in]:
+        found.append(f"block `{ref}` can't run in {', '.join(missing)} (it runs in {', '.join(block.runs_in)})")
+    for need in block.needs:
+        if not getattr(project.cfg, need, None):
+            found.append(f"block `{ref}` needs `{need}` set in .factory.toml")
     cat = project.catalog
     for key in sorted(set(step) & KIND_SETTINGS.get(kind, frozenset())):
         ids = earlier if key == "on_fail" else [i for i in top_ids if isinstance(i, str)] if key == "exits" else None
-        found += _setting_problems(kind, key, step[key], cat, block, ids)
-    if block and block.kind == kind and kind in ("agent", "human"):
-        values = resolve(step, block, cat)
-        if kind == "agent":
-            level = values["autonomy"][0]
-            cap = project.gates.get("autonomy_cap")
-            if level in cat.autonomy and cap in cat.autonomy and cat.autonomy.index(level) > cat.autonomy.index(cap):
-                found.append(f"autonomy `{level}` is above the project's cap `{cap}`")
-            if "model" in step and "session" in runs_in and not values.get("fresh_context", (False,))[0]:
-                found.append("`model` is set, but in a session this step runs in the conversation (fresh_context "
-                             "false) and uses the conversation's model; give it `fresh_context: true` to run on its own "
-                             "model")
-            outputs = values.get("outputs", ({}, ""))[0] or {}
-            for name in outputs:
-                least = cat.outputs.get(name)
-                if least and level in cat.autonomy and cat.autonomy.index(level) < cat.autonomy.index(least):
-                    found.append(f"output `{name}` needs autonomy `{least}` or more (the step has `{level}`)")
-        if kind == "human" and values["asks"][0] == "when" and not values.get("ask_when", (None,))[0]:
-            found.append("asks `when` needs `ask_when` (the rule)")
-        if kind == "human" and "trusted_since" in step and values["asks"][0] != "until-trusted":
-            found.append("`trusted_since` belongs only to a step that asks until-trusted (D-7)")
+        found += _setting_problems(kind, key, step[key], cat, ids)
+    if kind == "human" and "trusted_since" in step and resolve(step, block, cat)["asks"][0] != "until-trusted":
+        found.append("`trusted_since` belongs only to a step that asks until-trusted (D-7)")
     if kind == "event" and "event" not in step:
         found.append("an event step names its `event`")
-    if kind == "command" and block and block.touches == "deploy" and "env" not in step and "env" not in block.defaults:
+    if kind == "command" and block.touches == "deploy" and "env" not in step and "env" not in block.defaults:
         found.append("a deploy step names its `env`")
     return [f"{label}: {p}" for p in found]
 
@@ -680,79 +572,7 @@ def resolve(step: dict[str, Any], block: Block, catalog: Catalog) -> dict[str, t
             out[key] = (block.defaults[key], "block")
         elif key in base:
             out[key] = (base[key], "catalog")
-    if block.kind == "agent":
-        out.setdefault("outputs", (dict(block.outputs), "block"))
-        out.setdefault("tools", (list(block.tools), "block"))
     return out
-
-
-def _gate_problems(gate: Any, catalog: Catalog) -> list[str]:
-    if not isinstance(gate, dict):
-        return ["each gate is an object"]
-    gid = gate.get("id", "?")
-    found = [f"unknown key `{k}`" for k in sorted(set(gate) - GATE_KEYS)]
-    if not isinstance(gate.get("id"), str) or not ID.fullmatch(gate["id"]):
-        found.append("`id`: lowercase letters, digits and dashes")
-    if not isinstance(gate.get("name"), str) or not gate["name"].strip():
-        found.append("`name` is required")
-    if gate.get("on") not in catalog.resources:
-        found.append(f"`on` is one of {', '.join(catalog.resources)}")
-    if "env" in gate and (not isinstance(gate["env"], str) or not gate["env"].strip()):
-        found.append("`env` must be text")
-    if "requires" in gate and not _strs(gate["requires"]):
-        found.append("`requires` lists check names")
-    asks = gate.get("asks", "always")
-    if asks not in catalog.asks:
-        found.append(f"`asks` is one of {', '.join(catalog.asks)}")
-    if asks == "when" and not (isinstance(gate.get("ask_when"), str) and gate["ask_when"].strip()):
-        found.append("asks `when` needs `ask_when`")
-    if "trust_after" in gate and (not isinstance(gate["trust_after"], int) or isinstance(gate["trust_after"], bool) or gate["trust_after"] < 1):
-        found.append("`trust_after` is a whole number of at least 1")
-    if "trusted_since" in gate:
-        if asks != "until-trusted":
-            found.append("`trusted_since` belongs only to a gate that asks until-trusted")
-        try:
-            dt.date.fromisoformat(str(gate["trusted_since"]))
-        except ValueError:
-            found.append("`trusted_since` is a date, YYYY-MM-DD")
-    return [f"gate `{gid}`: {p}" for p in found]
-
-
-def _floor_problems(catalog: Catalog) -> list[str]:
-    found, ids = [], []
-    for floor in catalog.floors:
-        if not isinstance(floor, dict):
-            found.append("each floor is a table")
-            continue
-        fid = floor.get("id")
-        ids.append(fid)
-        if unknown := sorted(set(floor) - FLOOR_KEYS):
-            found.append(f"floor `{fid}`: unknown keys {unknown}")
-        if floor.get("on") not in catalog.resources:
-            found.append(f"floor `{fid}`: `on` is one of {', '.join(catalog.resources)}")
-        if not isinstance(floor.get("reason"), str):
-            found.append(f"floor `{fid}`: `reason` is required")
-        if "paths" in floor and not _strs(floor["paths"]):
-            found.append(f"floor `{fid}`: `paths` lists globs")
-    found += [f"floor id `{i}` is used twice" for i in sorted({str(i) for i in ids if ids.count(i) > 1})]
-    return found
-
-
-def gates_problems(project: Project) -> list[str]:
-    gates, cat = project.gates, project.catalog
-    found = [f"unknown key `{k}`" for k in sorted(set(gates) - GATES_FILE_KEYS)]
-    if gates.get("autonomy_cap") not in cat.autonomy:
-        found.append(f"autonomy_cap is one of {', '.join(cat.autonomy)}")
-    entries = gates.get("gates")
-    if not isinstance(entries, list):
-        return found + ["`gates` must be a list"]
-    ids = [g.get("id") for g in entries if isinstance(g, dict)]
-    found += [f"gate id `{i}` is used twice" for i in sorted({str(i) for i in ids if ids.count(i) > 1})]
-    floors = {f.get("id") for f in cat.floors}
-    found += [f"gate `{i}`: that id is a factory floor, which a project can't change" for i in ids if i in floors]
-    for gate in entries:
-        found += _gate_problems(gate, cat)
-    return found
 
 
 def event_cycles(project: Project) -> list[list[str]]:
@@ -782,7 +602,7 @@ def event_cycles(project: Project) -> list[list[str]]:
 
 
 def check(cfg: Config) -> Report:
-    """Validate the project's blocks, processes and gates. Problems name their file."""
+    """Validate the project's blocks and processes. Problems name their file."""
     project = load(cfg)
     report = project.report
     events = set(project.catalog.events)
@@ -812,8 +632,6 @@ def check(cfg: Config) -> Report:
     for block in project.blocks.values():
         if block.run_from and not getattr(cfg, block.run_from, None):
             report.errors.append(f"{block.path}: run_from `{block.run_from}` is not a .factory.toml setting with commands")
-    gates_file = project.dir / "gates.json"
-    report.errors += [f"{gates_file}: {p}" for p in gates_problems(project)]
     for cycle in event_cycles(project):
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")
@@ -830,20 +648,17 @@ def card(project: Project, ref: str) -> dict[str, Any]:
             if s.get("block") == ref]
     return {
         "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
-        "status": block.status if not block.planned else f"planned ({block.task})",
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
         "skill": block.skill, "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
-        "inputs": block.inputs, "outputs": block.outputs, "emits": block.emits, "runs_in": block.runs_in,
-        "needs": block.needs, "tools": block.tools, "touches": block.touches,
+        "runs_in": block.runs_in, "needs": block.needs, "touches": block.touches,
         "defaults": {**project.catalog.defaults.get(block.kind, {}), **block.defaults}, "used_by": used,
     }
 
 
 def _card_text(c: dict[str, Any]) -> str:
-    lines = [f"{c['name']}  ({c['kind']}, {c['ref']}, {c['status']})", f"  {c['does']}", ""]
-    for label, key in (("Source", "source"), ("Skill", "skill"), ("Runs", "run"), ("Inputs", "inputs"),
-                       ("Outputs", "outputs"), ("Emits", "emits"), ("Runs in", "runs_in"), ("Needs", "needs"),
-                       ("Tools", "tools"), ("Touches", "touches"), ("Defaults", "defaults"), ("Used by", "used_by")):
+    lines = [f"{c['name']}  ({c['kind']}, {c['ref']})", f"  {c['does']}", ""]
+    for label, key in (("Source", "source"), ("Skill", "skill"), ("Runs", "run"), ("Runs in", "runs_in"),
+                       ("Needs", "needs"), ("Touches", "touches"), ("Defaults", "defaults"), ("Used by", "used_by")):
         value = c[key]
         if isinstance(value, dict):
             value = ", ".join(f"{k} {v}" for k, v in value.items())
@@ -879,9 +694,9 @@ def write_process(project: Project, pid: str, process: dict[str, Any]) -> Path:
 
 
 def main(argv: list[str], cfg: Config) -> int:
-    ap = argparse.ArgumentParser(prog="factory sdlc", description="the project's SDLC: blocks, processes, gates")
+    ap = argparse.ArgumentParser(prog="factory sdlc", description="the project's SDLC: blocks and processes")
     sub = ap.add_subparsers(dest="action", required=True)
-    sub.add_parser("check", help="validate the project's blocks, processes and gates")
+    sub.add_parser("check", help="validate the project's blocks and processes")
     sub.add_parser("blocks", help="every block this project can use").add_argument("--json", action="store_true")
     bp = sub.add_parser("block", help="one block's card")
     bp.add_argument("ref")
@@ -974,7 +789,7 @@ def main(argv: list[str], cfg: Config) -> int:
             print(json.dumps(cards, indent=2))
         else:
             for c in cards:
-                print(f"{c['ref']:<28} {c['kind']:<8} {c['status']:<16} {c['name']}")
+                print(f"{c['ref']:<28} {c['kind']:<8} {c['name']}")
         return 0
     if args.action == "block":
         if args.ref not in project.blocks:
@@ -992,7 +807,7 @@ def main(argv: list[str], cfg: Config) -> int:
         for step in _all_steps(proc):
             block = project.blocks.get(step.get("block", ""))
             values = resolve(step, block, project.catalog) if block else {}
-            steps.append({"id": step.get("id"), "type": step.get("type"), "block": step.get("block"),
+            steps.append({"id": step.get("id"), "type": block.kind if block else "", "block": step.get("block"),
                           "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()}})
         if args.json:
             print(json.dumps({"process": args.process, "name": proc.get("name"), "steps": steps}, indent=2))
@@ -1019,7 +834,6 @@ def main(argv: list[str], cfg: Config) -> int:
         if problems:
             print(problems[0], file=sys.stderr)
             return 1
-        data = {**data, "template": args.template}
         try:
             print(f"wrote {write_process(project, args.process, data)}")
         except SdlcError as e:

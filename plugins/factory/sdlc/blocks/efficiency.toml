@@ -2,11 +2,7 @@ kind = "agent"
 name = "Efficiency reviewer"
 does = "Scans agent sessions, factory runs and the app's own model calls for wasted tokens and repeated work, and turns each pattern into a concrete fix: a task or a small PR."
 skill = "efficiency"
-inputs = ["[efficiency] in .factory.toml: scope, window, sources, thresholds"]
-outputs = { pr = 1, task = 5, report = 1 }
 runs_in = ["engine", "session"]
-tools = ["github-read", "github-write"]
 [defaults]
 model = "sonnet"
-autonomy = "pr"
 budget_minutes = 60

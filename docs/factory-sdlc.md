@@ -1,4 +1,4 @@
-# SDLC reference: blocks, processes, gates
+# SDLC reference: blocks and processes
 
 How a project's SDLC is written down (design: [designs/sdlc.md](designs/sdlc.md)). Everything is data and every
 layer is configurable; none of it names a project. `factory sdlc check` validates a project against all of it, and
@@ -12,8 +12,7 @@ the factory's tests validate the factory's own layers.
 | Project settings | `.factory.toml` `[sdlc]` | — | a PR to the repo |
 | Project skills | `<skills dir>/<name>/SKILL.md` | `skill:<name>` | a PR to the repo (the skill is the block) |
 | Project blocks | `<dir>/blocks/<id>.toml` | `repo:<id>` | a PR to the repo; only for defaults of its own on top of a skill |
-| Project processes | `<dir>/processes/<id>.json` | the file name | the Desk's publish (a PR) or `factory sdlc new` |
-| Project gates | `<dir>/gates.json` | — | the Desk's publish (a PR) |
+| Project processes | `<dir>/processes/<id>.json` | the file name | the Desk (a PR) or `factory sdlc new` |
 
 `<dir>` is `[sdlc] dir`, `.factory` by default. The engine and CI read these files from the default branch, so a
 PR can't loosen the rules that judge it (D-14).
@@ -21,9 +20,9 @@ PR can't loosen the rules that judge it (D-14).
 ## Commands
 
 ```sh
-factory sdlc check                       # validate the project's blocks, processes and gates; exit 1 on a problem
-factory sdlc blocks [--json]             # every block the project can use, with its status
-factory sdlc block REF [--json]          # one block's card: what it does, inputs, outputs, events, needs, where used
+factory sdlc check                       # validate the project's blocks and processes; exit 1 on a problem
+factory sdlc blocks [--json]             # every block the project can use
+factory sdlc block REF [--json]          # one block's card: what it does, where it runs, what it needs, where used
 factory sdlc show PROCESS [--json]       # a process with each step's settings resolved, and where each came from
 factory sdlc templates                   # the factory's template processes
 factory sdlc new PROCESS --from TEMPLATE # copy a template into <dir>/processes/ (validated; never overwrites)
@@ -46,9 +45,9 @@ repo's skills in order; `skill:model` gives a step its own context on that model
 step before it). The Desk's **Add a flow…** page is the same, with a preview before the PR.
 
 `diff` says what a change does to the SDLC (F-62). **settings**: only a step's `model`, `budget_minutes`,
-`timeout_hours` or `description`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same
-commands in the same order behind the same people. **runs**: anything else in the SDLC folder (commands, scripts,
-`before`/`after`, steps or their order, triggers, `asks`, autonomy, tools, gates, a block's commands), reviewed as
+`description` or `stage`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same commands
+in the same order behind the same people. **runs**: anything else in the SDLC folder (commands, scripts,
+`before`/`after`, steps or their order, triggers, `asks`, limits, a block's commands), reviewed as
 code. **outside**: a file outside the folder. A product's CI runs `factory sdlc check` and gates a light path on
 `factory sdlc diff origin/<default> --require settings`.
 
@@ -96,7 +95,7 @@ no step are shown as "outside any step".
 
 ```toml
 [sdlc]
-dir = ".factory"                 # the project's folder: processes/, gates.json, blocks/
+dir = ".factory"                 # the project's folder: processes/, blocks/
 skills_dirs = [".claude/skills"] # where a repo agent's `skill` lives (<dir>/<skill>/SKILL.md)
 extra_models = []                # model aliases beyond the catalog's
 extra_events = []                # event names this repo's sources deliver, beyond the catalog's
@@ -104,68 +103,62 @@ extra_events = []                # event names this repo's sources deliver, beyo
 
 ## The catalog
 
-The vocabularies every other layer uses:
+The vocabularies every other layer uses. Only what an executor runs is here: a key nothing reads is unknown.
 
 | Key | Holds |
 |-----|-------|
 | `models` | model tier aliases an agent may name (F-41 maps them to real models) |
-| `autonomy` | the autonomy ladder, least to most (`read`, `edit`, `pr`); an agent never merges |
-| `asks` | how a human step or gate asks: `always`, `until-trusted`, `when` (with `ask_when`), `never` |
-| `executors` | where a process may run: `session`, `engine`, `ci` |
+| `asks` | how a human step asks: `always`, `until-trusted`, `never` |
+| `executors` | where a process may run: `session`, `engine` |
 | `human_outcomes` | a human step's exits |
-| `input_types` | what a click asks for |
 | `trust_after`, `max_retries`, `chain_depth` | defaults and limits |
-| `[outputs]` | each output an agent may return, and the least autonomy that may return it |
-| `[tools]`, `[resources]`, `[events]` | the tools agents may use, what gates guard, the events the factory delivers |
+| `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production"), the events the factory delivers |
 | `[defaults.<kind>]` | settings a step takes when neither it nor its block sets them |
-| `[[default_gates]]` | a project's gates until its `gates.json` says otherwise |
-| `[[floors]]` | always-ask rules no project can change (D-11): `id`, `on`, `reason`, `paths` (globs, `{dir}` = the project's folder), `first` |
 
 ## Blocks
 
-A block is one kind of thing a step can do. Its file name is its id.
+A block is one kind of thing a step can do. Its file name is its id. A project's skill is a block as it is
+(`skill:<name>`); a project's own block file (`repo:<id>`) is for defaults of its own on top of a skill.
 
 ```toml
 kind = "agent"                   # agent | check | command | human | event
 name = "Upgrade agent"
 does = "One paragraph in plain words."
-status = "available"             # or "planned", with task = "F-…"
 skill = "upgrade"                # agent: the skill it runs
 run = ["skillcheck . --strict"]  # check / command: its commands …
 run_from = "verify"              # … or the .factory.toml setting that holds them
-inputs = ["the repo's manifests"]
-outputs = { pr = 3, task = 20 }  # what it may return, and the most per run
-emits = ["upgrade.risky_found"]
 runs_in = ["engine", "session"]
 needs = ["verify"]               # .factory.toml settings that must be set
-tools = ["github-read", "github-write"]
-touches = "deploy"               # a resource; its steps pass that resource's gates
+touches = "deploy"               # what its steps touch (its command steps name their env)
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
-autonomy = "pr"
 ```
 
 ## Processes
 
 ```json
 {
-  "name": "Upgrade",
+  "name": "Feature delivery",
   "description": "…",
-  "template": "upgrade",
   "runs_in": ["engine", "session"],
-  "triggers": [{"schedule": "0 6 * * 1"}, {"event": "pr.merged"}, {"manual": {"inputs": {"task": "task"}}}],
-  "limits": {"concurrent": 1, "budget_minutes": 120},
-  "stages": [{"name": "Upgrade", "steps": ["upgrade"]}],
-  "steps": [{"id": "upgrade", "type": "agent", "block": "factory:upgrade", "model": "opus"}]
+  "triggers": [{"schedule": "0 6 * * 1"}, {"event": "pr.merged"}, {"manual": true}],
+  "limits": {"budget_minutes": 120, "budget_usd": 20},
+  "steps": [
+    {"id": "design", "block": "skill:design-task", "stage": "Design"},
+    {"id": "review", "block": "skill:review-design", "model": "opus", "description": "Design review"},
+    {"id": "approve", "block": "factory:approve", "exits": {"changes": "design"}},
+    {"id": "build", "block": "skill:implement-feature", "stage": "Build", "model": "opus"},
+    {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 2}}
+  ]
 }
 ```
 
 - **Triggers:** exactly one of `event` (a catalog event, an `[sdlc] extra_events` name, or one a process emits),
-  `schedule` (five numeric cron fields, in the engine's time zone) or `manual` (with typed `inputs`).
-- **Stages** list every top-level step once, in the order of `steps`.
-- **Steps:** each has `id`, `type` (the block's kind, or `parallel`), `block` and, optionally, `description`. A
-  `parallel` step groups two or more `steps`; both executors run them one after another today (running them at once
-  is layer 1 of the roadmap, F-26). No `condition` key yet: `check` refuses one until an executor evaluates it.
+  `schedule` (five numeric cron fields, in the engine's time zone) or `manual: true` (by hand).
+- **Steps:** each has `id`, `block` and, optionally, `stage` and `description` (its name). Its kind is its block's.
+  A step's `stage` starts a stage that lasts until the next step that names one; a stage starts once. A step with
+  `steps` (two or more) is a parallel group, run one after another today (at once is layer 1, F-26). No `condition`
+  key yet: `check` refuses one until an executor evaluates it.
 - **Event runs** keep the event, its data (names, numbers, branches, links) and their depth in a chain of flows
   starting each other; an agent step's prompt says what started the run, and an event step starts the next flows one
   level deeper, up to the catalog's `chain_depth`.
@@ -173,10 +166,10 @@ autonomy = "pr"
 
 | Kind | Settings |
 |------|----------|
-| agent | `model`, `autonomy` (at most the project's cap; enough for each output), `budget_minutes`, `instructions`, `tools` (a subset of its block's), `outputs` (a subset of its block's, at most its caps), `fresh_context`, `before`, `after` |
+| agent | `model`, `budget_minutes`, `instructions`, `before`, `after` |
 | check | `blocking`, `on_fail` (`back_to` an earlier step, `retries` up to the catalog's `max_retries`) |
 | command | `env` (required when its block touches `deploy`), `on_fail` |
-| human | `asks`, `ask_when`, `shows`, `exits` (outcome to a step id, `next` or `end`), `timeout_hours` |
+| human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `trusted_since` (with `until-trusted`) |
 | event | `event` (required) |
 
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
@@ -185,9 +178,9 @@ order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}
 `timeout_seconds` (default 600). They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
 `$FACTORY_TASK` and `$FACTORY_ATTEMPT`. A script must exist in the repo and be executable.
 
-**`model` takes effect.** In a session, an agent step with `fresh_context` runs as a subagent on its own model; one
-without runs in the conversation on its model, so `check` refuses a `model` there when the process may run in a
-session.
+**A model means its own context.** In a session, an agent step whose step or block names a model runs as a fresh
+subagent on it; one without runs in the conversation on its model. The engine runs every step as its own session, on
+its model or the catalog's default.
 
 A step's value wins over its block's default, which wins over the catalog's `[defaults.<kind>]`. `factory sdlc show`
 says which one each value came from.
@@ -195,23 +188,6 @@ says which one each value came from.
 Processes that start each other through events in a loop are reported as a warning; the engine stops such a chain
 at the catalog's `chain_depth`.
 
-## Gates
-
-```json
-{
-  "autonomy_cap": "pr",
-  "gates": [
-    {"id": "merge", "name": "Merge", "on": "merge", "requires": ["factory / gate"], "asks": "until-trusted",
-     "trust_after": 10, "trusted_since": "2026-12-01"},
-    {"id": "production", "name": "Production deploy", "on": "deploy", "env": "production", "asks": "always"}
-  ]
-}
-```
-
-Without the file, the catalog's `default_gates` apply and the cap is the top of the ladder. `trusted_since` belongs
-only to a gate that asks `until-trusted` (D-7). A gate can't take a floor's id.
-
 ## Who checks what
 
-`factory sdlc check` owns the factory's meaning: blocks, settings, triggers, outputs, autonomy and gates, and is
-what a product's CI runs. The engine reads only what `check` accepts, from the default branch.
+`factory sdlc check` owns the factory's meaning: blocks, settings and triggers, and is what a product's CI runs. The engine reads only what `check` accepts, from the default branch.
