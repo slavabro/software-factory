@@ -373,6 +373,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         status, headers, script = self.get("/desk.js")  # Esc closes a panel; served by the desk, so the CSP allows it
         self.assertEqual((status, headers["content-type"].split(";")[0]), (200, "text/javascript"))
         self.assertIn('ev.key === "Escape"', script)
+        self.assertIn("form[data-dirty]", script)  # a save comes alive once something in its form changes
         # the skill, read from the default branch by step, never by path
         status, _, skill = self.get("/skill?repo=demo&process=feature&step=build")
         self.assertEqual(status, 200, skill)
@@ -441,6 +442,11 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("2 changes not published", body)  # the step, then its new stage
         self.follow("draft-add", repo="demo", process="feature", step="build", op="move", to="earlier")
         body = self.follow("draft-add", repo="demo", process="feature", step="build", **{"f.model": "haiku"})
+        # the panel the change was made in says so, with the draft's count and Review, not only the bar behind it
+        panel = body.split('<aside class="drawer" id="step-build"')[1].split("</aside>")[0]
+        self.assertIn("Added to the draft</span></span><span>Runs on · Build: Sonnet → <strong>Haiku</strong>", panel)
+        self.assertIn("4 changes not published", panel)
+        self.assertIn('name="action" value="draft-publish"', panel)
         self.assertIn("4 changes not published", body)  # the insert is two: the step, then its stage
         self.assertIn('<span class="draft-mark">new</span>', body)
         self.assertIn('<span class="draft-mark">moved</span>', body)
@@ -449,9 +455,11 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         # undo the model change; a refused edit says why and leaves the draft as it was
         body = self.follow("draft-undo", repo="demo", process="feature", index="3")
         self.assertIn("3 changes not published", body)
-        status, _, page = self.post("draft-add", repo="demo", process="feature", step="design", op="move", to="earlier")
-        self.assertEqual(status, 409)
-        self.assertIn("the first step already", page)
+        page = self.follow("draft-add", repo="demo", process="feature", step="design", op="move", to="earlier")
+        panel = page.split('<aside class="drawer" id="step-design"')[1].split("</aside>")[0]
+        self.assertIn("Not added</span></span><span>it is the first step already", panel)  # in its own panel
+        again = self.get("/flow?repo=demo&process=feature&done=refused&step=design")[2]
+        self.assertNotIn("Not added", again)  # shown once, never read from the URL
         # reviewed, then one PR with the new shape
         status, _, review = self.get("/confirm?action=draft-publish&repo=demo&process=feature")
         self.assertEqual(status, 200, review)

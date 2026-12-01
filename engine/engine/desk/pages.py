@@ -196,20 +196,25 @@ def draft_form(fields: dict[str, str], inner: str, label: str, form: str, css: s
                note: str = "") -> str:
     """A form whose answer goes into the flow's draft (nothing is published until the draft is reviewed)."""
     note_html = f'<span class="help">{e(note)}</span>' if note else ""
-    return (f'<form method="post" action="/act/draft-add" class="{css}">{hidden({**fields, "form": form})}{inner}'
-            f'<div class="setting wide submit"><button type="submit">{e(label)}</button>{note_html}</div></form>')
+    return (f'<form method="post" action="/act/draft-add" class="{css}" data-dirty>{hidden({**fields, "form": form})}'
+            f'{inner}<div class="setting wide submit"><button type="submit" class="secondary">{e(label)}</button>'
+            f'{note_html}</div></form>')
 
 
-def draft_button(fields: dict[str, str], label: str, form: str, quiet: bool = True) -> str:
-    """One click into the draft (moves and removals: undoable there, reviewed before anything is published)."""
+def draft_button(fields: dict[str, str], label: str, form: str, danger: bool = False) -> str:
+    """One click into the draft (moves and removals: undoable there, reviewed before anything is published). A
+    removal says so with its shape and word, never its colour alone."""
+    css, text = ("danger", f'<span aria-hidden="true">✕</span> {e(label)}') if danger else ("secondary", e(label))
     return (f'<form method="post" action="/act/draft-add" class="act">{hidden({**fields, "form": form})}'
-            f'<button type="submit"{" class=quiet" if quiet else ""}>{e(label)}</button></form>')
+            f'<button type="submit" class="{css}">{text}</button></form>')
 
 
-def post_form(action: str, fields: dict[str, str], label: str, form: str, inputs: str = "") -> str:
-    """A button that makes the change (`inputs`: the form's own fields, HTML)."""
+def post_form(action: str, fields: dict[str, str], label: str, form: str, inputs: str = "", css: str = "") -> str:
+    """A button that makes the change (`inputs`: the form's own fields, HTML); `css` "secondary" for one that isn't
+    the page's main action."""
+    cls = f' class="{e(css)}"' if css else ""
     return (f'<form method="post" action="/act/{e(action)}" class="act">{hidden({**fields, "form": form})}{inputs}'
-            f'<button type="submit">{e(label)}</button></form>')
+            f'<button type="submit"{cls}>{e(label)}</button></form>')
 
 
 def confirm_url(action: str, fields: dict[str, str]) -> str:
@@ -819,7 +824,7 @@ def actions_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
             facts_ = [kind, "blocks the step when it fails" if action.get("blocking", True) else "doesn't block",
                       f'{action["timeout_seconds"]} s at most' if action.get("timeout_seconds") else ""]
             remove = (draft_button({**where, "op": "remove-action", "phase": phase, "index": str(index)}, "Remove",
-                                   form) if form else "")
+                                   form, danger=True) if form else "")
             rows += (f'<li><span class="phase">{phase.capitalize()}</span><strong>{e(action.get("name") or text)}</strong>'
                      f'<code>{e(text)}{(" " + e(args)) if args else ""}</code>'
                      f'<span class="note">{e(" · ".join(x for x in facts_ if x))}</span>{remove}</li>')
@@ -875,17 +880,18 @@ def place_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
         "" if first else draft_button({**where, "op": "move", "to": "earlier"}, "↑ Earlier", form),
         "" if last else draft_button({**where, "op": "move", "to": "later"}, "↓ Later", form)) if b)
     other = [(str(g), name or f"Stage {g + 1}") for g, name in enumerate(stages) if g != here]
-    move_to = draft_form({**where, "op": "move"}, '<div class="setting"><label>Move to</label><select name="to">'
-                         + "".join(f'<option value="{e(v)}">{e(w)}</option>' for v, w in other) + "</select></div>",
-                         "Move", form, css="settings inline-form") if other else ""
+    move_to = (f'<form method="post" action="/act/draft-add" class="act move-to">'
+               f'{hidden({**where, "op": "move", "form": form})}<label><span class="sr">Move to stage</span>'
+               '<select name="to">' + "".join(f'<option value="{e(v)}">To {e(w)}</option>' for v, w in other)
+               + '</select></label><button type="submit" class="secondary">Move</button></form>') if other else ""
     split = "" if ids and ids[0] == entry["id"] else draft_form(
         {**where, "op": "split-stage"}, '<div class="setting"><label>Start a new stage here, named</label>'
         '<input type="text" name="name" required placeholder="Review"></div>', "Start the stage", form,
         css="settings inline-form")
-    remove = draft_button({**where, "op": "remove"}, "Remove from the flow", form)
+    remove = draft_button({**where, "op": "remove"}, "Remove from the flow", form, danger=True)
     stage_name = view.stages[here][0] if view.stages else ""
-    body = (f'<div class="change">{moves}</div>{move_to}{split}<div class="change danger-zone">{remove}'
-            '<span class="note">It goes into the draft: you can undo it there before anything is published.</span></div>')
+    body = (f'<div class="change place-row">{moves}{move_to}</div>{split}<div class="change danger-zone">{remove}'
+            '<span class="note">Into the draft, like every change here: undo it there.</span></div>')
     return section("Place in the flow", e(f"{stage_name or 'Stage'} · {ids.index(entry['id']) + 1} of {len(ids)}"
                                          if entry["id"] in ids else ""), body)
 
@@ -937,7 +943,7 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
             trust = f'<p class="note">{trust_words(entry["trust_lost"])}</p>'
         else:
             stop = (post_form("trust-stop", {"repo": view.repo_name, "process": view.process, "step": entry["id"]},
-                              "Stop trusting", form) if form else "")
+                              "Stop trusting", form, css="secondary") if form else "")
             trust = (f'<div class="change"><span class="note">Approves itself since {e(entry["trusted_since"])}.</span>'
                      f'{stop}</div>')
     parts.append(section("Settings", settings_fact(view, entry), settings_form(view, entry, form) + trust,
@@ -1120,13 +1126,13 @@ def draft_bar(view: ops.FlowView, form: str) -> str:
     shown = ops.change_preview(view, list(view.draft))
     items = "".join(
         f'<li><span>{e(what)}</span> <span class="note">{e(before)} → </span><strong>{e(after)}</strong>'
-        f'{post_form("draft-undo", {**where, "index": str(i)}, "Undo", form)}</li>'
+        f'{post_form("draft-undo", {**where, "index": str(i)}, "Undo", form, css="secondary")}</li>'
         for i, (what, before, after) in enumerate(shown.rows))
     lands = "settings only" if shown.light else "changes what runs: reviewed as code"
     review = confirm_button("draft-publish", where, "Review and open the PR…")
     return (f'<section class="draft-bar"><div class="draft-head"><strong>{plural(len(shown.rows), "change")} not '
             f'published</strong> <span class="note">{e(lands)}</span>{review}'
-            f'{post_form("draft-discard", where, "Discard", form)}</div>'
+            f'{post_form("draft-discard", where, "Discard", form, css="secondary")}</div>'
             f'<details class="more"><summary><span class="label">What changes</span></summary>'
             f'<ul class="plain draft-list">{items}</ul></details></section>')
 
@@ -1175,8 +1181,31 @@ def add_step_page(settings: EngineSettings, view: ops.FlowView, stage: str,
     return layout("Add a step", "/projects", settings, None, body, crumbs)
 
 
+def draft_strip(view: ops.FlowView, form: str, just_added: bool, refused: str = "") -> str:
+    """Inside an open panel: what was just added here, or why it wasn't, and the draft's count with Review (the
+    panel's one main action), so a change made here is seen here, not only in the bar behind the panel."""
+    if not form or not (view.draft or refused):
+        return ""
+    lines = ""
+    if refused:
+        lines += f'<p class="strip-line">{mark("failed", "Not added")}<span>{e(refused)}</span></p>'
+    if view.draft and just_added:
+        shown_last = ops.change_preview(view, [view.draft[-1]]).rows[-1]
+        what, before, after = shown_last
+        lines += (f'<p class="strip-line">{mark("active", "Added to the draft")}'
+                  f'<span>{e(what)}: {e(before)} → <strong>{e(after)}</strong></span></p>')
+    head = ""
+    if view.draft:
+        review = confirm_button("draft-publish", {"repo": view.repo_name, "process": view.process},
+                                "Review and open the PR…")
+        head = (f'<div class="draft-head"><span>{plural(len(view.draft), "change")} not published</span>'
+                f'{review}</div>')
+    return f'<div class="draft-strip">{lines}{head}</div>'
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
-              notice: str = "", scheduled: list[ops.FlowSchedule] | None = None) -> str:
+              notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
+              refused: tuple[str, str] | None = None) -> str:
     """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
     one sentence and one line of numbers; every explanation behind an ⓘ."""
     spends = {s["id"]: s["spend"] for s in view.spend["steps"]}
@@ -1236,7 +1265,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                       f'<strong class="name">{e(entry["name"])}</strong><span class="sub">{sub}</span>'
                       f'<span class="cost">{usd(cost) if cost else ""}{share}</span></a>')
             drawers += drawer(f"step-{i}", f'{numbers[i]} · {face(entry)}', entry["name"],
-                              _panel(view, entry, spends[i], estimates.get(i), step_prs, names, form, settings))
+                              draft_strip(view, form, i == just_added, refused[1] if refused and refused[0] == i else "")
+                              + _panel(view, entry, spends[i], estimates.get(i), step_prs, names, form, settings))
         g = stage_number[stage, ids]
         head = stage_head(view, g, stage, form)
         add = (f'<a class="block add-tile" href="{e(add_url(view, str(g)))}"><span class="plus" aria-hidden="true">+</span>'
@@ -1366,6 +1396,16 @@ SCRIPT = r"""document.addEventListener("keydown", (ev) => {
     location.hash = "";
     document.querySelector(`a.block[href="#${id}"]`)?.focus();
   }
+});
+document.querySelectorAll("form[data-dirty]").forEach((f) => {
+  const save = f.querySelector('button[type="submit"]');
+  if (!save) return;
+  const start = new FormData(f);
+  const changed = () => [...new FormData(f).entries()].some(([k, v]) => start.get(k) !== v) ||
+    [...start.keys()].some((k) => !new FormData(f).has(k));
+  save.disabled = true;
+  f.addEventListener("input", () => { save.disabled = !changed(); });
+  f.addEventListener("change", () => { save.disabled = !changed(); });
 });
 document.querySelectorAll("input.filter[data-filter]").forEach((box) => {
   box.hidden = false;
@@ -1714,6 +1754,9 @@ a.block.add-tile .plus{font-size:22px;line-height:1}
 a.add-stage{display:inline-flex;align-items:center;min-height:44px}
 .draft-mark{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--ink);
 border:1px solid var(--ink);border-radius:9px;padding:0 6px}
+.draft-strip{margin:12px 0 4px;padding:10px 12px;border:1px solid var(--ink);border-radius:10px;background:var(--card)}
+.draft-strip p{margin:0 0 6px}
+.draft-strip form.act{margin:0}
 section.draft-bar{position:sticky;top:0;z-index:20;background:var(--card);border:1px solid var(--ink);border-radius:12px;
 padding:10px 14px;margin:0 0 16px}
 .draft-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
@@ -1785,6 +1828,13 @@ svg.bar rect.track{fill:var(--track)}
 .pct{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;min-width:30px}
 form.inline{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0}
 form.inline select{min-height:36px}
+button.secondary{background:transparent;color:var(--ink);border:1px solid var(--ink);font-weight:600}
+button.secondary:disabled{color:var(--muted);border-color:var(--border);cursor:default}
+button.danger{background:transparent;color:var(--danger);border:1px solid var(--danger);font-weight:600}
+.place-row{gap:8px}
+form.move-to{display:inline-flex;gap:6px;align-items:center;margin:0}
+form.move-to select{min-height:44px}
+.strip-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
 button.quiet{background:transparent;color:var(--ink);border:1px solid var(--border);min-height:36px;padding:0 10px;
 font-weight:500}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}

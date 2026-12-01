@@ -174,6 +174,7 @@ class Desk:
         self.github = github or repos.GitHub()
         self._flows: dict[tuple[str, str], tuple[float, ops.FlowView]] = {}  # (repo, process) -> (read at, view)
         self._flows_lock = threading.Lock()
+        self._refused: dict[tuple[str, str, str], str] = {}  # a draft change refused: shown once, in its panel
         self._costs: tuple[float, ops.CostsView] | None = None
         self.loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self.loop.run_forever, name="desk-temporal", daemon=True)
@@ -394,7 +395,15 @@ class Desk:
             if done in ("pause", "resume"):
                 notice = pages.notice("paused" if done == "pause" else "active",
                                       "Paused" if done == "pause" else "Resumed", "the flow's schedule")
-            return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled))
+            just_added = args.get("step", "") if done == "draft" else ""
+            refused = ""
+            if done == "refused":
+                with self._flows_lock:
+                    refused = self._refused.pop((view.repo_name, view.process, args.get("step", "")), "")
+                if refused and not args.get("step"):
+                    notice = pages.notice("failed", "Not added", refused)
+            return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
+                                                 (args.get("step", ""), refused) if refused else None))
         if path == "/costs":
             try:
                 spend = self.costs(settings)
@@ -486,6 +495,15 @@ class Desk:
         try:
             location = self.act(action, fields, settings)
         except ops.OpError as e:
+            if action == "draft-add" and fields.get("repo") and fields.get("process"):
+                # back into the panel it came from, with the reason (kept here once, never read from a URL)
+                key = (fields["repo"], fields["process"], fields.get("step", ""))
+                with self._flows_lock:
+                    self._refused[key] = str(e)
+                step = fields.get("step", "")
+                return Response(303, "", headers={"Location": pages.flow_url(fields["repo"], fields["process"]) + "&"
+                                                  + urlencode({"done": "refused", "step": step})
+                                                  + (f"#step-{step}" if step else "")})
             return Response(409, pages.error_page(settings, "Not done", str(e)))
         except EngineDown as e:
             return Response(503, pages.error_page(settings, "Not done", str(e)))
@@ -551,8 +569,8 @@ class Desk:
             if action == "draft-add":
                 ops.add_to_draft(settings, repo_name, process, step, fields, who="desk")
                 self.flow(settings, repo_name, process, fresh=True)
-                return back + "&" + urlencode({"done": "draft"}) + (f"#step-{step}" if step and fields.get("op") != "remove"
-                                                                   else "")
+                return back + "&" + urlencode({"done": "draft", "step": step}) + (
+                    f"#step-{step}" if step and fields.get("op") != "remove" else "")
             if action == "draft-undo":
                 try:
                     index = int(fields.get("index", ""))
@@ -627,7 +645,10 @@ class Handler(BaseHTTPRequestHandler):
                            "Content-Length": str(len(body))}.items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the browser went elsewhere before the page arrived: nothing to tell anyone
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _serve
 
