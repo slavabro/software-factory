@@ -64,8 +64,8 @@ product installs and runs it in its own production (D-15). Each moves with the t
 
 The factory's own always-on program: its own Temporal (server, database, UI, workers), separate from every
 product's; they share only code. It is the development side; each product's production is its own (D-15), and the
-engine is built from the same runtime modules as a product ([modules.md](modules.md) section 8). Each standing team is a workflow per (repo, team), woken by schedules and events and
-alive only while it has work; new code deploys with Worker Versioning. Full design: [engine.md](engine.md).
+engine is built from the same runtime modules as a product ([modules.md](modules.md) section 8). Each run of a project's flow is a workflow, started by hand, by a schedule or by an
+event; new code deploys with Worker Versioning (standing teams became flows, D-10). Full design: [engine.md](engine.md).
 
 ## Build order
 

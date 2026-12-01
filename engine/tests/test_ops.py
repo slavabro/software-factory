@@ -20,13 +20,12 @@ from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
 from engine import cli, ops, schedules, settings as settings_mod
-from engine.activities.teams import REPO_KEY, TEAM_KEY
-from engine.factory import install
-from engine.models import TeamRef
+from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
-from tests.fakes import Fakes
-from tests.repo_fixture import git, make_repo
+from tests.repo_fixture import QA_SCHEDULE, git, make_repo
+
+SID = QA_SCHEDULE
 
 
 class Isolated:
@@ -48,8 +47,7 @@ class Isolated:
 class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
     async def asyncSetUp(self):
         self.env = await WorkflowEnvironment.start_local(
-            namespace=NAMESPACE, data_converter=data_converter(), search_attributes=[REPO_KEY, TEAM_KEY]
-        )
+            namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.base = self.isolate(self)
@@ -58,12 +56,11 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\n')
         self.settings = settings_mod.load()
-        self.ref = TeamRef(repo=str(self.repo.resolve()), repo_name="demo", team="qa")
 
     def actions(self) -> list[ops.Change]:
         return ops.read_actions(self.settings)
 
-    async def test_a_snapshot_shows_the_repos_teams_schedules_and_builds(self):
+    async def test_a_snapshot_shows_the_repos_their_flows_schedules_and_the_builds(self):
         await ops.reconcile(self.client, self.settings)
         build = install.BUILDS / "abc123"
         build.mkdir(parents=True)
@@ -72,13 +69,11 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         snap = await ops.snapshot(self.client, self.settings)
         (repo,) = snap.repos
         self.assertEqual((repo.name, repo.problem), ("demo", ""))
-        qa = next(t for t in repo.teams if t.ref.team == "qa")
-        self.assertEqual((qa.ref, qa.schedule, qa.wake_on, qa.failures), (self.ref, "0 2 * * *", ("ci_red",), 0))
-        assert qa.scheduled is not None
-        self.assertEqual((qa.scheduled.paused, qa.scheduled.note), (True, schedules.NEW_NOTE))
-        self.assertIsNotNone(qa.scheduled.next_run)
-        self.assertIn("schedule/demo/qa", [s.schedule_id for s in snap.schedules])
-        self.assertEqual((snap.open_runs, snap.recent_runs), ((), ()))
+        (qa,) = repo.flows
+        self.assertEqual((qa.process, qa.index, qa.schedule.schedule_id), ("qa", 0, SID))
+        self.assertEqual((qa.schedule.paused, qa.schedule.note), (True, schedules.NEW_FLOW_NOTE))
+        self.assertIsNotNone(qa.schedule.next_run)
+        self.assertEqual([s.schedule_id for s in snap.schedules], [SID])
         (b,) = snap.builds
         self.assertEqual((b.build_id, b.commit, b.current, snap.current_build), ("abc123", "f00d", True, "abc123"))
         assert b.server is not None
@@ -94,74 +89,49 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_pause_and_resume_show_in_the_snapshot_and_the_log(self):
         await ops.reconcile(self.client, self.settings)
-        await ops.resume(self.client, self.settings, self.ref.schedule_id, "first run was good")
+        await ops.resume(self.client, self.settings, SID, "first run was good")
         snap = await ops.snapshot(self.client, self.settings)
-        qa = next(s for s in snap.schedules if s.schedule_id == self.ref.schedule_id)
+        qa = next(s for s in snap.schedules if s.schedule_id == SID)
         self.assertEqual((qa.paused, qa.note), (False, "first run was good"))
-        await ops.pause(self.client, self.settings, self.ref.schedule_id, who="desk")
+        await ops.pause(self.client, self.settings, SID, who="desk")
         snap = await ops.snapshot(self.client, self.settings)
-        qa = next(s for s in snap.schedules if s.schedule_id == self.ref.schedule_id)
+        qa = next(s for s in snap.schedules if s.schedule_id == SID)
         self.assertEqual((qa.paused, qa.note), (True, "paused by hand"))
         last = self.actions()[-1]
-        self.assertEqual((last.who, last.action, last.target), ("desk", "pause", "schedule/demo/qa"))
+        self.assertEqual((last.who, last.action, last.target), ("desk", "pause", SID))
         self.assertEqual((last.before, last.after), ({"paused": False, "note": "first run was good"},
                                                      {"paused": True, "note": "paused by hand"}))
 
-    async def test_pausing_a_team_without_a_schedule_is_refused(self):
+    async def test_pausing_a_schedule_reconcile_has_not_made_is_refused(self):
         with self.assertRaises(ops.OpError) as caught:
-            await ops.pause(self.client, self.settings, self.ref.schedule_id)
+            await ops.pause(self.client, self.settings, SID)
         self.assertIn("no such schedule", str(caught.exception))
 
-    async def test_run_now_opens_a_run_even_while_paused_and_says_when_spend_is_off(self):
-        await ops.reconcile(self.client, self.settings)  # created paused
-        ops.set_unattended(self.settings, False)
-        res = await ops.run_now(self.client, self.settings, ops.team_ref(str(self.repo), "qa"))
-        self.addAsyncCleanup(self.client.get_workflow_handle(self.ref.workflow_id).terminate, "test over")
-        self.assertFalse(res.unattended)
-        snap = await ops.snapshot(self.client, self.settings)
-        self.assertEqual([(r.workflow_id, r.status) for r in snap.open_runs], [("team/demo/qa", "running")])
-        self.assertEqual([a.action for a in self.actions()], ["reconcile", "spend", "run-now"])
-
-    async def test_a_finished_run_shows_its_outcome_and_summary(self):
+    async def test_set_current_routes_new_runs_to_a_build_and_is_logged(self):
         build = f"test-{uuid.uuid4().hex[:8]}"
-        async with make_worker(self.client, self.settings, build=build, activities=Fakes().activities()):
+        async with make_worker(self.client, self.settings, build=build):
             for _ in range(50):  # the version exists once the worker has polled
                 try:
                     change = await ops.set_current(self.client, self.settings, build)
                     break
                 except RPCError:
                     await asyncio.sleep(0.2)
-            self.assertEqual((change.action, change.before, change.after), ("set-current", None, build))
-            await ops.run_now(self.client, self.settings, self.ref)
-            await self.client.get_workflow_handle(self.ref.workflow_id).result()
-        snap = await ops.snapshot(self.client, self.settings)
-        (run,) = snap.recent_runs
-        self.assertEqual((run.repo_name, run.team, run.status, run.outcome), ("demo", "qa", "completed", "done"))
-        self.assertTrue(cli.run_line(run).startswith("team/demo/qa: ✓ Done "))
-
-    async def test_a_terminated_run_shows_why(self):
-        await ops.run_now(self.client, self.settings, self.ref)
-        await self.client.get_workflow_handle(self.ref.workflow_id).terminate("stopped for the test")
-        snap = await ops.snapshot(self.client, self.settings)
-        (run,) = snap.recent_runs
-        self.assertEqual((run.status, run.outcome), ("terminated", None))
-        self.assertIn("The run was terminated", run.failure or "")
-        self.assertTrue(cli.run_line(run).startswith("team/demo/qa: ✕ Terminated "))
+        self.assertEqual((change.action, change.before, change.after), ("set-current", None, build))
+        self.assertEqual(self.actions()[-1].action, "set-current")
 
     async def test_remove_then_add_a_repo(self):
         await ops.reconcile(self.client, self.settings)
-        await ops.run_now(self.client, self.settings, self.ref)
-        self.addAsyncCleanup(self.client.get_workflow_handle(self.ref.workflow_id).terminate, "test over")
+        still = runlog.start("demo", str(self.repo), "qa", executor="engine")  # a run still open
         removed = await ops.remove_repo(self.client, self.settings, str(self.repo))
-        self.assertIn("deleted schedule/demo/qa (no longer in config)", removed.report)
-        self.assertEqual([r.workflow_id for r in removed.open_runs], ["team/demo/qa"])  # it finishes on its own
+        self.assertIn(f"deleted {SID} (no longer in config)", removed.report)
+        self.assertEqual([r.id for r in removed.open_runs], [still.id])  # it finishes on its own
         self.assertEqual(settings_mod.load().repos, ())
         snap = await ops.snapshot(self.client, settings_mod.load())
         self.assertEqual((snap.repos, snap.schedules), ((), ()))
 
         added = await ops.add_repo(self.client, settings_mod.load(), str(self.repo), who="desk")
         self.assertFalse(added.unchanged)
-        self.assertIn("created schedule/demo/qa (0 2 * * *, paused until a first run by hand)", added.report)
+        self.assertIn(f"created {SID} (0 2 * * *, paused until a first run by hand)", added.report)
         snap = await ops.snapshot(self.client, settings_mod.load())
         self.assertEqual([r.name for r in snap.repos], ["demo"])
         log = self.actions()
@@ -192,11 +162,14 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)
+        run = runlog.start("demo", str(self.repo), "qa", task="T-1", executor="engine")
+        runlog.finish(run.id, "failed")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             await cli.cmd_status(self.client, self.settings, cli.parser().parse_args(["status"]))
         lines = out.getvalue().splitlines()
-        self.assertTrue(any(line.startswith(f"schedule/demo/qa: ‖ Paused ({schedules.NEW_NOTE}), next ") for line in lines))
+        self.assertTrue(any(line.startswith(f"{SID}: ‖ Paused ({schedules.NEW_FLOW_NOTE}), next ") for line in lines))
+        self.assertIn("demo · qa · T-1: ✕ Failed (engine, started ", "\n".join(lines))
         desk = next(line for line in lines if line.startswith("desk: "))
         self.assertIn(f"http://localhost:{self.settings.desk_port}/ — ", desk)
         self.assertNotIn("token", desk)  # the sign-in link is `factory engine desk`'s alone
@@ -215,7 +188,7 @@ class SpendSwitchCliTest(unittest.TestCase, Isolated):
                 self.assertEqual(asyncio_run(cli.run(["spend", "off"])), 0)
                 self.assertEqual(asyncio_run(cli.run(["spend", "off"])), 0)
             self.assertFalse(settings_mod.load().unattended)
-            self.assertIn("spend switch off: no team starts a new agent session", out.getvalue())
+            self.assertIn("spend switch off: no flow starts a new agent session", out.getvalue())
             self.assertIn("(it already was)", out.getvalue())
             asyncio_run(cli.run(["spend", "on"]))
             self.assertTrue(settings_mod.load().unattended)

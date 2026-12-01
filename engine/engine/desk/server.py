@@ -16,8 +16,8 @@ Every request, reads included, passes these checks before anything is read:
 - **A POST** also needs an `Origin` equal to `http://<its Host>` (a missing one is refused: SameSite treats every
   localhost port as the same site) and the form token (`form_token`, derived from the token, compared in constant
   time).
-- Responses carry CSP `default-src 'self'` and no CORS headers; logs and notebooks are found from team and run IDs
-  looked up among the configured teams, never from a path the client gives.
+- Responses carry CSP `default-src 'self'` and no CORS headers; a run's log is found from its run in the run log,
+  never from a path the client gives.
 
 Every response carries `X-Factory-Desk`, so `factory engine status` can tell the desk from another program on its
 port (`probe`).
@@ -49,10 +49,9 @@ from factory_runtime.temporal import get_client
 from engine import ops
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.activities.repo import run_log, team_logs
-from engine.activities.teams import team_dir
 from engine.desk import pages, repos
 from engine.factory import install, runlog
+from engine.models import FlowRef
 from engine.settings import EngineSettings
 
 T = TypeVar("T")
@@ -79,7 +78,6 @@ HEADERS = {
     "Cache-Control": "no-store",
     MARKER: "1",
 }
-RUN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SECRET = re.compile(r"(token=)[^&\s'\"]*")
 REFUSED = ("This is the Factory Desk. Open it with the link `factory engine desk` prints (`factory engine desk --open` "
            "opens it); the link signs this browser in.\n")
@@ -167,11 +165,6 @@ def _short(error: BaseException) -> str:
     return text.splitlines()[0][:300]
 
 
-def plausible_team_id(team_id: str) -> bool:
-    """Worth looking up: the lookup among the configured teams (`ops.find_team`) is the real check."""
-    return team_id.startswith("team/") and len(team_id) <= 500
-
-
 class Desk:
     """The pages and their reads. `handle` is the whole request path: checks first, then the page."""
 
@@ -217,15 +210,14 @@ class Desk:
         await client.service_client.check_health(timeout=timedelta(seconds=CONNECT_TIMEOUT))
         return client
 
-    async def _read(self, settings: EngineSettings, recent: int,
-                    team_runs: Callable[[ops.EngineSnapshot], dict[str, int]]) -> pages.Live:
+    async def _read(self, settings: EngineSettings) -> pages.Live:
         try:
             client = await self._client(settings)
         except Exception as e:  # noqa: BLE001 — down, refusing, or not there yet: the page says so
             return pages.Live(None, _short(e), reachable=False)
         try:
-            snap = await ops.snapshot(client, settings, recent)
-        except Exception as e:  # noqa: BLE001 — the page says why there are no teams or runs
+            snap = await ops.snapshot(client, settings)
+        except Exception as e:  # noqa: BLE001 — the page says why there are no schedules
             return pages.Live(None, _short(e))
         # The rest is secondary: each read that fails shows as unknown with its reason, the snapshot stays.
         try:
@@ -233,18 +225,11 @@ class Desk:
             pollers_error = ""
         except Exception as e:  # noqa: BLE001
             pollers, pollers_error = None, _short(e)
-        runs, errors = {}, {}
-        for wid, n in team_runs(snap).items():
-            try:
-                runs[wid] = tuple(await ops.recent_runs(client, n, wid))
-            except Exception as e:  # noqa: BLE001
-                errors[wid] = _short(e)
-        return pages.Live(snap, pollers=pollers, pollers_error=pollers_error, team_runs=runs, team_runs_errors=errors)
+        return pages.Live(snap, pollers=pollers, pollers_error=pollers_error)
 
-    def live(self, settings: EngineSettings, recent: int = 0,
-             team_runs: Callable[[ops.EngineSnapshot], dict[str, int]] = lambda _: {}) -> pages.Live:
+    def live(self, settings: EngineSettings) -> pages.Live:
         try:
-            return self._on_loop(self._read(settings, recent, team_runs))
+            return self._on_loop(self._read(settings))
         except TimeoutError as e:
             return pages.Live(None, _short(e))
 
@@ -342,21 +327,18 @@ class Desk:
         args = {k: v[-1] for k, v in query.items()}
         return self.page(parts.path, args, settings, form_token(token))
 
-    def find_team(self, settings: EngineSettings, team_id: str) -> ops.TeamView | None:
-        return ops.find_team(settings, team_id) if plausible_team_id(team_id) else None
-
     def page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
         done = args.get("done", "")
         if path == "/desk.css":
             return Response(200, pages.STYLE, "text/css; charset=utf-8")
         if path == "/":
-            live = self.live(settings, pages.RECENT)
+            live = self.live(settings)
             notice = pages.spend_notice(settings) if done == "spend" else ""
             notice = pages.answer_notice(args) if done == "answer" else notice
             return Response(200, pages.overview(settings, live, *self.repo_reads(live), form, notice,
-                                                self.repo_processes(live), self.waiting()))
+                                                self.repo_processes(live), self.waiting(), runlog.recent(pages.RECENT)))
         if path == "/projects":
-            live = self.live(settings, team_runs=lambda snap: {t.ref.workflow_id: 1 for r in snap.repos for t in r.teams})
+            live = self.live(settings)
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
@@ -402,8 +384,7 @@ class Desk:
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
             return Response(200, pages.costs_page(settings, spend))
         if path == "/runs":
-            return Response(200, pages.runs_page(settings, self.live(settings, pages.RECENT_RUNS),
-                                                 runlog.recent(pages.RECENT_RUNS)))
+            return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS)))
         if path == "/engine":
             live = self.live(settings)
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),
@@ -413,20 +394,10 @@ class Desk:
             if run is None:
                 return Response(404, pages.message_page(settings, "Not found", "No such deploy."))
             return Response(200, pages.deploy_page(settings, run))
-        if path == "/team":
-            team_id = args.get("id", "")
-            team = self.find_team(settings, team_id)
-            live = self.live(settings, team_runs=lambda _: {team_id: pages.TEAM_RUNS} if team else {})
-            if team is not None and live.snap is not None:  # the snapshot's view carries its schedule's state
-                team = next((t for r in live.snap.repos for t in r.teams if t.ref.workflow_id == team_id), team)
-            notice = ""
-            if team is not None and live.snap is not None and done in ("pause", "resume", "run-now"):
-                notice = pages.team_notice(done, team, live, settings)
-            return Response(200 if team else 404, pages.team_page(settings, live, team, team_id, form, notice))
         if path == "/confirm":
             return self.confirm(args, settings, form)
-        if path in ("/log", "/notebook"):
-            return self.text(path, args, settings)
+        if path == "/log":
+            return self.log(args.get("run", ""), settings)
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
 
     # ---- changes ------------------------------------------------------------------------------------------------
@@ -442,11 +413,6 @@ class Desk:
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
             return Response(200, pages.confirm_flow_run(settings, view.repo_name, view.process, form))
-        if action == "run-now":
-            team = self.find_team(settings, args.get("team", ""))
-            if team is None:
-                return Response(404, pages.message_page(settings, "Not found", "No such team in the engine's repos."))
-            return Response(200, pages.confirm_run_now(settings, team, form))
         if action == "remove-repo":
             entry = args.get("entry", "")
             if entry not in settings.repos:
@@ -534,18 +500,6 @@ class Desk:
             root = ops._flow_root(settings, repo_name)
             self.on_engine(settings, lambda c: ops.run_flow(c, settings, str(root), process, who="desk"))
             return "/runs?" + urlencode({"done": "flow-run"})
-        if action in ("pause", "resume", "run-now"):
-            team = self.find_team(settings, fields.get("team", ""))
-            if team is None:
-                raise ops.OpError("no such team in the engine's repos")
-            ref, note = team.ref, fields.get("note", "").strip()[:NOTE_CHARS] or None
-            if action == "pause":
-                self.on_engine(settings, lambda c: ops.pause(c, settings, ref.schedule_id, note, who="desk"))
-            elif action == "resume":
-                self.on_engine(settings, lambda c: ops.resume(c, settings, ref.schedule_id, note, who="desk"))
-            else:
-                self.on_engine(settings, lambda c: ops.run_now(c, settings, ref, who="desk"))
-            return pages.team_url(ref.workflow_id) + "&" + urlencode({"done": action})
         if action == "add-repo":
             path = fields.get("path", "").strip()
             if not path:
@@ -585,27 +539,19 @@ class Desk:
                                                                          "pr": made["url"]})
         raise ops.OpError(f"no such change: {action}")
 
-    def text(self, path: str, args: dict[str, str], settings: EngineSettings) -> Response:
-        """A run's log or a team's notebook, found from the team's ID (and the run's), never from a client path."""
-        team_id, run_id = args.get("team", ""), args.get("run", "")
-        team = self.find_team(settings, team_id)
-        if team is None or (path == "/log" and RUN_ID.fullmatch(run_id) is None):
-            return Response(404, pages.message_page(settings, "Not found", "No such team or run."))
-        back = pages.team_url(team_id)
-        if path == "/log":
-            file, home, title = run_log(settings, team.ref, run_id), team_logs(settings, team.ref), f"Log of run {run_id[:8]}"
-            within = settings.state / "logs"
-            missing = "This run wrote no log: a run that stops before its session starts writes none."
-        else:
-            file, home, title = team_dir(settings, team.ref) / "notebook.md", team_dir(settings, team.ref), "Notebook"
-            within = settings.state / "teams"
-            missing = "This team's notebook is empty: each finished run adds an entry."
-        heading = f"{team.ref.repo_name} · {team.ref.team} · {title}"
-        # The team's own directory must be under the state's (a name from a repo's config could hold `..`), and the
-        # file under the team's (a symlink must not lead out).
-        inside = home.resolve().is_relative_to(within.resolve())
-        if not inside or file is None or not file.is_file() or not file.resolve().is_relative_to(home.resolve()):
-            return Response(200, pages.text_page(settings, heading, back, "", missing))
+    def log(self, run_id: str, settings: EngineSettings) -> Response:
+        """An engine flow run's agent log, found from its run in the run log, never from a client path."""
+        run = runlog.get(run_id) if 0 < len(run_id) <= 200 else None
+        if run is None or run.executor != "engine":
+            return Response(404, pages.message_page(settings, "Not found", "No such engine run."))
+        ref = FlowRef(repo=run.root, repo_name=run.project, process=run.process)
+        file, within = Path(flow_acts.flow_paths(settings, ref, run.id).log), settings.state / "logs"
+        back = pages.run_url_of(run.project, run.process, run.id)
+        heading = f"{run.project} · {run.process} · log of {run.task or run.id}"
+        # under the state's logs (a name from a repo's config could hold `..`), and no symlink leading out
+        if not file.is_file() or not file.resolve().is_relative_to(within.resolve()):
+            return Response(200, pages.text_page(settings, heading, back, "", "This run wrote no log: a run that "
+                                                 "stops before its first agent session writes none."))
         size = file.stat().st_size
         with open(file, "rb") as f:
             f.seek(max(0, size - TEXT_LIMIT))

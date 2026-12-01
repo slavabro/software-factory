@@ -7,7 +7,6 @@ import os
 import tempfile
 import json
 import signal
-import time
 import subprocess
 import time
 import unittest
@@ -17,16 +16,24 @@ from unittest import mock
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from engine import factory, process
+from engine import process
 from engine import settings as settings_mod
 from engine.activities import agent, repo as repo_acts
-from engine.activities.teams import TeamActivities, team_dir
-from engine.factory import install
-from engine.models import OutcomeInput, ResolveInput, StepInput, TeamRef
+from engine.activities.flows import flow_paths
+from engine.models import FlowRef, RunPaths, StepInput
 from engine.activities.agent import slept_marker
 from engine.settings import EngineSettings
 from engine.worker import build_id
 from tests.repo_fixture import make_repo
+
+
+class Plan:
+    """A run's paths, as the engine names them for a flow run (flow_paths), and the agent's prompt."""
+
+    def __init__(self, repo: Path, run_id: str) -> None:
+        self.paths: RunPaths = flow_paths(EngineSettings(), FlowRef(repo=str(repo), repo_name="demo", process="qa"),
+                                          run_id)
+        self.prompt = "/factory:qa"
 
 
 def json_pid(worktree: Path):
@@ -51,39 +58,22 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
         self.repo, self.state, tmp = make_repo('echo "agent ran: $FACTORY_BRANCH" > .factory-run/report.md')
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
-        self.ref = TeamRef(repo=str(self.repo), repo_name="demo", team="qa")
         self.env = ActivityEnvironment()
 
-    async def plan(self):
-        return await self.env.run(repo_acts.resolve_team, ResolveInput(ref=self.ref, run_id="abcdef1234", day="20261113"))
-
     async def test_a_whole_run_prepare_session_report_clean(self):
-        plan = await self.plan()
-        self.assertTrue(plan.enabled)
-        self.assertEqual(plan.paths.branch, "factory/qa/20261113-abcdef12")
+        plan = Plan(self.repo, "qa-20261113-abcd")
+        self.assertEqual(plan.paths.branch, "factory/flow-qa/qa-20261113-abcd")
         self.assertTrue(plan.paths.worktree.startswith(str(self.state)))
-        step = StepInput(ref=self.ref, paths=plan.paths, prompt=plan.prompt)
+        step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
         self.assertTrue((await self.env.run(repo_acts.prepare_worktree, step)).ok)
         self.assertTrue((await self.env.run(repo_acts.prepare_worktree, step)).ok)  # repeat: reused
         self.assertTrue((await self.env.run(agent.run_agent_session, step)).ok)
         delivered = await self.env.run(repo_acts.deliver_report, step)
-        self.assertIn("agent ran: factory/qa/20261113-abcdef12", Path(plan.paths.report).read_text())
+        self.assertIn("agent ran: factory/flow-qa/qa-20261113-abcd", Path(plan.paths.report).read_text())
         self.assertIn("report", delivered.message)
         cleaned = await self.env.run(repo_acts.remove_worktree, step)
         self.assertFalse(Path(plan.paths.worktree).exists(), cleaned.message)
         self.assertTrue((await self.env.run(repo_acts.remove_worktree, step)).ok)  # repeat: nothing left is fine
-
-    async def test_an_unknown_team_is_not_enabled(self):
-        ref = TeamRef(repo=str(self.repo), repo_name="demo", team="devops")
-        plan = await self.env.run(repo_acts.resolve_team, ResolveInput(ref=ref, run_id="r", day="20261113"))
-        self.assertFalse(plan.enabled)
-        self.assertIn("no team 'devops'", plan.reason)
-
-    async def test_upgrade_is_a_team_from_the_upgrade_section(self):
-        ref = TeamRef(repo=str(self.repo), repo_name="demo", team="upgrade")
-        plan = await self.env.run(repo_acts.resolve_team, ResolveInput(ref=ref, run_id="r", day="20261113"))
-        self.assertEqual((plan.enabled, plan.prompt), (True, "/factory:upgrade"))
-
 
 class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_kills_the_setup_even_if_it_ignores_term(self):
@@ -94,10 +84,9 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         repo, _, tmp = make_repo("true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
-        ref = TeamRef(repo=str(repo), repo_name="demo", team="qa")
         env = ActivityEnvironment()
-        plan = await env.run(repo_acts.resolve_team, ResolveInput(ref=ref, run_id="cafe1234", day="20261113"))
-        step = StepInput(ref=ref, paths=plan.paths, prompt=plan.prompt)
+        plan = Plan(repo, "cafe1234")
+        step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
         with mock.patch.object(process, "KILL_GRACE", 2.0):
             task = asyncio.create_task(env.run(repo_acts.prepare_worktree, step))
             for _ in range(100):
@@ -115,10 +104,9 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         repo, _, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
-        ref = TeamRef(repo=str(repo), repo_name="demo", team="qa")
         env = ActivityEnvironment()
-        plan = await env.run(repo_acts.resolve_team, ResolveInput(ref=ref, run_id="beef5678", day="20261113"))
-        step = StepInput(ref=ref, paths=plan.paths, prompt=plan.prompt)
+        plan = Plan(repo, "beef5678")
+        step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
         subprocess.run(["git", "remote", "set-url", "origin", "/nonexistent"], cwd=repo, check=True)
         with self.assertRaises(ApplicationError) as caught:
             await env.run(repo_acts.prepare_worktree, step)
@@ -128,12 +116,11 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         repo, _, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
-        ref = TeamRef(repo=str(repo), repo_name="demo", team="qa")
         env = ActivityEnvironment()
-        plan = await env.run(repo_acts.resolve_team, ResolveInput(ref=ref, run_id="f00d9abc", day="20261113"))
+        plan = Plan(repo, "f00d9abc")
         Path(plan.paths.worktree).mkdir(parents=True)  # what a worktree add that died half way leaves
         (Path(plan.paths.worktree) / "junk").write_text("x")
-        result = await env.run(repo_acts.prepare_worktree, StepInput(ref=ref, paths=plan.paths, prompt=plan.prompt))
+        result = await env.run(repo_acts.prepare_worktree, StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt))
         self.assertTrue(result.ok)
         self.assertTrue((Path(plan.paths.worktree) / ".factory.toml").is_file())
         self.assertFalse((Path(plan.paths.worktree) / "junk").exists())
@@ -144,10 +131,9 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         self.repo, self.state, tmp = make_repo(script)
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
-        self.ref = TeamRef(repo=str(self.repo), repo_name="demo", team="qa")
         self.env = ActivityEnvironment()
-        plan = await self.env.run(repo_acts.resolve_team, ResolveInput(ref=self.ref, run_id="0123456789", day="20261113"))
-        self.step = StepInput(ref=self.ref, paths=plan.paths, prompt=plan.prompt)
+        plan = Plan(self.repo, "qa-20261113-0123")
+        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
         await self.env.run(repo_acts.prepare_worktree, self.step)
         return Path(plan.paths.worktree)
 
@@ -192,64 +178,6 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
             await self.env.run(agent.run_agent_session, self.step)
         stale.wait(timeout=5)
         self.assertIn("stopped a stale agent", Path(self.step.paths.log).read_text())
-
-
-class RecordOutcomeTest(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        import tempfile
-
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.handle = mock.MagicMock()
-        self.handle.pause = mock.AsyncMock()
-        client = mock.MagicMock()
-        client.get_schedule_handle.return_value = self.handle
-        self.acts = TeamActivities(client, EngineSettings(state=Path(tmp.name)))
-        self.ref = TeamRef(repo="/r", repo_name="demo", team="qa")
-
-    async def record(self, outcome: str, activity_id: str, **extra) -> object:
-        env = ActivityEnvironment()
-        env.info = env.info.__class__(**{**env.info.__dict__, "activity_id": activity_id})
-        return await env.run(self.acts.record_outcome, OutcomeInput(ref=self.ref, run_id="run", outcome=outcome,
-                                                                     summary="s", reasons=["schedule"], **extra))
-
-    async def test_three_failures_in_a_row_pause_the_schedule_and_others_do_not_count(self):
-        for i, outcome in enumerate(["failed", "interrupted", "failed", "skipped"]):
-            await self.record(outcome, str(i))
-        self.handle.pause.assert_not_awaited()
-        result = await self.record("failed", "9")
-        self.assertEqual((result.consecutive_failures, result.paused), (3, True))
-        self.assertIn("3 failed runs", self.handle.pause.await_args.kwargs["note"])
-
-    async def test_a_pause_that_failed_is_done_by_the_retry(self):
-        from temporalio.service import RPCError, RPCStatusCode
-
-        for i in range(2):
-            await self.record("failed", str(i))
-        self.handle.pause.side_effect = [RPCError("busy", RPCStatusCode.UNAVAILABLE, b""), None]
-        with self.assertRaises(RPCError):
-            await self.record("failed", "third")
-        result = await self.record("failed", "third")  # the activity's retry: same key
-        self.assertEqual((result.consecutive_failures, result.paused), (3, True))
-
-    async def test_a_timeout_is_interrupted_only_if_the_machine_slept(self):
-        log = str(self.acts.settings.state / "run.log")
-        plain = await self.record("failed", "a", timed_out=True, log=log, budget_minutes=90)
-        self.assertEqual((plain.outcome, plain.consecutive_failures), ("failed", 1))
-        slept_marker(log).write_text(json.dumps({"slept": 1800, "awake": 3600}))
-        slept = await self.record("failed", "b", timed_out=True, log=log, budget_minutes=90)
-        self.assertEqual((slept.outcome, slept.consecutive_failures), ("interrupted", 1))
-
-    async def test_a_retried_record_is_written_once(self):
-        await self.record("failed", "same")
-        again = await self.record("failed", "same")
-        self.assertEqual(again.consecutive_failures, 1)
-        notebook = (team_dir(self.acts.settings, self.ref) / "notebook.md").read_text()
-        self.assertEqual(notebook.count("## run"), 1)
-
-    async def test_a_success_resets_the_count(self):
-        await self.record("failed", "1")
-        self.assertEqual((await self.record("done", "2")).consecutive_failures, 0)
 
 
 class SleepEvidenceTest(unittest.TestCase):
@@ -334,32 +262,6 @@ class ProcessTest(unittest.TestCase):
              mock.patch.object(process.time, "monotonic", return_value=watch.mono + 30):
             self.assertGreater(watch.tick(), 800)
         self.assertEqual(process.SleepWatch().tick(), 0.0)
-
-
-class SpendSwitchTest(unittest.IsolatedAsyncioTestCase):
-    async def test_the_switch_is_read_on_every_run(self):
-        acts = TeamActivities(mock.MagicMock(), EngineSettings())
-        ref = TeamRef(repo="/r", repo_name="d", team="qa")
-        with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
-            f.write("unattended = false\n")
-        self.addCleanup(os.unlink, f.name)
-        with mock.patch.object(install, "SETTINGS", Path(f.name)):
-            self.assertEqual((await ActivityEnvironment().run(acts.check_budget, ref)).verdict, "stop")
-            Path(f.name).write_text("unattended = true\n")
-            with mock.patch.object(factory.cost, "run_blockers", return_value=[]) as check:
-                self.assertEqual((await ActivityEnvironment().run(acts.check_budget, ref)).verdict, "go")
-            check.assert_called_once_with(Path("/r"), "qa")
-
-    async def test_a_hard_budget_over_its_limit_stops_the_run_with_the_reason(self):
-        acts = TeamActivities(mock.MagicMock(), EngineSettings())
-        ref = TeamRef(repo="/r", repo_name="d", team="qa")
-        with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
-            f.write("unattended = true\n")
-        self.addCleanup(os.unlink, f.name)
-        with mock.patch.object(install, "SETTINGS", Path(f.name)), \
-             mock.patch.object(factory.cost, "run_blockers", return_value=["✕ Over limit: department upkeep"]):
-            answer = await ActivityEnvironment().run(acts.check_budget, ref)
-        self.assertEqual((answer.verdict, answer.reason), ("stop", "budget ✕ Over limit: department upkeep"))
 
 
 class BuildIdTest(unittest.TestCase):

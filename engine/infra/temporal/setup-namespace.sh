@@ -22,11 +22,4 @@ until existing=$(temporal operator search-attribute list --namespace "${NS}" --a
   [ "${attempt}" -lt 30 ] || { echo "temporal-setup: namespace ${NS} never became visible"; exit 1; }
   sleep 2
 done
-for name in FactoryRepo FactoryTeam; do
-  case "${existing}" in
-    *"${name}"*) ;;
-    *) temporal operator search-attribute create --namespace "${NS}" --name "${name}" --type Keyword \
-         --address "${TEMPORAL_ADDRESS}" ;;
-  esac
-done
 echo "temporal-setup: done"

@@ -10,18 +10,16 @@ import asyncio
 import json
 import os
 import uuid
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.client import Client
 from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
 from engine import ops, schedules
-from engine.activities.teams import REPO_KEY, TEAM_KEY
 from engine.cli import COMMANDS, parser
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
@@ -101,7 +99,7 @@ def make_flow_repo(base: Path) -> Path:
 class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = await WorkflowEnvironment.start_local(
-            namespace=NAMESPACE, data_converter=data_converter(), search_attributes=[REPO_KEY, TEAM_KEY])
+            namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         tmp = tempfile.TemporaryDirectory()

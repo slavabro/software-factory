@@ -2,8 +2,8 @@
 Factory Desk (docs/designs/desk.md, "Foundations first"). Functions return dataclasses and print nothing; a refusal
 is an `OpError` with the reason in words.
 
-Reads (`snapshot`) never run `git fetch`: team lists come from schedule IDs and each repo's already-fetched
-origin/<default>. Actions fetch where they need the current config (reconcile, add a repo, resolve a team by path).
+Reads (`snapshot`) never run `git fetch`: schedules come from their IDs and each repo's already-fetched
+origin/<default>. Actions fetch where they need the current config (reconcile, add a repo, run a flow).
 Every change is appended to `<state>/actions.jsonl`: time, who (`cli` or `desk`), action, target, before, after.
 Git and file work inside an async action runs in a thread, so the desk's one event loop keeps serving pages.
 
@@ -34,13 +34,11 @@ from temporalio.api.workflowservice.v1 import (
     DescribeWorkerDeploymentVersionRequest,
     SetWorkerDeploymentCurrentVersionRequest,
 )
-from temporalio.client import Client, WorkflowExecution, WorkflowExecutionStatus
+from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
-from factory_runtime.temporal import get_run_failure
 from engine import schedules
-from engine.activities.teams import failures_in_a_row, wake
 from engine.activities import flows as flow_acts
 from engine.factory import cost as factory_cost
 from engine.factory import usage as factory_usage
@@ -49,14 +47,11 @@ from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import config as factory_config
 from engine.factory import install
-from engine.factory import status as words
-from engine.models import EmitInput, EmitResult, FlowInput, FlowRef, TeamRef, Wake, WakeTeamInput, WakeTeamResult
+from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
 Who = Literal["cli", "desk"]
 ACTIONS_LOG = "actions.jsonl"
-FAILURE_CHARS = 500
-FAILED_WORDS = {"failed": "Failed", "terminated": "Terminated", "canceled": "Cancelled", "timed_out": "Timed out"}
 
 
 class OpError(Exception):
@@ -69,21 +64,10 @@ class OpError(Exception):
 class ScheduleView:
     schedule_id: str
     repo_name: str
-    team: str
+    name: str  # the schedule's own part of its ID, e.g. flow-upgrade-0
     paused: bool
     note: str
     next_run: datetime | None
-
-
-@dataclass(frozen=True)
-class TeamView:
-    ref: TeamRef
-    schedule: str  # the cron in .factory.toml, "" or "off" when it runs on events only
-    wake_on: tuple[str, ...]
-    failures: int  # failed runs in a row (state/teams/<repo>/<team>/state.json)
-    scheduled: ScheduleView | None  # its Temporal Schedule, None when it has none (yet)
-    prompt: str = ""  # what its agent session is asked to do (what the team does)
-    budget_minutes: int = 0
 
 
 @dataclass(frozen=True)
@@ -100,8 +84,7 @@ class RepoView:
     entry: str  # as engine.toml has it
     root: str
     name: str
-    teams: tuple[TeamView, ...] = ()
-    problem: str = ""  # why its teams can't be listed (not opted in, origin/<default> missing, a broken config)
+    problem: str = ""  # why it can't be read (not opted in, origin/<default> missing, a broken config)
     flows: tuple[FlowSchedule, ...] = ()  # its flows' schedules
 
 
@@ -114,34 +97,6 @@ def flow_schedules(name: str, scheduled: dict[str, ScheduleView]) -> tuple[FlowS
             if process and index.isdigit():
                 out.append(FlowSchedule(name, process, int(index), view))
     return tuple(out)
-
-
-@dataclass(frozen=True)
-class RunView:
-    workflow_id: str
-    run_id: str
-    repo_name: str
-    team: str
-    status: str  # running, completed, failed, terminated, canceled, timed_out, continued_as_new
-    started: datetime | None
-    closed: datetime | None
-    outcome: str | None = None  # a completed run's outcome: done, failed, interrupted, skipped
-    summary: str = ""
-    failure: str | None = None  # why it did not complete, or why its result could not be read
-    reasons: tuple[str, ...] = ()  # who woke it (a completed run's result says; older runs and open ones don't)
-
-    @property
-    def state(self) -> tuple[str, str]:
-        """(status key, word) in the shared status words (sfactory/status.py): how the CLI and the desk say it."""
-        if self.status == "running":
-            return "running", words.status("running").word
-        if self.status == "continued_as_new":
-            return "continued", words.status("continued").word
-        if self.outcome is not None:
-            return self.outcome, words.status(self.outcome).word
-        if self.status == "completed":  # its result could not be read
-            return "unknown", "Completed"
-        return "failed", FAILED_WORDS.get(self.status, self.status.replace("_", " ").capitalize())
 
 
 @dataclass(frozen=True)
@@ -171,8 +126,6 @@ class EngineSnapshot:
     settings: EngineSettings
     repos: tuple[RepoView, ...]
     schedules: tuple[ScheduleView, ...]  # every factory schedule, including any no configured repo claims
-    open_runs: tuple[RunView, ...]
-    recent_runs: tuple[RunView, ...]
     builds: tuple[BuildView, ...]
     current_build: str | None
 
@@ -190,26 +143,13 @@ class Change:
 
 
 @dataclass(frozen=True)
-class RunNow:
-    change: Change
-    ref: TeamRef
-    unattended: bool  # False: the spend switch is off, so the run stops before it starts a session
-
-
-@dataclass(frozen=True)
 class RepoChange:
     change: Change
     entry: str
     name: str
     report: list[str]  # what reconcile did
-    open_runs: tuple[RunView, ...] = ()  # a removed repo's runs still open: they finish, nothing new starts
+    open_runs: tuple[factory_runlog.Run, ...] = ()  # a removed repo's flow runs still open: they finish
     unchanged: bool = False  # the repo was already in (add) — nothing written
-
-
-@dataclass(frozen=True)
-class Signalled:
-    ref: TeamRef
-    result: WakeTeamResult
 
 
 # ---- the action log -----------------------------------------------------------------------------------------------
@@ -239,13 +179,13 @@ def read_actions(settings: EngineSettings) -> list[Change]:
     return out
 
 
-# ---- teams and repos ----------------------------------------------------------------------------------------------
+# ---- repos ----------------------------------------------------------------------------------------------
 
 def split_id(kind_id: str) -> tuple[str, str]:
-    """(repo name, team) from `schedule/<repo>/<team>` or `team/<repo>/<team>`; a repo name may hold a slash."""
+    """(repo name, the rest) from `schedule/<repo>/<name>`; a repo name may hold a slash."""
     rest = kind_id.split("/", 1)[1] if "/" in kind_id else kind_id
-    repo, _, team = rest.rpartition("/")
-    return repo, team
+    repo, _, name = rest.rpartition("/")
+    return repo, name
 
 
 def _committed(repo: str, fetch: bool) -> tuple[Path, str, Any]:
@@ -263,15 +203,6 @@ def _committed(repo: str, fetch: bool) -> tuple[Path, str, Any]:
     return root, name, cfg
 
 
-def team_ref(repo: str, team: str, fetch: bool = True) -> TeamRef:
-    """A team by its repo's path (for the CLI; the desk has refs from its snapshot)."""
-    root, name, cfg = _committed(repo, fetch)
-    teams = cfg.teams()
-    if team not in teams:
-        raise OpError(f"{name} has no team {team} (its teams: {', '.join(sorted(teams)) or 'none'})")
-    return TeamRef(repo=str(root), repo_name=name, team=team)
-
-
 def _repo_view(settings: EngineSettings, entry: str, scheduled: dict[str, ScheduleView]) -> RepoView:
     root = Path(entry).expanduser().resolve()
     try:
@@ -281,25 +212,7 @@ def _repo_view(settings: EngineSettings, entry: str, scheduled: dict[str, Schedu
     if cfg is None:
         return RepoView(entry, str(root), name, problem="not opted in: no .factory.toml on its default branch",
                         flows=flow_schedules(name, scheduled))
-    teams = []
-    for team, spec in sorted(cfg.teams().items()):  # type: ignore[attr-defined]
-        ref = TeamRef(repo=str(root), repo_name=name, team=team)
-        teams.append(TeamView(ref, spec.schedule or "", tuple(spec.wake_on), failures_in_a_row(settings, ref),
-                              scheduled.get(ref.schedule_id), prompt=spec.prompt, budget_minutes=spec.budget_minutes))
-    return RepoView(entry, str(root), name, tuple(teams), flows=flow_schedules(name, scheduled))
-
-
-def find_team(settings: EngineSettings, workflow_id: str) -> TeamView | None:
-    """A team of a configured repo by its ID (`team/<repo>/<team>`), as its default branch configures it; None for
-    any other ID. Local reads only, like `snapshot`: the desk resolves IDs from the client this way, never paths."""
-    repo_name, team = split_id(workflow_id)
-    if not workflow_id.startswith("team/") or not repo_name or not team:
-        return None
-    for entry in settings.repos:
-        view = _repo_view(settings, entry, {})
-        if view.name == repo_name:
-            return next((t for t in view.teams if t.ref.team == team), None)
-    return None
+    return RepoView(entry, str(root), name, flows=flow_schedules(name, scheduled))
 
 
 # ---- reads --------------------------------------------------------------------------------------------------------
@@ -315,51 +228,10 @@ async def schedule_views(client: Client) -> list[ScheduleView]:
                 continue
             raise
         state = desc.schedule.state
-        repo, team = split_id(sid)
+        repo, name = split_id(sid)
         nxt = desc.info.next_action_times[0] if desc.info.next_action_times else None
-        out.append(ScheduleView(sid, repo, team, state.paused, state.note or "", nxt))
+        out.append(ScheduleView(sid, repo, name, state.paused, state.note or "", nxt))
     return out
-
-
-def _status_word(status: WorkflowExecutionStatus | None) -> str:
-    return status.name.lower() if status else "unknown"
-
-
-async def _run_view(client: Client, wf: WorkflowExecution) -> RunView:
-    repo, team = split_id(wf.id)
-    base = RunView(wf.id, wf.run_id, repo, team, _status_word(wf.status), wf.start_time, wf.close_time)
-    if wf.status == WorkflowExecutionStatus.COMPLETED:
-        try:
-            result = await client.get_workflow_handle(wf.id, run_id=wf.run_id).result()
-            return replace(base, outcome=str(result.get("outcome", "?")), summary=str(result.get("summary", "")),
-                           reasons=tuple(str(r) for r in result.get("reasons", ())))
-        except Exception as e:  # noqa: BLE001 — per run: one unreadable result must not hide the rest
-            return replace(base, failure=f"result unreadable ({e})")
-    if wf.status in (WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.CONTINUED_AS_NEW) or wf.status is None:
-        return base
-    return replace(base, failure=await get_run_failure(client, wf.id, wf.run_id, FAILURE_CHARS))
-
-
-async def open_runs(client: Client, repo_name: str | None = None) -> list[RunView]:
-    runs = [await _run_view(client, wf)
-            async for wf in client.list_workflows('WorkflowType = "TeamWorkflow" AND ExecutionStatus = "Running"')]
-    return [r for r in runs if repo_name is None or r.repo_name == repo_name]
-
-
-def _quoted(value: str) -> str:
-    """A string literal in a visibility query."""
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-async def recent_runs(client: Client, limit: int, workflow_id: str | None = None) -> list[RunView]:
-    """The latest closed team runs, newest first (of one team with `workflow_id`). Each completed run costs a
-    result read, so callers keep `limit` small."""
-    if limit <= 0:
-        return []
-    query = 'WorkflowType = "TeamWorkflow" AND ExecutionStatus != "Running"'
-    if workflow_id is not None:
-        query += f" AND WorkflowId = {_quoted(workflow_id)}"
-    return [await _run_view(client, wf) async for wf in client.list_workflows(query, limit=limit)]
 
 
 async def pollers(client: Client) -> dict[str, datetime]:
@@ -414,8 +286,9 @@ async def builds(client: Client) -> list[BuildView]:
     return out
 
 
-async def snapshot(client: Client, settings: EngineSettings, recent: int = 10) -> EngineSnapshot:
-    """Everything the engine is and does now: schedules, teams per repo, open and recent runs, builds, settings.
+async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
+    """Everything the engine is now: schedules, each repo and its flows' schedules, builds, settings (runs are in the
+    run log: factory runlog).
     Only Temporal calls run on the event loop; git and file reads run in a thread."""
     scheduled = await schedule_views(client)
     by_id = {s.schedule_id: s for s in scheduled}
@@ -425,8 +298,6 @@ async def snapshot(client: Client, settings: EngineSettings, recent: int = 10) -
         settings=settings,
         repos=repos,
         schedules=tuple(scheduled),
-        open_runs=tuple(await open_runs(client)),
-        recent_runs=tuple(await recent_runs(client, recent)),
         builds=tuple(built),
         current_build=next((b.build_id for b in built if b.current), None) or await asyncio.to_thread(install.current_build),
     )
@@ -455,7 +326,7 @@ async def flow_schedule_ids(client: Client, repo: str, process: str) -> list[str
 
 async def pause(client: Client, settings: EngineSettings, schedule_id: str, note: str | None = None,
                 who: Who = "cli") -> Change:
-    """Pause a schedule (a flow's `schedule:` trigger, or a standing team's) with a note."""
+    """Pause a flow's schedule with a note."""
     before = await _schedule_state(client, schedule_id)
     note = note or "paused by hand"
     await client.get_schedule_handle(schedule_id).pause(note=note)
@@ -468,35 +339,6 @@ async def resume(client: Client, settings: EngineSettings, schedule_id: str, not
     note = note or "resumed by hand"
     await client.get_schedule_handle(schedule_id).unpause(note=note)
     return log_action(settings, who, "resume", schedule_id, before, {"paused": False, "note": note})
-
-
-async def run_now(client: Client, settings: EngineSettings, ref: TeamRef, who: Who = "cli") -> RunNow:
-    """Wake the team by hand, past its schedule's pause. With the spend switch off the run stops before a session."""
-    # The switch as the run will read it, read before the wake so a broken file stops here, not after a run started.
-    unattended = bool(install.settings().get("unattended", EngineSettings.unattended))
-    event = f"manual/{ref.workflow_id}/{uuid.uuid4()}"
-    await wake(client, settings, WakeTeamInput(ref=ref, wake=Wake(reason="manual", event_id=event), bypass_pause=True))
-    change = log_action(settings, who, "run-now", ref.workflow_id, None, {"event_id": event})
-    return RunNow(change, ref, unattended)
-
-
-async def signal(client: Client, settings: EngineSettings, repo: str, reason: str, event_id: str,
-                 details: dict[str, str] | None = None, team: str | None = None) -> list[Signalled]:
-    """Wake the teams that listen for `reason` (or the one `team`); a paused team is not woken. An event, not a
-    change by the principal, so not in the action log."""
-    if reason == "decision" and not team:
-        raise OpError("a decision goes back to one team: give --team")
-    if team:
-        refs = [team_ref(repo, team)]
-    else:
-        root, name, cfg = _committed(repo, fetch=True)
-        refs = [TeamRef(repo=str(root), repo_name=name, team=n)
-                for n, spec in sorted(cfg.teams().items()) if reason in spec.wake_on]
-    out = []
-    for ref in refs:
-        wake_ = Wake(reason=reason, event_id=event_id, details=details or {})  # type: ignore[arg-type]
-        out.append(Signalled(ref, await wake(client, settings, WakeTeamInput(ref=ref, wake=wake_))))
-    return out
 
 
 async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") -> list[str]:
@@ -567,7 +409,7 @@ async def remove_repo(client: Client, settings: EngineSettings, path: str, who: 
     entry = next(r for r in before.get("repos", []) if r not in after.get("repos", []))
     report = await reconcile(client, replace(settings, repos=tuple(after.get("repos", ()))), who)
     change = log_action(settings, who, "remove-repo", entry, before.get("repos", []), after.get("repos", []))
-    return RepoChange(change, entry, name, report, tuple(await open_runs(client, name)))
+    return RepoChange(change, entry, name, report, tuple(r for r in factory_runlog.open_runs() if r.project == name))
 
 
 # ---- deploy (the desk's: `factory engine upgrade` from the source checkout) ---------------------------------------

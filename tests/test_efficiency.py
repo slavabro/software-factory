@@ -418,18 +418,15 @@ class RuntimeTests(Base):
 
 class ConfigTests(Base):
     def test_efficiency_section(self):
-        cfg = self.cfg('enabled = true\nschedule = "0 5 * * 2"\nthresholds = { repeat_read_min = 5 }\n')
+        cfg = self.cfg('thresholds = { repeat_read_min = 5 }\n')
         self.assertEqual(cfg.efficiency.limit("repeat_read_min"), 5)
         self.assertEqual(cfg.efficiency.limit("poll_min"), config.DEFAULT_THRESHOLDS["poll_min"])
-        self.assertEqual((cfg.teams()["efficiency"].prompt, cfg.teams()["efficiency"].schedule),
-                         ("/factory:efficiency", "0 5 * * 2"))
-        self.assertNotIn("efficiency", self.cfg().teams())  # opt-in: it reads every session transcript
         for bad in ('thresholds = { repeat_reads = 5 }\n', 'thresholds = { poll_min = "5" }\n', 'scope = "mine"\n',
                     'sources = ["logs"]\n', 'corrections = ["("]\n', 'max_tasks = "5"\n'):
             with self.assertRaises(config.ConfigError, msg=bad):
                 self.cfg(bad)
-        with self.assertRaises(config.ConfigError):
-            config.parse(self.repo, '[teams.efficiency]\nprompt = "/x"\n', self.repo / ".factory.toml")
+        with self.assertRaisesRegex(config.ConfigError, "a flow now"):  # when it runs is a flow (D-10)
+            self.cfg('schedule = "0 5 * * 2"\n')
 
     def test_command_head_keeps_names_only(self):
         cases = {

@@ -69,7 +69,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         raise ApplicationError(f"no worktree at {worktree}", type="WorktreeMissing")
 
     def resolve() -> tuple[list[str], dict[str, str]] | None:
-        cfg = _repo_config(inp.ref.repo)
+        cfg = _repo_config(inp.repo)
         wcfg = config.load(worktree)
         result: tuple[list[str], dict[str, str]] | None = runner.agent_invocation(
             wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name), inp.model

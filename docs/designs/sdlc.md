@@ -148,7 +148,7 @@ Desk. F-25's **Needs you** adds only admin items: a failed publish, a process fa
 
   Every developer's session, CI and the engine read the same files, and git keeps the versions.
 - **`.factory.toml` keeps the repo facts** (commands, paths, worktree setup). `[teams.*]` and `[upgrade] schedule`
-  leave it, because they become processes (D-10).
+  left it: they became processes (D-10, built 2026-12-01).
 - **Long waits.** An engine run that reaches a human step saves its place and ends, and the answer continues it.
   That way no Pinned workflow stays open for days (engine.md; the details are F-12's).
 
@@ -183,7 +183,8 @@ The spec format is OpenSpec-compatible, built into the task system.
 
 1. **Foundations:** the catalog, block files and cards, templates, the process and gates formats with their
    validator, `[sdlc]`, and `factory sdlc` (built). Then the factory step types on the engine.
-2. **Teams become processes:** the upgrade team becomes the Upgrade process, and the old `.factory.toml` keys go.
+2. **Teams become processes (built):** the upgrade team became the Upgrade process, and the old `.factory.toml` keys
+   went.
 3. **Events and CI:** the engine's GitHub reader, event triggers, PR checks and `factory / gate`; the tower reads
    the gates (F-02).
 4. **Desk:** Projects, Designer, Library and Triggers, read-only first, then editing and publishing.

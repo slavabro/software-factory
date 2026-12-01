@@ -1,5 +1,5 @@
 """The Factory Desk (engine/desk): every state as a word and a shape, agent text escaped, the safety checks on every
-request, logs and notebooks by ID only, `gh` failures that never fail a page, and the pages against a real local
+request, a run's log by its run only, `gh` failures that never fail a page, and the pages against a real local
 Temporal server."""
 
 from __future__ import annotations
@@ -31,57 +31,52 @@ from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
 from engine import ops, schedules, settings as settings_mod
-from engine.activities.teams import REPO_KEY, TEAM_KEY
 from engine.desk import pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, make_server
-from engine.factory import install
-from engine.models import TeamRef
+from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
-from tests.fakes import Fakes
-from tests.repo_fixture import git, make_repo
+from tests.repo_fixture import QA_SCHEDULE, git, make_repo
 
 SCRIPT = "<script>alert(1)</script>"
-REF = TeamRef(repo="/r/demo", repo_name="demo", team="qa")
+SID = QA_SCHEDULE
 NOW = datetime(2026, 11, 18, 9, 0, tzinfo=timezone.utc)
 
 
-def run(status: str = "completed", outcome: str | None = "done", summary: str = "", **kw: object) -> ops.RunView:
-    fields: dict[str, object] = dict(workflow_id=REF.workflow_id, run_id=str(uuid.uuid4()), repo_name="demo", team="qa",
-                                     status=status, started=NOW, closed=NOW, outcome=outcome, summary=summary)
+def flow_run(result: str | None = "ok", task: str = "T-1", **kw: object) -> runlog.Run:
+    fields: dict[str, object] = dict(id=f"qa-{uuid.uuid4().hex[:6]}", project="demo", root="/r/demo", process="qa",
+                                     task=task, session="", executor="engine", billing="plan",
+                                     started=NOW.isoformat(), ended=None if result is None else NOW.isoformat(),
+                                     result=result)
     fields.update(kw)
-    return ops.RunView(**fields)  # type: ignore[arg-type]
+    return runlog.Run(**fields)  # type: ignore[arg-type]
 
 
-def team(paused: bool, note: str = "", failures: int = 0) -> ops.TeamView:
-    sched = ops.ScheduleView(REF.schedule_id, "demo", "qa", paused, note, NOW + timedelta(hours=1))
-    return ops.TeamView(REF, "0 2 * * *", ("ci_red",), failures, sched, prompt="/factory:qa", budget_minutes=5)
+def schedule(paused: bool, note: str = "", process: str = "qa") -> ops.FlowSchedule:
+    sid = f"schedule/demo/flow-{process}-0"
+    return ops.FlowSchedule("demo", process, 0, ops.ScheduleView(sid, "demo", f"flow-{process}-0", paused, note,
+                                                                  NOW + timedelta(hours=1)))
 
 
-def snapshot(teams: tuple[ops.TeamView, ...] = (), runs: tuple[ops.RunView, ...] = (),
-             settings: EngineSettings | None = None) -> ops.EngineSnapshot:
+def snapshot(flows: tuple[ops.FlowSchedule, ...] = (), settings: EngineSettings | None = None) -> ops.EngineSnapshot:
     settings = settings or EngineSettings(time_zone="UTC")
-    repo = ops.RepoView("/r/demo", "/r/demo", "demo", teams)
+    repo = ops.RepoView("/r/demo", "/r/demo", "demo", flows=flows)
     build = ops.BuildView("b1", "f00d", True, ops.BuildStatus("b1", True, True, "unspecified", False))
-    return ops.EngineSnapshot(settings, (repo,), (), (), runs, (build,), "b1")
+    return ops.EngineSnapshot(settings, (repo,), tuple(f.schedule for f in flows), (build,), "b1")
 
 
 class RenderTest(unittest.TestCase):
     settings = EngineSettings(time_zone="UTC")
 
     def test_every_run_state_shows_a_word_and_a_shape(self):
-        cases = [
-            (run(outcome="done"), "done", "Done"), (run(outcome="failed"), "failed", "Failed"),
-            (run(outcome="interrupted"), "interrupted", "Interrupted"), (run(outcome="skipped"), "skipped", "Skipped"),
-            (run(status="running", outcome=None), "running", "Running"),
-            (run(status="continued_as_new", outcome=None), "continued", "Continued"),
-            (run(status="terminated", outcome=None, failure="stopped"), "failed", "Terminated"),
-            (run(status="completed", outcome=None, failure="unreadable"), "unknown", "Completed"),
-        ]
+        cases = [(flow_run("ok"), "done", "Done"), (flow_run("failed"), "failed", "Failed"),
+                 (flow_run("interrupted"), "interrupted", "Interrupted"), (flow_run("stopped"), "stopped", "Stopped"),
+                 (flow_run("budget"), "stopped", "Cost cap reached"),
+                 (flow_run(None), "paused", "Waiting")]  # open, no step open: a person's answer
         for view, key, word in cases:
-            html = pages.run_item(view, self.settings)
+            html = pages.flow_runs_html([view], self.settings)
             self.assertIn(f'data-state="{key}"', html, word)
             self.assertIn("<svg", html, word)
             self.assertIn(f"<span>{word}</span>", html)
@@ -101,8 +96,8 @@ class RenderTest(unittest.TestCase):
             self.assertIn(f"<span>{word}</span>", html)
 
     def test_schedule_and_spend_states_are_words_and_shapes(self):
-        self.assertIn('data-state="active"', pages.schedule_mark(team(paused=False)))
-        paused = pages.schedule_mark(team(paused=True, note="by hand"))
+        self.assertIn('data-state="active"', pages.schedule_words([schedule(paused=False)], self.settings, ""))
+        paused = pages.schedule_words([schedule(paused=True, note="by hand")], self.settings, "")
         self.assertIn('data-state="paused"', paused)
         self.assertIn("by hand", paused)
         off = pages.spend_card(EngineSettings(unattended=False))
@@ -111,16 +106,13 @@ class RenderTest(unittest.TestCase):
         self.assertIn("stops runs that have not started", off)
 
     def test_agent_written_text_renders_escaped(self):
-        live = pages.Live(snapshot((team(True, note=SCRIPT, failures=3),),
-                                   (run(summary=SCRIPT), run(status="failed", outcome=None, failure=SCRIPT))),
-                          pollers={"b1": NOW})
+        live = pages.Live(snapshot((schedule(True, note=SCRIPT),)), pollers={"b1": NOW})
+        runs = [flow_run("failed", task=SCRIPT), flow_run(None, task=SCRIPT, event=SCRIPT)]
         gh = repos.RepoGitHub(repos.Read(repos.CI("failing", "abc", "https://x/1", (SCRIPT,)), 1.0),
                               repos.Read((repos.PR(7, SCRIPT, "https://x/7", "factory/qa/x", False),), 1.0))
-        for html in (pages.overview(self.settings, live, {"/r/demo": gh}, {}),
+        for html in (pages.overview(self.settings, live, {"/r/demo": gh}, {}, "f", runs=runs),
                      pages.projects(self.settings, live, {"/r/demo": gh}, {}),
-                     pages.team_page(self.settings, replace(live, team_runs={REF.workflow_id: live.snap.recent_runs}),
-                                     team(True, note=SCRIPT, failures=3), REF.workflow_id),
-                     pages.runs_page(self.settings, live),
+                     pages.runs_page(self.settings, runs),
                      pages.text_page(self.settings, "Log", "/", SCRIPT)):
             self.assertNotIn("<script", html)
             self.assertIn("&lt;script&gt;", html)
@@ -128,30 +120,26 @@ class RenderTest(unittest.TestCase):
     def test_change_pages_escape_what_they_show_and_need_no_script(self):
         deploy = ops.DeployRun("20261118T090000Z", SCRIPT, "failed", 2, {"source": SCRIPT, "branch": SCRIPT})
         plan = ops.DeployPlan(SCRIPT, "a" * 40, SCRIPT, "b1", "c" * 40, None)
-        live = pages.Live(snapshot((team(True, note=SCRIPT),)), pollers={"b1": NOW})
+        live = pages.Live(snapshot((schedule(True, note=SCRIPT),)), pollers={"b1": NOW})
         for html in (pages.deploy_page(self.settings, deploy), pages.confirm_deploy(self.settings, plan, "f"),
                      pages.engine_page(self.settings, live, plan, [deploy], "f"),
                      pages.confirm_remove_repo(self.settings, live, SCRIPT, "f"),
                      pages.error_page(self.settings, "Not done", SCRIPT),
-                     pages.team_page(self.settings, live, team(True, note=SCRIPT), REF.workflow_id, "f",
-                                     pages.team_notice("pause", team(True, note=SCRIPT), live, self.settings))):
+                     pages.needs_you(live.snap, "f")):
             self.assertNotIn("<script", html)
             self.assertIn("&lt;script&gt;", html)
         self.assertIn('data-state="failed"><svg', pages.deploy_page(self.settings, deploy))
         self.assertIn("<span>Failed (exit 2)</span>", pages.deploy_page(self.settings, deploy))
 
-    def test_needs_you_lists_new_teams_and_teams_paused_after_failures_with_the_note(self):
-        new = team(True, note=schedules.NEW_NOTE)
-        failing = replace(team(True, note="paused after 3 failed runs in a row; last: setup broke", failures=3),
-                          ref=REF.model_copy(update={"team": "upgrade"}))
-        by_hand = replace(team(True, note="holiday"), ref=REF.model_copy(update={"team": "docs"}))
-        html = pages.needs_you(snapshot((new, failing, by_hand)))
+    def test_needs_you_lists_new_flows_and_flows_paused_after_failures_with_the_note(self):
+        new = schedule(True, note=schedules.NEW_FLOW_NOTE)
+        failing = schedule(True, note="paused after 3 failed runs in a row; last: run qa-1", process="upgrade")
+        html = pages.needs_you(snapshot((new, failing)), "f")
         self.assertIn("demo · qa", html)
         self.assertIn("until its first run by hand", html)
         self.assertIn("demo · upgrade", html)
-        self.assertIn("paused after 3 failed runs in a row; last: setup broke", html)
-        self.assertNotIn("demo · docs", html)  # paused by hand: not something that needs the principal
-        self.assertIn("Nothing needs you", pages.needs_you(snapshot((team(False),))))
+        self.assertIn("paused after 3 failed runs in a row; last: run qa-1", html)
+        self.assertIn("Nothing needs you", pages.needs_you(snapshot((schedule(False),))))
 
     def test_a_gh_failure_reads_unknown_with_the_reason_and_the_last_value(self):
         never = pages.ci_mark(repos.Read(error="gh failed: no network"))
@@ -162,8 +150,8 @@ class RenderTest(unittest.TestCase):
         self.assertIn("last: passing, 25 min ago", stale)
         self.assertIn('data-state="unknown"', pages.prs_html(repos.Read(error="gh failed")))
 
-    def test_who_woke_a_run_and_the_schedule_in_words(self):
-        self.assertIn("woken by its schedule, hand", pages.run_item(run(reasons=("schedule", "manual")), self.settings))
+    def test_what_started_a_run_and_the_schedule_in_words(self):
+        self.assertIn("engine · pr.merged", pages.flow_runs_html([flow_run(event="pr.merged")], self.settings))
         self.assertEqual(pages.cron_words("0 6 * * 1"), "Mondays 06:00")
         self.assertEqual(pages.cron_words("30 2 * * *"), "Daily 02:30")
         self.assertEqual(pages.cron_words("*/5 * * * *"), "*/5 * * * *")
@@ -356,7 +344,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
             self.assertEqual(cli.cmd_desk(settings, cli.parser().parse_args(["desk"])), 0)
         token = install.read_desk_token()
         self.assertEqual(out.getvalue().strip(), f"http://localhost:{self.port}/?token={token}")
-        self.assertIn(f"— up;", cli.desk_line(settings))
+        self.assertIn("— up;", cli.desk_line(settings))
         self.assertNotIn(token or "?", cli.desk_line(settings))
 
     def test_the_request_log_never_holds_the_token(self):
@@ -449,10 +437,10 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual([(c.who, c.action, c.before, c.after) for c in log],
                          [("desk", "spend", True, False), ("desk", "spend", False, True)])
 
-    def test_run_now_confirms_and_says_it_would_stop_at_once_while_spend_is_off(self):
+    def test_a_flow_run_confirms_and_says_it_would_stop_at_once_while_spend_is_off(self):
         self.sign_in()
         install.set_setting("unattended", False)
-        status, headers, _ = self.post("run-now", team="team/demo/qa")
+        status, headers, _ = self.post("flow-run", repo="demo", process="qa")
         self.assertEqual(status, 303)
         status, _, confirm = self.get(headers["location"])
         self.assertEqual(status, 200)
@@ -461,19 +449,19 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertIn('data-state="paused"><svg', confirm)
         install.set_setting("unattended", True)
         self.assertNotIn("would stop at once", self.get(headers["location"])[2])
-        self.assertEqual(self.get("/confirm?action=run-now&team=team/demo/nobody")[0], 404)
+        self.assertEqual(self.get("/confirm?action=flow-run&repo=demo&process=nobody")[0], 404)
 
     def test_a_change_the_engine_cant_take_is_a_page_with_the_reason(self):
         self.sign_in()
-        status, _, body = self.post("pause", team="team/demo/qa", note="holiday")
+        status, _, body = self.post("pause", schedule=SID, note="holiday")
         self.assertEqual(status, 503)
         self.assertIn("not answering", body)
         self.assertIn('data-state="failed"><svg', body)
         self.assertIn("<span>Not done</span>", body)
         self.assertNotIn("Traceback", body)
-        status, _, body = self.post("pause", team="team/demo/nobody")
+        status, _, body = self.post("pause", schedule="schedule/other/flow-x-0")
         self.assertEqual(status, 409)
-        self.assertIn("no such team", body)
+        self.assertIn("no such flow schedule", body)
         status, _, body = self.post("add-repo", path="  ")
         self.assertEqual(status, 409)
         self.assertIn("give the path", body)
@@ -605,30 +593,24 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 409)
         self.assertIn("already the source checkout", body)
 
-    def test_logs_and_notebooks_are_served_by_id_only(self):
+    def test_a_runs_log_is_served_by_its_run_only(self):
+        from engine.activities.flows import flow_paths
+        from engine.models import FlowRef
+
         self.sign_in()
-        notes = self.state / "teams" / "demo" / "qa"
-        notes.mkdir(parents=True)
-        (notes / "notebook.md").write_text(f"## run · done\n\n{SCRIPT}\n")
-        logs = self.state / "logs" / "demo" / "qa"
-        logs.mkdir(parents=True)
-        run_id = "abcdef12-0000-4000-8000-000000000000"
-        (logs / "20261118-abcdef12.log").write_text("the agent's log\n")
+        run = runlog.start("demo", str(self.repo), "qa", executor="engine")
+        log = Path(flow_paths(self.settings, FlowRef(repo=str(self.repo), repo_name="demo", process="qa"), run.id).log)
+        log.parent.mkdir(parents=True)
+        log.write_text(f"the agent's log {SCRIPT}\n")
+        session = runlog.start("demo", str(self.repo), "qa", executor="session")
         (self.base / "secret.txt").write_text("not for the desk")
 
-        status, _, body = self.get("/notebook?team=team/demo/qa")
+        status, _, body = self.get(f"/log?run={run.id}")
         self.assertEqual(status, 200)
-        self.assertIn("&lt;script&gt;", body)
+        self.assertIn("the agent&#x27;s log &lt;script&gt;", body)
         self.assertNotIn(SCRIPT, body)
-        status, _, body = self.get(f"/log?team=team/demo/qa&run={run_id}")
-        self.assertEqual(status, 200)
-        self.assertIn("the agent&#x27;s log", body)
-
-        for target in ("/notebook?team=team/demo/../../..", "/notebook?team=team/../secret.txt",
-                       f"/notebook?team={self.base}/secret.txt", "/notebook?team=team/demo/nobody",
-                       "/log?team=team/demo/qa&run=../../secret.txt", "/log?team=team/demo/qa&run=abcdef12*",
-                       f"/log?team=team/other/qa&run={run_id}", "/notebook?team=team/demo/qa/../../../secret.txt",
-                       "/notebook?file=../secret.txt", f"/log?path={self.base}/secret.txt"):
+        for target in (f"/log?run={session.id}", "/log?run=../../secret.txt", "/log?run=qa-*",
+                       f"/log?path={self.base}/secret.txt", "/notebook?team=team/demo/qa", "/team?id=team/demo/qa"):
             status, _, body = self.get(target.replace(" ", "%20"))
             self.assertEqual(status, 404, target)
             self.assertNotIn("not for the desk", body)
@@ -639,8 +621,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
     async def asyncSetUp(self):
         self.env = await WorkflowEnvironment.start_local(
-            namespace=NAMESPACE, data_converter=data_converter(), search_attributes=[REPO_KEY, TEAM_KEY]
-        )
+            namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.isolate(self)
@@ -651,7 +632,6 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_host = "{host}"\n'
                                     f"server_port = {port}\n")
         self.settings = settings_mod.load()
-        self.ref = TeamRef(repo=str(self.repo.resolve()), repo_name="demo", team="qa")
         self.serve(self)  # engine.toml read at each request, as the desk does
         await asyncio.to_thread(self.sign_in)
 
@@ -666,41 +646,35 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         (install.BUILDS / build).mkdir(parents=True)
         (install.BUILDS / build / install.COMMIT).write_text("c0ffee\n")
         install.CURRENT.write_text(build)
+        done = runlog.start("demo", str(self.repo), "qa", task="T-1", executor="engine")
+        runlog.finish(done.id, "ok")
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("gh failed: no network")):
-            async with make_worker(self.client, self.settings, build=build, activities=Fakes().activities()):
+            async with make_worker(self.client, self.settings, build=build):
                 for _ in range(50):  # the version exists once the worker has polled
                     try:
                         await ops.set_current(self.client, self.settings, build)
                         break
                     except RPCError:
                         await asyncio.sleep(0.2)
-                await ops.run_now(self.client, self.settings, self.ref)
-                await self.client.get_workflow_handle(self.ref.workflow_id).result()
-
                 overview = await self.page("/")
                 self.assertIn("<span>Engine running</span>", overview)
                 self.assertIn("demo · qa", overview)  # needs you: new, paused until a first run by hand
                 self.assertIn("until its first run by hand", overview)
-                self.assertIn('data-state="done"', overview)
-                self.assertIn("woken by hand", overview)
-                self.assertIn("report sent", overview)
+                self.assertIn('data-state="done"', overview)  # recent runs, from the run log
                 self.assertIn("gh failed: no network", overview)  # CI and PRs unknown, the page still renders
 
                 projects = await self.page("/projects")
-                self.assertIn('data-state="paused"', projects)
-                self.assertIn(schedules.NEW_NOTE, projects)
-                self.assertIn("Daily 02:00", projects)
+                self.assertIn('data-state="paused"', projects)  # its flow's schedule
+                self.assertIn("/flow?repo=demo&amp;process=qa", projects)
 
-                team_page = await self.page("/team?id=team%2Fdemo%2Fqa")
-                self.assertIn("/factory:qa", team_page)
-                self.assertIn("report sent", team_page)
-                self.assertIn("(UTC; cron <code>0 2 * * *</code>)", team_page)
-                self.assertIn('data-state="paused"', team_page)  # its schedule's state, from the snapshot
-                self.assertIn(schedules.NEW_NOTE, team_page)
+                flow = await self.page("/flow?repo=demo&process=qa")
+                self.assertIn("Schedule paused", flow)
+                self.assertIn(schedules.NEW_FLOW_NOTE, flow)
+                self.assertIn('action="/act/resume"', flow)
 
                 runs = await self.page("/runs")
                 self.assertIn('data-state="done"', runs)
-                self.assertIn("/namespaces/factory/workflows/team%2Fdemo%2Fqa/", runs)
+                self.assertIn(f"id={done.id}", runs)
 
                 engine = await self.page("/engine")
                 self.assertIn("<span>Reachable</span>", engine)
@@ -708,63 +682,40 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                 self.assertIn("c0ffee", engine)
                 self.assertIn("worker polling", engine)
 
-        status, _, _ = await asyncio.to_thread(self.get, "/team?id=team%2Fdemo%2Fnobody")
-        self.assertEqual(status, 404)
-
     async def test_a_failed_secondary_read_shows_unknown_and_keeps_the_rest(self):
         await ops.reconcile(self.client, self.settings)
-        real = ops.recent_runs
-
-        async def team_runs_fail(client: Client, limit: int, workflow_id: str | None = None) -> list[ops.RunView]:
-            if workflow_id is not None:  # one team's runs; the snapshot's own read still works
-                raise RuntimeError("runs unreadable")
-            return await real(client, limit)
-
         (install.BUILDS / "b1").mkdir(parents=True)  # a build, so the engine page has a worker line to show
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("offline")), \
-             mock.patch.object(ops, "pollers", side_effect=RuntimeError("pollers unreadable")), \
-             mock.patch.object(ops, "recent_runs", team_runs_fail):
+             mock.patch.object(ops, "pollers", side_effect=RuntimeError("pollers unreadable")):
             projects = await self.page("/projects")
-            team_page = await self.page("/team?id=team%2Fdemo%2Fqa")
             engine = await self.page("/engine")
-        self.assertIn("runs unreadable", projects)  # the team's last run: unknown, with why
-        self.assertIn('data-state="unknown"', projects)
-        self.assertIn(schedules.NEW_NOTE, projects)  # the snapshot is still there
-        self.assertIn("runs unreadable", team_page)
-        self.assertIn('data-state="paused"', team_page)
+        self.assertIn('data-state="paused"', projects)  # the snapshot is still there
+        self.assertIn("offline", projects)
         self.assertIn("pollers unreadable", engine)
         self.assertIn("<span>Reachable</span>", engine)
 
     async def scheduled(self) -> ops.ScheduleView:
         snap = await ops.snapshot(self.client, settings_mod.load())
-        return next(s for s in snap.schedules if s.schedule_id == self.ref.schedule_id)
+        return next(s for s in snap.schedules if s.schedule_id == SID)
 
-    async def test_pause_resume_and_run_now_from_the_desk(self):
+    async def test_resume_and_pause_a_flows_schedule_from_the_desk(self):
         await ops.reconcile(self.client, self.settings)  # created paused
-        page = await asyncio.to_thread(self.follow, "resume", team=self.ref.workflow_id, note="first run was good")
+        page = await asyncio.to_thread(self.follow, "resume", schedule=SID, note="first run was good")
         s = await self.scheduled()
         self.assertEqual((s.paused, s.note), (False, "first run was good"))
         notice = page.split('class="notice"')[1].split("</p>")[0]
         self.assertIn('data-state="active"><svg', notice)
-        self.assertIn("its schedule is active (note: first run was good)", notice)
-        self.assertIn('action="/act/pause"', page)  # now offers the opposite
+        self.assertIn("Resumed", notice)
+        self.assertIn('action="/act/pause"', page)  # the flow's page now offers the opposite
 
-        page = await asyncio.to_thread(self.follow, "pause", team=self.ref.workflow_id, note="")
+        page = await asyncio.to_thread(self.follow, "pause", schedule=SID, note="")
         s = await self.scheduled()
         self.assertEqual((s.paused, s.note), (True, "paused by hand"))
-        self.assertIn("its schedule is paused (note: paused by hand)", page)
-
-        status, headers, _ = await asyncio.to_thread(self.post, "run-now", team=self.ref.workflow_id)
-        self.assertEqual(status, 303)
-        self.assertTrue(headers["location"].startswith("/confirm?"))
-        page = await asyncio.to_thread(self.follow, "run-now", team=self.ref.workflow_id, confirmed="yes")
-        self.addAsyncCleanup(self.client.get_workflow_handle(self.ref.workflow_id).terminate, "test over")
-        snap = await ops.snapshot(self.client, self.settings)
-        self.assertEqual([r.workflow_id for r in snap.open_runs], [self.ref.workflow_id])
-        self.assertIn("demo · qa is running now", page)  # no worker here: it stays open
+        self.assertIn('action="/act/resume"', page)
+        status, _, _ = await asyncio.to_thread(self.post, "pause", schedule="schedule/other/flow-x-0")
+        self.assertEqual(status, 409)  # only a flow schedule of the engine's repos
         log = ops.read_actions(self.settings)
-        self.assertEqual([(c.who, c.action) for c in log if c.who == "desk"],
-                         [("desk", "resume"), ("desk", "pause"), ("desk", "run-now")])
+        self.assertEqual([(c.who, c.action) for c in log if c.who == "desk"], [("desk", "resume"), ("desk", "pause")])
 
     async def test_add_a_repo_needs_its_factory_toml_and_remove_lists_what_goes(self):
         await ops.reconcile(self.client, self.settings)
@@ -779,16 +730,14 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertIn("not opted in (no .factory.toml on its default branch)", body)
         self.assertEqual(settings_mod.load().repos, (str(self.repo),))
 
-        await ops.run_now(self.client, self.settings, self.ref)
-        self.addAsyncCleanup(self.client.get_workflow_handle(self.ref.workflow_id).terminate, "test over")
+        runlog.start("demo", str(self.repo), "qa", task="T-9", executor="engine")  # still open
         entry = str(self.repo)
         status, headers, _ = await asyncio.to_thread(self.post, "remove-repo", entry=entry)
         self.assertEqual(status, 303)
         confirm = await self.page(headers["location"])
-        self.assertIn("<code>schedule/demo/qa</code>", confirm)
+        self.assertIn(f"<code>{SID}</code>", confirm)
         self.assertIn("Runs still open", confirm)
-        self.assertIn('data-state="running"><svg', confirm)
-        self.assertIn("team/demo/qa", confirm)
+        self.assertIn("qa · T-9", confirm)
         self.assertEqual(settings_mod.load().repos, (entry,))  # nothing changed yet
 
         page = await asyncio.to_thread(self.follow, "remove-repo", entry=entry, repo="demo", confirmed="yes")
@@ -800,9 +749,9 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         page = await asyncio.to_thread(self.follow, "add-repo", path=entry)
         self.assertIn("<span>Added</span>", page)
         self.assertIn("demo is one of the engine&#x27;s repos", page)
-        self.assertIn("paused until each team has run once by hand", page)
+        self.assertIn("paused until each flow has run once by hand", page)
         s = await self.scheduled()
-        self.assertEqual((s.paused, s.note), (True, schedules.NEW_NOTE))
+        self.assertEqual((s.paused, s.note), (True, schedules.NEW_FLOW_NOTE))
         self.assertEqual([(c.who, c.action) for c in ops.read_actions(self.settings) if c.action.endswith("-repo")],
                          [("desk", "remove-repo"), ("desk", "add-repo")])
 
@@ -811,14 +760,8 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                                                  .replace('name = "demo"', 'name = "odd name+1 & co"'))
         for args in (("commit", "-qam", "rename"), ("push", "-q", "origin", "main")):
             git(*args, cwd=self.repo)
-        state = self.state / "teams" / "odd name+1 & co" / "qa"
-        state.mkdir(parents=True)
-        (state / "notebook.md").write_text("an odd repo's notes\n")
-        team_id = "team/odd name+1 & co/qa"
-        notebook = await self.page("/notebook?" + urlencode({"team": team_id}))
-        self.assertIn("an odd repo&#x27;s notes", notebook)
-        team_page = await self.page(pages.team_url(team_id))
-        self.assertIn("odd name+1 &amp; co · qa", team_page)
+        flow = await self.page(pages.flow_url("odd name+1 & co", "qa"))
+        self.assertIn("odd name+1 &amp; co", flow)
 
 
 class DeskRestartTest(unittest.TestCase, Served):

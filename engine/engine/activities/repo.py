@@ -1,5 +1,5 @@
-"""Repo-side steps of a run, built on the factory's runner (sfactory/runner.py): read the team's config, prepare the
-worktree, deliver the report, clean up. Each is safe to repeat, and none blocks the worker's event loop."""
+"""Repo-side steps of a run, built on the factory's runner (sfactory/runner.py): prepare the worktree, deliver the
+report, clean up. Each is safe to repeat, and none blocks the worker's event loop."""
 
 from __future__ import annotations
 
@@ -14,10 +14,8 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from engine import process, steps
-from engine import settings as settings_mod
 from engine.factory import config, runner
-from engine.models import ResolveInput, RunPaths, StepInput, StepResult, TeamPlan, TeamRef
-from engine.settings import EngineSettings
+from engine.models import RunPaths, StepInput, StepResult
 
 NOT_OPTED_IN = steps.NOT_OPTED_IN
 HEARTBEAT_EVERY = 30.0
@@ -28,20 +26,6 @@ def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
     return steps.run_env(cfg, paths, run_name)
 
 
-def team_logs(settings: EngineSettings, ref: TeamRef) -> Path:
-    """The team's run logs and digests, `<YYYYMMDD>-<run ID's first RUN_PREFIX characters>.log` / `.report.md`."""
-    return settings.state / "logs" / ref.repo_name / ref.team
-
-
-def run_log(settings: EngineSettings, ref: TeamRef, run_id: str) -> Path | None:
-    """A run's log by its run ID (the desk serves logs this way, never by a path), None when it wrote none."""
-    prefix = run_id[:RUN_PREFIX]
-    if len(prefix) < RUN_PREFIX or not all(c in "0123456789abcdef" for c in prefix):  # a run ID is a UUID
-        return None
-    found = sorted(team_logs(settings, ref).glob(f"*-{prefix}.log"))
-    return found[-1] if found else None
-
-
 def _repo_config(repo: str) -> Any:
     root = Path(repo)
     if not (root / ".git").exists():
@@ -50,38 +34,6 @@ def _repo_config(repo: str) -> Any:
         return config.load(root)
     except config.ConfigError as e:
         raise ApplicationError(str(e), type="ConfigInvalid", non_retryable=True) from None
-
-
-@activity.defn(name="resolve_team")
-async def resolve_team(inp: ResolveInput) -> TeamPlan:
-    """The team as the repo's default branch configures it (not a possibly stale checkout), and the run's paths."""
-
-    def go() -> TeamPlan:
-        cfg = _repo_config(inp.ref.repo)
-        subprocess.run(["git", "fetch", "--quiet", "origin", cfg.default_branch], cwd=cfg.root, capture_output=True,
-                       timeout=90)
-        ref = f"origin/{cfg.default_branch}"
-        if not config.committed(cfg.root, ref):
-            return TeamPlan(enabled=False, reason=f"{NOT_OPTED_IN}: no .factory.toml on {cfg.default_branch}")
-        try:
-            rcfg = config.load_ref(cfg.root, ref)
-        except config.ConfigError as e:
-            raise ApplicationError(str(e), type="ConfigInvalid", non_retryable=True) from None
-        team = rcfg.teams().get(inp.ref.team)
-        if team is None:
-            return TeamPlan(enabled=False, reason=f"no team {inp.ref.team!r} in {cfg.name}'s .factory.toml")
-        suffix = f"{inp.day}-{inp.run_id[:RUN_PREFIX]}"
-        settings = settings_mod.load()
-        state, logs = settings.state, team_logs(settings, inp.ref)
-        paths = RunPaths(
-            worktree=str(state / "worktrees" / inp.ref.repo_name / inp.ref.team / suffix),
-            branch=f"factory/{inp.ref.team}/{suffix}",
-            log=str(logs / f"{suffix}.log"),
-            report=str(logs / f"{suffix}.report.md"),
-        )
-        return TeamPlan(enabled=True, prompt=team.prompt, budget_minutes=team.budget_minutes, paths=paths)
-
-    return await asyncio.to_thread(go)
 
 
 @activity.defn(name="prepare_worktree")
@@ -119,7 +71,7 @@ async def deliver_report(inp: StepInput) -> StepResult:
     """The agent's digest (its report file, else its last message), sent with the repo's `[report] with`."""
 
     def go() -> StepResult:
-        cfg = _repo_config(inp.ref.repo)
+        cfg = _repo_config(inp.repo)
         log, report = Path(inp.paths.log), Path(inp.paths.report)
         runner.collect_report(Path(inp.paths.worktree), log, report)
         if not report.is_file():
@@ -137,7 +89,7 @@ async def remove_worktree(inp: StepInput) -> StepResult:
     missing worktree is success."""
 
     def go() -> StepResult:
-        cfg = _repo_config(inp.ref.repo)
+        cfg = _repo_config(inp.repo)
         stale = process.kill_stale(Path(inp.paths.worktree))
         Path(inp.paths.log).parent.mkdir(parents=True, exist_ok=True)
         with open(inp.paths.log, "a") as log:

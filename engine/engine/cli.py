@@ -17,7 +17,7 @@ from temporalio.client import Client
 from factory_runtime.temporal import get_client
 from engine import ops, settings as settings_mod
 from engine.desk import server as desk
-from engine.factory import config, install, status
+from engine.factory import install, runlog, status
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.worker import build_id
 
@@ -28,39 +28,11 @@ def _minutes(when: datetime | None) -> str:
     return when.isoformat(timespec="minutes") if when is not None else ""
 
 
-async def cmd_signal(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    try:
-        details = json.loads(a.details) if a.details else {}
-        if not isinstance(details, dict) or not all(isinstance(v, str) for v in details.values()):
-            raise ValueError
-    except ValueError:
-        raise SystemExit('--details must be a JSON object of strings, e.g. \'{"run": "123"}\'') from None
-    woken = await ops.signal(client, settings, a.repo, a.reason, a.event_id, details, a.team)
-    if not woken:
-        print(f"no team in {a.repo} wakes on {a.reason}")
-    for s in woken:
-        print(f"{s.ref.workflow_id}: {'woken' if s.result.woken else 'not woken — ' + s.result.reason}")
-    return 0
-
-
-async def cmd_run_now(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    res = await ops.run_now(client, settings, ops.team_ref(a.repo, a.team))
-    print(f"{res.ref.workflow_id}: woken by hand (runs even while its schedule is paused)")
-    if not res.unattended:
-        print("the spend switch is off (factory engine spend on): the run stops before it starts an agent session")
-    return 0
-
-
 async def cmd_pause(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    if bool(a.team) == bool(a.flow):
-        raise SystemExit("give --team or --flow")
     act = ops.pause if a.command == "pause" else ops.resume
-    if a.flow:  # every schedule of the flow (one per `schedule:` trigger)
-        ids = await ops.flow_schedule_ids(client, a.repo, a.flow)
-        if not ids:
-            raise SystemExit(f"{a.flow} has no schedule in the engine (no `schedule:` trigger, or reconcile hasn't run)")
-    else:
-        ids = [ops.team_ref(a.repo, a.team).schedule_id]
+    ids = await ops.flow_schedule_ids(client, a.repo, a.flow)  # every schedule of the flow, one per `schedule:` trigger
+    if not ids:
+        raise SystemExit(f"{a.flow} has no schedule in the engine (no `schedule:` trigger, or reconcile hasn't run)")
     for sid in ids:
         change = await act(client, settings, sid, a.note)
         print(f"{change.target}: {a.command}d")
@@ -73,17 +45,15 @@ async def cmd_reconcile(client: Client, settings: EngineSettings, a: argparse.Na
     return 0
 
 
-def run_line(run: ops.RunView) -> str:
-    """One run in the shared status words: `✕ Failed`, `▶ Running since …`, never a colour or a raw enum name."""
-    key, word = run.state
-    if run.status == "running":
-        return f"{run.workflow_id}: {status.text(key, word + ' since ' + _minutes(run.started))}"
-    closed = _minutes(run.closed)
-    if run.status == "continued_as_new":
-        return f"{run.workflow_id}: {status.text(key, word)} {closed} — with the wakes that arrived during the run"
-    if run.outcome is not None:
-        return f"{run.workflow_id}: {status.text(key, word)} {closed} — {run.summary[:120]}"
-    return f"{run.workflow_id}: {status.text(key, word)} {closed} — {(run.failure or 'no reason recorded')[:160]}"
+def run_line(run: runlog.Run) -> str:
+    """One flow run in the shared status words: `✕ Failed`, `▶ Running`, never a colour or a raw enum name."""
+    if run.ended is None:
+        state = status.text("running", "Running") if run.open_step else status.text("paused", "Waiting for you")
+    else:
+        key = {"ok": "done"}.get(run.result or "", run.result or "")
+        state = status.text(key if key in status.STATUSES else "unknown", (run.result or "?").replace("ok", "done").capitalize())
+    where = run.executor + (f" · {run.event}" if run.event else "")
+    return f"{run.project} · {run.process} · {run.task or run.id}: {state} ({where}, started {run.started[:16]})"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:
@@ -92,13 +62,13 @@ def schedule_line(s: ops.ScheduleView) -> str:
 
 
 async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    snap = await ops.snapshot(client, settings, recent=a.recent)
+    snap = await ops.snapshot(client, settings)
     for s in snap.schedules:
         print(schedule_line(s))
-    for run in (*snap.open_runs, *snap.recent_runs):
+    for run in runlog.recent(a.recent):
         print(run_line(run))
     if not snap.settings.unattended:
-        print(f"spend switch: {status.text('paused', 'Off')} — no team starts an agent session (factory engine spend on)")
+        print(f"spend switch: {status.text('paused', 'Off')} — no flow starts an agent session (factory engine spend on)")
     print(desk_line(settings))
     return 0
 
@@ -160,7 +130,7 @@ async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespa
     for line in res.report:
         print(line)
     for run in res.open_runs:
-        print(f"{run.workflow_id}: still running; it finishes, nothing new starts")
+        print(f"{run.id} ({run.process}): still open; it finishes, nothing new starts")
     return 0
 
 
@@ -169,9 +139,9 @@ def cmd_spend(settings: EngineSettings, a: argparse.Namespace) -> int:
     change = ops.set_unattended(settings, on)
     was = "" if change.before != change.after else " (it already was)"
     if on:
-        print(f"spend switch on{was}: teams may start agent sessions")
+        print(f"spend switch on{was}: flows may start agent sessions")
     else:
-        print(f"spend switch off{was}: no team starts a new agent session; a session already running finishes")
+        print(f"spend switch off{was}: no flow starts a new agent session; a session already running finishes")
     return 0
 
 
@@ -218,29 +188,19 @@ async def cmd_emit(client: Client, settings: EngineSettings, a: argparse.Namespa
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="factory engine", description="The factory engine's commands")
     sub = p.add_subparsers(dest="command", required=True)
-    s = sub.add_parser("signal", help="wake the teams that listen for an event")
-    s.add_argument("reason", choices=[*config.WAKE_REASONS, "decision"])
-    s.add_argument("--repo", required=True)
-    s.add_argument("--team")
-    s.add_argument("--event-id", required=True)
-    s.add_argument("--details", help="JSON object of strings")
-    r = sub.add_parser("run-now", help="run a team now, even while its schedule is paused")
-    r.add_argument("--repo", required=True)
-    r.add_argument("--team", required=True)
     for name in ("pause", "resume"):
-        q = sub.add_parser(name, help=f"{name} a flow's schedule (or a standing team's)")
+        q = sub.add_parser(name, help=f"{name} a flow's schedules")
         q.add_argument("--repo", required=True)
-        q.add_argument("--flow", help="the process id: all its schedules")
-        q.add_argument("--team")
+        q.add_argument("--flow", required=True, help="the process id: all its schedules")
         q.add_argument("--note")
     sub.add_parser("reconcile", help="make the schedules match every repo's .factory.toml")
-    st = sub.add_parser("status", help="schedules, running teams, recent runs")
+    st = sub.add_parser("status", help="schedules and recent flow runs")
     st.add_argument("--recent", type=int, default=10)
     sp = sub.add_parser("spend", help="the spend switch: off stops new agent sessions, a running one finishes")
     sp.add_argument("state", choices=["on", "off"])
     dk = sub.add_parser("desk", help="print the link that signs a browser in to the Factory Desk")
     dk.add_argument("--open", action="store_true", help="open it in the browser instead of printing it")
-    rp = sub.add_parser("repo", help="add or remove a repo the engine runs teams for")
+    rp = sub.add_parser("repo", help="add or remove a repo the engine runs flows for")
     rp.add_argument("action", choices=["add", "remove"])
     rp.add_argument("path")
     fl = sub.add_parser("flow", help="run a project's flow in the engine, or answer one waiting for you")
@@ -271,7 +231,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 COMMANDS: dict[str, Command] = {
-    "signal": cmd_signal, "run-now": cmd_run_now, "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
+    "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
     "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained, "repo": cmd_repo,
     "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit,
 }

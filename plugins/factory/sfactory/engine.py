@@ -9,8 +9,8 @@ The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always 
     factory engine install [--repo PATH …]   server up, deploy this checkout's build, schedules from config
     factory engine upgrade                    deploy this checkout's build if it is new; retire drained builds
     factory engine start | stop               the containers, the workers and the desk
-    factory engine signal | run-now | pause | resume | reconcile | status | spend on|off | repo add|remove PATH
-                   | set-current | drained | build-id | desk [--open]
+    factory engine flow run|answer|untrust | inbox | emit | pause | resume | reconcile | status
+                   | spend on|off | repo add|remove PATH | set-current | drained | build-id | desk [--open]
                                               the engine's own commands (engine/engine/cli.py, on engine/ops.py)
 
 engine.toml has one writer, the functions under "settings" below (install, the engine's CLI and the desk call

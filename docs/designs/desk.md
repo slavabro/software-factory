@@ -13,19 +13,20 @@ Not real time: pages read fresh on load and the principal reloads; nothing polls
 |------|-------|---------|
 | Header | engine health in words (running / stopped / degraded) and the current build; link to Temporal's UI | — |
 | Spend | the spend switch (`engine.toml` `unattended`) and, once F-33 lands, budgets near or over their limit | turn the switch on / off |
-| Needs you | teams paused waiting for their first run; teams paused after failures in a row (with the note); budgets over their limit (F-33); later the decision queue (F-13) | run once now, resume, open the run |
-| Projects | each repo in `engine.toml`: the factory commit it pins, main's CI, its teams and their state, open factory PRs | open its teams; add a repo; remove a repo |
-| Teams (per project) | each team: what it does, schedule in the engine's time zone, next and last run, failures in a row, active or paused | pause / resume (with a note), run now |
-| Recent runs | outcome (done, interrupted, failed, skipped) as a word and a shape, never colour alone; who woke it; the summary; links to history, log and notebook | — |
+| Waiting for you | the decisions flow runs wait for (human steps), with one-click answers; why a trusted step asks again | answer; trust it… |
+| Needs you | flows whose schedule is paused waiting for their first run, or after three failed runs in a row (with the note); budgets over their limit | run once now…, resume |
+| Projects | each repo in `engine.toml`: its flows, main's CI, open factory PRs, its flows' schedules (paused, or the next run) | open a flow; add a flow; add a repo; remove a repo |
+| Flow (per process) | the process as its building blocks, each opening into its panel (how it runs, checks around it, spend, model); its schedule's state; its runs | change a step's model (a PR); stop trusting; pause / resume its schedule |
+| Runs | every project's flow runs from the run log: task, flow, result as a word and a shape, where it ran and what started it; each run's steps, spend and log | — |
 | Engine | server, workers per build (current, draining), time zone, the running build's commit next to the source checkout's HEAD | deploy the checkout's HEAD |
 | Costs | — (F-33 owns it) | link to `factory cost page` |
 
 Semantics the page states where the button is:
 
-- **Spend switch off** stops runs that have not started; a session already running finishes. **Run now** while the
+- **Spend switch off** stops runs that have not started; a session already running finishes. **Run once now** while the
   switch is off asks first, because the run would only stop at once.
-- **Needs you** comes from current state (a schedule's pause note, the team's failures-in-a-row counter in
-  `state/teams/<repo>/<team>`), not from history, so it empties when things are fixed.
+- **Needs you** comes from current state (a schedule's pause and its note), not from history, so it empties when
+  things are fixed.
 - **Remove a repo** deletes its schedules (reconcile) and lists the runs still open; they finish, nothing new starts.
   **Add a repo** requires a `.factory.toml` on its default branch, then reconciles (new schedules start paused).
 
@@ -42,9 +43,9 @@ The review of this design found that the actions have no callable owner yet. The
 onto them, so the desk and the CLI share one owner per action:
 
 - **`engine/engine/ops.py`**: the engine's operations as functions that return dataclasses and print nothing:
-  `snapshot() -> EngineSnapshot` (schedules, open and recent team runs with outcomes, builds, settings),
-  `pause(ref, note)`, `resume(ref, note)`, `run_now(ref)`, `set_unattended(on)`, `add_repo(path)`,
-  `remove_repo(path)`. `engine.cli` keeps only argument parsing and formatting. Team lists come from schedule IDs and
+  `snapshot() -> EngineSnapshot` (schedules, each repo's flow schedules, builds, settings), `pause(schedule_id,
+  note)`, `resume(schedule_id, note)`, `run_flow(repo, process)`, `set_unattended(on)`, `add_repo(path)`,
+  `remove_repo(path)`; runs come from the run log. `engine.cli` keeps only argument parsing and formatting. Schedules come from their IDs and
   each repo's already-fetched `origin/<default>` ref; a read never runs `git fetch` (only an action does).
 - **One settings writer** in `sfactory/engine.py`. It sits on the stdlib side so install can use it too. It can add or
   remove a repo and set a key, and writes atomically (temp file, then rename). It does not keep comments: the file is
@@ -125,7 +126,7 @@ The desk can spend money and deploy, so:
   `same-origin`, not `no-referrer`: under `no-referrer` browsers send `Origin: null` even on a same-origin form
   POST, so every change would be refused; `same-origin` still keeps the Referer (and a `?token=`) from other sites.
 - **Untrusted text.** Agent-written text (summaries, failure notes, logs) comes from agents that read untrusted PR
-  text, so all of it is escaped. Logs and notebooks are served by run or team ID, never by a client-given path.
+  text, so all of it is escaped. A run's log is served by its run in the run log, never by a client-given path.
 - **What it can't promise.** Temporal's own frontend (7243) and UI (8243) take connections from any local process
   without auth. The desk does not make the machine safe from other local users, and the doc says so. Cookies are
   not scoped by port, so every other app served on localhost receives the desk's cookie (the derived value, not
@@ -138,7 +139,7 @@ The desk can spend money and deploy, so:
 0. **Foundations:** `ops` (with the CLI moved onto it), the settings writer, the action log, `COMMIT` per build,
    and the shared status words and stylesheet (taken from F-33's page if #26 has landed, else made here and
    reused by it).
-1. **Read-only views:** overview, projects, teams, runs and engine, all from the real sources.
+1. **Read-only views:** overview, projects, flows, runs and engine, all from the real sources.
 2. **Actions:** the spend switch, pause / resume, run now, add / remove repo and deploy, with confirmation and the
    action log.
 3. **Service:** `factory engine install` / `upgrade` / `start` / `stop` manage the desk's service; `status` says whether

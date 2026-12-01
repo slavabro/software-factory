@@ -49,8 +49,6 @@ DEFAULT_DISALLOWED_TOOLS = [
 
 @dataclass
 class Upgrade:
-    enabled: bool = True
-    schedule: str = "0 6 * * 1"  # cron: minute hour day-of-month month day-of-week; "off" disables
     ecosystems: list[str] = field(default_factory=lambda: ["pip", "npm", "docker"])
     manifests: list[str] = field(default_factory=list)  # empty = auto-detect
     risky: list[str] = field(default_factory=list)  # globs of package names that become tasks, never PRs
@@ -109,8 +107,6 @@ EFFICIENCY_SOURCES = ("sessions", "runs", "runtime")
 
 @dataclass
 class Efficiency:
-    enabled: bool = False  # the engine's team `efficiency`; `factory efficiency scan` works either way
-    schedule: str = "0 7 * * 1"  # cron in the engine's time zone; "off" = manual runs only
     scope: str = "repo"  # what a run scans: "repo" (this repo, its worktrees and `repos`) or "all" (every project)
     since: str = "7d"  # the window a run looks back over
     sources: list[str] = field(default_factory=lambda: list(EFFICIENCY_SOURCES))
@@ -127,20 +123,6 @@ class Efficiency:
 
     def limit(self, name: str) -> float:
         return self.thresholds.get(name, DEFAULT_THRESHOLDS[name])
-
-
-# Why a team is woken besides its schedule (engine events, docs/designs/engine.md).
-WAKE_REASONS = ("ci_red", "deploy_failed", "incident", "merged")
-
-
-@dataclass
-class Team:
-    """A standing team: an agent session the engine runs on this repo on a schedule and on events."""
-
-    prompt: str = ""  # what the agent session is asked to do, e.g. "/factory:qa"
-    schedule: str = "off"  # cron (UTC); "off" = events and manual runs only
-    budget_minutes: int = 90  # one run's agent time across retries
-    wake_on: list[str] = field(default_factory=list)  # events that wake it (WAKE_REASONS)
 
 
 @dataclass
@@ -175,19 +157,7 @@ class Config:
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     efficiency: Efficiency = field(default_factory=Efficiency)
-    extra_teams: dict[str, Team] = field(default_factory=dict)  # [teams.<name>]
     cost: costconfig.CostConfig = field(default_factory=costconfig.CostConfig)  # [cost] [departments.*] [[budgets]]
-
-    def teams(self) -> dict[str, Team]:
-        """Every team the engine runs here. The upgrade and efficiency capabilities are the teams `upgrade` and
-        `efficiency`, each configured by its own section."""
-        teams = dict(self.extra_teams)
-        for name, section in (("upgrade", self.upgrade), ("efficiency", self.efficiency)):
-            if section.enabled:
-                teams[name] = Team(
-                    prompt=f"/factory:{name}", schedule=section.schedule, budget_minutes=self.agent_timeout_minutes
-                )
-        return teams
 
 
 class ConfigError(ValueError):
@@ -207,26 +177,30 @@ SECTIONS = {
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "efficiency": {f.name for f in fields(Efficiency)},
-    "teams": set(),  # one table per team, keys TEAM_KEYS
 }
+# What a standing team was configured with moved to a flow (D-10): say where, not just "unknown".
+MOVED = {"teams": "each team is a flow now: .factory/processes/<name>.json with a `schedule:` trigger",
+         "upgrade.schedule": "the upgrade's schedule is a flow now: `factory sdlc new upgrade --from upgrade`",
+         "upgrade.enabled": "the upgrade runs when a flow says so: `factory sdlc new upgrade --from upgrade`",
+         "efficiency.schedule": "the efficiency run's schedule is a flow now: `factory sdlc new efficiency --from efficiency`",
+         "efficiency.enabled": "the efficiency run is a flow now: `factory sdlc new efficiency --from efficiency`"}
 COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfactory/costconfig.py checks them
-TEAM_KEYS = {f.name for f in fields(Team)}
-TEAM_NAME = re.compile(r"[a-z][a-z0-9-]*")
 
 
 def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
         if section in COST_SECTIONS:
             continue  # parse() checks them through costconfig
+        if section in MOVED:
+            raise ConfigError(f"{path}: [{section}] moved: {MOVED[section]}")
         if section not in SECTIONS:
             known = sorted(set(SECTIONS) | set(COST_SECTIONS))
             raise ConfigError(f"{path}: unknown section [{section}] (known: {', '.join(known)})")
         if not isinstance(body, dict):
             raise ConfigError(f"{path}: [{section}] must be a table")
-        if section == "teams":
-            _check_teams(body, path)
-            continue
         for key in body:
+            if f"{section}.{key}" in MOVED:
+                raise ConfigError(f"{path}: {section}.{key} moved: {MOVED[f'{section}.{key}']}")
             if key not in SECTIONS[section]:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
     for section, defaults in (("upgrade", Upgrade()), ("specs", Specs()), ("sdlc", Sdlc()), ("efficiency", Efficiency())):
@@ -282,31 +256,6 @@ def _inside(rel: str) -> bool:
     """A non-empty repo-relative folder that stays inside the repo."""
     folder = Path(rel)
     return bool(rel.strip()) and not folder.is_absolute() and ".." not in folder.parts and folder != Path(".")
-
-
-def _check_teams(teams: dict, path: Path) -> None:
-    defaults = Team()
-    for name, body in teams.items():
-        where = f"{path}: teams.{name}"
-        if not TEAM_NAME.fullmatch(name):
-            raise ConfigError(f"{where}: a team name is lowercase letters, digits and dashes")
-        if name in ("upgrade", "efficiency"):
-            raise ConfigError(f"{where}: the {name} team is configured by [{name}]")
-        if not isinstance(body, dict):
-            raise ConfigError(f"{where} must be a table")
-        for key, value in body.items():
-            if key not in TEAM_KEYS:
-                raise ConfigError(f"{where}: unknown key {key} (known: {', '.join(sorted(TEAM_KEYS))})")
-            want = type(getattr(defaults, key))
-            if not isinstance(value, want) or (want is int and isinstance(value, bool)):
-                raise ConfigError(f"{where}.{key} must be {want.__name__}, got {type(value).__name__}")
-        if not body.get("prompt"):
-            raise ConfigError(f"{where}: prompt is required")
-        bad = [r for r in body.get("wake_on", []) if r not in WAKE_REASONS]
-        if bad:
-            raise ConfigError(f"{where}.wake_on: unknown {', '.join(bad)} (known: {', '.join(WAKE_REASONS)})")
-        if body.get("budget_minutes", 1) < 1:
-            raise ConfigError(f"{where}.budget_minutes must be at least 1")
 
 
 def load(root: Path) -> Config:
@@ -365,7 +314,6 @@ def parse(root: Path, text: str | None, path: Path) -> Config:
         setattr(cfg.sdlc, key, value)
     for key, value in raw.get("efficiency", {}).items():
         setattr(cfg.efficiency, key, value)
-    cfg.extra_teams = {name: Team(**body) for name, body in raw.get("teams", {}).items()}
     try:
         cfg.cost = costconfig.parse(raw, path, owner_repo=cfg.name)
     except costconfig.CostConfigError as exc:

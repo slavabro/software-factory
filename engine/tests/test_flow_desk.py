@@ -220,7 +220,7 @@ class FlowScheduleTest(unittest.TestCase):
                                                                                  False, "", None)})
         self.assertEqual([(f.process, f.index) for f in found], [("nightly-check", 1)])  # a dash in the id is fine
         repo = ops.RepoView("/r/demo", "/r/demo", "demo", (), flows=found)
-        snap = ops.EngineSnapshot(settings, (repo,), (), (), (), (), "b1")
+        snap = ops.EngineSnapshot(settings, (repo,), (), (), "b1")
         html = pages.needs_you(snap, form="tok")
         self.assertIn("demo · nightly-check</a></strong> is paused until its first run by hand", html)
         self.assertIn("flow-run", html)  # Run once now…, through its confirm page
@@ -246,14 +246,13 @@ class RunsPageTest(unittest.TestCase):
                           ended="2026-11-29T10:04:00+00:00", result="ok")
         waiting = runlog.Run(id="f-2", project="demo", root="/y", process="after", task="", session="",
                              executor="engine", billing="plan", started="2026-11-30T09:00:00+00:00", event="pr.merged")
-        live = pages.Live(snap=None, error="down")
-        html = pages.runs_page(settings, live, [waiting, done])
-        self.assertLess(html.index("<h2>Flow runs</h2>"), html.index("f-2"))
+        html = pages.runs_page(settings, [waiting, done])
+        self.assertLess(html.index("<h2>Flow runs"), html.index("f-2"))
         self.assertIn('href="/run?repo=demo&amp;process=feature&amp;id=f-1">T-7</a>', html)
         self.assertIn("engine · pr.merged", html)
         self.assertIn("Waiting", html)  # an open run with no open step waits for a person
         self.assertIn("4 min", html)
-        self.assertIn("No flow has run yet", pages.runs_page(settings, live, []))
+        self.assertIn("No flow has run yet", pages.runs_page(settings, []))
 
 
 class CostsRenderTest(unittest.TestCase):

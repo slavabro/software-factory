@@ -21,21 +21,14 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from engine import ops, schedules
-from engine.activities.flows import PAUSE_AFTER_FAILURES
 from engine.desk.repos import CI, PR, Read, RepoGitHub
-from engine.factory import install, status
+from engine.factory import install, runlog, status
 from engine.settings import NAMESPACE, EngineSettings
 
-RECENT = 10  # finished runs on the overview (each costs a result read)
+RECENT = 5  # flow runs on the overview
 RECENT_RUNS = 20  # on the runs page
-TEAM_RUNS = 10  # on a team's page
-SUMMARY_CHARS = 400  # in a list; a team's own page shows the whole summary
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
 NAV = (("/", "Overview"), ("/projects", "Projects"), ("/runs", "Runs"), ("/costs", "Costs"), ("/engine", "Engine"))
-REASON_WORDS = {
-    "schedule": "its schedule", "manual": "hand", "ci_red": "red CI", "deploy_failed": "a failed deploy",
-    "incident": "an incident", "merged": "a merge", "decision": "a decision",
-}
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
 
@@ -49,8 +42,6 @@ class Live:
     # build → when its worker last polled; None when that read failed (pollers_error says why)
     pollers: dict[str, datetime] | None = field(default_factory=dict)
     pollers_error: str = ""
-    team_runs: dict[str, tuple[ops.RunView, ...]] = field(default_factory=dict)  # team ID → its latest finished runs
-    team_runs_errors: dict[str, str] = field(default_factory=dict)  # team ID → why its runs could not be read
 
 
 def e(value: object) -> str:
@@ -93,7 +84,7 @@ def ago(seconds: float | None) -> str:
 
 
 def cron_words(cron: str) -> str:
-    """A team's cron in words where it is a plain daily or weekly time (`Mondays 06:00`), else the cron itself."""
+    """A cron in words where it is a plain daily or weekly time (`Mondays 06:00`), else the cron itself."""
     if cron in ("", "off"):
         return "no schedule: events and runs by hand only"
     parts = cron.split()
@@ -115,14 +106,6 @@ def ui_url(settings: EngineSettings, *path: str) -> str:
     return "/".join([base, *(quote(p, safe="") for p in path)])
 
 
-def history_url(settings: EngineSettings, run: ops.RunView) -> str:
-    return ui_url(settings, "workflows", run.workflow_id, run.run_id, "history")
-
-
-def team_url(workflow_id: str) -> str:
-    return "/team?" + urlencode({"id": workflow_id})
-
-
 def link(href: str, text: str, external: bool = False) -> str:
     return f'<a href="{e(href)}">{e(text)}{" ↗" if external else ""}</a>'
 
@@ -135,14 +118,6 @@ def facts(rows: Iterable[tuple[str, str]]) -> str:
     """A definition list; the values are HTML already escaped by the caller."""
     return '<dl class="facts">' + "".join(f"<dt>{e(k)}</dt><dd>{v}</dd>" for k, v in rows) + "</dl>"
 
-
-def reasons(run: ops.RunView) -> str:
-    if run.reasons:
-        return "woken by " + ", ".join(e(REASON_WORDS.get(r, r)) for r in run.reasons)
-    return "running" if run.status == "running" else "who woke it is not recorded"
-
-
-# ---- engine health ------------------------------------------------------------------------------------------------
 
 def health(live: Live) -> tuple[str, str, str]:
     """(status key, word, why) for the whole engine: running, degraded or stopped, with the reason in words."""
@@ -162,11 +137,6 @@ def health(live: Live) -> tuple[str, str, str]:
     if build not in live.pollers:
         return "degraded", "Engine degraded", f"no worker of build {build} is polling (factory engine start)"
     return "running", "Engine running", ""
-
-
-def run_mark(run: ops.RunView) -> str:
-    key, word = run.state
-    return mark(key, word)
 
 
 def ci_mark(read: Read[CI]) -> str:
@@ -212,38 +182,9 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
     return out + (' <span class="note">(its pins differ)</span>' if len(pins) > 1 else "")
 
 
-def schedule_mark(team: ops.TeamView) -> str:
-    s = team.scheduled
-    if s is None:
-        return mark("unknown", "No schedule") if team.schedule not in ("", "off") else "events only"
-    if not s.paused:
-        return mark("active")
-    return f'{mark("paused")} <span class="note">{e(s.note or "no note")}</span>'
-
-
-def team_state(team: ops.TeamView) -> tuple[str, str] | None:
-    """Why the team needs the principal: (title, detail), or None."""
-    s = team.scheduled
-    if s is None or not s.paused:
-        return None
-    if s.note == schedules.NEW_NOTE:
-        return ("is paused until its first run by hand",
-                "A new team's schedule stays off until it has run once by hand. Run it once now, look at the run, "
-                "then resume its schedule.")
-    if team.failures >= PAUSE_AFTER_FAILURES:
-        return (f"was paused after {team.failures} failed runs in a row",
-                "The engine paused its schedule. Look at the last runs, fix the cause, then resume it.")
-    return None
-
-
-# ---- forms --------------------------------------------------------------------------------------------------------
-# A change is a form POSTed to /act/<action> with the form token, then redirected (post-redirect-get). Spending money,
-# deploying and removing a repo first open a confirm page (a GET of /confirm, server-rendered: no script needed),
-# whose form posts with confirmed=yes.
-
-ACTIONS = ("spend-on", "spend-off", "pause", "resume", "run-now", "add-repo", "remove-repo", "deploy", "sdlc-set",
+ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "sdlc-set",
            "sdlc-init", "answer", "trust-stop", "flow-run")
-CONFIRM = ("spend-on", "run-now", "remove-repo", "deploy", "sdlc-set", "sdlc-init", "flow-run")
+CONFIRM = ("spend-on", "remove-repo", "deploy", "sdlc-set", "sdlc-init", "flow-run")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -299,43 +240,21 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
 
 
 def unreachable(live: Live) -> str:
-    """What a page shows instead of teams and runs when there is no snapshot (the header says why)."""
+    """What a page shows instead of schedules when there is no snapshot (the header says why)."""
     if not live.reachable:
-        return ('<p class="card">Teams and runs show once the server answers again; '
+        return ('<p class="card">Schedules show once the server answers again; '
                 '<code>factory engine start</code> starts it.</p>')
-    return '<p class="card">Teams and runs show once the engine\'s state can be read again.</p>'
+    return '<p class="card">Schedules show once the engine\'s state can be read again.</p>'
 
-
-def run_item(run: ops.RunView, settings: EngineSettings, team_link: bool = True) -> str:
-    moment = run.started if run.status == "running" else run.closed
-    name = f"{run.repo_name} · {run.team}"
-    title = link(team_url(run.workflow_id), name) if team_link else e(name)
-    text = run.summary or run.failure or ""
-    if team_link and len(text) > SUMMARY_CHARS:
-        text = text[:SUMMARY_CHARS] + "…"
-    log = "/log?" + urlencode({"team": run.workflow_id, "run": run.run_id})
-    links = [link(history_url(settings, run), "History", external=True), link(log, "Log"),
-             link("/notebook?" + urlencode({"team": run.workflow_id}), "Notebook")]
-    return (f'<li><div class="row">{run_mark(run)} <strong>{title}</strong> <span class="note">{when(moment, settings)}'
-            f' · {reasons(run)}</span></div>' + (f'<div class="summary">{e(text)}</div>' if text else "")
-            + f'<div class="links">{" ".join(links)}</div></li>')
-
-
-def run_list(runs: Iterable[ops.RunView], settings: EngineSettings, empty: str, team_link: bool = True) -> str:
-    items = "".join(run_item(r, settings, team_link) for r in runs)
-    return f'<ul class="runs">{items}</ul>' if items else f'<p class="note">{e(empty)}</p>'
-
-
-# ---- pages --------------------------------------------------------------------------------------------------------
 
 def spend_card(settings: EngineSettings, form: str = "") -> str:
     if settings.unattended:
         state = mark("active", "On")
-        say = "Teams and flows may start agent sessions on every project."
+        say = "Flows may start agent sessions on every project."
         button = post_form("spend-off", {}, "Turn off", form)
     else:
         state = mark("paused", "Off")
-        say = "No team or flow starts a new agent session, on any project."
+        say = "No flow starts a new agent session, on any project."
         button = confirm_button("spend-on", {}, "Turn on…")
     why = info("The spend switch. Turning it off stops runs that have not started their session yet; a session "
                "already running finishes. Also <code>factory engine spend on|off</code>.")
@@ -345,18 +264,6 @@ def spend_card(settings: EngineSettings, form: str = "") -> str:
 
 def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
     items = []
-    for repo in snap.repos:
-        for team in repo.teams:
-            need = team_state(team)
-            if need is None:
-                continue
-            title, detail = need
-            note = team.scheduled.note if team.scheduled else ""
-            buttons = actions(confirm_button("run-now", {"team": team.ref.workflow_id}, "Run once now…"),
-                              post_form("resume", {"team": team.ref.workflow_id}, "Resume its schedule", form)) if form else ""
-            items.append(f'<li>{mark("paused")} <strong>{link(team_url(team.ref.workflow_id), f"{repo.name} · {team.ref.team}")}'
-                         f'</strong> {e(title)}<div class="note">{e(detail)}</div>'
-                         f'<div class="note">Its note: {e(note or "none")}</div>{buttons}</li>')
     for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
         for fs in repo.flows:
             if not fs.schedule.paused:
@@ -373,18 +280,18 @@ def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
     return f'<section><h2>Needs you</h2>{body}</section>'
 
 
-def team_counts(repo: ops.RepoView) -> str:
+def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
+    """Each of the repo's flow schedules in a few words: paused, or when it next runs."""
     if repo.problem:
         return f'{mark("unknown")} <span class="note">{e(repo.problem)}</span>'
-    if not repo.teams:
-        return "none"
-    paused = sum(1 for t in repo.teams if t.scheduled is not None and t.scheduled.paused)
-    active = sum(1 for t in repo.teams if t.scheduled is not None and not t.scheduled.paused)
-    other = len(repo.teams) - paused - active
-    parts = [f"{active} active"] if active else []
-    parts += [f"{paused} paused"] if paused else []
-    parts += [f"{other} on events only"] if other else []
-    return e(", ".join(parts))
+    if not repo.flows:
+        return '<span class="note">none: flows start by hand or on events</span>'
+    parts = []
+    for fs in repo.flows:
+        s = fs.schedule
+        state = mark("paused") if s.paused else (f'next {when(s.next_run, settings)}' if s.next_run else "—")
+        parts.append(f'{link(flow_url(repo.name, fs.process), fs.process)} {state}')
+    return " · ".join(parts)
 
 
 def anchor(name: str) -> str:
@@ -408,13 +315,13 @@ def processes_html(repo: ops.RepoView, processes: dict[str, str] | str | None) -
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,
-                 form: str = "", processes: dict[str, str] | str | None = None) -> str:
+                 settings: EngineSettings, form: str = "", processes: dict[str, str] | str | None = None) -> str:
     # What the principal uses first; the plumbing (pin, path) last.
     rows = [("Flows", processes_html(repo, processes))]
     if gh is not None:
         rows += [("Main branch CI", ci_mark(gh.ci)), ("Open factory PRs", prs_html(gh.prs))]
-    rows.append(("Teams", team_counts(repo)))
-    more = "" if full else f'<p>{link("/projects#" + anchor(repo.name), "Open its teams")}</p>'
+    rows.append(("Schedules", schedules_html(repo, settings)))
+    more = ""
     if full and form:
         more = actions(confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…", quiet=True))
     plumbing = info(f"Factory pin: {pins_html(pins)}<br>Checkout: <code>{e(repo.entry)}</code>")
@@ -483,17 +390,16 @@ def answer_notice(args: dict[str, str]) -> str:
 def overview(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
              pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
              processes: dict[str, dict[str, str] | str] | None = None,
-             waiting: list[dict[str, Any]] | None = None) -> str:
+             waiting: list[dict[str, Any]] | None = None, runs: list[Any] | None = None) -> str:
     body = notice + inbox_html(waiting or [], settings, form) + spend_card(settings, form)
     snap = live.snap
     if snap is None:
         return layout("Overview", "/", settings, live, body + unreachable(live))
     body += needs_you(snap, form)
-    cards = "".join(project_card(r, github.get(r.root), pins.get(r.root), full=False,
+    cards = "".join(project_card(r, github.get(r.root), pins.get(r.root), full=False, settings=settings,
                                 processes=(processes or {}).get(r.root)) for r in snap.repos)
     body += f'<section><h2>Projects</h2><div class="grid">{cards or "<p class=note>No repos yet.</p>"}</div></section>'
-    runs = (*snap.open_runs, *snap.recent_runs)
-    body += (f'<section><h2>Recent runs</h2>{run_list(runs, settings, "No team has run yet.")}'
+    body += (f'<section><h2>Recent runs</h2>{flow_runs_html(runs or [], settings)}'
              f'<p>{link("/runs", "All recent runs")}</p></section>')
     return layout("Overview", "/", settings, live, body)
 
@@ -503,30 +409,11 @@ def unread(reason: str) -> str:
     return f'{mark("unknown")} <span class="note">could not be read: {e(reason)}</span>'
 
 
-def team_row(team: ops.TeamView, live: Live, settings: EngineSettings) -> str:
-    runs = live.team_runs.get(team.ref.workflow_id, ())
-    running = next((r for r in (live.snap.open_runs if live.snap else ()) if r.workflow_id == team.ref.workflow_id), None)
-    last = running or (runs[0] if runs else None)
-    error = live.team_runs_errors.get(team.ref.workflow_id)
-    if last:
-        last_html = f"{run_mark(last)} {when(last.started if last is running else last.closed, settings)}"
-    else:
-        last_html = unread(error) if error else "never"
-    nxt = team.scheduled.next_run if team.scheduled and not team.scheduled.paused else None
-    return (f'<tr><td data-label="Team"><strong>{link(team_url(team.ref.workflow_id), team.ref.team)}</strong>'
-            f'<div class="note">{e(team.prompt)}</div></td>'
-            f'<td data-label="Schedule">{e(cron_words(team.schedule))}</td>'
-            f'<td data-label="Next run">{when(nxt, settings) if nxt else ("— (paused)" if team.scheduled else "—")}</td>'
-            f'<td data-label="Last run">{last_html}</td>'
-            f'<td data-label="Failures in a row">{team.failures}</td>'
-            f'<td data-label="State">{schedule_mark(team)}</td></tr>')
-
-
 def add_repo_form(form: str) -> str:
     field = ('<label class="field">Path of its checkout on this machine'
              '<input type="text" name="path" required placeholder="~/Dev/project" autocomplete="off"></label>')
     return (f'<section class="card"><h2>Add a repo</h2><p class="note">Its default branch must have a .factory.toml. '
-            'Its teams\' schedules start paused until each has run once by hand.</p>'
+            'Its flows\' schedules start paused until each has run once by hand.</p>'
             f'{post_form("add-repo", {}, "Add the repo", form, field)}</section>')
 
 
@@ -540,74 +427,14 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
         body = (notice + unreachable(live) + f'<section><h2>Repos in engine.toml</h2><ul class="plain">{rows}</ul>'
                 f'</section>')
         return layout("Projects", "/projects", settings, live, body)
-    body = notice + (f'<p class="note">Schedules are in the engine\'s time zone, {e(settings.time_zone)}; each repo '
-                     'sets them in its own .factory.toml.</p>')
+    body = notice + (f'<p class="note">Schedules are in the engine\'s time zone, {e(settings.time_zone)}; each flow '
+                     'sets its own in <code>.factory/processes</code>.</p>')
     for repo in snap.repos:
-        card = project_card(repo, github.get(repo.root), pins.get(repo.root), full=True, form=form,
-                            processes=(processes or {}).get(repo.root))
-        if repo.teams:
-            head = "".join(f"<th>{h}</th>" for h in ("Team", "Schedule", "Next run", "Last run", "Failures in a row",
-                                                     "State"))
-            rows = "".join(team_row(t, live, settings) for t in repo.teams)
-            table = (f'<div class="scroll"><table class="teams"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody>'
-                     f'</table></div>')
-            at = card.rfind('<div class="actions">')  # the card's own actions stay last, below its teams
-            card = (card[:at] + table + card[at:]) if at >= 0 else card.removesuffix("</section>") + table + "</section>"
-        body += card
+        body += project_card(repo, github.get(repo.root), pins.get(repo.root), full=True, settings=settings, form=form,
+                             processes=(processes or {}).get(repo.root))
     if not snap.repos:
         body += '<p class="note">No repos yet: add one below, or <code>factory engine repo add PATH</code>.</p>'
     return layout("Projects", "/projects", settings, live, body + adding)
-
-
-def team_actions(team: ops.TeamView, form: str) -> str:
-    """Pause or resume its schedule (with an optional note) and run it now; a team on events only can only run."""
-    ref, s = team.ref, team.scheduled
-    out = ""
-    if s is not None:
-        verb = "resume" if s.paused else "pause"
-        note = ('<label class="field">Note (optional)<input type="text" name="note" maxlength="300" '
-                f'placeholder="{"resumed" if s.paused else "paused"} by hand" autocomplete="off"></label>')
-        out += post_form(verb, {"team": ref.workflow_id}, "Resume its schedule" if s.paused else "Pause its schedule",
-                         form, note)
-    out += confirm_button("run-now", {"team": ref.workflow_id}, "Run now…")
-    return (f'<section class="card"><h2>Actions</h2>{actions(out)}<p class="note">Run now wakes the team past its '
-            "schedule's pause; it starts an agent session.</p></section>")
-
-
-def team_page(settings: EngineSettings, live: Live, team: ops.TeamView | None, team_id: str, form: str = "",
-              notice: str = "") -> str:
-    if live.snap is None:
-        return layout("Team", "", settings, live, unreachable(live))
-    if team is None:
-        return layout("Team", "", settings, live, f'<p>No team {e(team_id)} in the engine\'s repos.</p>')
-    ref, s = team.ref, team.scheduled
-    running = [r for r in live.snap.open_runs if r.workflow_id == ref.workflow_id]
-    runs = live.team_runs.get(ref.workflow_id, ())
-    error = live.team_runs_errors.get(ref.workflow_id)
-    cron = cron_words(team.schedule)
-    sched = e(cron) + (f' <span class="note">({e(settings.time_zone)}; cron <code>{e(team.schedule)}</code>)</span>'
-                       if team.schedule not in ("", "off") else "")
-    rows = [
-        ("What it does", f"<code>{e(team.prompt)}</code>" if team.prompt else "—"),
-        ("Schedule", sched),
-        ("Also wakes on", e(", ".join(REASON_WORDS.get(w, w) for w in team.wake_on)) or "nothing else"),
-        ("Budget", f"{team.budget_minutes} min of agent time per run"),
-        ("Next run", when(s.next_run, settings) if s and not s.paused else ("— (paused)" if s else "—")),
-        ("Last run", (f"{run_mark(runs[0])} {when(runs[0].closed, settings)}" if runs
-                      else unread(error) if error else "never")),
-        ("Failures in a row", f"{team.failures} <span class=\"note\">(the engine pauses it at {PAUSE_AFTER_FAILURES})</span>"),
-        ("State", schedule_mark(team)),
-        ("Links", " ".join([link("/notebook?" + urlencode({"team": ref.workflow_id}), "Notebook"),
-                            *([link(ui_url(settings, "schedules", ref.schedule_id), "Schedule in Temporal",
-                                    external=True)] if s else [])])),
-    ]
-    body = notice + f'<section class="card">{facts(rows)}</section>' + (team_actions(team, form) if form else "")
-    if running:
-        body += f'<section><h2>Running now</h2>{run_list(running, settings, "", team_link=False)}</section>'
-    recent = f"<p>{unread(error)}</p>" if error else run_list(runs, settings, "This team has not run yet.",
-                                                                 team_link=False)
-    body += f'<section><h2>Recent runs</h2>{recent}</section>'
-    return layout(f"{ref.repo_name} · {ref.team}", "", settings, live, body)
 
 
 def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
@@ -632,19 +459,11 @@ def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
             f'<tbody>{rows}</tbody></table></div>')
 
 
-def runs_page(settings: EngineSettings, live: Live, flow_runs: list[Any] | None = None) -> str:
-    """Flow runs first (what the principal starts and answers), then the standing teams' runs."""
-    flows = f'<section><h2>Flow runs</h2>{flow_runs_html(flow_runs or [], settings)}</section>'
-    snap = live.snap
-    if snap is None:
-        return layout("Runs", "/runs", settings, live, flows + unreachable(live))
-    older = info(f"The latest {RECENT_RUNS}, newest first; older runs are in "
-                 f"{link(ui_url(settings, 'workflows'), 'Temporal UI', external=True)}.")
-    body = (flows
-            + f'<section><h2>Teams running now</h2>{run_list(snap.open_runs, settings, "No team is running.")}</section>'
-            f'<section><h2>Team runs, finished {older}</h2>'
-            f'{run_list(snap.recent_runs, settings, "No team has run yet.")}</section>')
-    return layout("Runs", "/runs", settings, live, body)
+def runs_page(settings: EngineSettings, flow_runs: list[Any]) -> str:
+    """Every project's latest flow runs, from the run log."""
+    older = info(f"The latest {RECENT_RUNS}, newest first. Each run's steps, spend and log are on its page.")
+    body = f'<section><h2>Flow runs {older}</h2>{flow_runs_html(flow_runs, settings)}</section>'
+    return layout("Runs", "/runs", settings, None, body)
 
 
 def build_rows(live: Live) -> str:
@@ -740,7 +559,8 @@ FACE_WORDS = {"agent": "Agent", "script": "Script", "gate": "You decide", "produ
 FACE_ICONS = {"agent": "◆", "script": "▸", "gate": "✋", "production": "⚠", "event": "↯"}
 RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "failed": ("failed", "Failed"),
                 "changes": ("paused", "Changes asked"), "rejected": ("stopped", "Rejected"),
-                "stopped": ("stopped", "Stopped"), "timeout": ("interrupted", "No answer")}
+                "stopped": ("stopped", "Stopped"), "timeout": ("interrupted", "No answer"),
+                "interrupted": ("interrupted", "Interrupted"), "budget": ("stopped", "Cost cap reached")}
 
 
 def face(entry: dict[str, Any]) -> str:
@@ -921,7 +741,7 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         else:
             rows.append(("Trust", f'approves itself since {e(entry["trusted_since"])}'))
             if form:
-                change = (f'<div class="change">' + post_form("trust-stop", {"repo": view.repo_name,
+                change = ('<div class="change">' + post_form("trust-stop", {"repo": view.repo_name,
                           "process": view.process, "step": entry["id"]}, "Stop trusting", form)
                           + '<span class="note">it asks you again from its next run</span></div>')
     if entry["kind"] == "agent" and (entry.get("runs") == "subagent" or not view.session):
@@ -954,7 +774,11 @@ def trigger_words(view: ops.FlowView) -> str:
 
 
 def run_url(view: ops.FlowView, run_id: str) -> str:
-    return "/run?" + urlencode({"repo": view.repo_name, "process": view.process, "id": run_id})
+    return run_url_of(view.repo_name, view.process, run_id)
+
+
+def run_url_of(repo_name: str, process: str, run_id: str) -> str:
+    return "/run?" + urlencode({"repo": repo_name, "process": process, "id": run_id})
 
 
 def run_state(view: ops.FlowView, run: dict[str, Any]) -> str:
@@ -1018,6 +842,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     explain = info(f"Run <code>{e(run['id'])}</code>. A step's tokens and cost are its session's turns while the step "
                    "was open. An action's output stays with whoever ran the step; the run keeps its exit code and time.")
     body = body.replace("</div><section>", f" {explain}</div><section>", 1)
+    if run.get("executor") == "engine":  # its agent sessions' output stays on this machine, in the run's log
+        body += f'<p>{link("/log?" + urlencode({"run": run["id"]}), "The run’s log")}</p>'
     return layout(f"Run · {run['task'] or run['id']}", "/projects", settings, None, body, crumbs)
 
 
@@ -1275,8 +1101,8 @@ def costs_page(settings: EngineSettings, view: ops.CostsView) -> str:
 
 
 def text_page(settings: EngineSettings, title: str, back: str, text: str, note: str = "") -> str:
-    """A log or a notebook: the file's text, escaped, as it is."""
-    body = (f'<p>{link(back, "Back to the team")}</p>' + (f'<p class="note">{e(note)}</p>' if note else "")
+    """A run's log: the file's text, escaped, as it is."""
+    body = (f'<p>{link(back, "Back to the run")}</p>' + (f'<p class="note">{e(note)}</p>' if note else "")
             + f'<pre class="text">{e(text)}</pre>')
     return layout(title, "", settings, None, body)
 
@@ -1296,29 +1122,8 @@ def error_page(settings: EngineSettings, what: str, reason: str, back: str = "/"
 
 def spend_notice(settings: EngineSettings) -> str:
     if settings.unattended:
-        return notice("active", "On", "Unattended agent runs are on: teams may start agent sessions.")
-    return notice("paused", "Off", "Unattended agent runs are off: no team starts a new agent session.")
-
-
-def team_notice(done: str, team: ops.TeamView, live: Live, settings: EngineSettings) -> str:
-    name = f"{team.ref.repo_name} · {team.ref.team}"
-    if done in ("pause", "resume"):
-        s = team.scheduled
-        if s is None:
-            return notice("unknown", "Unknown", f"{name}: its schedule could not be read back.")
-        if s.paused:
-            return notice("paused", "Paused", f"{name}: its schedule is paused (note: {s.note or 'none'}).")
-        return notice("active", "Active", f"{name}: its schedule is active (note: {s.note or 'none'}).")
-    snap = live.snap
-    running = next((r for r in snap.open_runs if r.workflow_id == team.ref.workflow_id), None) if snap else None
-    spend = "" if settings.unattended else " The spend switch is off: the run stops before it starts a session."
-    if running is not None:
-        return notice("running", "Running", f"{name} is running now.{spend}")
-    runs = live.team_runs.get(team.ref.workflow_id, ())
-    if runs:
-        key, word = runs[0].state
-        return notice(key, word, f"{name}: its latest run has ended.{spend}")
-    return notice("unknown", "Not seen yet", f"{name} was woken; reload to see its run.{spend}")
+        return notice("active", "On", "Unattended agent runs are on: flows may start agent sessions.")
+    return notice("paused", "Off", "Unattended agent runs are off: no flow starts a new agent session.")
 
 
 def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live: Live) -> str:
@@ -1327,15 +1132,13 @@ def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live:
         repo = next((r for r in snap.repos if r.name == args.get("repo")), None) if snap else None
         if repo is None:
             return notice("unknown", "Unknown", "The repo could not be read back from the engine.")
-        teams = len(repo.teams)
-        return notice("done", "Added", f"{repo.name} is one of the engine's repos, with {teams} "
-                                       f"team{'' if teams == 1 else 's'}; new schedules are paused until each team "
-                                       "has run once by hand.")
+        return notice("done", "Added", f"{repo.name} is one of the engine's repos; its flows' new schedules are "
+                                       "paused until each flow has run once by hand.")
     entry = args.get("entry", "")
     if any(install.same_repo(entry, r) for r in settings.repos):
         return notice("unknown", "Still there", f"{entry} is still one of the engine's repos.")
     name = args.get("repo", "")
-    left = [r for r in snap.open_runs if r.repo_name == name] if snap else []
+    left = [r for r in runlog.open_runs() if r.project == name]
     runs = f" {len(left)} of its runs are still open: they finish, nothing new starts." if left else ""
     return notice("done", "Removed", f"{entry} is no longer one of the engine's repos; its schedules are deleted.{runs}")
 
@@ -1350,7 +1153,7 @@ def confirm_page(settings: EngineSettings, title: str, body: str, action: str, f
 
 
 def confirm_spend_on(settings: EngineSettings, form: str) -> str:
-    body = ("<p>Teams may then start agent sessions on every project, on their schedules and on events: this spends "
+    body = ("<p>Flows may then start agent sessions on every project, on their schedules and on events: this spends "
             "money.</p>")
     return confirm_page(settings, "Turn unattended agent runs on?", body, "spend-on", {}, "Turn on", form, "/")
 
@@ -1365,17 +1168,6 @@ def confirm_flow_run(settings: EngineSettings, repo_name: str, process: str, for
                         {"repo": repo_name, "process": process}, "Run now", form, flow_url(repo_name, process))
 
 
-def confirm_run_now(settings: EngineSettings, team: ops.TeamView, form: str) -> str:
-    ref = team.ref
-    body = (f"<p>Run <strong>{e(ref.repo_name)} · {e(ref.team)}</strong> now, past its schedule's pause. It starts "
-            f"an agent session of up to {team.budget_minutes} min: this spends money.</p>")
-    if not settings.unattended:
-        body += (f'<p class="alert">{mark("paused", "Spend switch off")} The run would stop at once, before it starts '
-                 "a session. Turn the spend switch on first to have it work.</p>")
-    return confirm_page(settings, f"Run {ref.repo_name} · {ref.team} now?", body, "run-now",
-                        {"team": ref.workflow_id}, "Run now", form, team_url(ref.workflow_id))
-
-
 def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: str) -> str:
     snap = live.snap
     if snap is None:
@@ -1386,9 +1178,9 @@ def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: 
     repo = next((r for r in snap.repos if r.entry == entry), None)
     name = repo.name if repo else Path(entry).name
     gone = [s for s in snap.schedules if s.repo_name == name]
-    open_ = [r for r in snap.open_runs if r.repo_name == name]
+    open_ = [r for r in runlog.open_runs() if r.project == name]
     scheds = "".join(f"<li><code>{e(s.schedule_id)}</code></li>" for s in gone) or "<li>none</li>"
-    runs = "".join(f"<li>{run_mark(r)} {e(r.workflow_id)}</li>" for r in open_) or "<li>none</li>"
+    runs = "".join(f"<li>{e(r.process)} · {e(r.task or r.id)}</li>" for r in open_) or "<li>none</li>"
     body = (f"<p>Remove <code>{e(entry)}</code> from the engine's repos. Its checkout and its history stay as they "
             f'are.</p><h3>Schedules that will be deleted</h3><ul class="plain">{scheds}</ul>'
             f'<h3>Runs still open</h3><p class="note">They finish; nothing new starts.</p><ul class="plain">{runs}</ul>')
@@ -1550,10 +1342,6 @@ background:var(--card);border:1px solid var(--border);border-radius:8px;padding:
 .health{margin-left:0}
 dl.facts{grid-template-columns:1fr;gap:0}
 dl.facts dd{margin-bottom:8px}
-table.teams thead{display:none}
-table.teams tr{display:block;padding:8px 0;border-bottom:1px solid var(--border)}
-table.teams td{display:block;border:0;padding:2px 0}
-table.teams td::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
 .stats{grid-template-columns:1fr 1fr}
 .stat,.stat+.stat{padding:10px 8px 10px 0;border-left:0}
 .lede{font-size:17px}
