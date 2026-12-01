@@ -31,7 +31,7 @@ def _repo_config(repo: str) -> Any:
     if not (root / ".git").exists():
         raise ApplicationError(f"{repo} is not a git checkout", type="RepoMissing", non_retryable=True)
     try:
-        return config.load(root)
+        return config.load_committed(root)  # what is merged, never a stale checkout (D-14)
     except config.ConfigError as e:
         raise ApplicationError(str(e), type="ConfigInvalid", non_retryable=True) from None
 

@@ -67,19 +67,18 @@ class Wanted:
 
 def fetch_default(root: Path) -> None:
     """Bring origin/<default> up to date (best effort: offline, the last fetched ref stands). Only actions fetch."""
-    branch = config.load(root).default_branch
+    branch = config.default_branch(root)
     subprocess.run(["git", "fetch", "--quiet", "origin", branch], cwd=root, capture_output=True, timeout=120)
 
 
 def committed_config(root: Path) -> tuple[str, object | None]:
     """(repo name, its config on the already-fetched origin/<default>), or (name, None) when it isn't opted in.
     Never fetches, so a read (status, the desk) stays local and quick."""
-    local = config.load(root)
-    ref = f"origin/{local.default_branch}"
+    ref = f"origin/{config.default_branch(root)}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True).returncode:
         raise ValueError(f"{ref} not found")
     if not config.committed(root, ref):
-        return local.name, None
+        return root.resolve().name, None
     cfg = config.load_ref(root, ref)
     return cfg.name, cfg
 
@@ -93,10 +92,7 @@ def desired(settings: EngineSettings) -> Wanted:
             fetch_default(root)
             name, cfg = committed_config(root)
         except Exception as e:  # noqa: BLE001 — one repo's problem must not touch the others' schedules
-            try:
-                name = config.load(root).name
-            except Exception:  # noqa: BLE001
-                name = root.name
+            name = config.repo_name(root)
             out.unreadable[name] = str(e)[:200]
             continue
         if cfg is None:

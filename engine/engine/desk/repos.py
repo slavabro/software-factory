@@ -97,7 +97,7 @@ def run_gh(root: Path, *args: str) -> Any:
 
 
 def default_branch(root: Path) -> str:
-    branch: str = config.load(root).default_branch
+    branch: str = config.default_branch(root)
     return branch
 
 

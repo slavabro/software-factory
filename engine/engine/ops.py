@@ -592,8 +592,7 @@ def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
 def processes(root: str | Path) -> dict[str, str]:
     """(id, name) of each process a repo's default branch defines; [] when it has none."""
     root = Path(root)
-    cfg = factory_config.load(root)
-    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+    with factory_flow.at_ref(root, f"origin/{factory_config.default_branch(root)}") as project:
         return {pid: str(proc.get("name", pid)) for pid, proc in sorted(project.processes.items())}
 
 

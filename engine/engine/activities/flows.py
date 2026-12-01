@@ -67,8 +67,7 @@ def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
 @contextmanager
 def merged(ref: FlowRef) -> Iterator[Any]:
     """The project as its default branch has it (fetched by flow_start; later steps read the fetched ref)."""
-    cfg = config.load(Path(ref.repo))
-    with factory_flow.at_ref(Path(ref.repo), f"origin/{cfg.default_branch}") as project:
+    with factory_flow.at_ref(Path(ref.repo), f"origin/{config.default_branch(Path(ref.repo))}") as project:
         yield project
 
 
@@ -85,14 +84,13 @@ class FlowActivities:
     async def flow_start(self, inp: FlowInput) -> FlowStart:
         def go() -> FlowStart:
             ref = inp.ref
-            cfg = config.load(Path(ref.repo))
-            subprocess.run(["git", "fetch", "--quiet", "origin", cfg.default_branch], cwd=ref.repo,
-                           capture_output=True, timeout=120)
-            if not config.committed(Path(ref.repo), f"origin/{cfg.default_branch}"):
-                return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {cfg.default_branch}")
+            branch = config.default_branch(Path(ref.repo))
+            subprocess.run(["git", "fetch", "--quiet", "origin", branch], cwd=ref.repo, capture_output=True, timeout=120)
+            if not config.committed(Path(ref.repo), f"origin/{branch}"):
+                return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {branch}")
             with merged(ref) as project:
                 if ref.process not in project.processes:
-                    return FlowStart(ok=False, reason=f"no flow {ref.process} on {cfg.default_branch}")
+                    return FlowStart(ok=False, reason=f"no flow {ref.process} on {branch}")
                 if "engine" not in project.processes[ref.process].get("runs_in", []):
                     return FlowStart(ok=False, reason=f"{ref.process} doesn't run in the engine (runs_in)")
             if not settings_mod.load().unattended:
@@ -266,7 +264,7 @@ class FlowActivities:
                     wanted = factory_flow.events_listened(project) & set(factory_events.GITHUB_EVENTS)
                 if not wanted:
                     continue
-                branch = config.load(root).default_branch
+                branch = config.default_branch(root)
                 seen_path = self.settings.state / "events" / f"{name}.json"
                 try:
                     events = factory_events.read(root, branch, wanted)
@@ -293,7 +291,7 @@ def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]
         if repo and Path(repo).resolve() != root:
             continue
         try:
-            name = config.load_ref(root, f"origin/{config.load(root).default_branch}").name
+            name = config.load_committed(root).name
         except Exception:  # noqa: BLE001 — a repo that can't be read starts nothing
             continue
         out.append((root, name))

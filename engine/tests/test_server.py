@@ -103,6 +103,14 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         nxt = desc.info.next_action_times[0].astimezone(__import__("zoneinfo").ZoneInfo("Asia/Jerusalem"))
         self.assertEqual((nxt.hour, nxt.minute < 6), (2, True))  # 02:00 there, whatever UTC says
 
+    async def test_a_stale_or_broken_checkout_never_blocks_what_is_merged(self):
+        toml = self.repo / ".factory.toml"
+        for stale in (toml.read_text() + '\n[teams.qa]\nprompt = "/x"\n', "not = [toml"):  # uncommitted
+            toml.write_text(stale)
+            await schedules.reconcile(self.client, self.settings)
+            self.assertEqual(await self.state(), (True, schedules.NEW_FLOW_NOTE), stale)  # from origin/main
+        git("checkout", "-q", "--", ".factory.toml", cwd=self.repo)
+
     async def test_a_repo_without_a_factory_toml_gets_no_schedules(self):
         (self.repo / ".factory.toml").unlink()
         git("commit", "-qam", "opt out", cwd=self.repo)
