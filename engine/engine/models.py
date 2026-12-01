@@ -135,6 +135,10 @@ class FlowRef(BaseModel):
     def workflow_prefix(self) -> str:
         return f"flow/{self.repo_name}/{self.process}"
 
+    def schedule_id(self, index: int) -> str:
+        """The Temporal Schedule of the flow's `index`-th `schedule:` trigger."""
+        return f"schedule/{self.repo_name}/flow-{self.process}-{index}"
+
 
 class FlowInput(BaseModel):
     ref: FlowRef
@@ -173,6 +177,7 @@ class FlowStepInput(BaseModel):
     step: str = ""
     result: str = ""  # an agent step's ok / failed
     outcome: str = ""  # a human step's answer
+    timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
 
 
 class FlowStepResult(BaseModel):

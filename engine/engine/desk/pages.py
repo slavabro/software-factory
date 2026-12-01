@@ -21,7 +21,7 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from engine import ops, schedules
-from engine.activities.teams import PAUSE_AFTER_FAILURES
+from engine.activities.flows import PAUSE_AFTER_FAILURES
 from engine.desk.repos import CI, PR, Read, RepoGitHub
 from engine.factory import install, status
 from engine.settings import NAMESPACE, EngineSettings

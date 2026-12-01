@@ -10,6 +10,7 @@ agent.py) under the pseudo-team `flow-<process>`.
     flow_exec    a check or command step's commands
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
+    flow_close   the run has ended: a run of failures pauses the flow's schedules
     emit_event   an event: every flow listening for it starts (to the catalog's chain depth)
 """
 
@@ -26,8 +27,10 @@ from temporalio import activity
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError
+from temporalio.service import RPCError, RPCStatusCode
 
 from engine import factory
+from engine.activities.agent import slept_in_budget, slept_marker
 from engine import settings as settings_mod
 from engine.factory import config
 from engine.factory import flow as factory_flow
@@ -45,6 +48,9 @@ from engine.models import (
     RunPaths,
 )
 from engine.settings import TASK_QUEUE, EngineSettings
+
+PAUSE_AFTER_FAILURES = 3  # failed runs in a row that pause a flow's (or a standing team's) schedules
+
 
 def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
     """A run's worktree, branch and log, all named by its run log id (an answer continues in the same worktree)."""
@@ -157,14 +163,43 @@ class FlowActivities:
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
         def go() -> FlowStepResult:
+            result = inp.result or "failed"
             with merged(inp.ref) as project:
+                if inp.timed_out:  # a timeout the machine's sleep caused is no verdict on the step
+                    entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
+                    minutes = factory_flow.step_minutes(entry, project.processes[inp.ref.process])
+                    log = flow_paths(self.settings, inp.ref, inp.run_id).log
+                    if slept_in_budget(slept_marker(log), minutes):
+                        result = "interrupted"
                 try:
-                    ended = factory_flow.end(project, inp.run_id, inp.step, inp.result or "failed")
+                    ended = factory_flow.end(project, inp.run_id, inp.step, result)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]))
 
         return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_close")
+    async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
+        """A run has ended: after PAUSE_AFTER_FAILURES failed engine runs of the process in a row, pause its
+        schedules with a note, as a standing team's schedule pauses (a person looks, then resumes it)."""
+        run = runlog.get(inp.run_id)
+        assert run is not None
+        failures = await asyncio.to_thread(runlog.failed_in_a_row, run.project, run.process)
+        if failures < PAUSE_AFTER_FAILURES:
+            return FlowStepResult(ok=True, message=f"{failures} failed in a row")
+        with merged(inp.ref) as project:
+            indexes = [i for pid, i, _ in factory_flow.scheduled(project) if pid == inp.ref.process]
+        paused = 0
+        for i in indexes:
+            try:
+                await self.client.get_schedule_handle(inp.ref.schedule_id(i)).pause(
+                    note=f"paused after {failures} failed runs in a row; last: run {run.id}")
+                paused += 1
+            except RPCError as e:
+                if e.status != RPCStatusCode.NOT_FOUND:
+                    raise
+        return FlowStepResult(ok=True, message=f"{failures} failed in a row: paused {paused} schedule(s)")
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:

@@ -274,7 +274,7 @@ class SleepEvidenceTest(unittest.TestCase):
         self.assertEqual(env.run(agent._resume_watch).tick(), 0.0)
 
     def test_a_sleep_excuses_a_timeout_only_if_it_ate_into_the_budget(self):
-        from engine.activities.teams import slept_in_budget
+        from engine.activities.agent import slept_in_budget
 
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / "m"

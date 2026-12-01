@@ -118,7 +118,7 @@ def desired(settings: EngineSettings) -> Wanted:
         for pid, i, cron in found:
             fref = FlowRef(repo=str(root), repo_name=name, process=pid)
             team_ref = fref.team()
-            out.schedules[f"{PREFIX}{name}/flow-{pid}-{i}"] = Desired(team_ref, cron, flow=fref, index=i)
+            out.schedules[fref.schedule_id(i)] = Desired(team_ref, cron, flow=fref, index=i)
     return out
 
 

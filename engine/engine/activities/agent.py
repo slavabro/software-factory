@@ -36,6 +36,16 @@ def slept_marker(log: str) -> Path:
     return Path(log + SLEPT_SUFFIX)
 
 
+def slept_in_budget(marker: Path, budget_minutes: int) -> bool:
+    """The machine slept during the attempt that timed out, and was awake for less than the budget: without the
+    sleep it would not have timed out. A hang after an early nap is still a failure."""
+    try:
+        seen = json.loads(marker.read_text())
+        return int(seen["slept"]) > 0 and int(seen["awake"]) < budget_minutes * 60
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _note_sleep(watch: process.SleepWatch, log: str) -> None:
     watch.tick()
     if watch.slept:

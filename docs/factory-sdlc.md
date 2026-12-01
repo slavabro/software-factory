@@ -59,7 +59,11 @@ on its model (`[agent] model_args`). It starts by hand (`factory engine flow run
 trigger (`factory engine emit EVENT`, an event step, or the event reader). A human step makes the run wait in the
 inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow; the answer (`factory engine flow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. `limits.budget_usd` caps what a run may spend; the
-spend switch and the hard budgets stop a run before it starts.
+spend switch and the hard budgets stop a run before it starts. An agent session that times out while the machine
+slept ends the run `interrupted` (no verdict on the step: it neither fails nor counts). A run that had an agent step
+delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
+schedules pause with a note; a person looks, then resumes them. These are what a standing team does, so a team is a
+one-step flow on a schedule (D-10).
 
 **Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `ci.failed`, `ci.passed`,
 `issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule `events/poll`;

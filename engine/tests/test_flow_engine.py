@@ -254,6 +254,20 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         poll = await self.client.get_schedule_handle(schedules.EVENTS_SCHEDULE).describe()
         self.assertEqual(poll.schedule.action.workflow, "EventPoll")
 
+    async def test_three_failed_runs_in_a_row_pause_the_flows_schedules(self):
+        await schedules.reconcile(self.client, self.settings)
+        handle = self.client.get_schedule_handle("schedule/demo/flow-after-1")
+        await handle.unpause(note="resumed")
+        async with self.worker:
+            await self.current()
+            for n in range(3):  # `after` fails in its own worktree (no `built`): a failed check each time
+                res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "after"))
+                self.assertEqual(res["state"], "failed")
+                state = (await handle.describe()).schedule.state
+                self.assertEqual(state.paused, n == 2, n)
+        self.assertIn("paused after 3 failed runs in a row", state.note)
+        self.assertEqual(runlog.failed_in_a_row("demo", "after"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

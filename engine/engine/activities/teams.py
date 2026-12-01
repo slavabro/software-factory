@@ -14,7 +14,8 @@ from temporalio.common import SearchAttributeKey, SearchAttributePair, TypedSear
 from temporalio.service import RPCError, RPCStatusCode
 
 from factory_runtime.temporal import activity_idempotency_key, signal_with_start
-from engine.activities.agent import slept_marker
+from engine.activities.agent import slept_in_budget, slept_marker
+from engine.activities.flows import PAUSE_AFTER_FAILURES
 from engine.models import (
     BudgetAnswer,
     OutcomeInput,
@@ -28,7 +29,6 @@ from engine import factory
 from engine import settings as settings_mod
 from engine.settings import TASK_QUEUE, EngineSettings
 
-PAUSE_AFTER_FAILURES = 3
 REPO_KEY = SearchAttributeKey.for_keyword("FactoryRepo")
 TEAM_KEY = SearchAttributeKey.for_keyword("FactoryTeam")
 
@@ -81,16 +81,6 @@ def failures_in_a_row(settings: EngineSettings, ref: TeamRef) -> int:
         return int(json.loads((team_dir(settings, ref) / "state.json").read_text()).get("failures", 0))
     except (OSError, ValueError, AttributeError, TypeError):
         return 0
-
-
-def slept_in_budget(marker: Path, budget_minutes: int) -> bool:
-    """The machine slept during the attempt that timed out, and was awake for less than the budget: without the
-    sleep it would not have timed out. A hang after an early nap is still a failure."""
-    try:
-        seen = json.loads(marker.read_text())
-        return int(seen["slept"]) > 0 and int(seen["awake"]) < budget_minutes * 60
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
 
 
 class TeamActivities:
