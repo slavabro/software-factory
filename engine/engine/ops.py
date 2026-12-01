@@ -577,6 +577,9 @@ class FlowView:
     limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd, budget_minutes
     tools: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())  # what its agents may and may not use ([agent])
     time_zone: str = "UTC"  # what its schedules mean
+    draft: tuple[Any, ...] = ()  # flow.Done: the unpublished changes, shown applied
+    draft_error: str = ""  # why the draft no longer applies to what is merged (it is shown as merged)
+    marks: dict[str, str] = field(default_factory=dict)  # step id -> new, moved or changed (by the draft)
 
 
 def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
@@ -599,16 +602,26 @@ def processes(root: str | Path) -> dict[str, str]:
         return {pid: str(proc.get("name", pid)) for pid, proc in sorted(project.processes.items())}
 
 
-def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowView:
-    """A process as its default branch defines it: its steps in order, with their settings, and each step's tokens
-    and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as `factory sdlc show --spend`)."""
+def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft: bool = True) -> FlowView:
+    """A process as its default branch defines it, with its draft applied when it has one: its steps in order, with
+    their settings, and each step's tokens and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as
+    `factory sdlc show --spend`)."""
     root, cfg = _sdlc_repo(settings, repo_name)
     ref = f"origin/{cfg.default_branch}"
     since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
+    draft_done: tuple[Any, ...] = ()
+    draft_error = ""
     try:
         with factory_flow.at_ref(root, ref) as project:
             if process not in project.processes:
                 raise OpError(f"{repo_name} has no process {process} on {ref}")
+            ops = draft_ops(settings, repo_name, process) if with_draft else []
+            if ops:
+                try:
+                    changed, done = factory_flow.preview(project, process, ops)
+                    project.processes[process], draft_done = changed, tuple(done)
+                except factory_flow.FlowError as e:
+                    draft_error = str(e)
             plan = factory_flow.plan(project, process)
             spend = factory_flow.project_spend(project, process, since)
             models = tuple(project.catalog.models)
@@ -621,8 +634,16 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str) -> FlowVie
             tools = (tuple(project.cfg.agent_allowed_tools), tuple(project.cfg.agent_disallowed_tools))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
+    marks: dict[str, str] = {}
+    for d in draft_done:
+        if isinstance(d.op, factory_flow.Insert):
+            marks[str(d.op.step.get("id"))] = "new"
+        elif isinstance(d.op, factory_flow.Move):
+            marks.setdefault(d.op.step, "moved")
+        elif isinstance(d.op, factory_flow.Change) and d.op.step:
+            marks.setdefault(d.op.step, "changed")
     return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
-                    session_ok, limits, tools, settings.time_zone)
+                    session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks)
 
 
 # What a person controls on a step and on a flow, and how each is asked: only settings an executor applies today
@@ -817,7 +838,7 @@ def _value_words(value: Any, key: str = "") -> str:
 def preview_change(settings: EngineSettings, repo_name: str, process: str, step: str,
                    form: dict[str, str]) -> ChangePreview:
     """What the form would change, validated as the project's check would; nothing is written."""
-    view = flow_view(settings, repo_name, process)
+    view = flow_view(settings, repo_name, process, with_draft=False)
     changes = form_changes(view, step, form)
     root, cfg = _sdlc_repo(settings, repo_name)
     try:
@@ -827,13 +848,32 @@ def preview_change(settings: EngineSettings, repo_name: str, process: str, step:
         raise OpError(str(e)) from e
     labels = {f.key: f.label for f in (step_fields(view, next(e for e in view.plan if e["id"] == step))
                                        if step else flow_fields(view))}
-    labels |= {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure",
-               "stage": "Stage"}
-    rows = tuple((labels.get(c.key, c.key) + (f" · {next(e['name'] for e in view.plan if e['id'] == c.step)}"
-                                              if c.step else ""), _value_words(old, c.key), _value_words(c.value, c.key))
-                 for c, old in done)
-    light = all(c.step and c.key in factory_sdlcdiff.SETTINGS_STEP_KEYS for c, _ in done)
-    return ChangePreview(rows, light, tuple(c for c, _ in done))
+    return change_preview(view, done, labels)
+
+
+CHANGE_LABELS = {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure", "stage": "Stage",
+                 "model": "Runs on", "budget_minutes": "Time budget", "instructions": "Extra instructions",
+                 "description": "Name", "asks": "Asks you", "blocking": "When it fails", "trusted_since": "Trusted since",
+                 "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run",
+                 "limits.budget_minutes": "Time budget per agent step"}
+
+
+def change_preview(view: FlowView, done: list[Any], labels: dict[str, str] | None = None) -> ChangePreview:
+    """What changes, in words, and whether it is settings only (the project's SDLC check lands it) or changes what
+    runs (sdlc diff, F-62)."""
+    names = {e["id"]: e["name"] for e in view.plan}
+    labels = {**CHANGE_LABELS, **(labels or {})}
+    rows = []
+    for d in done:
+        op = d.op
+        if isinstance(op, factory_flow.Change):
+            where = f" · {names.get(op.step, op.step)}" if op.step else ""
+            rows.append((labels.get(op.key, op.key) + where, _value_words(d.old, op.key), _value_words(op.value, op.key)))
+        else:
+            rows.append((d.what, d.before, d.after))
+    light = all(isinstance(d.op, factory_flow.Change) and d.op.step and d.op.key in factory_sdlcdiff.SETTINGS_STEP_KEYS
+                for d in done)
+    return ChangePreview(tuple(rows), light, tuple(d.op for d in done))
 
 
 def change_flow(settings: EngineSettings, repo_name: str, process: str, step: str, form: dict[str, str],
@@ -849,6 +889,229 @@ def change_flow(settings: EngineSettings, repo_name: str, process: str, step: st
     log_action(settings, who, "flow-change", f"{repo_name}/{process}{'/' + step if step else ''}",
                [list(r) for r in shown.rows], {"pr": made["url"]})
     return made
+
+
+# ---- a flow's draft: changes gathered on the Desk, reviewed once, published as one PR -----------------------------
+# Kept per flow in <state>/drafts/<repo>/<process>.json as the list of changes (sfactory/flow.py ops), replayed on
+# the flow as merged each time it is shown, so a change merged meanwhile is picked up rather than overwritten. Every
+# change to a draft is validated with all of it, as `check` would; a draft that stops applying says why.
+
+DRAFTS = "drafts"
+
+
+def _draft_path(settings: EngineSettings, repo_name: str, process: str) -> Path:
+    if not factory_sdlc.ID.fullmatch(process):
+        raise OpError(f"{process}: not a flow id")
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", repo_name) or "_"
+    return settings.state / DRAFTS / safe / f"{process}.json"
+
+
+def draft_ops(settings: EngineSettings, repo_name: str, process: str) -> list[Any]:
+    path = _draft_path(settings, repo_name, process)
+    try:
+        return [factory_flow.op_from_dict(d) for d in json.loads(path.read_text())]
+    except FileNotFoundError:
+        return []
+    except (ValueError, TypeError, factory_flow.FlowError) as e:
+        raise OpError(f"the draft of {process} can't be read ({e}); discard it") from e
+
+
+def _save_draft(settings: EngineSettings, repo_name: str, process: str, ops: list[Any]) -> None:
+    path = _draft_path(settings, repo_name, process)
+    if not ops:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps([factory_flow.op_to_dict(op) for op in ops], indent=1))
+    tmp.replace(path)
+
+
+def _checked(settings: EngineSettings, repo_name: str, process: str, ops: list[Any]) -> list[Any]:
+    """The draft's changes in words, validated on the flow as merged."""
+    root, cfg = _sdlc_repo(settings, repo_name)
+    try:
+        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+            _, done = factory_flow.preview(project, process, ops)
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    return list(done)
+
+
+def add_to_draft(settings: EngineSettings, repo_name: str, process: str, step: str, form: dict[str, str],
+                 who: Who = "cli") -> list[Any]:
+    """The form's changes added to the flow's draft (validated with all of it); nothing is published."""
+    view = flow_view(settings, repo_name, process)
+    if view.draft_error:
+        raise OpError(f"the draft no longer applies ({view.draft_error}): discard it, or undo what breaks it")
+    new = form_ops(view, step, form)
+    ops = draft_ops(settings, repo_name, process) + new
+    _checked(settings, repo_name, process, ops)
+    _save_draft(settings, repo_name, process, ops)
+    log_action(settings, who, "draft-add", f"{repo_name}/{process}", None,
+               [factory_flow.op_to_dict(op) for op in new])
+    return new
+
+
+def undo_draft(settings: EngineSettings, repo_name: str, process: str, index: int, who: Who = "cli") -> None:
+    ops = draft_ops(settings, repo_name, process)
+    if not 0 <= index < len(ops):
+        raise OpError("no such change in the draft")
+    rest = ops[:index] + ops[index + 1:]
+    if rest:
+        try:
+            _checked(settings, repo_name, process, rest)
+        except OpError as e:
+            raise OpError(f"a later change in the draft needs this one ({e}): undo that first") from e
+    _save_draft(settings, repo_name, process, rest)
+    log_action(settings, who, "draft-undo", f"{repo_name}/{process}", factory_flow.op_to_dict(ops[index]), None)
+
+
+def discard_draft(settings: EngineSettings, repo_name: str, process: str, who: Who = "cli") -> None:
+    ops = draft_ops(settings, repo_name, process)
+    _save_draft(settings, repo_name, process, [])
+    log_action(settings, who, "draft-discard", f"{repo_name}/{process}", len(ops), 0)
+
+
+def draft_preview(settings: EngineSettings, repo_name: str, process: str) -> ChangePreview:
+    ops = draft_ops(settings, repo_name, process)
+    if not ops:
+        raise OpError("the draft is empty")
+    base = flow_view(settings, repo_name, process, with_draft=False)
+    return change_preview(base, _checked(settings, repo_name, process, ops))
+
+
+def publish_draft(settings: EngineSettings, repo_name: str, process: str, who: Who = "cli") -> dict[str, str]:
+    """The draft as one PR off the default branch (only the process file changes); the draft is then cleared."""
+    shown = draft_preview(settings, repo_name, process)
+    root, cfg = _sdlc_repo(settings, repo_name)
+    try:
+        made: dict[str, str] = factory_flow.publish(cfg, process, list(shown.changes))
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    _save_draft(settings, repo_name, process, [])
+    log_action(settings, who, "draft-publish", f"{repo_name}/{process}", [list(r) for r in shown.rows],
+               {"pr": made["url"]})
+    return made
+
+
+@dataclass(frozen=True)
+class Choice:
+    """A step a flow can add: its block, name, kind, and what it does."""
+    ref: str
+    name: str
+    kind: str
+    does: str
+
+
+def step_choices(settings: EngineSettings, repo_name: str, process: str) -> list[tuple[str, list[Choice]]]:
+    """What can be added to a flow, grouped as a person looks for it: the repo's skills, the factory's agents,
+    checks, a person's decision, an event. Only blocks that run where the flow runs."""
+    root, cfg = _sdlc_repo(settings, repo_name)
+    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        runs_in = set(project.processes.get(process, {}).get("runs_in", []))
+        blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in) and b.kind != "command"]
+    def group(b: Any) -> str:
+        if b.ref.startswith("skill:"):
+            return "Skills of this repo"
+        if b.kind == "agent":
+            return "Factory agents" if b.ref.startswith("factory:") else "This repo's own blocks"
+        return {"check": "Checks", "human": "You decide", "event": "Event"}.get(b.kind, "Other")
+    out = []
+    for title in ("Skills of this repo", "This repo's own blocks", "Factory agents", "Checks", "You decide", "Event"):
+        found = sorted((Choice(b.ref, b.name, b.kind, b.does) for b in blocks if group(b) == title),
+                       key=lambda c: c.name.lower())
+        if found:
+            out.append((title, found))
+    return out
+
+
+def _new_id(view: FlowView, ref: str) -> str:
+    base = ref.split(":", 1)[1]
+    taken = {e["id"] for e in view.plan} | {e.get("group") for e in view.plan if e.get("group")}
+    if base not in taken:
+        return base
+    return next(f"{base}-{n}" for n in range(2, 100) if f"{base}-{n}" not in taken)
+
+
+def form_ops(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
+    """The changes a form asks for: settings and checks (form_changes), or the flow's structure (`op`)."""
+    F = factory_flow
+    op = form.get("op", "")
+    groups = [list(ids) for _, ids in view.stages]
+
+    def at(sid: str) -> tuple[int, int]:
+        for g, ids in enumerate(groups):
+            if sid in ids:
+                return g, ids.index(sid)
+        raise OpError(f"no top-level step {sid} in {view.process}")
+
+    if op == "insert":
+        ref = form.get("block", "")
+        if not ref:
+            raise OpError("choose what the new step does")
+        new: dict[str, Any] = {"id": _new_id(view, ref), "block": ref}
+        if form.get("name", "").strip():
+            new["description"] = form["name"].strip()
+        if form.get("model"):
+            if form["model"] not in view.models:
+                raise OpError(f"{form['model']} is not a model the catalog knows")
+            new["model"] = form["model"]
+        if ref == "factory:emit":
+            if not form.get("event", "").strip():
+                raise OpError("an event step names its event, e.g. design.ready")
+            new["event"] = form["event"].strip()
+        where = form.get("stage", "")
+        if where == "new":
+            name = form.get("new_stage", "").strip()
+            if not name:
+                raise OpError("name the new stage")
+            last = len(groups) - 1  # at the end of the last stage, then a new stage starts at it
+            return [F.Insert(new, last, len(groups[last])), F.SplitStage(new["id"], name)]
+        try:
+            g = int(where)
+        except ValueError:
+            raise OpError("choose the stage") from None
+        if not 0 <= g < len(groups):
+            raise OpError("no such stage")
+        after = form.get("after", "")
+        position = len(groups[g]) if after == "" else (groups[g].index(after) + 1 if after in groups[g] else 0)
+        if after == "-":
+            position = 0
+        return [F.Insert(new, g, position)]
+    if op == "remove":
+        return [F.Remove(step)]
+    if op == "move":
+        g, i = at(step)
+        direction = form.get("to", "")
+        if direction == "earlier":
+            if i > 0:
+                return [F.Move(step, g, i - 1)]
+            if g == 0:
+                raise OpError("it is the first step already")
+            return [F.Move(step, g - 1, len(groups[g - 1]))]
+        if direction == "later":
+            if i < len(groups[g]) - 1:
+                return [F.Move(step, g, i + 1)]
+            if g == len(groups) - 1:
+                raise OpError("it is the last step already")
+            return [F.Move(step, g + 1, 0)]
+        try:
+            target = int(direction)
+        except ValueError:
+            raise OpError("move it earlier, later, or to a stage") from None
+        if not 0 <= target < len(groups) or target == g:
+            raise OpError("choose another stage")
+        return [F.Move(step, target, len(groups[target]))]
+    if op == "split-stage":
+        return [F.SplitStage(step, form.get("name", ""))]
+    if op in ("rename-stage", "merge-stage"):
+        try:
+            index = int(form.get("index", ""))
+        except ValueError:
+            raise OpError("no such stage") from None
+        return [F.RenameStage(index, form.get("name", "")) if op == "rename-stage" else F.MergeStage(index)]
+    return form_changes(view, step, form)
 
 
 def skill_text(settings: EngineSettings, repo_name: str, process: str, step: str) -> tuple[str, str, str]:

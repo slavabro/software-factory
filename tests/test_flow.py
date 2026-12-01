@@ -339,8 +339,7 @@ class SettingTests(Base):
         C = flow.Change
         changed, done = flow.preview(project, "feature", [C("build", "model", "opus"), C("build", "budget_minutes", 45),
                                                          C("build", "model", "opus")])
-        self.assertEqual([(c.key, old) for c, old in done], [("model", "sonnet"),
-                                                              ("budget_minutes", None)])
+        self.assertEqual([(d.op.key, d.old) for d in done], [("model", "sonnet"), ("budget_minutes", None)])
         self.assertEqual(git("status", "--porcelain", cwd=repo), "")  # a preview writes nothing
         written, done = flow.apply(project, "feature", [C("build", "model", "opus"), C("build", "budget_minutes", 45)])
         self.assertEqual(written, path)
@@ -370,6 +369,44 @@ class SettingTests(Base):
         self.assertEqual(flow.parse_value("sonnet"), "sonnet")
         self.assertEqual((flow.usd(0), flow.usd(0.0031), flow.usd(1.256)), ("$0.00", "$0.0031", "$1.26"))
 
+    def test_the_flows_structure_changes_and_its_stages_stay_whole(self):
+        repo = make_project(self.base)
+        project = sdlc.load(config.load(repo))
+
+        def shape(process):
+            return [(name, ids) for name, ids in sdlc.stages(process["steps"])]
+        self.assertEqual(shape(project.processes["feature"]), [("Design", ["design", "approve"]), ("Build", ["build", "verify"])])
+        new = {"id": "notes", "block": "factory:emit", "event": "notes.ready", "description": "Notes"}
+        changed, done = flow.preview(project, "feature", [flow.Insert(new, 1, 2)])  # at the end of Build
+        self.assertEqual(shape(changed), [("Design", ["design", "approve"]), ("Build", ["build", "verify", "notes"])])
+        self.assertEqual((done[0].what, done[0].after), ("Notes", "added to Build, at 3"))
+        # moved to the start of Build: it takes the stage's name with it, so the stage still starts once
+        changed, _ = flow.preview(project, "feature", [flow.Insert(new, 1, 2), flow.Move("notes", 1, 0)])
+        self.assertEqual(shape(changed), [("Design", ["design", "approve"]), ("Build", ["notes", "build", "verify"])])
+        self.assertEqual(changed["steps"][2], {**new, "stage": "Build"})
+        self.assertNotIn("stage", changed["steps"][3])
+        # a stage split, renamed and merged back
+        changed, done = flow.preview(project, "feature", [flow.SplitStage("approve", "Decide"), flow.RenameStage(0, "Plan")])
+        self.assertEqual(shape(changed), [("Plan", ["design"]), ("Decide", ["approve"]), ("Build", ["build", "verify"])])
+        self.assertEqual([(d.before, d.after) for d in done], [("—", "Decide starts at Approve"), ("Design", "Plan")])
+        changed, _ = flow.preview(project, "feature", [flow.MergeStage(1)])
+        self.assertEqual(shape(changed), [("Design", ["design", "approve", "build", "verify"])])
+        # refused with what to change first: a step another one leads back to, an order that breaks on_fail
+        with self.assertRaisesRegex(flow.FlowError, "Verify leads back to Build: change that first"):
+            flow.preview(project, "feature", [flow.Remove("build")])
+        with self.assertRaisesRegex(flow.FlowError, "not an earlier step"):
+            flow.preview(project, "feature", [flow.Move("verify", 0, 0)])
+        with self.assertRaisesRegex(flow.FlowError, "already starts a stage"):
+            flow.preview(project, "feature", [flow.SplitStage("build", "X")])
+        with self.assertRaisesRegex(flow.FlowError, "already in this flow"):
+            flow.preview(project, "feature", [flow.Insert({"id": "build", "block": "factory:verify"}, 0, 0)])
+        # removing a stage's last step: the stage goes; ops round-trip for a draft
+        changed, _ = flow.preview(project, "feature", [flow.Remove("verify"), flow.Remove("approve")])
+        self.assertEqual(shape(changed), [("Design", ["design"]), ("Build", ["build"])])
+        for op in (flow.Insert(new, 1, 0), flow.Remove("x"), flow.Move("x", 0, 1), flow.RenameStage(1, "B"),
+                   flow.SplitStage("x", "S"), flow.MergeStage(1), flow.Change("x", "model", "opus")):
+            self.assertEqual(flow.op_from_dict(json.loads(json.dumps(flow.op_to_dict(op)))), op)
+
     def test_publish_opens_a_pr_with_only_the_process_file_changed(self):
         repo = make_project(self.base)
         (repo / "dirty.txt").write_text("the checkout's own work is never touched\n")
@@ -380,7 +417,7 @@ class SettingTests(Base):
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
         made = flow.publish(config.load(repo), "feature", [flow.Change("build", "model", "haiku")], gh=str(gh))
         self.assertEqual(made["url"], "https://github.com/o/shop/pull/7")
-        self.assertEqual(made["title"], "sdlc(feature): build model sonnet → haiku")
+        self.assertEqual(made["title"], "sdlc(feature): Build model: sonnet → haiku")
         args = json.loads(calls.read_text())
         self.assertEqual(args[:6], ["pr", "create", "--base", "main", "--head", made["branch"]])
         self.assertTrue(made["branch"].startswith("factory/sdlc-feature-build-model-"))

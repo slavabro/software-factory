@@ -583,18 +583,200 @@ def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None
         raise FlowError(f"`{change.key}` is not a flow setting ({', '.join(PROCESS_SETTINGS)}, schedule.<n>)")
 
 
-def preview(project: sdlc.Project, pid: str, changes: Iterable[Change]) -> tuple[dict[str, Any], list[tuple[Change, Any]]]:
-    """The process with `changes` applied and each one that changes something with its old value, validated as
-    `check` would; nothing is written. A change to the value it already has is left out."""
+# ---- a flow's structure: steps added, removed and moved; stages named, split and merged ------------------------
+# Each works on the steps grouped by stage (sdlc.stages) and writes them back, so a stage's name sits on its first
+# step and a stage starts once, whatever the edit. Positions are 0-based within a stage, after the edit's removals.
+
+@dataclass(frozen=True)
+class Insert:
+    """A new top-level step (`id`, `block` and its settings) at `position` in stage `stage` (its index)."""
+    step: dict[str, Any]
+    stage: int
+    position: int
+
+
+@dataclass(frozen=True)
+class Remove:
+    step: str
+
+
+@dataclass(frozen=True)
+class Move:
+    step: str
+    stage: int
+    position: int
+
+
+@dataclass(frozen=True)
+class RenameStage:
+    index: int
+    name: str
+
+
+@dataclass(frozen=True)
+class SplitStage:
+    """A new stage named `name` starting at `step` (with the steps after it in its stage)."""
+    step: str
+    name: str
+
+
+@dataclass(frozen=True)
+class MergeStage:
+    """Stage `index` joins the stage before it."""
+    index: int
+
+
+Op = Change | Insert | Remove | Move | RenameStage | SplitStage | MergeStage
+
+
+@dataclass(frozen=True)
+class Done:
+    """An op that changed something, and in words: what, before, after."""
+    op: Op
+    old: Any
+    what: str
+    before: str
+    after: str
+
+
+def _groups(process: dict[str, Any]) -> list[list[Any]]:
+    """[[stage name, [step dicts]]], in order (sdlc.stages' rule)."""
+    out: list[list[Any]] = []
+    for step in process.get("steps", []):
+        if isinstance(step.get("stage"), str) or not out:
+            out.append([str(step.get("stage", "")), []])
+        out[-1][1].append(step)
+    return out
+
+
+def _flatten(process: dict[str, Any], groups: list[list[Any]]) -> None:
+    steps = []
+    for name, members in groups:
+        for i, step in enumerate(members):
+            step.pop("stage", None)
+            if i == 0 and name:
+                step["stage"] = name
+            steps.append(step)
+    process["steps"] = steps
+
+
+def _where(groups: list[list[Any]], step: str) -> tuple[int, int]:
+    for g, (_, members) in enumerate(groups):
+        for i, s in enumerate(members):
+            if s.get("id") == step:
+                return g, i
+    raise FlowError(f"no top-level step `{step}` in this flow")
+
+
+def _stage_word(groups: list[list[Any]], g: int) -> str:
+    return groups[g][0] or "the first stage" if g == 0 else groups[g][0] or f"stage {g + 1}"
+
+
+def _referrers(process: dict[str, Any], step: str) -> list[str]:
+    """Steps whose on_fail or exits lead to `step`."""
+    found = []
+    for s in sdlc._all_steps(process):
+        if (s.get("on_fail") or {}).get("back_to") == step or step in (s.get("exits") or {}).values():
+            found.append(str(s.get("id")))
+    return found
+
+
+def _structure(process: dict[str, Any], op: Op, name_of: Any) -> tuple[str, str, str]:
+    """Apply a structural op to `process`; (what, before, after) in words."""
+    groups = _groups(process)
+    if isinstance(op, Insert):
+        sid = op.step.get("id")
+        if not isinstance(sid, str) or any(s.get("id") == sid for s in sdlc._all_steps(process)):
+            raise FlowError(f"a step `{sid}` is already in this flow")
+        if not 0 <= op.stage < len(groups):
+            raise FlowError("no such stage")
+        position = max(0, min(op.position, len(groups[op.stage][1])))
+        groups[op.stage][1].insert(position, dict(op.step))
+        _flatten(process, groups)
+        return name_of(op.step), "—", f"added to {_stage_word(groups, op.stage)}, at {position + 1}"
+    if isinstance(op, Remove):
+        if users := _referrers(process, op.step):
+            raise FlowError(f"{', '.join(name_of(_find(process, u)) for u in users)} leads back to "
+                            f"{name_of(_find(process, op.step))}: change that first")
+        g, i = _where(groups, op.step)
+        gone = groups[g][1].pop(i)
+        if not groups[g][1]:
+            if g + 1 < len(groups) and not groups[g + 1][0]:
+                groups[g + 1][0] = groups[g][0]
+            del groups[g]
+        if not groups:
+            raise FlowError("a flow keeps at least one step")
+        _flatten(process, groups)
+        return name_of(gone), "in the flow", "removed"
+    if isinstance(op, Move):
+        g, i = _where(groups, op.step)
+        before = f"{_stage_word(groups, g)}, at {i + 1}"
+        moved = groups[g][1].pop(i)
+        emptied = not groups[g][1]
+        if not 0 <= op.stage < len(groups):
+            raise FlowError("no such stage")
+        position = max(0, min(op.position, len(groups[op.stage][1])))
+        groups[op.stage][1].insert(position, moved)
+        after = f"{_stage_word(groups, op.stage)}, at {position + 1}"
+        if emptied:
+            del groups[g]
+        _flatten(process, groups)
+        return name_of(moved), before, after
+    if isinstance(op, RenameStage):
+        if not 0 <= op.index < len(groups):
+            raise FlowError("no such stage")
+        if not op.name.strip():
+            raise FlowError("a stage's name is text")
+        old = groups[op.index][0]
+        groups[op.index][0] = op.name.strip()
+        _flatten(process, groups)
+        return "Stage", old or "unnamed", op.name.strip()
+    if isinstance(op, SplitStage):
+        g, i = _where(groups, op.step)
+        if not op.name.strip():
+            raise FlowError("a stage's name is text")
+        if i == 0:
+            raise FlowError(f"{name_of(groups[g][1][0])} already starts a stage: rename it instead")
+        groups.insert(g + 1, [op.name.strip(), groups[g][1][i:]])
+        groups[g][1] = groups[g][1][:i]
+        _flatten(process, groups)
+        return "Stage", "—", f"{op.name.strip()} starts at {name_of(groups[g + 1][1][0])}"
+    if isinstance(op, MergeStage):
+        if not 0 < op.index < len(groups):
+            raise FlowError("only a stage after the first joins the one before it")
+        name = groups[op.index][0] or f"stage {op.index + 1}"
+        groups[op.index - 1][1] += groups[op.index][1]
+        del groups[op.index]
+        _flatten(process, groups)
+        return "Stage", name, f"merged into {_stage_word(groups, op.index - 1)}"
+    raise FlowError(f"not a change: {op!r}")
+
+
+def preview(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[dict[str, Any], list[Done]]:
+    """The process with `ops` applied, and each one that changes something, validated as `check` would; nothing is
+    written. A setting changed to the value it already has is left out; an op that breaks the flow (a step another
+    one leads back to, removed) is refused with what to change first."""
     proc = project.processes.get(pid)
     if proc is None:
         raise FlowError(f"no process `{pid}`")
     changed, done = copy.deepcopy(proc), []
-    for change in changes:
-        old = _get(changed, change)
-        if old != change.value:
-            _set(changed, change, project)
-            done.append((change, old))
+
+    def name_of(step: dict[str, Any]) -> str:
+        if step.get("description"):
+            return str(step["description"])
+        block = project.blocks.get(step.get("block", ""))
+        return block.name if block and block.ref.startswith("repo:") else str(step.get("id", "")).replace("-", " ").capitalize()
+
+    for op in ops:
+        if isinstance(op, Change):
+            old = _get(changed, op)
+            if old != op.value:
+                _set(changed, op, project)
+                where = name_of(_find(changed, op.step)) if op.step else "The flow"
+                done.append(Done(op, old, f"{where} {op.key}", _words(old), _words(op.value)))
+        else:
+            what, before, after = _structure(changed, op, name_of)
+            done.append(Done(op, None, what, before, after))
     if not done:
         raise FlowError("nothing changes")
     if problems := sdlc.validate_process(project, pid, changed):
@@ -602,12 +784,28 @@ def preview(project: sdlc.Project, pid: str, changes: Iterable[Change]) -> tuple
     return changed, done
 
 
-def apply(project: sdlc.Project, pid: str, changes: Iterable[Change]) -> tuple[Path, list[tuple[Change, Any]]]:
-    """`preview`'s result, written through sdlc's one writer. (file, each change with its old value)"""
-    changed, done = preview(project, pid, changes)
+def apply(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[Path, list[Done]]:
+    """`preview`'s result, written through sdlc's one writer. (file, what changed)"""
+    changed, done = preview(project, pid, ops)
     path = sdlc.write_process(project, pid, changed)
     project.processes[pid] = changed
     return path, done
+
+
+OP_KINDS = {"change": Change, "insert": Insert, "remove": Remove, "move": Move, "rename-stage": RenameStage,
+            "split-stage": SplitStage, "merge-stage": MergeStage}
+
+
+def op_to_dict(op: Op) -> dict[str, Any]:
+    kind = next(k for k, cls in OP_KINDS.items() if isinstance(op, cls))
+    return {"op": kind, **op.__dict__}
+
+
+def op_from_dict(data: dict[str, Any]) -> Op:
+    cls = OP_KINDS.get(str(data.get("op")))
+    if cls is None:
+        raise FlowError(f"not a change: {data.get('op')}")
+    return cls(**{k: v for k, v in data.items() if k != "op"})  # type: ignore[call-arg]
 
 
 def _git(args: list[str], cwd: Path) -> str:
@@ -649,27 +847,27 @@ def _stamp() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
 
 
-def change_words(change: Change, old: Any) -> str:
-    where = f"{change.step} " if change.step else ""
-    return f"{where}{change.key} {_words(old)} → {_words(change.value)}"
+def change_words(done: Done) -> str:
+    return f"{done.what}: {done.before} → {done.after}" if done.before != "—" else f"{done.what}: {done.after}"
 
 
-def publish(cfg: Config, pid: str, changes: list[Change], *, gh: str = "gh") -> dict[str, str]:
+def publish(cfg: Config, pid: str, changes: list[Op], *, gh: str = "gh") -> dict[str, str]:
     """The changes as one PR: a branch off origin's default branch with only the process file changed, validated by
     the same writer. Runs read the default branch (D-14), so the next run uses them once it merges."""
     def change(tree: Path) -> tuple[list[str], str, str]:
         project = sdlc.load(config_mod.load(tree))
         path, done = apply(project, pid, changes)
         rel = str(path.relative_to(tree))
-        lines = "\n".join(f"- {change_words(c, old)}" for c, old in done)
+        lines = "\n".join(f"- {change_words(d)}" for d in done)
         body = (f"Changes the `{pid}` flow:\n\n{lines}\n\nOnly `{rel}` changes. Runs read the default branch, so the "
                 "next run uses it once this merges.")
-        title = (f"sdlc({pid}): {change_words(*done[0])}" if len(done) == 1
-                 else f"sdlc({pid}): {len(done)} settings of {', '.join(sorted({c.step or 'the flow' for c, _ in done}))}")
+        title = (f"sdlc({pid}): {change_words(done[0])}" if len(done) == 1
+                 else f"sdlc({pid}): {len(done)} changes to the flow")
         return [rel], title, body
 
     first = changes[0] if changes else Change("", "flow", None)
-    slug = f"{first.step or 'flow'}-{first.key}".replace("_", "-").replace(".", "-")
+    slug = (f"{first.step or 'flow'}-{first.key}" if isinstance(first, Change) else op_to_dict(first)["op"])
+    slug = slug.replace("_", "-").replace(".", "-")
     return _open_pr(cfg, f"factory/sdlc-{pid}-{slug}-{_stamp()}", change, gh)
 
 

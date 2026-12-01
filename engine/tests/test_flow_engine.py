@@ -147,6 +147,10 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("approved", item["outcomes"])
             # in the engine every step is its own session, on its resolved model (here the catalog's default)
             self.assertEqual(self.calls(), ["/write-plan T-1 --model sonnet"])
+            # a second run of the same task waits its turn: the first is still open (waiting for a person)
+            again = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", task="T-1"))
+            self.assertEqual(again["state"], "skipped")
+            self.assertIn(f"a run of task T-1 is still open ({run_id})", again["summary"])
             with self.assertRaises(ops.OpError):
                 await ops.answer_flow(self.client, self.settings, run_id, "build", "approved")  # not what it waits for
             second = await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved")

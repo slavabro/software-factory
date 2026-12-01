@@ -912,7 +912,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 print(f"opened {made['url']} ({made['title']})")
             else:
                 path, done = flow.apply(project, args.process, [change])
-                print(f"{flow.change_words(*done[0])} in {path}")
+                print(f"{flow.change_words(done[0])} in {path}")
             return 0
         # run …
         if args.run_action == "start":

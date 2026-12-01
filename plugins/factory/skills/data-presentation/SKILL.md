@@ -47,6 +47,9 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
   list of dozens) is a count first, the rest one click away or on its own page.
 - **Controls go where the thing is shown**, with the current value, where it comes from, and a one-line hint; no
   separate settings page for something a panel already shows.
+- **Edits to something structured gather in a draft** shown applied (each changed item marked new, moved or
+  changed), listed in a bar with undo for each, reviewed once as before → after, then published as one change.
+  A picker of many options is a compact grid with a filter, grouped as people look for them, each with its one line.
 
 ## Numbers
 
