@@ -26,13 +26,15 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
 
 - **`conversation`**: `factory sdlc run begin RUN STEP --model <your model: opus, sonnet or haiku>`. If `ok` is false,
   show the failed actions (`hooks[].name`, `code`, `tail`) and stop. Otherwise invoke the step's `skill` here with the
-  task (`/<skill> <task>`), add its `instructions` if any, and follow the skill to its end. Then
+  task (`/<skill> <task>`), add its `instructions` and the `context` `begin` printed (where to keep files, what the
+  step must make), and follow the skill to its end. Leave repo changes uncommitted or commit them: the factory
+  commits what is left after the step, named after it. Then
   `factory sdlc run end RUN STEP --result ok` (or `failed` when the skill could not finish).
 - **`subagent`**: `factory sdlc run begin RUN STEP` (its model comes from the step), then spawn one subagent with the
   Agent tool in the foreground (never in the background: the step ends only after it does), `model` = the step's
   `model`, and this prompt: "In <repo root>, invoke the skill /<skill> for task
-  <task> and follow it to its end. <instructions> Reply with what you changed and whether it succeeded." Then `end`
-  with `ok` or `failed` from its reply.
+  <task> and follow it to its end. <instructions> <context> Reply with what you changed and whether it succeeded."
+  Then `end` with `ok` or `failed` from its reply.
 - **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`.
 - **`ask`**: ask the principal with AskUserQuestion: the step's name and `shows`, with the outcomes as options
   (`approved`, `changes`, `rejected`). Then `factory sdlc run answer RUN STEP <outcome>`.
@@ -48,5 +50,7 @@ An `after` action that is not blocking may fail while the step stays ok: mention
 
 ## 4. Report
 
-One line per step: its result, attempts and model. Then the failed actions, if any, and the cost:
+`factory sdlc run outputs RUN` prints what each step left: its result, commit, files by kind and kept files. Give
+one line per step from it: its result, attempts, model and what it changed or kept. Then the failed actions, if any,
+and the cost:
 `factory sdlc show PROCESS --spend --since 1d` (tokens per step, cost marked plan or billed).

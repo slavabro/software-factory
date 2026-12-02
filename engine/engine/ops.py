@@ -674,12 +674,14 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft
 class Field:
     key: str  # a step setting, `on_fail.retries`, or a flow setting (flow.PROCESS_SETTINGS, schedule.<n>)
     label: str
-    widget: Literal["choice", "number", "text", "longtext"]
+    widget: Literal["choice", "number", "text", "longtext", "list"]  # list: names, comma-separated
     help: str = ""
     unit: str = ""
     options: tuple[tuple[str, str], ...] = ()  # (form value, words); "" = the default
 
 
+MAKES = Field("makes", "Must make", "list", "Files it must keep, comma-separated, e.g. notes.md: a run that ends "
+              "without one fails, and later steps can be given them.")
 MODEL_HELP = "Opus: deepest, costliest · Sonnet: everyday · Haiku: fastest, cheapest"
 
 
@@ -705,6 +707,7 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
         out.append(Field("description", "Name", "text"))
         out.append(Field("instructions", "Extra instructions", "longtext",
                          "Added after what the skill is asked, e.g. “keep the PR under 400 lines”."))
+        out.append(MAKES)
         return out
     elif kind == "script":
         earlier = [x for x in view.plan[:[x["id"] for x in view.plan].index(entry["id"])] if x["kind"] != "human"]
@@ -718,6 +721,7 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
         out.append(Field("announce", "Announce when done", "text",
                          "An event, e.g. release.published: every flow that starts on it runs once this step is ok. "
                          "Only the engine delivers events."))
+        out.append(MAKES)
     elif kind == "human":
         out.append(Field("asks", "Asks you", "choice", options=(
             ("always", "Every time"), ("until-trusted", "Until you trust it"), ("never", "Never: it approves itself"))))
@@ -758,6 +762,8 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
         return (f"back:{value['back_to']}" if isinstance(value, dict) else str(value or "stop")), source
     if f.key == "model" and source:
         return "", source  # the default option says which
+    if f.widget == "list":
+        return ", ".join(value or []), source
     return ("" if value in (None, "", [], {}) else str(value)), source
 
 
@@ -820,6 +826,8 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
             if raw not in {v for v, _ in f.options}:
                 raise OpError(f"{f.label}: not one of the choices")
             value = {"own": True, "conversation": False, "yes": True, "no": False}.get(raw, raw or None)
+        elif f.widget == "list":
+            value = [x.strip() for x in raw.split(",") if x.strip()] or None
         else:
             value = raw.strip() or None
         if f.key == "on_fail.retries":
@@ -865,6 +873,8 @@ def _value_words(value: Any, key: str = "") -> str:
         return {"stop": "stop the flow", "continue": "note it and go on"}.get(str(value), str(value))
     if isinstance(value, bool):
         return "yes" if value else "no"
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return ", ".join(value) or "none"
     if isinstance(value, list) and value and isinstance(value[0], dict):
         return "; ".join(str(a.get("name", "")) for a in value)
     if isinstance(value, list):
@@ -892,7 +902,7 @@ def preview_change(settings: EngineSettings, repo_name: str, process: str, step:
 
 CHANGE_LABELS = {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure", "stage": "Stage",
                  "model": "Runs on", "budget_minutes": "Time budget", "instructions": "Extra instructions",
-                 "description": "Name", "asks": "Asks you", "announce": "Announces", "trusted_since": "Trusted since",
+                 "description": "Name", "asks": "Asks you", "announce": "Announces", "makes": "Must make", "trusted_since": "Trusted since",
                  "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run",
                  "limits.budget_minutes": "Time budget per agent step"}
 

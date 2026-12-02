@@ -59,6 +59,13 @@ skills_dirs = [".claude/skills"]  # where a repo agent block's skill lives
 extra_models = []             # model aliases beyond the factory catalog's
 extra_events = []             # event names this repo's sources deliver, beyond the catalog's
 
+[files]                       # how a step's changed files are sorted (D-31): globs tried before the factory's defaults
+code = []                     # claims a path back as code, e.g. ["src/**/*.json"]
+tests = []                    # defaults: tests/**, test/**, **/test_*.*, **/*_test.*, **/*.test.*, **/*.spec.*, …
+docs = []                     # defaults: docs/**, *.md, *.mdx, *.rst, *.adoc, LICENSE*, CHANGELOG*
+config = []                   # defaults: .factory.toml, .factory/**, .github/**, *.toml, *.yml, *.yaml, Dockerfile*, …
+schema = []                   # stored data; defaults: **/migrations/**, *.sql, schema.prisma, schema.graphql
+
 [efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md); when it runs is a flow
                               # (factory sdlc new efficiency --from efficiency); `factory efficiency scan` works either way
 scope = "repo"                # "repo": this repo, its worktrees and `repos` · "all": every project on the machine

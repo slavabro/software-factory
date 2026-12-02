@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import runlog, sdlc
+from . import outputs, runlog, sdlc
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -66,6 +66,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     production = block.touches == "deploy" and (value.get("env") or "production") == "production"
     entry["face"] = "production" if production else {"human": "gate"}.get(block.kind, block.kind)
     entry["touches"] = (f"{block.touches}: {value.get('env') or 'production'}" if block.touches == "deploy" else "")
+    entry["makes"] = list(value.get("makes", []))
     if block.kind == "agent":
         # a model the step or its block names runs it on its own context in a session; without one it runs in
         # the conversation. The engine runs every step on the resolved model (the catalog's when none is named).
@@ -230,8 +231,66 @@ def _expect(project: sdlc.Project, run: runlog.Run, step: str, kinds: Iterable[s
 # ---- the deterministic parts ---------------------------------------------------------------------------------------
 
 def _env(run: runlog.Run, step: str, phase: str, attempt: int) -> dict[str, str]:
+    out = outputs.folder(run.id, step, attempt)
     return dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step,
-                FACTORY_PHASE=phase, FACTORY_TASK=run.task, FACTORY_ATTEMPT=str(attempt))
+                FACTORY_PHASE=phase, FACTORY_TASK=run.task, FACTORY_ATTEMPT=str(attempt),
+                FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)))
+
+
+def context(entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
+    """What an agent is told besides its skill and task, the same in a session and the engine: where to keep files,
+    and the ones it must make."""
+    out = outputs.folder(run.id, entry["id"], attempt)
+    lines = [f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo changes "
+             "stay in the repo, where the factory commits them after this step."]
+    if entry.get("makes"):
+        lines.append("This step must save there: " + ", ".join(entry["makes"]) + ".")
+    return "\n".join(lines)
+
+
+def _open_outputs(run: runlog.Run, row: runlog.StepRow) -> None:
+    """A step attempt starts: its output folder, and the working tree it starts from."""
+    outputs.folder(run.id, row.step, row.attempt).mkdir(parents=True, exist_ok=True)
+    try:
+        base = outputs.snapshot(Path(run.root))
+    except OSError:
+        base = ""
+    runlog.output_begin(run.id, row.seq, row.step, row.attempt, base)
+
+
+def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any],
+                   ok: bool) -> tuple[bool, dict[str, Any]]:
+    """A step attempt ends: what changed (sorted by kind) committed as one commit named after the step, its kept
+    files and result recorded. A step that ends ok without a file it `makes` fails. (ok, the outputs)"""
+    root, out = Path(run.root), outputs.folder(run.id, row.step, row.attempt)
+    record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
+    if record is None:  # begun before outputs were recorded: start from here
+        _open_outputs(run, row)
+        record = next(o for o in runlog.outputs(run.id) if o["seq"] == row.seq)
+    notes: list[str] = []
+    files: list[dict[str, Any]] = []
+    after = made = ""
+    try:
+        after = outputs.snapshot(root)
+        files = outputs.changes(root, record["base"], after, outputs.sort_rules(project.cfg))
+        message = (f"{entry['name']}\n\n{run.process} run {run.id}, step {row.seq}"
+                   + (f" (attempt {row.attempt})" if row.attempt > 1 else "") + f": {'ok' if ok else 'failed'}.")
+        made = outputs.commit(root, outputs.touched(root, record["base"], after), message)
+    except OSError as e:
+        notes.append(f"repo changes not committed: {e}")
+    kept = outputs.kept(out)
+    summary, links, problem = outputs.read_result(out)
+    if problem:
+        notes.append(problem)
+    missing = [m for m in entry.get("makes", []) if m not in {k["name"] for k in kept}]
+    if ok and missing:
+        ok = False
+        notes.append("did not make " + ", ".join(missing))
+    found = {"after": after, "head": outputs.head(root) if outputs.is_repo(root) else "", "commit_sha": made,
+             "files": files, "kept": kept, "summary": summary, "links": links, "note": "; ".join(notes)}
+    runlog.output_end(run.id, row.seq, **found)
+    return ok, {"out": str(out), "commit": made, "files": files, "changed": outputs.tally_words(files),
+                "kept": kept, "summary": summary, "links": links, "note": found["note"]}
 
 
 def run_action(root: Path, action: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
@@ -275,14 +334,21 @@ def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_se
     step as failed."""
     run = _reload(run_id)
     entry = _expect(project, run, step, ("agent",))
-    if run.open_step is not None:
-        return {"step": step, "ok": True, "already": True, "hooks": []}
+    if (open_row := run.open_step) is not None:
+        return {"step": step, "ok": True, "already": True, "hooks": [], "attempt": open_row.attempt,
+                "out": str(outputs.folder(run.id, step, open_row.attempt)),
+                "context": context(entry, run, open_row.attempt)}
     used = entry["model"] if entry["runs"] == "subagent" or own_session else model
     row = runlog.begin(run_id, step, used)
+    _open_outputs(run, row)
     ok, results = _actions(run, row.seq, row.attempt, step, "before", entry["before"])
+    found: dict[str, Any] = {}
     if not ok:
+        _, found = _close_outputs(project, run, row, entry, False)
         runlog.end(run_id, "failed")
-    return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results}
+    return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results,
+            "out": str(outputs.folder(run.id, step, row.attempt)), "context": context(entry, run, row.attempt),
+            **({"outputs": found} if found else {})}
 
 
 def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str, Any]:
@@ -298,8 +364,11 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str,
     if result == "ok":
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []))
         result = "ok" if ok else "failed"
+    ok, found = _close_outputs(project, run, open_step, entry, result == "ok")
+    if result == "ok" and not ok:
+        result = "failed"
     runlog.end(run_id, result)
-    return {"step": step, "ok": result == "ok", "result": result, "hooks": results}
+    return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
 
 
 def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
@@ -307,12 +376,41 @@ def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
     engine's to deliver (the entry's `announce`), once the step is ok."""
     run = _reload(run_id)
     entry = _expect(project, run, step, ("script",))
-    row = run.open_step or runlog.begin(run_id, step)
+    row = run.open_step
+    if row is None:
+        row = runlog.begin(run_id, step)
+        _open_outputs(run, row)
     actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
     ok, results = _actions(run, row.seq, row.attempt, step, "run", actions)
+    ok, found = _close_outputs(project, run, row, entry, ok)
     runlog.end(run_id, "ok" if ok else "failed")
-    return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results,
+    return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else ""}
+
+
+def outputs_text(run: runlog.Run) -> str:
+    """What each step attempt of a run left, for a terminal: result, summary, links, commit, files by kind, kept."""
+    by_seq = {o["seq"]: o for o in runlog.outputs(run.id)}
+    lines = [f"{run.process} · {run.task or run.id} · {run.result or 'running'}"]
+    for s in run.steps:
+        o = by_seq.get(s.seq)
+        attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
+        lines.append(f"{s.seq:>3}. {s.step}{attempt}: {s.result or 'open'}")
+        if not o:
+            continue
+        if o["summary"]:
+            lines.append(f"     {o['summary']}")
+        lines += [f"     {x['label']}: {x['url']}" for x in o["links"]]
+        if o["files"]:
+            commit = f" in {o['commit_sha'][:10]}" if o["commit_sha"] else ""
+            lines.append(f"     changed {outputs.tally_words(o['files'])}{commit}: "
+                         + ", ".join(f["path"] for f in o["files"][:8]) + (" …" if len(o["files"]) > 8 else ""))
+        if o["kept"]:
+            folder = outputs.folder(run.id, o["step"], o["attempt"])
+            lines.append(f"     kept in {folder}: " + ", ".join(k["name"] for k in o["kept"]))
+        if o["note"]:
+            lines.append(f"     note: {o['note']}")
+    return "\n".join(lines)
 
 
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str) -> dict[str, Any]:
@@ -429,8 +527,8 @@ def record_in(record: Any, root: str) -> bool:
 
 
 def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[str, Any]]:
-    """Each run, newest first, with every step attempt: its times, model, result, and the tokens and cost of the turns
-    its session made while the step was open."""
+    """Each run, newest first, with every step attempt: its times, model, result, what it left (outputs), and the
+    tokens and cost of the turns its session made while the step was open."""
     by_session: dict[str, list[Any]] = {}
     for r in records:
         by_session.setdefault(r.session_id, []).append(r)
@@ -442,13 +540,14 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
         else:
             mine = by_session.get(key, []) if key else []
         steps, total_cost, total_tokens = [], 0.0, 0
+        left = {o["seq"]: o for o in runlog.outputs(run.id)}
         for s in run.steps:
             begun = runlog.parse_ts(s.begun)
             ended = runlog.parse_ts(s.ended) or runlog.parse_ts(run.ended) or dt.datetime.now(dt.timezone.utc)
             inside = [r for r in mine if begun and begun <= r.ts <= ended]
             cost, tokens = sum(r.cost_usd for r in inside), sum(r.tokens for r in inside)
             total_cost, total_tokens = total_cost + cost, total_tokens + tokens
-            steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens,
+            steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens, "outputs": left.get(s.seq),
                           "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
         out.append({**{k: getattr(run, k) for k in ("id", "task", "started", "ended", "result", "billing", "executor")},
                     "steps": steps, "cost": round(total_cost, 4), "tokens": total_tokens})

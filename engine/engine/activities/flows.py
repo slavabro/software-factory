@@ -137,6 +137,7 @@ class FlowActivities:
                     prompt += f"\n\nStarted by {run.event}" + (f": {given}" if given else "")
                 if entry.get("instructions"):
                     prompt += "\n\n" + entry["instructions"]
+                prompt += "\n\n" + factory_flow.context(entry, run, int(nxt["attempt"]))
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
                 minutes = factory_flow.step_minutes(entry, process)
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,

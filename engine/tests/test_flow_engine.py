@@ -26,7 +26,7 @@ from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
 
-AGENT = ("printf '%s\\n' \"$*\" >> \"$REPO/../agent-calls.log\"; "
+AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          "case \"$*\" in *build-note*) echo built > built ;; esac")
 BLOCKS = {
     "plan.toml": 'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\nruns_in = ["engine", "session"]\n',
@@ -129,9 +129,14 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         res = await asyncio.wait_for(handle.result(), timeout=120)
         return res.model_dump() if hasattr(res, "model_dump") else dict(res)
 
-    def calls(self) -> list[str]:
+    def prompts(self) -> list[str]:
+        """Each agent call's argv as one text: the prompt (on lines), then the model."""
         path = self.base / "agent-calls.log"
-        return path.read_text().splitlines() if path.exists() else []
+        return [c for c in path.read_text().split("\036") if c] if path.exists() else []
+
+    def calls(self) -> list[str]:
+        """Each call as its prompt's first line and its model, e.g. `/write-plan T-1 --model sonnet`."""
+        return [c.splitlines()[0] + " " + " ".join(c.split()[-2:]) for c in self.prompts()]
 
     async def test_a_run_waits_for_a_person_then_goes_on_and_starts_the_flow_listening(self):
         async with self.worker:
@@ -163,6 +168,11 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
                 ("plan", "ok", "sonnet"), ("approve", "approved", ""), ("build", "ok", "haiku"), ("verify", "ok", ""),
                 ("announce", "ok", "")])
             self.assertEqual((run.executor, run.result, run.task), ("engine", "ok", "T-1"))
+            # every agent is told where to keep files; each step's outputs are recorded as in a session
+            self.assertIn(f"/outputs/{run_id}/build-1;", self.prompts()[1])
+            left = {o["step"]: o for o in runlog.outputs(run_id)}
+            self.assertEqual(sorted(left), ["announce", "build", "plan", "verify"])
+            self.assertEqual(left["build"]["files"], [])  # `built` is git-ignored: no repo change
             self.assertTrue(run.root.endswith(f"/worktrees/demo/flow-demo/{run_id}"))
             self.assertFalse(Path(run.root).exists())  # removed once done (nothing unpushed)
             actions = runlog.hooks(run_id)
@@ -202,9 +212,9 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             runs = sorted((r for r in runlog.runs("demo", "loop")), key=lambda r: r.depth)
             self.assertEqual([r.depth for r in runs], [0, 1, 2, 3])  # the catalog's chain_depth is 3
             self.assertEqual((runs[0].event, runs[0].data), ("demo.loop", {"pr": "12"}))
-            log = "\n".join(self.calls())  # the agent's argv: the prompt (on lines), then the model
-            self.assertIn("/write-plan\n\nStarted by demo.loop: pr 12 --model sonnet", log)  # what started it
-            self.assertIn("/write-plan\n\nStarted by demo.loop --model sonnet", log)  # a chained run: no data to give
+            log = "\n".join(self.prompts())  # the agent's argv: the prompt (on lines), then the model
+            self.assertIn("/write-plan\n\nStarted by demo.loop: pr 12\n", log)  # what started it
+            self.assertIn("/write-plan\n\nStarted by demo.loop\n", log)  # a chained run: no data to give
 
     async def test_the_spend_switch_off_starts_nothing(self):
         self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = false\n')

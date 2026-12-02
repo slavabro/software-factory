@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from engine import ops, schedules
 from engine.desk.repos import CI, PR, Read, RepoGitHub
-from engine.factory import install, runlog, status
+from engine.factory import install, outputs, runlog, status
 from engine.settings import NAMESPACE, EngineSettings
 
 RECENT = 5  # flow runs on the overview
@@ -917,6 +917,93 @@ def step_runs_html(view: ops.FlowView, entry: dict[str, Any], settings: EngineSe
                   f'</tbody></table></div>{more}')
 
 
+KIND_WORDS = {"code": "Code", "tests": "Tests", "docs": "Docs", "config": "Config", "schema": "Stored data"}
+
+
+def last_output(view: ops.FlowView, step: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """(run, step attempt) of the latest attempt of `step` that recorded what it left, newest run first."""
+    for r in view.spend.get("runs", []):
+        for s in reversed(r["steps"]):
+            if s["step"] == step and s.get("outputs"):
+                return r, s
+    return None
+
+
+def makes_words(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    """What a block makes, in a few words: a decision, the files it must make, else what its last run left."""
+    if entry["kind"] == "human":
+        return "makes a decision"
+    if entry.get("makes"):
+        return "makes " + ", ".join(f"📄 {m}" for m in entry["makes"])
+    found = last_output(view, entry["id"])
+    if found:
+        o = found[1]["outputs"]
+        if o["files"]:
+            return "last changed " + str(outputs.tally_words(o["files"]))
+        if o["kept"]:
+            return "last kept " + ", ".join(f"📄 {k['name']}" for k in o["kept"][:2]) + (" …" if len(o["kept"]) > 2 else "")
+        if o["links"]:
+            return "makes a link"
+    return "makes repo changes" if entry["kind"] == "agent" else "makes a result"
+
+
+def kept_url(run_id: str, seq: int, name: str) -> str:
+    return "/kept?" + urlencode({"run": run_id, "seq": seq, "name": name})
+
+
+def output_html(run_id: str, step: dict[str, Any]) -> str:
+    """What one step attempt left: its summary and links, its commit, its files by kind, its kept files to open."""
+    o = step.get("outputs")
+    if not o:
+        return ""
+    parts = []
+    if o["summary"]:
+        parts.append(f'<p>{e(o["summary"])}</p>')
+    if o["links"]:
+        parts.append("<p>" + " · ".join(link(x["url"], x["label"], external=True) for x in o["links"]) + "</p>")
+    if o["files"]:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for f in o["files"]:
+            groups.setdefault(f["kind"], []).append(f)
+        def line(f: dict[str, Any]) -> str:
+            size = (f' <span class="note">+{f["added"]} −{f["removed"]}</span>' if f["added"] is not None
+                    else ' <span class="note">binary</span>')
+            change = "" if f["change"] == "changed" else f' <span class="note">({e(f["change"])})</span>'
+            return f'<li><code>{e(f["path"])}</code>{change}{size}</li>'
+        lists = "".join(f'<details><summary>{e(KIND_WORDS.get(k, k))} · {len(fs)}</summary><ul class="plain">'
+                        + "".join(line(f) for f in fs) + "</ul></details>" for k, fs in groups.items())
+        commit = (f' in commit <code>{e(o["commit_sha"][:10])}</code>' if o["commit_sha"]
+                  else " (committed by the step itself)" if o["head"] else "")
+        parts.append(f"<p>Changed {e(str(outputs.tally_words(o['files'])))}{commit}.</p>{lists}")
+    if o["kept"]:
+        parts.append('<p class="kept">' + " ".join(
+            f'<a class="artifact" href="{e(kept_url(run_id, int(step["seq"]), k["name"]))}">'
+            f'<span aria-hidden="true">📄</span> {e(k["name"])} <span class="note">{e(size_words(k["bytes"]))}</span></a>'
+            for k in o["kept"]) + "</p>")
+    if o["note"]:
+        parts.append(f'<p class="note">{e(o["note"])}</p>')
+    return f'<div class="output">{"".join(parts)}</div>' if parts else '<p class="note">It changed and kept nothing.</p>'
+
+
+def size_words(n: int) -> str:
+    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
+
+
+def output_part(view: ops.FlowView, entry: dict[str, Any], settings: EngineSettings) -> str:
+    """The panel's Output part: what the step's last run left, with that run."""
+    found = last_output(view, entry["id"])
+    if not found:
+        made = (" It must make " + ", ".join(f"<code>{e(m)}</code>" for m in entry["makes"]) + "."
+                if entry.get("makes") else "")
+        return section("Output", makes_words(view, entry),
+                       f'<p class="note">Not run yet. A step leaves a result, its repo changes (one commit, sorted '
+                       f'into code, tests, docs and config) and the files it keeps.{made}</p>')
+    run, step = found
+    head = (f'<p class="note">Last run: {link(run_url(view, run["id"]), run["task"] or run["id"])} · '
+            f'{when(datetime.fromisoformat(step["begun"]), settings)} · {result_mark(step["result"])}</p>')
+    return section("Output", makes_words(view, entry), head + output_html(run["id"], step))
+
+
 def _spend_rows(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any] | None) -> list[tuple[str, str]]:
     models = ", ".join(f"{e(model_word(m))} {count(n)}" for m, n in sorted(spend["models"].items(), key=lambda kv: -kv[1]))
     rows = [("30 days", f'{usd(spend["cost"]["plan"] + spend["cost"]["billed"])} · {count(spend["tokens"])} tokens · '
@@ -962,6 +1049,8 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         parts.append(section("Spend", f"{usd(cost)} in 30 days" if spend["tokens"] else "none in 30 days",
                              facts(_spend_rows(spend, entry, est)) if spend["tokens"]
                              else '<p class="note">No session counted for this step in 30 days.</p>'))
+    if entry["kind"] != "human":
+        parts.append(output_part(view, entry, settings))
     fact, table = step_runs_html(view, entry, settings)
     parts.append(section("Recent runs", e(fact), table))
     if form and not entry.get("group"):
@@ -1046,6 +1135,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                  f'<td>{e(model_word(s["model"])) if s["model"] else "—"}</td>'
                  f'<td class="num">{count(s["tokens"])}</td><td class="num">{usd(s["cost"])}</td>'
                  f'<td>{result_mark(s["result"])}</td></tr>')
+        if s.get("outputs"):
+            rows += f'<tr class="out-row"><td></td><td colspan="8">{output_html(run["id"], s)}</td></tr>'
     head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("#", ' class="num"'), ("Step", ""), ("Kind", ""),
                                                                ("Started", ""), ("Took", ' class="num"'), ("Model", ""),
                                                                ("Tokens", ' class="num"'), ("Cost", ' class="num"'),
@@ -1060,7 +1151,9 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     body = (f'<div class="lede">{lede}</div><section><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
             f'<tbody>{rows}</tbody></table></div></section>')
     explain = info(f"Run <code>{e(run['id'])}</code>. A step's tokens and cost are its session's turns while the step "
-                   "was open. An action's output stays with whoever ran the step; the run keeps its exit code and time.")
+                   "was open. An action's output stays with whoever ran the step; the run keeps its exit code and time. "
+                   "Under each step, what it left: its commit (one per step, its files sorted by kind) and the files "
+                   "it kept.")
     body = body.replace("</div><section>", f" {explain}</div><section>", 1)
     if run.get("executor") == "engine":  # its agent sessions' output stays on this machine, in the run's log
         body += f'<p>{link("/log?" + urlencode({"run": run["id"]}), "The run’s log")}</p>'
@@ -1265,6 +1358,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
             cards += (f'<a class="block kind-{e(entry.get("face", entry["kind"]))}" href="#step-{e(i)}">'
                       f'<span class="top"><span class="n">{numbers[i]}</span>{face(entry)}{flag}</span>'
                       f'<strong class="name">{e(entry["name"])}</strong><span class="sub">{sub}</span>'
+                      f'<span class="makes">{e(makes_words(view, entry))}</span>'
                       f'<span class="cost">{usd(cost) if cost else ""}{share}</span></a>')
             drawers += drawer(f"step-{i}", f'{numbers[i]} · {face(entry)}', entry["name"],
                               draft_strip(view, form, i == just_added, refused[1] if refused and refused[0] == i else "")
@@ -1707,6 +1801,12 @@ border-radius:12px;color:var(--fg);text-decoration:none}
 a.block:hover,a.block:focus-visible{border-color:var(--ink);background:var(--track)}
 a.block .name{font-size:15px}
 a.block .sub{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+a.block .makes{font-size:12px;border:1px solid var(--border);border-radius:999px;padding:1px 8px;justify-self:start;
+overflow-wrap:anywhere}
+.output{display:grid;gap:6px}.output p{margin:0}.output details summary{cursor:pointer;font-size:13px}
+.artifact{display:inline-flex;gap:4px;align-items:baseline;border:1px solid var(--fg);border-radius:8px;padding:3px 9px;
+font-size:13px;text-decoration:none;color:var(--fg);margin:0 6px 6px 0}
+tr.out-row td{border-top:0;padding-top:0}
 a.block .cost{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:13px}
 a.block.kind-production{border-color:var(--danger)}
 a.block .top{display:flex;align-items:center;gap:8px}
