@@ -319,6 +319,19 @@ A form's boxes are ticked before Approve:
 
 On the Flow page, a decision's panel has a "What you see" part to change it, through the draft.
 
+## Starters
+
+Ready-made flows a project copies with `factory sdlc new ID --from STARTER` (`factory sdlc starters` lists them),
+then changes like any flow of its own:
+
+| Starter | Steps |
+|---|---|
+| `release-notes` | Write the notes (Fill a template `release-notes`, from merged PRs and commits since the last tag) → Check the notes (back once) → Approve the notes (Document review, notes.md in full) → Add to the changelog (`CHANGELOG.md`, at the top) → Open the PR → Publish the release (once merged; the tag is the run's task) |
+| `architecture-doc` | Write the architecture doc (Fill a template `architecture`, from the repo map, into `docs/architecture.md` and kept) → Check the doc (back once) → Approve the doc → Open the PR |
+| `upgrade` · `efficiency` · `skills-review` | the factory's own capabilities, as flows |
+
+Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
+
 ## Who checks what
 
 `factory sdlc check` owns the factory's meaning: blocks, settings and triggers, and is what a product's CI runs. The engine reads only what `check` accepts, from the default branch.

@@ -1,0 +1,106 @@
+{
+  "name": "Release notes",
+  "description": "Writes a release's notes from what merged since the last one, checks every section is answered, asks you, adds them to the changelog, opens the PR and publishes the release once it merges. Start it with the tag as its task (e.g. v1.4.0).",
+  "runs_in": [
+    "engine",
+    "session"
+  ],
+  "triggers": [
+    {
+      "manual": true
+    }
+  ],
+  "steps": [
+    {
+      "id": "write",
+      "block": "factory:fill-template",
+      "stage": "Write",
+      "description": "Write the notes",
+      "makes": [
+        "notes.md"
+      ],
+      "inputs": {
+        "template": {
+          "template": "release-notes"
+        },
+        "prs": {
+          "source": "merged-prs-since-release"
+        },
+        "commits": {
+          "source": "commits-since-release"
+        },
+        "task": {
+          "source": "task"
+        }
+      }
+    },
+    {
+      "id": "check",
+      "block": "factory:check-doc",
+      "description": "Check the notes",
+      "on_fail": {
+        "back_to": "write",
+        "retries": 1
+      },
+      "inputs": {
+        "document": {
+          "from": "write",
+          "file": "notes.md"
+        },
+        "template": {
+          "template": "release-notes"
+        }
+      }
+    },
+    {
+      "id": "approve",
+      "block": "factory:approve",
+      "stage": "Decide",
+      "description": "Approve the notes",
+      "exits": {
+        "changes": "write",
+        "rejected": "end"
+      },
+      "review": {
+        "set": "document",
+        "files": [
+          {
+            "from": "write",
+            "file": "notes.md"
+          }
+        ]
+      }
+    },
+    {
+      "id": "changelog",
+      "block": "factory:add-to-file",
+      "stage": "Deliver",
+      "description": "Add to the changelog",
+      "inputs": {
+        "file": {
+          "from": "write",
+          "file": "notes.md"
+        },
+        "to": {
+          "path": "CHANGELOG.md"
+        }
+      }
+    },
+    {
+      "id": "open-pr",
+      "block": "factory:open-pr",
+      "description": "Open the PR"
+    },
+    {
+      "id": "release",
+      "block": "factory:publish-release",
+      "description": "Publish the release",
+      "inputs": {
+        "notes": {
+          "from": "write",
+          "file": "notes.md"
+        }
+      }
+    }
+  ]
+}

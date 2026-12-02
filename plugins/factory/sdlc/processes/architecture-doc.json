@@ -1,0 +1,78 @@
+{
+  "name": "Architecture doc",
+  "description": "Writes or refreshes the repo's architecture doc (docs/architecture.md) from its map and code, checks every section is answered, asks you, and opens the PR.",
+  "runs_in": [
+    "engine",
+    "session"
+  ],
+  "triggers": [
+    {
+      "manual": true
+    }
+  ],
+  "steps": [
+    {
+      "id": "write",
+      "block": "factory:fill-template",
+      "stage": "Write",
+      "description": "Write the architecture doc",
+      "makes": [
+        "architecture.md"
+      ],
+      "inputs": {
+        "template": {
+          "template": "architecture"
+        },
+        "map": {
+          "source": "repo-map"
+        },
+        "write_to": {
+          "path": "docs/architecture.md"
+        }
+      }
+    },
+    {
+      "id": "check",
+      "block": "factory:check-doc",
+      "description": "Check the doc",
+      "on_fail": {
+        "back_to": "write",
+        "retries": 1
+      },
+      "inputs": {
+        "document": {
+          "from": "write",
+          "file": "architecture.md"
+        },
+        "template": {
+          "template": "architecture"
+        }
+      }
+    },
+    {
+      "id": "approve",
+      "block": "factory:approve",
+      "stage": "Decide",
+      "description": "Approve the doc",
+      "exits": {
+        "changes": "write",
+        "rejected": "end"
+      },
+      "review": {
+        "set": "document",
+        "files": [
+          {
+            "from": "write",
+            "file": "architecture.md"
+          }
+        ]
+      }
+    },
+    {
+      "id": "open-pr",
+      "block": "factory:open-pr",
+      "stage": "Deliver",
+      "description": "Open the PR"
+    }
+  ]
+}
