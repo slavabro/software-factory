@@ -227,6 +227,34 @@ class FlowRenderTest(unittest.TestCase):
         v.plan[0]["makes"] = ["design.md"]
         self.assertIn("makes 📄 design.md", pages.flow_page(settings, v, None, form="tok"))
 
+    def test_inputs_are_picked_from_lists_and_come_back_as_one_change(self):
+        v = view()
+        v.plan[0]["makes"] = ["design.md"]
+        v = ops.FlowView(**{**v.__dict__, "templates": (("release-notes", "factory", "For users."),),
+                            "sources": (("task", "the run's task"),)})
+        build = v.plan[2]
+        build["takes"], build["inputs"] = ["template"], {}
+        picks = [p for p, _, _ in ops.input_choices(v, build)]
+        self.assertEqual(picks, ["file:design:design.md", "template:release-notes", "source:task", "path", "text"])
+        self.assertEqual(ops.input_choices(v, v.plan[0])[0][0], "template:release-notes")  # nothing earlier makes a file
+        made = ops.form_changes(v, "build", {"op": "set-input", "name": "Design", "pick": "file:design:design.md"})
+        self.assertEqual([(c.key, c.value) for c in made], [("inputs", {"design": {"from": "design",
+                                                                                   "file": "design.md"}})])
+        build["inputs"] = {"design": {"from": "design", "file": "design.md"}, "tone": "plain"}
+        gone = ops.form_changes(v, "build", {"op": "remove-input", "name": "tone"})
+        self.assertEqual(gone[0].value, {"design": {"from": "design", "file": "design.md"}})
+        with self.assertRaisesRegex(ops.OpError, "pick what the input is from the list"):
+            ops.form_changes(v, "build", {"op": "set-input", "name": "x", "pick": "file:approve:x.md"})
+        with self.assertRaisesRegex(ops.OpError, "give the text"):
+            ops.form_changes(v, "build", {"op": "set-input", "name": "x", "pick": "text"})
+        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok")
+        self.assertIn("📄 design.md from Design", page)
+        self.assertIn("the text “plain”", page)
+        self.assertIn("Give it an input…", page)
+        build["inputs"] = {}
+        self.assertIn("its block takes <code>template</code>", pages.flow_page(
+            settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok"))
+
     def test_numbers_read_at_the_precision_a_decision_needs(self):
         self.assertEqual([pages.usd(x) for x in (0, 0.004, 0.97, 432.78, 3428.81)],
                          ["$0", "&lt;$0.01", "$0.97", "$433", "$3,429"])
@@ -602,6 +630,28 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(changed, {".factory/processes/quick.json"})
         logged = json.loads((self.state / ops.ACTIONS_LOG).read_text().splitlines()[-1])
         self.assertEqual((logged["action"], logged["after"]["steps"]), ("sdlc-init", "write-plan, approve, ship-it:haiku"))
+
+
+    def test_templates_listed_previewed_and_overridden_through_a_pr(self):
+        status, _, body = self.get("/templates?repo=demo")
+        self.assertEqual(status, 200, body)
+        self.assertIn("10 templates, all the factory’s.", body)
+        self.assertIn('href="/template?repo=demo&amp;name=release-notes"', body)
+        status, _, body = self.get("/template?repo=demo&name=release-notes")
+        self.assertEqual(status, 200, body)
+        self.assertIn("<strong>Changed</strong> <span class=note>(optional)</span>", body)
+        self.assertIn('<code>{"template": "release-notes"}</code>', body)
+        self.assertEqual(self.get("/template?repo=demo&name=nope")[0], 404)
+        status, headers, _ = self.post("template-override", repo="demo", name="release-notes")
+        self.assertEqual(status, 303)
+        self.assertIn("Override release-notes for demo?", self.get(headers["location"])[2])
+        body = self.follow("template-override", confirmed="yes", repo="demo", name="release-notes")
+        self.assertIn("the override is opened as https://github.com/o/demo/pull/7", body)
+        branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
+                      if line.startswith('["pr", "create"'))
+        changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,
+                                     capture_output=True, text=True).stdout.split())
+        self.assertEqual(changed, {".factory/templates/release-notes.md"})
 
 
 def ops_page(case: FlowDeskTest) -> str:

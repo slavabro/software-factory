@@ -184,8 +184,9 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 
 ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run")
-CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "draft-publish")
+           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override")
+CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "draft-publish",
+           "template-override")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -332,9 +333,75 @@ def processes_html(repo: ops.RepoView, processes: dict[str, str] | str | None) -
     if isinstance(processes, str):
         return unread(processes)
     add = link("/setup?" + urlencode({"repo": repo.name}), "Add a flow…")
+    kept = link(templates_url(repo.name), "Templates")
     if not processes:
-        return f'<span class="note">none yet</span> · {add}'
-    return ", ".join(link(flow_url(repo.name, pid), name) for pid, name in processes.items()) + f" · {add}"
+        return f'<span class="note">none yet</span> · {add} · {kept}'
+    return ", ".join(link(flow_url(repo.name, pid), name) for pid, name in processes.items()) + f" · {add} · {kept}"
+
+
+def templates_url(repo_name: str) -> str:
+    return "/templates?" + urlencode({"repo": repo_name})
+
+
+TEMPLATE_SOURCE = {"factory": "Factory", "overridden": "Overridden here", "project": "This project only"}
+
+
+def templates_page(settings: EngineSettings, repo_name: str, found: list[Any], form: str, note: str = "") -> str:
+    """Every document template the repo's flows can use, whose file is used, and Preview and Override."""
+    rows = ""
+    for t in found:
+        whose = TEMPLATE_SOURCE.get(t.source, t.source)
+        if t.factory_changed:
+            whose += f' {mark("degraded", "factory’s changed since copied")}'
+        act = (post_form("template-override", {"repo": repo_name, "name": t.name}, "Override for this project", form,
+                         css="secondary") if form and t.source == "factory" else "")
+        problems = (f'<p class="note">{mark("failed", "Broken")} {e("; ".join(t.problems))}</p>' if t.problems else "")
+        rows += (f'<tr><td><strong>{link(template_url(repo_name, t.name), t.name)}</strong></td>'
+                 f'<td>{e(t.purpose)}{problems}</td><td class="num">{len(t.sections)}</td><td>{whose}</td>'
+                 f'<td>{act}</td></tr>')
+    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("Template", ""), ("For", ""),
+                                                               ("Sections", ' class="num"'), ("Whose", ""), ("", "")))
+    own = sum(t.source != "factory" for t in found)
+    lede = (f"{len(found)} templates; {own} of them this project’s own file." if own else
+            f"{len(found)} templates, all the factory’s.")
+    explain = info("A template says what a document must contain; where the document goes is a step’s business. "
+                   "A project overrides one by keeping a file of the same name in its templates folder "
+                   "(<code>.factory/templates/</code>), or adds its own there. Override opens that copy as a PR.")
+    body = (note + f'<p class="lede">{e(lede)} {explain}</p><div class="scroll"><table class="flowt plain-table">'
+            f'<thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>')
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
+              f'{link("/projects#" + anchor(repo_name), repo_name)} › Templates</p>')
+    return layout("Templates", "/projects", settings, None, body, crumbs)
+
+
+def template_url(repo_name: str, name: str) -> str:
+    return "/template?" + urlencode({"repo": repo_name, "name": name})
+
+
+def template_page(settings: EngineSettings, repo_name: str, t: Any) -> str:
+    """One template: what it is for, its sections (optional ones marked), its boxes, and the file as it is."""
+    sections = "".join(f'<li><strong>{e(x.title)}</strong>{" <span class=note>(optional)</span>" if x.optional else ""}'
+                       f'<br><span class="note">{e(x.guidance)}</span></li>' for x in t.sections)
+    boxes = ("<h2>Boxes for the person who decides</h2><ul class=\"plain\">" + "".join(
+        f"<li>☐ {e(b)}</li>" for b in t.boxes) + "</ul>") if t.boxes else ""
+    body = (f'<p class="lede">{e(t.purpose)}</p>' + facts([("Whose", e(TEMPLATE_SOURCE.get(t.source, t.source))),
+                                                          ("Name in a step", f'<code>{{"template": "{e(t.name)}"}}</code>')])
+            + f'<h2>Sections</h2><ol>{sections}</ol>{boxes}<h2>The file</h2><pre class="text">{e(t.text)}</pre>')
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(repo_name), repo_name)}'
+              f' › {link(templates_url(repo_name), "Templates")} › {e(t.name)}</p>')
+    return layout(f"Template · {t.name}", "/projects", settings, None, body, crumbs)
+
+
+def confirm_template_override(settings: EngineSettings, repo_name: str, name: str, form: str) -> str:
+    body = (f"<p>Open a PR in <strong>{e(repo_name)}</strong> that copies the factory’s <code>{e(name)}</code> "
+            "template into its templates folder? Once merged, its flows use that copy, and you change it there.</p>")
+    return confirm_page(settings, f"Override {name} for {repo_name}?", body, "template-override",
+                        {"repo": repo_name, "name": name}, "Open the PR", form, templates_url(repo_name))
+
+
+def template_notice(args: dict[str, str]) -> str:
+    return notice("running", "PR opened", f"{args.get('name', '')}: the override is opened as {args.get('pr', '')}; "
+                  "it applies once merged.")
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,
@@ -989,6 +1056,38 @@ def size_words(n: int) -> str:
     return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
 
 
+def inputs_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
+    """A step's inputs, each with what it is and Remove; a form to give one, picked from lists (through the draft)."""
+    names = {x["id"]: x["name"] for x in view.plan}
+    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"]}
+    given = entry.get("inputs") or {}
+    rows = "".join(
+        f'<li><strong>{e(n)}</strong> <span>{e(ops.input_words(item, names))}</span>'
+        + (draft_button({**where, "op": "remove-input", "name": n}, "Remove", form, danger=True) if form else "")
+        + "</li>" for n, item in given.items())
+    missing = [t for t in entry.get("takes") or [] if t not in given]
+    need = (f'<p class="note">{mark("degraded", "Needs")} its block takes '
+            + ", ".join(f"<code>{e(t)}</code>" for t in missing) + ": give each below.</p>" if missing else "")
+    listed = (f'<ul class="plain inputs-list">{rows}</ul>' if rows else '<p class="note">None.</p>') + need
+    if not form:
+        return listed
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for value, words, group in ops.input_choices(view, entry):
+        groups.setdefault(group, []).append((value, words))
+    options = "".join(f'<optgroup label="{e(g)}">' + "".join(f'<option value="{e(v)}">{e(w)}</option>' for v, w in vs)
+                      + "</optgroup>" for g, vs in groups.items())
+    first = missing[0] if missing else ""
+    add = ('<details class="add"' + (" open" if missing else "") + '><summary>Give it an input…</summary>' + draft_form(
+           {**where, "op": "set-input"},
+           f'<div class="setting"><label>Name</label><input type="text" name="name" required value="{e(first)}" '
+           'placeholder="notes"></div>'
+           f'<div class="setting wide"><label>It is</label><select name="pick" required>{options}</select></div>'
+           '<div class="setting wide"><label>Path or text</label><input type="text" name="value" '
+           'placeholder="only for a file in the repo, or text"></div>', "Add to the draft", form,
+           note="A script reads it as $FACTORY_IN_<NAME>; an agent gets it in its prompt.") + "</details>")
+    return listed + add
+
+
 def output_part(view: ops.FlowView, entry: dict[str, Any], settings: EngineSettings) -> str:
     """The panel's Output part: what the step's last run left, with that run."""
     found = last_output(view, entry["id"])
@@ -1050,6 +1149,10 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
                              facts(_spend_rows(spend, entry, est)) if spend["tokens"]
                              else '<p class="note">No session counted for this step in 30 days.</p>'))
     if entry["kind"] != "human":
+        given = entry.get("inputs") or {}
+        missing = [t for t in entry.get("takes") or [] if t not in given]
+        fact = (f"needs {', '.join(missing)}" if missing else ", ".join(given) if given else "none")
+        parts.append(section("Inputs", e(fact), inputs_html(view, entry, form), opened=bool(missing)))
         parts.append(output_part(view, entry, settings))
     fact, table = step_runs_html(view, entry, settings)
     parts.append(section("Recent runs", e(fact), table))

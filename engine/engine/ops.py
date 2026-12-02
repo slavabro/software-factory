@@ -46,6 +46,8 @@ from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
+from engine.factory import sources as factory_sources
+from engine.factory import templates as factory_templates
 from engine.factory import config as factory_config
 from engine.factory import install
 from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
@@ -580,6 +582,8 @@ class FlowView:
     draft: tuple[Any, ...] = ()  # flow.Done: the unpublished changes, shown applied
     draft_error: str = ""  # why the draft no longer applies to what is merged (it is shown as merged)
     marks: dict[str, str] = field(default_factory=dict)  # step id -> new, moved or changed (by the draft)
+    templates: tuple[tuple[str, str, str], ...] = ()  # (name, whose file: factory · overridden · project, purpose)
+    sources: tuple[tuple[str, str], ...] = ()  # (name, what it gives)
 
 
 def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
@@ -653,6 +657,7 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft
             engine_ok, session_ok = "engine" in runs_in, "session" in runs_in
             limits = dict(project.processes[process].get("limits", {}))
             tools = (tuple(project.cfg.agent_allowed_tools), tuple(project.cfg.agent_disallowed_tools))
+            templates = tuple((t.name, t.source, t.purpose) for t in factory_templates.available(project.dir).values())
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     marks: dict[str, str] = {}
@@ -664,7 +669,8 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft
         elif isinstance(d.op, factory_flow.Change) and d.op.step:
             marks.setdefault(d.op.step, "changed")
     return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
-                    session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks)
+                    session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
+                    tuple((n, src.does) for n, src in factory_sources.SOURCES.items()))
 
 
 # What a person controls on a step and on a flow, and how each is asked: only settings an executor applies today
@@ -785,6 +791,10 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
     entry = next((e for e in view.plan if e["id"] == step), None) if step else None
     if step and entry is None:
         raise OpError(f"{view.process} has no step {step}")
+    if form.get("op") in ("set-input", "remove-input"):
+        if entry is None or entry["kind"] not in ("agent", "script"):
+            raise OpError("inputs are given to an agent or a script step")
+        return [Change(step, "inputs", input_change(view, entry, form) or None)]
     if form.get("op") in ("add-action", "remove-action"):
         if entry is None or entry["kind"] != "agent":
             raise OpError("actions run around an agent step")
@@ -854,6 +864,56 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
     return out
 
 
+def input_choices(view: FlowView, entry: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """What a step can be given, as (form value, words, group): files earlier steps make, templates, sources, a repo
+    path, plain text. Nobody types an address the factory can list."""
+    ids = [x["id"] for x in view.plan]
+    earlier = view.plan[:ids.index(entry["id"])] if entry["id"] in ids else []
+    out = [(f"file:{x['id']}:{m}", f"📄 {m} from {x['name']}", "A file an earlier step makes")
+           for x in earlier for m in x.get("makes") or []]
+    words = {"factory": "factory", "overridden": "overridden here", "project": "this project's"}
+    out += [(f"template:{n}", f"{n} ({words.get(src, src)})", "A template") for n, src, _ in view.templates]
+    out += [(f"source:{n}", f"{n}: {does}", "A source") for n, does in view.sources]
+    out += [("path", "A file in the repo (give its path)", "Other"), ("text", "Text (give it)", "Other")]
+    return out
+
+
+def input_change(view: FlowView, entry: dict[str, Any], form: dict[str, str]) -> dict[str, Any]:
+    """The step's inputs with one set (a pick from `input_choices`, a path or text) or removed."""
+    inputs = dict(entry.get("inputs") or {})
+    name = form.get("name", "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not factory_sdlc.INPUT.fullmatch(name):
+        raise OpError("give the input a name: lowercase letters, digits and _, e.g. notes")
+    if form.get("op") == "remove-input":
+        if inputs.pop(name, None) is None:
+            raise OpError(f"the step has no input {name}")
+        return inputs
+    pick, value = form.get("pick", ""), form.get("value", "").strip()
+    if pick not in {v for v, _, _ in input_choices(view, entry)}:
+        raise OpError("pick what the input is from the list")
+    kind, _, rest = pick.partition(":")
+    if kind == "file":
+        step_id, _, file = rest.partition(":")
+        inputs[name] = {"from": step_id, "file": file}
+    elif kind in ("template", "source"):
+        inputs[name] = {kind: rest}
+    elif not value:
+        raise OpError("give the path in the repo" if kind == "path" else "give the text")
+    else:
+        inputs[name] = {"path": value} if kind == "path" else value
+    return inputs
+
+
+def input_words(item: Any, names: dict[str, str]) -> str:
+    """One input in words: "📄 notes.md from Write the notes", "template release-notes", "the text: users"."""
+    if isinstance(item, str):
+        return f"the text “{item}”"
+    if "from" in item:
+        return f"📄 {item['file']} from {names.get(item['from'], item['from'])}"
+    kind = next(iter(item))
+    return {"template": "template", "source": "source", "path": "repo file"}[kind] + f" {item[kind]}"
+
+
 @dataclass(frozen=True)
 class ChangePreview:
     rows: tuple[tuple[str, str, str], ...]  # (what, now, after) in words
@@ -867,6 +927,8 @@ def _value_words(value: Any, key: str = "") -> str:
                 "its default" if key == "model" else "default")
     if key == "model":
         return str(value).capitalize()
+    if key == "inputs" and isinstance(value, dict):
+        return "; ".join(f"{n}: {input_words(v, {})}" for n, v in value.items()) or "none"
     if key == "on_fail":
         if isinstance(value, dict):
             return f"back to {value.get('back_to')}, up to {value.get('retries', 1)}×"
@@ -902,7 +964,7 @@ def preview_change(settings: EngineSettings, repo_name: str, process: str, step:
 
 CHANGE_LABELS = {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure", "stage": "Stage",
                  "model": "Runs on", "budget_minutes": "Time budget", "instructions": "Extra instructions",
-                 "description": "Name", "asks": "Asks you", "announce": "Announces", "makes": "Must make", "trusted_since": "Trusted since",
+                 "description": "Name", "asks": "Asks you", "announce": "Announces", "makes": "Must make", "inputs": "Inputs", "trusted_since": "Trusted since",
                  "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run",
                  "limits.budget_minutes": "Time budget per agent step"}
 
@@ -1230,6 +1292,44 @@ def add_flow(settings: EngineSettings, repo_name: str, process: str, name: str, 
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     log_action(settings, who, "sdlc-init", f"{repo_name}/{process}", None, {"steps": steps, "pr": made["url"]})
+    return made
+
+
+# ---- document templates: the factory's, overridden by a project, or its own (sfactory/templates.py) -------------
+
+def templates_view(settings: EngineSettings, repo_name: str) -> list[Any]:
+    """Every template the repo's flows can use, as its default branch has them."""
+    root, cfg = _sdlc_repo(settings, repo_name)
+    try:
+        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+            return list(factory_templates.available(project.dir).values())
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+
+
+def override_template(settings: EngineSettings, repo_name: str, name: str, who: Who = "cli") -> dict[str, str]:
+    """Copy the factory's template into the repo's templates folder, as a PR (`factory sdlc template override --pr`)."""
+    found = {t.name: t for t in templates_view(settings, repo_name)}
+    if name not in found:
+        raise OpError(f"no template {name}")
+    if found[name].source != "factory":
+        raise OpError(f"{repo_name} has its own {name} already: change it in the repo")
+    _, cfg = _sdlc_repo(settings, repo_name)
+    rel = f"{cfg.sdlc.dir}/templates/{name}.md"
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(factory_templates.override_text(name))
+        return [rel], f"sdlc: override the {name} template", (
+            f"A copy of the factory's `{name}` template in `{rel}`, for this project to change. It names the factory "
+            "version it was copied from, so the Desk can say when that one changes.")
+
+    try:
+        made: dict[str, str] = factory_flow.publish_change(cfg, f"factory/template-{name}", change)
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    log_action(settings, who, "template-override", f"{repo_name}/{name}", None, {"pr": made["url"]})
     return made
 
 

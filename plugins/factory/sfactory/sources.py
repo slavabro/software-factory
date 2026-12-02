@@ -1,0 +1,149 @@
+"""Sources: facts a step can be given as an input (D-31, docs/designs/outputs.md section 3), each made into a file when
+the step starts, from the run's repo and its record. A step names one as `{"source": NAME}`; `factory sdlc check`
+refuses a name not here. Each reads only the repo, the run log and, for GitHub's, the `gh` command.
+
+    SOURCES: {name: what it gives}
+    make(name, root, run, dest) -> Path       the source written into `dest` (a file); SourceError when it can't be
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import runlog
+
+MAX_BYTES = 400_000  # a source file is cut here, with a line saying so
+MAX_COMMITS = 500
+MAX_PRS = 200
+
+
+class SourceError(RuntimeError):
+    """A source that could not be made: the step that needs it fails with this reason."""
+
+
+@dataclass(frozen=True)
+class Source:
+    does: str
+    make: Callable[[Path, runlog.Run], str]
+
+
+def _git(root: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=120)
+    if done.returncode:
+        raise SourceError(f"git {' '.join(args[:2])}: {done.stderr.strip() or done.returncode}")
+    return done.stdout
+
+
+def last_release(root: Path) -> str:
+    """The latest tag reachable from HEAD, or "" when the repo has none."""
+    done = subprocess.run(["git", "describe", "--tags", "--abbrev=0"], cwd=root, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _task(root: Path, run: runlog.Run) -> str:
+    lines = [f"# The run's task\n", f"- Run: {run.id} ({run.process})", f"- Task: {run.task or 'none given'}"]
+    if run.event:
+        lines.append(f"- Started by: {run.event}")
+        lines += [f"- {k}: {v}" for k, v in sorted(run.data.items())]
+    return "\n".join(lines) + "\n"
+
+
+def _diff(root: Path, run: runlog.Run) -> str:
+    """Everything the run has changed so far: from the tree its first step started on to the working tree now."""
+    from . import outputs
+
+    left = [o for o in runlog.outputs(run.id) if o["base"]]
+    if not left:
+        return "# The run's changes\n\nNothing has changed yet.\n"
+    now = outputs.snapshot(root)
+    stat = _git(root, "diff", "--stat", left[0]["base"], now)
+    patch = _git(root, "diff", "--no-color", left[0]["base"], now)
+    return f"# The run's changes\n\n```\n{stat}```\n\n```diff\n{patch}```\n"
+
+
+def _commits(root: Path, run: runlog.Run) -> str:
+    tag = last_release(root)
+    span = [f"{tag}..HEAD"] if tag else ["HEAD"]
+    log = _git(root, "log", "--no-merges", f"--max-count={MAX_COMMITS}", "--format=- %h %s (%an, %as)", *span)
+    since = f"since {tag}" if tag else "in the whole history (no release tag yet)"
+    return f"# Commits {since}\n\n{log or 'None.'}\n"
+
+
+def _merged_prs(root: Path, run: runlog.Run) -> str:
+    if shutil.which("gh") is None:
+        raise SourceError("merged-prs-since-release needs the GitHub CLI (gh) on PATH")
+    tag = last_release(root)
+    search = "is:merged"
+    if tag:
+        date = _git(root, "log", "-1", "--format=%cs", tag).strip()
+        search += f" merged:>={date}"
+    done = subprocess.run(["gh", "pr", "list", "--state", "merged", "--search", search, "--limit", str(MAX_PRS),
+                           "--json", "number,title,url,author,mergedAt,labels,body"], cwd=root, capture_output=True,
+                          text=True, timeout=120)
+    if done.returncode:
+        raise SourceError(f"gh pr list: {done.stderr.strip() or done.returncode}")
+    try:
+        prs = json.loads(done.stdout or "[]")
+    except ValueError:
+        raise SourceError("gh pr list: not JSON") from None
+    since = f"since {tag}" if tag else "(no release tag yet)"
+    lines = [f"# Pull requests merged {since}\n"]
+    for pr in sorted(prs, key=lambda p: p.get("mergedAt", "")):
+        labels = ", ".join(x.get("name", "") for x in pr.get("labels", []))
+        lines.append(f"## #{pr['number']} {pr['title']}\n\n{pr.get('url', '')} · {pr.get('author', {}).get('login', '')}"
+                     f" · merged {str(pr.get('mergedAt', ''))[:10]}" + (f" · {labels}" if labels else "") + "\n\n"
+                     + (pr.get("body") or "").strip()[:4000] + "\n")
+    return "\n".join(lines) if prs else lines[0] + "\nNone.\n"
+
+
+def _repo_map(root: Path, run: runlog.Run) -> str:
+    """The repo's folders with their file counts and kinds, and its top-level files: the outline an architecture or
+    README writer starts from."""
+    from . import config, outputs
+
+    files = [f for f in _git(root, "ls-files").splitlines() if f]
+    rules = outputs.sort_rules(config.load(root)) if (root / config.CONFIG_NAME).is_file() else outputs.sort_rules(None)
+    folders: dict[str, dict[str, int]] = {}
+    for f in files:
+        parts = f.split("/")
+        key = "/".join(parts[:2]) + "/" if len(parts) > 2 else (parts[0] + "/" if len(parts) == 2 else "(top level)")
+        kinds = folders.setdefault(key, {})
+        kind = outputs.kind_of(f, rules)
+        kinds[kind] = kinds.get(kind, 0) + 1
+    lines = [f"# Map of the repository ({len(files)} files)\n"]
+    for key in sorted(folders):
+        lines.append(f"- {key} " + ", ".join(f"{n} {k}" for k, n in sorted(folders[key].items())))
+    top = [f for f in files if "/" not in f]
+    lines.append("\n## Top-level files\n\n" + "\n".join(f"- {f}" for f in top))
+    return "\n".join(lines) + "\n"
+
+
+SOURCES: dict[str, Source] = {
+    "task": Source("the run's task, and the event that started it with its data", _task),
+    "diff": Source("everything the run has changed so far, as a patch", _diff),
+    "commits-since-release": Source("the commits since the latest release tag", _commits),
+    "merged-prs-since-release": Source("the pull requests merged since the latest release tag, with their "
+                                       "descriptions (needs gh)", _merged_prs),
+    "repo-map": Source("the repo's folders with their file counts by kind, and its top-level files", _repo_map),
+}
+
+
+def make(name: str, root: Path, run: runlog.Run, dest: Path) -> Path:
+    source = SOURCES.get(name)
+    if source is None:
+        raise SourceError(f"no source `{name}` (known: {', '.join(SOURCES)})")
+    try:
+        text = source.make(root, run)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SourceError(f"{name}: {e}") from None
+    data = text.encode()
+    if len(data) > MAX_BYTES:
+        data = data[:MAX_BYTES] + f"\n\n… cut at {MAX_BYTES // 1000} KB\n".encode()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    return dest

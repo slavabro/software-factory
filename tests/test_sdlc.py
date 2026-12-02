@@ -81,7 +81,7 @@ class FactoryLayer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = sdlc.load(config.load(Path(tmp)))
             events = set(project.catalog.events)
-            for tid, path in sdlc.templates().items():
+            for tid, path in sdlc.starters().items():
                 data = json.loads(path.read_text())
                 self.assertEqual(sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks)), [], tid)
 
