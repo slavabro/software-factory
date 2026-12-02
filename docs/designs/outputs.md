@@ -1,241 +1,182 @@
-# Design: what workflows produce, where it goes, and how a person decides on it (F-73)
+# Design: steps, what they leave, and how you decide on it (F-73)
 
-Workflows make different things. Feature delivery makes a PR; release notes make a document that lands in a PR;
-an architecture refresh makes a document and opens nothing; an upgrade may run a script. A decision needs some of
-those things shown to a person, wherever that person is working.
+The basics, in one sentence: **a flow is steps of three kinds (Agent, Script, You decide); each step takes inputs and
+leaves a result, repo changes and kept files.** Templates are files given to agents. Delivery (a PR, a release) is a
+script. The factory is the operating system: it runs steps, records what they leave and shows it. It never knows what
+release notes or a design are.
 
-The factory is the operating system here: it never learns what release notes or a design review are. It offers five
-primitives, and every workflow is built from them. Everything specific to a kind of work, such as how release notes
-are written or what an architecture doc holds, lives in skills and templates. The factory ships defaults for both,
-and a project overrides them by name.
+Mockup: [outputs-mockup.html](outputs-mockup.html), drawn with the Desk's own Flow page code (open it in a browser).
 
-Mockup: [outputs-mockup.html](outputs-mockup.html) (open it in a browser).
+## 1. Three kinds of step
 
-## The picture
+| Kind | What it is | Its settings, besides name and description |
+|---|---|---|
+| **Agent** | an AI runs a skill | model, budget, extra instructions, inputs |
+| **Script** | code runs: a repo script, a shell command or a factory command | if it fails (stop, go back to a step, carry on), announce when done (an event), changes nothing (so CI may run it), inputs |
+| **You decide** | a person approves, asks for changes, or rejects | asks (always, until trusted, never), where each answer goes, what you see (section 5) |
 
-| In the picture | What it is |
-|---|---|
-| What a workshop hands over at the end of a job | **artifacts**: the files a step produces, kept with the run |
-| The courier who takes them somewhere | **delivery**: ordinary steps that put artifacts in a PR, a release, or a script's hands |
-| The work order's details | **inputs**: what a step is told (`with`): which template, which audience |
-| The office's printed forms, and a project's own versions of them | **templates**: the factory's defaults, overridden by a project file of the same name |
-| The cover sheet put in front of the principal | the **brief**: what a decision shows, the same file wherever it is read |
+Today's `check`, `command` and `event` kinds become Script:
+- a check is a Script with "if it fails";
+- an event is a Script that announces;
+- "changes nothing" is what lets CI run a step.
 
-## 1. Artifacts
+The factory ships **ready-made steps** of these three kinds: a toolbox, not new kinds.
 
-Any agent, command or check step may declare what it produces:
+| Ready-made step | Kind | Does |
+|---|---|---|
+| Fill a template | Agent | writes a document from a template and the sources it's given |
+| Check a document | Script | every section of the template answered |
+| Run the repo's checks | Script | the project's `[verify]` commands |
+| Open the PR | Script | pushes the run's branch and opens or updates its PR |
+| Publish the release | Script | a kept file as the GitHub release's notes |
+| Approve | You decide | the standard decision |
 
-```json
-{ "id": "write", "block": "factory:write-from-template",
-  "with": { "template": "release-notes", "from": "prs" },
-  "produces": [{ "name": "notes", "path": "out/release-notes.md" }] }
-```
+## 2. What every step leaves
 
-- **Collected after the step.** The factory copies each declared file into the run's own folder, records it in the
-  run log (name, step, type, size, commit), and fails the step if a declared artifact is missing. An artifact marked
-  `"optional": true` may be missing.
-- **Addressed** as `step.name` (`write.notes`). Later steps use it by that address: in their `with`, in a delivery
-  step, or in what a decision shows.
-- **Typed by file only:** Markdown, HTML, image, diff, JSON, or a link (a PR's URL). The factory shows each type
-  properly and never interprets the content.
-- **Kept** with the run as long as the run log keeps the run. They appear on the run's page and through
-  `factory sdlc run artifacts RUN`.
+| It leaves | Examples | Where it goes | Recorded by |
+|---|---|---|---|
+| **A result** | done, failed, approved, changes asked; a link (the PR) | the run's record | the factory, always |
+| **Repo changes** | code, tests, config, and docs anywhere in the repo (`README.md`, `CLAUDE.md`, `CHANGELOG.md`, `specs/…`, `docs/…`) | the run's branch, so they ship in its PR | the factory, as one commit per step |
+| **Kept files** | release notes before you approve them, a mockup, a report, a brief | the run's folder | the factory collects them |
 
-Steps that produce something today, such as a design skill writing `design.md` and `mockup.html`, declare it, and
-the factory then knows about it. Nothing else about the step changes.
-
-## 2. Delivery: ordinary steps
-
-Getting an artifact somewhere is a step like any other, made from a small set of factory blocks. "A PR", "a document",
-"a document in a PR" and "run a script" are different lists of steps, not features.
-
-| Block | Does |
-|---|---|
-| `factory:pr` | puts artifacts at paths in the run's branch (`files = { "CHANGELOG.md" = "write.notes" }`, `place = "new"`, `"prepend"` or `"replace"`), with the worktree's own changes, then opens or updates the PR |
-| `factory:release` | writes an artifact as the GitHub release's notes |
-| a command step or a repo script | anything else; each artifact it names reaches it as a path (`$ARTIFACT_NOTES`) |
-
-**How the Desk shows it:** a document flow is a flow like any other, on the same Flow page: stages of
-building blocks, and each block opens its side panel. Two things are added for every flow:
-- **On a block,** one line says what document it makes, reads or sends ("makes 📄 Release notes", "sends 📄 →
-  CHANGELOG.md").
-- **In its panel,** new parts appear beside Settings, The skill, Spend and Recent runs:
-  - an agent step gets **Makes** (its artifacts), **Template** (the factory's default, or this project's override,
-    with Override and Use another) and **Written from**;
-  - a check gets **Reads**;
-  - a delivery block gets **Sends** (which artifact, where);
-  - a "You decide" block gets **What you see** (section 5).
-
-Feature delivery's PR becomes `factory:pr` delivering the worktree's changes: the same block, no special case.
-Destinations outside the repo (a page, a drive, a chat) are more blocks of this kind, added later. Each one always
-asks a person first (a floor).
+- **"Code or doc" is not the line.** A doc that lives with the repo, wherever it is, is a repo change like code, and
+  ships in the PR. A kept file is for showing to you or passing to a later step, until a step puts it in the repo or
+  sends it somewhere.
+- **Nothing to declare.** A step keeps a file by saving it into its output folder (`$FACTORY_OUT`, also named in
+  an agent's prompt), and the factory collects whatever is there. A step may declare a file it must always make; if it
+  is missing, the step fails.
+- **One commit per step.** After each step, the run's branch gets a commit named after the step. Then "what did
+  Build change" is a fact: its commit, its files, its diff.
+- **Changed files are sorted** into code, tests, docs and config, by the project's globs with defaults (`*.md` and
+  `docs/**` are docs; `tests/**` and `*_test.*` are tests; the rest is code; known config files are config). A
+  review, a run page and a block can then say "9 code · 4 tests · 1 doc (README.md)".
 
 ## 3. Inputs
 
-A step's `with` is passed to its skill as named inputs; the factory checks only that each value is a string, a list
-or a known reference:
-- an artifact (`design.mockup`);
-- a template (`release-notes`);
-- a `from` source the writing skill understands: `prs`, `tasks`, `specs`, `diff`, `files:<glob>`, `since:<ref>`.
+What a step is given, chosen from lists on the Desk (nobody types addresses):
 
-What the inputs mean is the skill's business. A project that wants different release notes changes the template it
-passes, or uses its own skill (`repo:my-notes`), and the factory is unchanged.
+| Input | Example | How it reaches the step |
+|---|---|---|
+| a kept file from an earlier step | "notes.md from Write the notes" | its path: in the agent's prompt, or `$IN_NOTES` for a script |
+| a template | "Release notes" | its path, resolved as in section 4 |
+| sources | merged PRs since the last release, the task, the diff | for skills that ask for them (Fill a template does) |
+| plain values | audience: users | as given |
 
-## 4. Templates: factory defaults, overridden by name
+## 4. Templates
 
 A template is a Markdown file:
 - the paragraph before the first heading says what it is for;
-- each heading is a section to answer, and the text under it tells the writer what goes there;
-- a heading ending in `(optional)` may be answered "Not applicable: why";
-- a checklist (`- [ ]`) is left for the person who decides.
-
-```markdown
-What users can now do, in their words. No internals.
-
-## New
-One line per capability, with where to find it.
-
-## Changed (optional)
-
-## Fixed (optional)
-```
+- each heading is a section to answer, with guidance under it;
+- `(optional)` marks a section that may be "Not applicable: why";
+- `- [ ]` marks boxes for the person who decides.
 
 **Where they come from.**
-- **The factory ships defaults** in `plugins/factory/templates/`:
-  - `release-notes`, `changelog`, `whats-new`;
-  - `architecture`, `design-doc`, `decision-record`;
-  - `design-review`, `pr-review`, `incident-report`.
-- **A project overrides one by name:** a file with the same name in its templates folder (`.factory.toml`
-  `[sdlc] templates`, default `docs/templates/`) is used instead of the factory's. A new name adds a template.
-- **A reference resolves the project's first, then the factory's:** `release-notes`. `factory:release-notes` forces
-  the factory's; a path (`docs/notes/style.md`) forces that file.
+- The factory ships defaults: `release-notes`, `changelog`, `whats-new`, `architecture`, `readme`, `design-doc`,
+  `decision-record`, `design-review`, `pr-review` and `incident-report`.
+- A project overrides one by name, or adds its own, in `.factory/templates/`, beside its flows and blocks. A name
+  resolves to the project's file first, then the factory's.
 
-**Managing them.**
-- `factory sdlc templates` lists every template with where it comes from ("factory", "overridden here", "this
-  project only").
-- `factory sdlc template override NAME` copies the factory's into the project to edit.
-- On the Desk, the Templates page shows the same, and **Override** copies one through the draft.
-- An overridden template whose factory original changed since it was copied shows "factory version changed", with the
-  difference.
-- A Word, HTML or PDF file is brought in once with `factory sdlc template import FILE NAME` (converted to Markdown).
+**Templates and docs are separate things.** A template says what a document must contain; where the document lives
+is the step's business. The same `architecture` template can write `ARCHITECTURE.md` in one repo and
+`docs/system/overview.md` in another.
 
-**Checking a filled one** is a factory check block: `factory:template-check` with
-`{ "artifact": "write.notes", "template": "release-notes" }` fails when a heading is unanswered. An agent step's
-`on_fail` sends the gaps back once.
+**Managing them.** The Desk's Templates page lists every template with whose file is used ("factory", "overridden
+here", "this project only"). From it you can:
+- **Override** a factory template (a copy, through the draft);
+- see when the factory's original has changed since you copied it.
 
-**Default flows that use them**, offered by **Add a flow…** like every flow template:
-- **Release notes:** on `release.published`, `write-from-template` with `release-notes`, then a decision, then
-  `factory:pr` to `CHANGELOG.md` and `factory:release`;
-- **Architecture doc:** weekly or on `capability.shipped`, `architecture` into `docs/architecture.md` by PR;
-- **Launch post:** on `capability.shipped`, opt-in, `whats-new`, and it always asks.
+The same is available in a terminal: `factory sdlc templates` and `factory sdlc template override NAME`.
 
-`factory:write-from-template` is the factory's general writing skill: it fills the named template from `with`'s
-sources and nothing else. A project may use it, or its own skill, in any of these flows.
+## 5. You decide: what you see
 
-## 5. Decisions: the brief
+A "You decide" step chooses what is shown when it asks. A project sets the default in `.factory.toml` `[review]`, and
+the step's panel sets it on the Desk:
 
-When a run reaches a "You decide" step, the factory writes a **brief**, which is an artifact like any other
-(`approve.brief`): one Markdown file plus its attachments. What goes in it is the step's `shows`, with a project
-default in `.factory.toml` `[review]`:
+- **Starting sets:** Quick look, Document review, Design review, Code review, Everything.
+- **Kept files shown in full:** picked from earlier steps' kept files.
+- **Views**, toggles in three groups, each shown only where it applies:
+  - the change: Summary, Mockup, Architecture, Stored data;
+  - the code: Blast radius, Code diff, Tests and CI;
+  - judgement and money: Risks, Choices made, Cost.
+- **How much:** Short or Everything.
+- **Your own form (optional):** a template whose questions are answered for you and whose boxes you tick before
+  Approve.
 
-```json
-"shows": { "views": ["summary", "mockup", "blast-radius", "risks", "cost"], "detail": "concise",
-           "artifacts": ["write.notes"], "fill": "design-review" }
-```
+The views are the factory's: a project picks them, and the factory adds new ones for every project. They are made
+from what steps left (results, repo changes sorted by kind, kept files) plus one cheap agent pass per commit for the
+written ones.
 
-| Setting | Values |
-|---|---|
-| `views` | checkboxes from the factory's closed set (below), each shown only where it applies |
-| `detail` | `concise` (headlines, details folded) or `verbose` (everything) |
-| `artifacts` | earlier steps' artifacts to show in full (the document being approved, a mockup) |
-| `fill` | a template filled from the run; its checklist must be ticked before **Approve** |
+**Where it is shown:** the Desk, and the terminal when you run the flow there (`/factory:run`). `factory inbox` and
+`factory brief RUN` list and print what waits. Every answer goes through `factory sdlc run answer`. Other places
+(Orca, GitHub, a phone) are later adapters on the same brief and the same command.
 
-**The views** are the factory's: a project picks, the factory adds. Each is a module with `applies(run)`,
-`read(run)`, what the writing pass is asked for, and `render(data, detail)` to Markdown with attachments.
+## 6. On the Desk
 
-| View | Shows | Applies when |
+The Flow page stays as it is: stages top to bottom, blocks in each, a block opens its side panel. Changes:
+- **A block says what it makes** in one line: "makes code changes", "makes 📄 notes.md", "makes a decision".
+- **Its panel gets two parts:**
+  - **Inputs:** what it's given, picked from lists.
+  - **Output:** what the last run left: the result, repo changes by kind with the files, and kept files to open.
+- **Kinds are three words:** Agent, Script, You decide. "Touches production" stays a mark on a Script.
+- **A run's page** lists, per step, its result, its commit and its kept files.
+
+## 7. Two flows, the same parts
+
+| Feature delivery | Kind | Leaves |
 |---|---|---|
-| `summary` | what changes and why, and what is being asked | always |
-| `mockup` | the screens, at desk and phone width | the UI changes, or a step produced one |
-| `blast-radius` | what the change can affect, and the tests covering each | code changes |
-| `diff` | files by area, each diff folded | code changes |
-| `architecture` | the map views it touches, before → after | the map or a design changes |
-| `data` | tables and migrations, and whether each can be undone | the schema changes |
-| `checks` | CI and tests | a PR exists |
-| `risks` | risks, open questions, how to undo | always |
-| `decisions` | choices someone might question | always |
-| `cost` | spend so far and the estimate to finish | always |
+| Design | Agent | 📄 design.md, 📄 mockup.html |
+| Approve the design | You decide | a decision (shows the design and mockup) |
+| Build | Agent | code changes |
+| Run the checks | Script (if it fails: back to Build) | a result |
+| Update the docs | Agent | doc changes (`README.md`, `CLAUDE.md`, specs: wherever this repo keeps them) |
+| Approve the PR | You decide | a decision (Code review set) |
+| Open the PR | Script | a link |
 
-- **On the Desk** the views are grouped toggles (the change, the code, judgement and money), with starting sets
-  (Quick look, Design review, Code review, Everything, the project default) and a preview of what the decision will
-  look like. Plain names are shown; the keys above are for the files.
-- A ticked view that doesn't apply is one line ("No UI changed, so no mockup").
-- The written parts come from one agent pass on the cheap model, cached per commit.
-
-**The answer** is one command: `factory sdlc run answer RUN STEP approved|changes|rejected --note "…"`. It is
-recorded with who, when, where and the brief's commit.
-
-## 6. Surfaces
-
-A surface shows a brief and sends the answer through that command. Two exist now:
-
-| Surface | Shows | Answers |
+| Release notes | Kind | Leaves |
 |---|---|---|
-| **Desk** | the inbox and the decision page: the brief rendered, attachments inline (a mockup in a frame), checklist and buttons | its buttons |
-| **Terminal** (the process run there, through `/factory:run` or `factory run`) | the concise brief printed in place, with the path to the full brief and its Desk link; `--open` opens it | the question in place; or `factory sdlc run answer` from any shell |
+| Write the notes | Agent (Fill a template: `release-notes`) | 📄 notes.md |
+| Check the notes | Script (Check a document; if it fails: back once) | a result |
+| Approve the notes | You decide | a decision (shows notes.md) |
+| Add to the changelog | Script (`CHANGELOG.md` ← notes.md, at the top) | a repo change |
+| Open the PR | Script | a link |
+| Publish the release | Script (after the merge) | a link |
 
-Plain-shell tools:
-- `factory inbox` lists what waits for you;
-- `factory brief RUN` prints a brief (`--verbose`, `--open`).
+## 8. Decisions this needs across the system
 
-A decision from an engine run waits on the Desk and in `factory inbox`. Whichever answers first wins, and the other
-shows who decided and where.
+These are for the principal. Each row says what changes where.
 
-**Adding a surface later** (Orca, GitHub, a phone push) means one adapter with `present(decision)`, which uses the
-same command to answer. Briefs and decisions don't change.
-
-## 7. The split
-
-| The factory owns | Projects and skills own |
-|---|---|
-| runs, steps, triggers, events, budgets | what each step does (skills, scripts) |
-| artifacts: collected, addressed, kept, shown | what an artifact says |
-| delivery blocks: `pr`, `release`, script | which artifact goes where |
-| templates: format, lookup, override, check, default set | their own templates, or overrides |
-| decisions: views, brief, answer, record | which views and template each decision uses |
-| surfaces: Desk, terminal (later more) | nothing |
-
-## 8. What this replaces
-
-- **A human step's `shows` as free text:** it becomes `views`, `detail`, `artifacts` and `fill`.
-- **Skills that write files only they know about,** such as a design skill's mockup: they declare `produces`.
-- **FamilyOffice's `review-template.md`,** kept inside its skill: it becomes an override of `design-review` in
-  its `docs/templates/`.
-- **Feature delivery's PR as a special case:** it becomes `factory:pr`.
-- **The earlier proposals on this branch:** one template language for everything, then `[documents]` with
-  `factory doc`. Both are withdrawn.
+| # | Decision | Recommendation | Touches |
+|---|---|---|---|
+| 1 | Three kinds: check, command and event become Script | yes; "if it fails", "announce" and "changes nothing" are Script settings | `sdlc.py` kinds and validation, the catalog, factory blocks, every process file, the Desk's words and forms, `/factory:run`, the engine's step runner, CI (runs "changes nothing" scripts) |
+| 2 | Every step leaves a result, repo changes and kept files | yes; the factory records them, and steps declare nothing | the run log (a step's commit, files by kind, kept files), the runner, the engine |
+| 3 | One commit per step on the run's branch | yes; it makes "what this step changed" exact, and the PR squashes them | the runner and the engine; Land no longer commits |
+| 4 | Kept files live in the run's folder, as long as the run log keeps the run | yes; outside the repo, and never committed unless a step puts them there | run storage (`~/.factory/runs/<run>/<step>/`), the Desk's run page |
+| 5 | Changed files sorted into code, tests, docs and config by globs | yes, defaults plus `.factory.toml` `[repo] docs, tests, config` | views, run page, block line; FamilyOffice adds its own globs |
+| 6 | Templates in `.factory/templates/`, overriding the factory's by name | yes; beside flows and blocks, not under `docs/` | template lookup, the Templates page, `factory sdlc templates` |
+| 7 | Inputs picked from lists: earlier kept files, templates, sources | yes; nobody types addresses, and the check rejects a missing source | step settings, the Desk's panel, `factory sdlc check` |
+| 8 | Delivery is ready-made Scripts (Open the PR, Publish the release) | yes; the agent no longer opens the PR | Feature delivery's Land step, FamilyOffice's `land` skill moves to the script plus its own gate |
+| 9 | What you see: a fixed set of views, starting sets, kept files, a form | yes | `[review]`, the "You decide" panel, briefs |
+| 10 | Shown on the Desk and in the terminal now; other surfaces later | yes | the Desk's decision page, `/factory:run`, `factory inbox` and `factory brief` |
+| 11 | `before`/`after` actions on an agent step stay | yes, as "checks around it"; each is a small Script attached to the step, not a step in the flow | nothing changes |
 
 ## 9. Build order
 
-1. **Artifacts:** `produces`, collection, the run log's record, `factory sdlc run artifacts`, the run page's list.
-2. **Templates:** the format, lookup and override, `factory sdlc templates|template override|template import`, the
-   factory's default set, `factory:template-check`, and the Desk's Templates page.
-3. **Inputs and delivery:** `with`, `factory:write-from-template`, `factory:pr`, `factory:release`, and artifacts as
-   paths for scripts. Feature delivery's PR moves onto `factory:pr`.
-4. **Decisions:** `shows` and `[review]`, the read views, then the writing pass with `fill`, the brief, and the
-   surfaces: the Desk page, the terminal in `/factory:run`, `factory inbox` and `factory brief`.
-5. **Default flows:** Release notes and Architecture doc (Launch post with F-37). `mockup` lands with F-64 and
-   `architecture` with F-07; until then they don't apply and say so.
-6. **FamilyOffice moves onto it:** its design skill declares `produces`, and its review template becomes an
-   override.
+1. **Three kinds** (decision 1), throughout: catalog, validation, processes, Desk, runner, engine and CI.
+2. **What steps leave** (decisions 2 to 5): a commit per step, the output folder and collection, files by kind, the run
+   page, and the block's line and Output part.
+3. **Inputs and templates** (decisions 6 and 7): lists in the panel, defaults and overrides, the Templates page, and
+   the ready-made steps Fill a template and Check a document.
+4. **Delivery** (decision 8): Open the PR and Publish the release; Feature delivery and FamilyOffice move onto them.
+5. **What you see** (decisions 9 and 10): views, the brief, the Desk and the terminal.
+6. **Default flows:** Release notes, Architecture doc.
 
 ## Tests
 
-- A step that declares an artifact and doesn't write it fails, unless the artifact is optional.
-- `step.name` resolves in `with`, in `factory:pr` and in `shows`, and an unknown address fails `factory sdlc check`.
-- A project template overrides the factory's by name; `factory:` forces the factory's; `factory sdlc templates`
-  names each one's source; a changed factory original is flagged on the override.
-- `factory:template-check` fails on an unanswered heading and passes on "Not applicable: why" under `(optional)`.
-- A ticked view that doesn't apply makes nothing; concise and verbose show the same views.
-- The same brief file is what the Desk renders and the terminal prints. An answer from either is recorded once, and
-  the other surface then shows it as decided.
+- A process with `check`, `command` or `event` fails `factory sdlc check`; a Script with each setting runs as
+  before; CI runs only "changes nothing" scripts.
+- Every step leaves a commit (or none, if it changed nothing), files sorted by the globs, and every file it put in
+  `$FACTORY_OUT`. A declared file it didn't make fails it.
+- An input naming a kept file that no earlier step makes fails `factory sdlc check`.
+- A project template overrides the factory's by name. The same template writes to two different paths in two flows.
+- A ticked view that doesn't apply makes nothing. The Desk and the terminal show the same brief, and an answer from
+  either is recorded once.
