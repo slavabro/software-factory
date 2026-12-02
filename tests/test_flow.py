@@ -100,7 +100,7 @@ class PlanTests(Base):
         self.assertEqual(sdlc.check(config.load(repo)).errors, [])
         entries = flow.plan(project, "feature")
         self.assertEqual([(e["id"], e["kind"]) for e in entries],
-                         [("design", "agent"), ("approve", "human"), ("build", "agent"), ("verify", "check")])
+                         [("design", "agent"), ("approve", "human"), ("build", "agent"), ("verify", "script")])
         design, approve, build, verify = entries
         # the resolved model (the catalog's): a session runs this step in the conversation, the engine on that model
         self.assertEqual((design["skill"], design["runs"], design["model"]), ("design-task", "conversation", "sonnet"))
@@ -142,8 +142,9 @@ class PlanTests(Base):
         runlog.set_root(run.id, "/y")
         self.assertEqual(runlog.get(run.id).root, "/y")
 
-    def test_a_session_cant_run_event_steps(self):
-        entries = [{"id": "a", "kind": "event"}, {"id": "b", "kind": "agent"}]
+    def test_a_session_cant_run_a_script_that_announces(self):
+        entries = [{"id": "a", "kind": "script", "announce": "x.done"}, {"id": "b", "kind": "script", "announce": ""},
+                   {"id": "c", "kind": "agent"}]
         self.assertEqual(len(flow.session_problems(entries)), 1)
 
 
@@ -234,6 +235,25 @@ class RunTests(Base):
                 flow.end(p, run.id, "build", "ok")
                 flow.execute(p, run.id, "verify")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+
+    def test_a_script_that_fails_stops_the_flow_or_carries_on_as_it_says(self):
+        for on_fail, result in (("stop", "failed"), ("continue", "ok")):
+            proc = json.loads(json.dumps(FEATURE))
+            proc["steps"][3]["on_fail"] = on_fail
+            git("checkout", "-q", "-B", "main", cwd=self.repo)
+            (self.repo / ".factory/processes/feature.json").write_text(json.dumps(proc, indent=2) + "\n")
+            git("commit", "-qam", f"verify: {on_fail}", cwd=self.repo)
+            git("push", "-q", "origin", "main", cwd=self.repo)
+            run = runlog.start("shop", str(self.repo), "feature")
+            with self.merged() as p:
+                flow.begin(p, run.id, "design")
+                flow.end(p, run.id, "design", "ok")
+                flow.answer(p, run.id, "approve", "approved")
+                flow.begin(p, run.id, "build")
+                flow.end(p, run.id, "build", "ok")
+                done = flow.execute(p, run.id, "verify")  # `built` doesn't exist: the check fails
+                self.assertFalse(done["ok"])
+                self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], result, on_fail)
 
     def test_a_human_step_that_never_asks_passes_on_its_own(self):
         quiet = json.loads(json.dumps(FEATURE))
@@ -350,7 +370,7 @@ class SettingTests(Base):
             flow.preview(project, "feature", [C("design", "model", "gpt")])
         moved, _ = flow.preview(project, "feature", [C("design", "model", "opus")])  # a model: its own context
         self.assertEqual(moved["steps"][0]["model"], "opus")
-        with self.assertRaisesRegex(flow.FlowError, "not a setting of a check step"):
+        with self.assertRaisesRegex(flow.FlowError, "not a setting of a script step"):
             flow.preview(project, "feature", [C("verify", "model", "opus")])
         with self.assertRaisesRegex(flow.FlowError, "nothing changes"):
             flow.preview(project, "feature", [C("build", "model", "opus")])
@@ -376,7 +396,7 @@ class SettingTests(Base):
         def shape(process):
             return [(name, ids) for name, ids in sdlc.stages(process["steps"])]
         self.assertEqual(shape(project.processes["feature"]), [("Design", ["design", "approve"]), ("Build", ["build", "verify"])])
-        new = {"id": "notes", "block": "factory:emit", "event": "notes.ready", "description": "Notes"}
+        new = {"id": "notes", "block": "factory:emit", "announce": "notes.ready", "description": "Notes"}
         changed, done = flow.preview(project, "feature", [flow.Insert(new, 1, 2)])  # at the end of Build
         self.assertEqual(shape(changed), [("Design", ["design", "approve"]), ("Build", ["build", "verify", "notes"])])
         self.assertEqual((done[0].what, done[0].after), ("Notes", "added to Build, at 3"))
@@ -466,7 +486,7 @@ class InitTests(Base):
         self.assertEqual(sdlc.check(config.load(repo)).errors, [])
         entries = flow.plan(sdlc.load(config.load(repo)), "feature-delivery")
         self.assertEqual([(e["id"], e["kind"]) for e in entries], [
-            ("design-task", "agent"), ("approve", "human"), ("implement-feature", "agent"), ("verify", "check"),
+            ("design-task", "agent"), ("approve", "human"), ("implement-feature", "agent"), ("verify", "script"),
             ("land", "agent")])
         self.assertEqual((entries[0]["runs"], entries[2]["runs"], entries[2]["model"]),
                          ("conversation", "subagent", "opus"))

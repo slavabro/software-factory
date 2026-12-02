@@ -1,6 +1,6 @@
 ---
 name: run
-description: Runs one of the project's SDLC processes in this session, step by step, as merged on the default branch — each agent step in this conversation or as a subagent on the step's own model, checks and the deterministic actions before and after each agent through `factory sdlc run`, human steps asked here — and records every step so its tokens and cost show per step. Use when asked to run a process or flow (e.g. "run feature delivery for task 2.61"), or when the user types /factory:run.
+description: Runs one of the project's SDLC processes in this session, step by step, as merged on the default branch — each agent step in this conversation or as a subagent on the step's own model, script steps and the deterministic actions before and after each agent through `factory sdlc run`, human steps asked here — and records every step so its tokens and cost show per step. Use when asked to run a process or flow (e.g. "run feature delivery for task 2.61"), or when the user types /factory:run.
 argument-hint: "PROCESS [--task ID]"
 metadata:
   department: engineering
@@ -9,7 +9,7 @@ metadata:
 # Run a process
 
 You drive one run of the project's process. The order, each step's settings, what comes next (retries, a person's
-answer, the end) and every deterministic part (a check's commands, the actions before and after an agent) belong to
+answer, the end) and every deterministic part (a script step's commands, the actions before and after an agent) belong to
 `factory sdlc run …` (reference: docs/factory-sdlc.md in the software-factory repo). You do the agent work and ask the
 principal. Arguments: `$ARGUMENTS` = `PROCESS [--task ID]`; without a process, show `ls .factory/processes` and ask.
 

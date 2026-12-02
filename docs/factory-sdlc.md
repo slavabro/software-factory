@@ -34,7 +34,7 @@ factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, throug
 factory sdlc run start PROCESS [--task ID] [--billing plan|billed]   # a run in this session, of the process as merged
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
 factory sdlc run begin|end RUN STEP …                     # an agent step: its before / after actions run here
-factory sdlc run exec RUN STEP                            # a check or command step: its commands run here
+factory sdlc run exec RUN STEP                            # a script step: its commands run here
 factory sdlc run answer RUN STEP OUTCOME                  # a human step's answer, which picks its exit
 ```
 
@@ -55,7 +55,7 @@ code. **outside**: a file outside the folder. A product's CI runs `factory sdlc 
 plan, state machine, actions and run log, in a fresh worktree of the default branch, each agent step its own session
 on its model (`[agent] model_args`). It starts by hand (`factory engine flow run --repo R --process P --task T`), on a
 `schedule:` trigger (a Temporal Schedule, created paused until the flow has run once by hand) or on an `event:`
-trigger (`factory engine emit EVENT`, an event step, or the event reader). A human step makes the run wait in the
+trigger (`factory engine emit EVENT`, a script step that announces it, or the event reader). A human step makes the run wait in the
 inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow; the answer (`factory engine flow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. `limits.budget_usd` caps what a run may spend; the
 spend switch and the hard budgets stop a run before it starts. An agent session that times out while the machine
@@ -117,19 +117,20 @@ The vocabularies every other layer uses. Only what an executor runs is here: a k
 
 ## Blocks
 
-A block is one kind of thing a step can do. Its file name is its id. A project's skill is a block as it is
+A block is one thing a step can do, of one of three kinds (D-31): **agent** (an AI runs a skill), **script** (code
+runs) or **human** (a person decides, shown as "You decide"). Its file name is its id. A project's skill is a block as it is
 (`skill:<name>`); a project's own block file (`repo:<id>`) is for defaults of its own on top of a skill.
 
 ```toml
-kind = "agent"                   # agent | check | command | human | event
+kind = "agent"                   # agent | script | human
 name = "Upgrade agent"
 does = "One paragraph in plain words."
 skill = "upgrade"                # agent: the skill it runs
-run = ["skillcheck . --strict"]  # check / command: its commands …
+run = ["skillcheck . --strict"]  # script: its commands …
 run_from = "verify"              # … or the .factory.toml setting that holds them
 runs_in = ["engine", "session"]
 needs = ["verify"]               # .factory.toml settings that must be set
-touches = "deploy"               # what its steps touch (its command steps name their env)
+touches = "deploy"               # what its steps touch (its steps name their env)
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
 ```
@@ -160,17 +161,15 @@ model = "sonnet"
   `steps` (two or more) is a parallel group, run one after another today (at once is layer 1, F-26). No `condition`
   key yet: `check` refuses one until an executor evaluates it.
 - **Event runs** keep the event, its data (names, numbers, branches, links) and their depth in a chain of flows
-  starting each other; an agent step's prompt says what started the run, and an event step starts the next flows one
-  level deeper, up to the catalog's `chain_depth`.
+  starting each other; an agent step's prompt says what started the run, and a script that announces an event
+  starts the next flows one level deeper, up to the catalog's `chain_depth`.
 - **Settings per kind:**
 
 | Kind | Settings |
 |------|----------|
 | agent | `model`, `budget_minutes`, `instructions`, `before`, `after` |
-| check | `blocking`, `on_fail` (`back_to` an earlier step, `retries` up to the catalog's `max_retries`) |
-| command | `env` (required when its block touches `deploy`), `on_fail` |
+| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`) |
 | human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `trusted_since` (with `until-trusted`) |
-| event | `event` (required) |
 
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
 order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,

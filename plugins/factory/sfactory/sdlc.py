@@ -33,7 +33,8 @@ from .config import Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
 KNOWN_EXECUTORS = ("session", "engine")  # where a skill can run as an agent step (CI runs checks only)
-KINDS = ("agent", "check", "command", "human", "event")
+KINDS = ("agent", "script", "human")  # an AI runs a skill · code runs · a person decides (D-31)
+ON_FAIL_WORDS = ("stop", "continue")  # a script's on_fail, besides going back: {"back_to": step, "retries": n}
 PARALLEL = "parallel"  # the kind of a step that groups `steps`: they run one after another today
 ID = re.compile(r"[a-z][a-z0-9-]*")
 EVENT = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+")
@@ -44,10 +45,8 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
     "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after"}),
-    "check": frozenset({"blocking", "on_fail"}),
-    "command": frozenset({"env", "on_fail"}),
+    "script": frozenset({"on_fail", "announce", "env"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since"}),
-    "event": frozenset({"event"}),
 }
 COMMON_KEYS = frozenset({"id", "block", "stage", "description"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
@@ -86,8 +85,8 @@ class Block:
     does: str
     path: Path
     skill: str = ""  # agent: the skill it runs
-    run: list[str] = field(default_factory=list)  # check / command: the commands
-    run_from: str = ""  # check / command: a .factory.toml setting holding the commands (e.g. "verify")
+    run: list[str] = field(default_factory=list)  # script: the commands
+    run_from: str = ""  # script: a .factory.toml setting holding the commands (e.g. "verify")
     runs_in: list[str] = field(default_factory=list)
     needs: list[str] = field(default_factory=list)  # .factory.toml settings that must be set
     touches: str = ""  # a resource its steps touch, shown with them (e.g. deploy)
@@ -193,8 +192,6 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         problems.append(f"touches unknown resource `{raw['touches']}`")
     if kind == "agent" and not raw.get("skill"):
         problems.append("an agent names the `skill` it runs")
-    if kind in ("check", "command") and not (raw.get("run") or raw.get("run_from")):
-        problems.append(f"a {kind} has `run` (commands) or `run_from` (a .factory.toml setting)")
     if kind != "agent" and raw.get("skill"):
         problems.append("only an agent has a `skill`")
     defaults = raw.get("defaults", {})
@@ -318,8 +315,6 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return one_of(catalog.models)
     if key == "budget_minutes":
         return whole(1)
-    if key == "blocking":
-        return [] if isinstance(value, bool) else [f"{key}: must be true or false"]
     if key == "trusted_since":
         ok = isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
         return [] if ok else ["trusted_since: the date the principal trusted it, YYYY-MM-DD (D-7)"]
@@ -327,8 +322,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return [] if isinstance(value, str) and value.strip() else [f"{key}: must be text"]
     if key == "asks":
         return one_of(catalog.asks)
-    if key == "event":
-        return [] if isinstance(value, str) and EVENT.fullmatch(value) else [f"event: `{value}` is not an event name (source.what)"]
+    if key == "announce":
+        return [] if isinstance(value, str) and EVENT.fullmatch(value) else [f"announce: `{value}` is not an event name (source.what)"]
     if key == "exits":
         if not isinstance(value, dict):
             return ["exits: maps each outcome to the step it leads to"]
@@ -340,8 +335,10 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
     if key in HOOK_PHASES:
         return hook_problems(key, value)
     if key == "on_fail":
+        if value in ON_FAIL_WORDS:
+            return []
         if not isinstance(value, dict) or set(value) - {"back_to", "retries"} or "back_to" not in value:
-            return ["on_fail: has `back_to` (an earlier step) and, optionally, `retries`"]
+            return ["on_fail: `stop`, `continue`, or {\"back_to\": an earlier step, \"retries\": n}"]
         found = []
         if "retries" in value and (not isinstance(value["retries"], int) or isinstance(value["retries"], bool)
                                    or not 0 <= value["retries"] <= catalog.max_retries):
@@ -408,12 +405,14 @@ def cron_problem(cron: Any) -> str | None:
 
 
 def emitted(process: dict[str, Any], blocks: dict[str, Block]) -> set[str]:
-    """Events a process may emit: its event steps."""
+    """Events a process may emit: what its scripts announce (the step's, else its block's default)."""
     found: set[str] = set()
     for step in _all_steps(process):
         block = blocks.get(step.get("block", ""))
-        if block and block.kind == "event" and isinstance(step.get("event"), str):
-            found.add(step["event"])
+        if block and block.kind == "script":
+            event = step.get("announce", block.defaults.get("announce"))
+            if isinstance(event, str):
+                found.add(event)
     return found
 
 
@@ -554,9 +553,9 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
         found += _setting_problems(kind, key, step[key], cat, ids)
     if kind == "human" and "trusted_since" in step and resolve(step, block, cat)["asks"][0] != "until-trusted":
         found.append("`trusted_since` belongs only to a step that asks until-trusted (D-7)")
-    if kind == "event" and "event" not in step:
-        found.append("an event step names its `event`")
-    if kind == "command" and block.touches == "deploy" and "env" not in step and "env" not in block.defaults:
+    if kind == "script" and not (block.run or block.run_from) and "announce" not in step and "announce" not in block.defaults:
+        found.append("a script with no commands of its own announces an event (`announce`)")
+    if kind == "script" and block.touches == "deploy" and "env" not in step and "env" not in block.defaults:
         found.append("a deploy step names its `env`")
     return [f"{label}: {p}" for p in found]
 
@@ -743,7 +742,7 @@ def main(argv: list[str], cfg: Config) -> int:
     re_.add_argument("run")
     re_.add_argument("step")
     re_.add_argument("--result", choices=["ok", "failed"], required=True)
-    rx = rs.add_parser("exec", help="a check or command step: its commands run")
+    rx = rs.add_parser("exec", help="a script step: its commands run, then what it announces")
     rx.add_argument("run")
     rx.add_argument("step")
     ra = rs.add_parser("answer", help="a human step's answer")

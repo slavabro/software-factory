@@ -20,7 +20,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
 
 def process(**over):
-    """A minimal valid process: one check step, started by hand."""
+    """A minimal valid process: one script step, started by hand."""
     base = {"name": "Sample", "runs_in": ["engine"], "triggers": [{"manual": True}],
             "steps": [{"id": "verify", "block": "factory:verify"}]}
     base.update(over)
@@ -87,9 +87,9 @@ class FactoryLayer(unittest.TestCase):
 
     def test_a_broken_catalog_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            text = (sdlc.FACTORY_DIR / "catalog.toml").read_text().replace("[defaults.check]", "[defaults.check]\nautonomy = 1")
+            text = (sdlc.FACTORY_DIR / "catalog.toml").read_text().replace("[defaults.script]", "[defaults.script]\nautonomy = 1")
             (Path(tmp) / "catalog.toml").write_text(text)
-            with self.assertRaisesRegex(sdlc.SdlcError, "autonomy: not a check setting"):
+            with self.assertRaisesRegex(sdlc.SdlcError, "autonomy: not a script setting"):
                 sdlc.load_catalog(Path(tmp))
 
 
@@ -188,10 +188,31 @@ class Processes(Project):
         self.proc("sample", process())
         self.assertProblem("needs `verify` set in .factory.toml")
 
+    def test_three_kinds_and_a_scripts_settings(self):
+        # check, command and event are scripts now (D-31): a block of an old kind is refused
+        self.write(".factory/blocks/old.toml", 'kind = "check"\nname = "Old"\ndoes = "x"\nrun = ["true"]\n'
+                                               'runs_in = ["session"]\n')
+        self.proc("sample", process())
+        self.assertProblem("`kind` must be one of agent, script, human")
+        (self.root / ".factory/blocks/old.toml").unlink()
+        for good in ("stop", "continue", {"back_to": "up"}):
+            steps = [{"id": "up", "block": "factory:upgrade"}, {"id": "v", "block": "factory:verify", "on_fail": good}]
+            self.write(".factory.toml", "[verify]\ncommands = ['true']\n")
+            self.proc("sample", process(steps=steps))
+            self.assertEqual(sdlc.check(config.load(self.root)).errors, [], good)
+        self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify", "on_fail": "sometimes"}]))
+        self.assertProblem("on_fail: `stop`, `continue`")
+        self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify", "announce": "not an event"}]))
+        self.assertProblem("announce: `not an event` is not an event name")
+        self.proc("sample", process(steps=[{"id": "e", "block": "factory:emit"}]))
+        self.assertProblem("a script with no commands of its own announces an event")
+        self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify", "blocking": False}]))
+        self.assertProblem("unknown key `blocking`")
+
     def test_an_event_cycle_is_a_warning(self):
         def loop(on, emits):
             return process(triggers=[{"event": on}], steps=[{"id": "v", "block": "factory:verify"},
-                                                            {"id": "e", "block": "factory:emit", "event": emits}])
+                                                            {"id": "e", "block": "factory:emit", "announce": emits}])
         self.proc("one", loop("a.done", "b.done"))
         self.proc("two", loop("b.done", "a.done"))
         report = sdlc.check(config.load(self.root))

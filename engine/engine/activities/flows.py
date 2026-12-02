@@ -7,7 +7,7 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
     flow_next    what the run does next (flow.advance), with the prompt and model of an agent step
     flow_begin   an agent step starts: the run's cost cap, then its `before` actions
     flow_end     it ends: its `after` actions when the agent succeeded
-    flow_exec    a check or command step's commands
+    flow_exec    a script step's commands, then the event it announces (every flow listening starts)
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
     flow_close   the run has ended: a run of failures pauses the flow's schedules
@@ -209,15 +209,23 @@ class FlowActivities:
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
-        def go() -> FlowStepResult:
+        def go() -> dict[str, Any]:
             with merged(inp.ref) as project:
                 try:
-                    done = factory_flow.execute(project, inp.run_id, inp.step)
+                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step)
+                    return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
-            return FlowStepResult(ok=bool(done["ok"]), message=str(done["result"]))
 
-        return await asyncio.to_thread(go)
+        done = await asyncio.to_thread(go)
+        message = str(done["result"])
+        if done.get("announce"):  # the step is ok: what it announces starts every listening flow, one level deeper
+            run = runlog.get(inp.run_id)
+            assert run is not None
+            started = await emit(self.client, self.settings, EmitInput(
+                event=done["announce"], repo=inp.ref.repo, data={"run": run.id, "task": run.task}, depth=run.depth + 1))
+            message += f"; announced {done['announce']}: started {len(started.started)}"
+        return FlowStepResult(ok=bool(done["ok"]), message=message)
 
     @activity.defn(name="flow_wait")
     async def flow_wait(self, inp: FlowStepInput) -> FlowStepResult:
@@ -242,20 +250,6 @@ class FlowActivities:
             return FlowStepResult(ok=True, message=inp.outcome)
 
         return await asyncio.to_thread(go)
-
-    @activity.defn(name="flow_emit")
-    async def flow_emit(self, inp: FlowStepInput) -> FlowStepResult:
-        """An event step: its event starts every listening flow in this repo, one level deeper; the step is ok."""
-        run = runlog.get(inp.run_id)
-        assert run is not None
-        with merged(inp.ref) as project:
-            entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
-        runlog.begin(run.id, inp.step)
-        started = await emit(self.client, self.settings, EmitInput(event=entry.get("event", ""), repo=inp.ref.repo,
-                                                                     data={"run": run.id, "task": run.task},
-                                                                     depth=run.depth + 1))
-        runlog.end(run.id, "ok")
-        return FlowStepResult(ok=True, message=f"started {len(started.started)}")
 
     @activity.defn(name="emit_event")
     async def emit_event(self, inp: EmitInput) -> EmitResult:

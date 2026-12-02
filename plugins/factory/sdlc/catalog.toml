@@ -6,14 +6,14 @@ asks = ["always", "until-trusted", "never"]   # how a human step asks
 executors = ["session", "engine"]             # where a process may run
 human_outcomes = ["approved", "changes", "rejected", "timeout"]   # a human step's exits
 trust_after = 10                              # approvals as is in a row before trust is offered (D-7)
-max_retries = 5                               # a check's on_fail.retries ceiling
+max_retries = 5                               # a script's on_fail.retries ceiling
 chain_depth = 3                               # processes starting each other through events stop at this depth
 
 # What a step may touch, shown with it ("Touches production").
 [resources]
 deploy = "a command that deploys to an environment (the step names it: env)"
 
-# Events the factory delivers. Events a process emits are known too, and a project adds its own ([sdlc] extra_events).
+# Events the factory delivers. Events a script announces are known too, and a project adds its own ([sdlc] extra_events).
 [events]
 "pr.opened" = "GitHub: a pull request opened"
 "pr.merged" = "GitHub: a pull request merged"
@@ -28,8 +28,8 @@ deploy = "a command that deploys to an environment (the step names it: env)"
 model = "sonnet"
 budget_minutes = 30
 
-[defaults.check]
-blocking = true
+[defaults.script]
+on_fail = "stop"
 
 [defaults.human]
 asks = "always"

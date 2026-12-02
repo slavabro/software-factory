@@ -40,7 +40,7 @@ DEMO = {
         {"id": "approve", "block": "factory:approve", "description": "Approve the plan"},
         {"id": "build", "block": "repo:build", "model": "haiku"},
         {"id": "verify", "block": "factory:verify"},
-        {"id": "announce", "block": "factory:emit", "event": "demo.built"},
+        {"id": "announce", "block": "factory:emit", "announce": "demo.built"},
     ],
 }
 AFTER = {
@@ -52,7 +52,7 @@ AFTER = {
 LOOP = {  # a flow that, on its own event, emits it again: a chain the depth guard must stop
     "name": "Loop", "runs_in": ["engine"], "triggers": [{"event": "demo.loop"}],
     "steps": [{"id": "plan", "block": "repo:plan"},
-              {"id": "again", "block": "factory:emit", "event": "demo.loop"}],
+              {"id": "again", "block": "factory:emit", "announce": "demo.loop"}],
 }
 ON_MERGE = {
     "name": "On merge", "runs_in": ["engine"], "triggers": [{"event": "pr.merged"}],
@@ -168,7 +168,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             actions = runlog.hooks(run_id)
             self.assertEqual([(a["phase"], a["name"], a["code"]) for a in actions][:2],
                              [("before", "has a task", 0), ("run", "test -f built", 0)])
-            # the event step started the flow listening for demo.built
+            # the announcing script started the flow listening for demo.built
             started = [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
                        if w.id.startswith("flow/demo/after/demo.built-")]
             self.assertEqual(len(started), 1)
@@ -192,7 +192,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             await self.current()
             emitted = await ops.emit_event(self.client, self.settings, "demo.loop", str(self.repo), {"pr": "12"})
             ids = list(emitted.started)
-            for _ in range(10):  # follow the chain: each run's event step starts the next, one level deeper
+            for _ in range(10):  # follow the chain: each run's announcing script starts the next, one level deeper
                 await self.result(ids[-1])
                 nxt = [w.id async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
                        if w.id.startswith("flow/demo/loop/") and w.id not in ids]
