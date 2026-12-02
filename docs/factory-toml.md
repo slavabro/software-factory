@@ -11,9 +11,6 @@ default_branch = "main"
 [verify]
 commands = ["make ci"]        # proves the code still works; every upgrade PR must pass them
 
-[land]
-with = "skill:land"           # "skill:<name>" invokes that repo skill; anything else is a shell command
-
 [tasks]
 system = "factory"            # the factory's task system (docs/tasks.md); "commands" = the two commands below
 legacy_duplicate_ids = []     # IDs that shipped twice before IDs were checked
@@ -268,7 +265,8 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 3. **Deny list** — `disallowed_tools` wins over the allowlist: merges, default-branch and force pushes, repo settings.
 4. **Guard hook** — the factory plugin's PreToolUse hook blocks the same actions on the full command text during a
    run (`FACTORY_RUN` set), whatever the permission mode. Merging stays the repo's gate's job.
-5. **The repo's own gate** — every PR goes through `[land]` (CI, review gate, the tower or the principal).
+5. **The repo's own gate** — a run's PR is opened by the Open the PR step and merged only by the repo's own gate
+   (its CI, its review, the tower or the principal); `factory step publish-release` is refused to an agent.
 6. **Limits** — one run per repo and capability (a stale lock from a dead run is taken over), a timeout, `max_prs`,
    and the hard `[[budgets]]` that cover the run.
 
@@ -283,6 +281,7 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 | `factory efficiency show SESSION [--json]` | one session's tool calls: paths, command names, result sizes, cost, flags E (error) P (approval) S (sleep) |
 | `factory task …` | the task system ([tasks.md](tasks.md)): `init`, `new`, `start`, `subtask`, `complete`, `close`, `set`, `show`, `check`, `check-pr`, `render`, `exists`; with `system = "commands"` only `new` / `exists`, running the repo's commands with every value shell-quoted |
 | `factory sdlc check` · `blocks` · `block REF` · `show P` · `starters` · `new P --from S` · `templates` · `template show\|override NAME` · `sources` | the repo's SDLC ([factory-sdlc.md](factory-sdlc.md)): validate its processes and gates, list blocks and their cards, resolve a process's settings, start a flow from a starter, list and override document templates, list sources |
+| `factory step open-pr` · `publish-release` · `add-to-file` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)) |
 | `factory doc check [DOC] [--template T]` | every section of the document's template answered (a step's `document` and `template` inputs by default); exit 1 naming each unanswered section ([factory-sdlc.md](factory-sdlc.md)) |
 | `factory spec check` | every capability spec in `[specs] dir` is well formed, history-free and proven by tests that exist; exit 1 with each problem and its fix |
 | `factory run efficiency [--dry-run] [--keep]` | the efficiency scout unattended, like `run upgrade`: the agent runs `/factory:efficiency`, files tasks or factory PRs |

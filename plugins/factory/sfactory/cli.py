@@ -12,6 +12,14 @@
                                            which run the repo's [tasks] new / exists with every value quoted
     factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
+    factory step open-pr [--branch B] [--title T] [--body-file F] [--draft]
+                                           push the branch and open its PR (or update the open one); the body is the
+                                           run's record unless given. A flow's Open the PR step
+    factory step publish-release [--tag T] [--notes F] [--wait-minutes M]
+                                           once the run's PR merged, create or update the release with the notes
+    factory step add-to-file [--file F] [--to PATH] [--at top|bottom]
+                                           put a kept file at the top (below the title) or bottom of a repo file
+                                           (each `step` option defaults to the step's input of that name)
     factory doc check [DOC] [--template T] every section of a document's template answered (default: the step's
                                            inputs `document` and `template`, $FACTORY_IN_DOCUMENT / _TEMPLATE)
     factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `upgrade`);
@@ -69,6 +77,61 @@ def task(argv: list[str], repo: Path | None) -> int:
     for k, v in values.items():
         cmd = cmd.replace("{" + k + "}", shlex.quote(v))
     return subprocess.run(cmd, shell=True, cwd=cfg.root).returncode
+
+
+def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
+    """A delivery Script (sfactory/delivery.py) as a flow step: options, else the step's inputs ($FACTORY_IN_<NAME>);
+    its result (summary and link) into $FACTORY_RESULT; exit 1 with the reason when it can't."""
+    import os
+
+    from . import delivery, runlog
+
+    def given(name: str) -> str:
+        return os.environ.get(f"FACTORY_IN_{name.upper()}", "")
+
+    def as_file(value: str) -> Path | None:
+        return Path(value) if value else None
+
+    run = runlog.get(os.environ["FACTORY_RUN"]) if os.environ.get("FACTORY_RUN") else None
+    try:
+        if args.action == "open-pr":
+            if args.body_file is not None and not args.body_file.is_file():
+                raise delivery.DeliveryError(f"no body at {args.body_file}")
+            own = args.body_file.read_text() if args.body_file else ""  # replaces the run's record
+            extra = given("body")  # added below it: a file (e.g. a review a step kept) or text
+            if extra and Path(extra).is_absolute() and Path(extra).is_file():
+                extra = Path(extra).read_text()
+            made = delivery.open_pr(cfg, run, title=args.title or given("title"), body=own, extra=extra,
+                                    branch=args.branch or given("branch"),
+                                    draft=args.draft or given("draft").lower() in ("yes", "true", "1"))
+            summary = f"{'Updated' if made['updated'] else 'Opened'} PR #{made['number']} from {made['branch']}"
+            links = [{"label": f"PR #{made['number']}", "url": made["url"]}]
+        elif args.action == "publish-release":
+            notes = args.notes or as_file(given("notes"))
+            if notes is None:
+                raise delivery.DeliveryError("give the release notes: the input `notes` (a file), or --notes")
+            wait = args.wait_minutes if args.wait_minutes is not None else float(given("wait_minutes") or
+                                                                                   delivery.WAIT_MINUTES)
+            made = delivery.publish_release(cfg, run, args.tag or given("tag"), notes, wait_minutes=wait)
+            summary = f"{'Updated' if made['updated'] else 'Published'} the release {made['tag']}"
+            links = [{"label": f"Release {made['tag']}", "url": made["url"]}] if made["url"] else []
+        else:
+            src = args.file or as_file(given("file"))
+            target = args.to or given("to")
+            if src is None or not target:
+                raise delivery.DeliveryError("give the file to add (input `file`) and the repo file (input `to`)")
+            path = delivery.add_to_file(cfg.root, src, target, args.at or given("at") or "top")
+            summary = f"Added {src.name} to the {args.at or given('at') or 'top'} of {path.relative_to(cfg.root.resolve())}"
+            links = []
+    except (delivery.DeliveryError, ValueError) as e:
+        if result := os.environ.get("FACTORY_RESULT"):
+            Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
+        print(f"factory step {args.action}: {e}", file=sys.stderr)
+        return 1
+    if result := os.environ.get("FACTORY_RESULT"):
+        Path(result).write_text(json.dumps({"summary": summary, "links": links}))
+    print(summary + "".join(f"\n{x['label']}: {x['url']}" for x in links))
+    return 0
 
 
 def doc_check(cfg: config_mod.Config, document: Path | None, template: str) -> int:
@@ -140,6 +203,20 @@ def main(argv: list[str] | None = None) -> int:
     dc = sub.add_parser("doc").add_subparsers(dest="action", required=True).add_parser("check")
     dc.add_argument("document", nargs="?", type=Path)
     dc.add_argument("--template", default="", help="a template's name, or its file")
+    st = sub.add_parser("step").add_subparsers(dest="action", required=True)
+    so = st.add_parser("open-pr")
+    so.add_argument("--branch", default="")
+    so.add_argument("--title", default="")
+    so.add_argument("--body-file", type=Path)
+    so.add_argument("--draft", action="store_true")
+    sr = st.add_parser("publish-release")
+    sr.add_argument("--tag", default="")
+    sr.add_argument("--notes", type=Path)
+    sr.add_argument("--wait-minutes", type=float)
+    sa = st.add_parser("add-to-file")
+    sa.add_argument("--file", type=Path)
+    sa.add_argument("--to", default="")
+    sa.add_argument("--at", default="")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
     es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")
@@ -155,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("capability")
     rn.add_argument("--dry-run", action="store_true")
     rn.add_argument("--keep", action="store_true", help="keep the worktree even if nothing was pushed")
-    for p in (sc, dp, rn, spc, es, eh, dc):
+    for p in (sc, dp, rn, spc, es, eh, dc, so, sr, sa):
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
@@ -193,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "doc":
         return doc_check(cfg, args.document, args.template)
+    if args.cmd == "step":
+        return step(cfg, args)
     if args.cmd == "efficiency" and args.action == "scan":
         try:
             report = efficiency.scan(cfg, since=args.since, all_repos=True if args.all else None)

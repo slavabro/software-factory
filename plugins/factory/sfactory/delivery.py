@@ -1,0 +1,206 @@
+"""Delivery: the ready-made Scripts every project shares (D-31, docs/designs/outputs.md section 5). Each is a
+mechanism, never a policy: where a product deploys, how its PRs merge and what its documents say stay the project's.
+
+    open_pr(cfg, run, ...)            push the run's branch and open its PR, or update the one that is open
+    publish_release(cfg, run, ...)    once the run's PR has merged, create or update the release with notes
+    add_to_file(root, src, target)    put a kept file at the top (below the title) or the bottom of a repo file
+    record_body(run)                  the run's record as a PR body: steps, commits, files by kind
+
+`factory step open-pr|publish-release|add-to-file` runs them as a flow's script step, reading the step's inputs
+($FACTORY_IN_<NAME>) and writing its result ($FACTORY_RESULT).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from . import outputs, runlog
+from .config import Config
+
+WAIT_MINUTES = 45  # how long Publish the release waits for the PR to merge by default (a script step has 60)
+POLL_SECONDS = 30
+TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]*")
+
+
+class DeliveryError(RuntimeError):
+    """Why a delivery step could not do its job, in words for the run page."""
+
+
+def _run(args: list[str], root: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=300)
+
+
+def _must(args: list[str], root: Path) -> str:
+    done = _run(args, root)
+    if done.returncode:
+        raise DeliveryError(f"{' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[-400:] or done.returncode}")
+    return done.stdout
+
+
+def current_branch(root: Path) -> str:
+    return _must(["git", "rev-parse", "--abbrev-ref", "HEAD"], root).strip()
+
+
+def _branch(cfg: Config, branch: str) -> str:
+    branch = branch or current_branch(cfg.root)
+    if branch == "HEAD":
+        raise DeliveryError("the checkout is on no branch: start the run on one")
+    if branch == cfg.default_branch:
+        raise DeliveryError(f"the run's commits are on {branch}, the default branch: the factory never pushes it. "
+                            "Start the run on a branch of its own")
+    return branch
+
+
+# ---- the run's record ---------------------------------------------------------------------------------------------
+
+def record_body(run: runlog.Run) -> str:
+    """What the run did, for a reviewer: each step's result and what it left, then every changed file by kind."""
+    by_seq = {o["seq"]: o for o in runlog.outputs(run.id)}
+    rows, files = [], {}
+    for s in run.steps:
+        o = by_seq.get(s.seq) or {}
+        left = []
+        if o.get("summary"):
+            left.append(o["summary"])
+        if o.get("files"):
+            left.append(f"changed {outputs.tally_words(o['files'])}"
+                        + (f" in {o['commit_sha'][:10]}" if o.get("commit_sha") else ""))
+            files.update({f["path"]: f for f in o["files"]})
+        if o.get("kept"):
+            left.append("kept " + ", ".join(k["name"] for k in o["kept"]))
+        attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
+        rows.append(f"| {s.step}{attempt} | {s.result or 'open'} | {'; '.join(left).replace('|', '/') or '—'} |")
+    lines = [f"Run `{run.id}` of **{run.process}**" + (f" for {run.task}" if run.task else "") + ".", "",
+             "| Step | Result | What it left |", "|---|---|---|", *rows]
+    if files:
+        lines += ["", f"**Files** ({outputs.tally_words(list(files.values()))}):"]
+        for kind in outputs.KINDS:
+            paths = sorted(p for p, f in files.items() if f["kind"] == kind)
+            if paths:
+                lines.append(f"- {kind}: " + ", ".join(f"`{p}`" for p in paths[:40]) + (" …" if len(paths) > 40 else ""))
+    return "\n".join(lines) + "\n"
+
+
+# ---- Open the PR --------------------------------------------------------------------------------------------------
+
+def _open_pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[str, Any] | None:
+    found = json.loads(_must([gh, "pr", "list", "--head", branch, "--state", state, "--limit", "5",
+                              "--json", "number,url,state,mergedAt,title"], root) or "[]")
+    return found[0] if found else None
+
+
+def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str = "", extra: str = "",
+            branch: str = "", draft: bool = False, gh: str = "gh") -> dict[str, Any]:
+    """Push the branch (the checkout's own by default) and open its PR on the default branch, or update the body of
+    the one already open. The body is `body`, else the run's record, followed by `extra`."""
+    root = cfg.root
+    branch = _branch(cfg, branch)
+    if not body and run is None:
+        raise DeliveryError("give the PR's body (--body-file): there is no run to describe")
+    text = (body or record_body(run)).rstrip() + ("\n\n" + extra.strip() if extra.strip() else "") + "\n"
+    _must(["git", "push", "--quiet", "-u", "origin", f"{branch}:{branch}"], root)
+    found = _open_pr_for(root, branch, gh)
+    body_file = outputs.root() / f"pr-body-{branch.replace('/', '-')}.md"
+    body_file.parent.mkdir(parents=True, exist_ok=True)
+    body_file.write_text(text)
+    try:
+        if found:
+            _must([gh, "pr", "edit", str(found["number"]), "--body-file", str(body_file),
+                   *(["--title", title] if title else [])], root)
+            return {"number": found["number"], "url": found["url"], "branch": branch, "updated": True}
+        if not title:
+            title = (f"{run.process}: {run.task}" if run and run.task
+                     else _must(["git", "log", "-1", "--format=%s", branch], root).strip())
+        made = _must([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
+                      "--body-file", str(body_file), *(["--draft"] if draft else [])], root)
+    finally:
+        body_file.unlink(missing_ok=True)
+    url = made.strip().splitlines()[-1]
+    number = int(url.rstrip("/").rsplit("/", 1)[-1]) if url.rstrip("/").rsplit("/", 1)[-1].isdigit() else 0
+    return {"number": number, "url": url, "branch": branch, "updated": False}
+
+
+# ---- Publish the release ------------------------------------------------------------------------------------------
+
+def wait_for_merge(cfg: Config, branch: str, minutes: float, gh: str = "gh", poll: float = POLL_SECONDS,
+                   clock: Any = time) -> dict[str, Any]:
+    """The branch's PR once merged; DeliveryError when it is closed unmerged, missing, or still open at the limit."""
+    deadline = clock.monotonic() + minutes * 60
+    while True:
+        pr = _open_pr_for(cfg.root, branch, gh, "all")
+        if pr is None:
+            raise DeliveryError(f"no PR for {branch}: open it first (Open the PR)")
+        if pr.get("mergedAt") or pr.get("state") == "MERGED":
+            return pr
+        if pr.get("state") == "CLOSED":
+            raise DeliveryError(f"PR #{pr['number']} was closed without merging: nothing to release")
+        if clock.monotonic() >= deadline:
+            raise DeliveryError(f"PR #{pr['number']} is not merged after {minutes:g} minutes: release once it merges "
+                                "(run the step again)")
+        clock.sleep(poll)
+
+
+def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, *, wait_minutes: float = WAIT_MINUTES,
+                    branch: str = "", gh: str = "gh", poll: float = POLL_SECONDS, clock: Any = time) -> dict[str, Any]:
+    """Once the run's PR has merged, the release `tag` on the default branch with `notes` as its text: created, or
+    its notes replaced when it exists."""
+    tag = (tag or (run.task if run else "")).strip()
+    if not TAG.fullmatch(tag):
+        raise DeliveryError(f"`{tag}` is not a tag: give the input `tag` (e.g. v1.4.0), or start the run with it as "
+                            "its task")
+    if not notes.is_file():
+        raise DeliveryError(f"no notes at {notes}")
+    root = cfg.root
+    current = branch or current_branch(root)
+    pr = None if current == cfg.default_branch else wait_for_merge(cfg, current, wait_minutes, gh, poll, clock)
+    exists = _run([gh, "release", "view", tag, "--json", "url"], root)
+    if exists.returncode == 0:
+        _must([gh, "release", "edit", tag, "--notes-file", str(notes)], root)
+        url = json.loads(exists.stdout or "{}").get("url", "")
+        return {"tag": tag, "url": url, "updated": True, "pr": pr}
+    made = _must([gh, "release", "create", tag, "--target", cfg.default_branch, "--title", tag,
+                  "--notes-file", str(notes)], root)
+    return {"tag": tag, "url": made.strip().splitlines()[-1] if made.strip() else "", "updated": False, "pr": pr}
+
+
+# ---- Add to a file ------------------------------------------------------------------------------------------------
+
+def add_to_file(root: Path, src: Path, target: str, at: str = "top") -> Path:
+    """Put `src`'s text into the repo file `target` (created when missing): at the top, below a leading `# ` title,
+    or at the bottom; a blank line apart."""
+    if at not in ("top", "bottom"):
+        raise DeliveryError("`at` is top or bottom")
+    if not src.is_file():
+        raise DeliveryError(f"nothing to add: no file at {src}")
+    path = (root / target).resolve() if not Path(target).is_absolute() else Path(target).resolve()
+    try:
+        path.relative_to(root.resolve())
+    except ValueError:
+        raise DeliveryError(f"{target} is outside the repo") from None
+    adding = src.read_text().strip("\n") + "\n"
+    old = path.read_text() if path.is_file() else ""
+    if at == "bottom":
+        new = (old.rstrip("\n") + "\n\n" if old.strip() else "") + adding
+    else:
+        lines = old.splitlines(keepends=True)
+        head = 0
+        if lines and lines[0].startswith("# "):
+            head = 1
+            while head < len(lines) and not lines[head].strip():
+                head += 1
+            # the title's own paragraph (what the file is) stays above what is added
+            while head < len(lines) and lines[head].strip() and not lines[head].startswith("#"):
+                head += 1
+            while head < len(lines) and not lines[head].strip():
+                head += 1
+        top = "".join(lines[:head]).rstrip("\n")
+        rest = "".join(lines[head:]).strip("\n")
+        new = (top + "\n\n" if top else "") + adding + ("\n" + rest + "\n" if rest else "")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(new)
+    return path

@@ -1081,7 +1081,8 @@ def publish(cfg: Config, pid: str, changes: list[Op], *, gh: str = "gh") -> dict
 # ---- setting a flow up: `factory sdlc init` -----------------------------------------------------------------------
 
 SPECIAL_STEPS = {"approve": "a person approves (asks always; changes go back to the first step)",
-                 "verify": "the repo's [verify] commands (a failure goes back to the agent step before it)"}
+                 "verify": "the repo's [verify] commands (a failure goes back to the agent step before it)",
+                 "open-pr": "pushes the run's branch and opens its PR (added at the end when not given)"}
 
 
 def skill_descriptions(texts: dict[str, str]) -> dict[str, str]:
@@ -1144,18 +1145,22 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
             step = {"id": "verify", "block": "factory:verify"}
             if agents:
                 step["on_fail"] = {"back_to": agents[-1], "retries": 2}
+        elif item == "open-pr":
+            step = {"id": "open-pr", "block": "factory:open-pr"}
         elif item in skills:
             step = {"id": item, "block": f"skill:{item}"}  # the skill itself: no block file
             if model:
                 step["model"] = model  # its own context, on that model
         else:
             known = ", ".join(sorted(skills)) or "none found"
-            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve or verify")
+            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve, verify or open-pr")
         if step["id"] in {s["id"] for s in proc_steps}:
             raise FlowError(f"`{item}` is in the list twice")
         if model and item in SPECIAL_STEPS:
             raise FlowError(f"`{item}` takes no model")
         proc_steps.append(step)
+    if "open-pr" not in {s["id"] for s in proc_steps}:
+        proc_steps.append({"id": "open-pr", "block": "factory:open-pr"})  # a flow delivers through a PR
     process = {"name": name, "description": f"{name}: " + " → ".join(s["id"] for s in proc_steps) + ".",
                "runs_in": ["session"], "triggers": [{"manual": True}], "steps": proc_steps}
     return process
