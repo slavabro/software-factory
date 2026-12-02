@@ -20,6 +20,7 @@ from engine.desk import pages
 from engine.desk.repos import PR, Read
 from engine.factory import flow as factory_flow
 from engine.factory import install, runlog
+from engine.factory import sdlc as factory_sdlc
 from tests.repo_fixture import git, make_repo
 from tests.test_desk import Isolated, Served
 
@@ -318,6 +319,63 @@ class InboxRenderTest(unittest.TestCase):
                 "run": "r-9"}
         again = pages.inbox_html([dict(trusted, streak=0, trust_lost=lost)], settings, "tok")
         self.assertIn("Asks again since 2026-12-01: run r-9 ended failed after this step approved itself.", again)
+
+    def test_a_decision_with_a_form_is_approved_on_its_page_with_its_boxes(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "task": "T-7",
+                "step": "approve", "step_name": "Approve", "outcomes": ["approved", "changes", "rejected"],
+                "executor": "engine", "since": "2026-11-29T10:00:00+00:00", "boxes": ["Tests cover the change"]}
+        html = pages.inbox_html([item], settings, form="tok")
+        self.assertNotIn('value="approved"', html)  # approved on the decision's page, boxes ticked
+        self.assertIn('href="/decide?run=demo-1&amp;step=approve">Review and approve…', html)
+        b = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "task": "T-7",
+             "executor": "engine", "step": "approve", "step_name": "Approve", "shows": "", "set_name": "Code review",
+             "detail": "short", "written": "", "outcomes": ["approved", "changes", "rejected"],
+             "answer": "factory engine flow answer demo-1 approve OUTCOME",
+             "views": [{"id": "summary", "name": "Summary", "group_name": "The change", "applies": True,
+                        "text": "Adds <b>export</b>."},
+                       {"id": "cost", "name": "Cost", "group_name": "Judgement and money", "applies": False, "text": ""},
+                       {"id": "mockup", "name": "Mockup", "group_name": "The change", "applies": True, "text": "x",
+                        "items": [{"name": "m.html", "from": "design", "seq": 1}]}],
+             "files": [{"name": "notes.md", "from": "write", "text": "# Notes", "missing": False, "seq": 1}],
+             "form": {"template": "pr-review", "sections": [{"title": "Verdict", "answer": "Approve."}],
+                      "boxes": ["Tests cover the change"]}}
+        page = pages.decide_page(settings, b, "tok", waiting=True)
+        self.assertIn("Adds &lt;b&gt;export&lt;/b&gt;.", page)  # an agent's words are text, never markup
+        self.assertIn("Doesn’t apply to this run.", page)
+        self.assertIn('href="/kept?run=demo-1&amp;seq=1&amp;name=m.html"', page)
+        self.assertIn('<input type="checkbox" name="box-0"> Tests cover the change', page)
+        self.assertIn('name="outcome" value="approved"', page)
+        self.assertIn("This run is in a developer’s session", pages.decide_page(settings, dict(b, executor="session"),
+                                                                              "tok", waiting=True))
+        self.assertIn("no longer waiting", pages.decide_page(settings, b, "tok", waiting=False))
+
+    def test_what_a_decision_shows_is_picked_in_its_panel(self):
+        v = view()
+        v.plan[0]["makes"] = ["design.md"]
+        catalog = factory_sdlc.load_catalog()
+        v = ops.FlowView(**{**v.__dict__, "templates": (("pr-review", "factory", "A verdict."),),
+                            "views": tuple((vid, x["name"], x["group"], x["does"]) for vid, x in catalog.views.items()),
+                            "review_sets": tuple((sid, r["name"], tuple(r["views"]), r["detail"])
+                                                 for sid, r in catalog.review_sets.items())})
+        gate = next(x for x in v.plan if x["id"] == "approve")
+        gate["sees"] = {"set": "quick", "set_name": "Quick look", "views": ["summary"], "detail": "short", "files": [],
+                        "form": ""}
+        made = ops.form_changes(v, "approve", {"op": "set-review", "set": "code", "view-summary": "on",
+                                               "view-blast_radius": "on", "file-design:design.md": "on",
+                                               "detail": "everything", "form": "pr-review"})
+        self.assertEqual([(c.key, c.value) for c in made], [("review", {
+            "set": "code", "views": ["summary", "blast_radius"], "detail": "everything",
+            "files": [{"from": "design", "file": "design.md"}], "form": "pr-review"})])
+        same = ops.form_changes(v, "approve", {"op": "set-review", "set": "design", "detail": "short", **{
+            f"view-{x}": "on" for x in catalog.review_sets["design"]["views"]}})
+        self.assertEqual(same[0].value, {"set": "design"})  # only what differs from the set
+        with self.assertRaisesRegex(ops.OpError, "pick a starting set"):
+            ops.form_changes(v, "approve", {"op": "set-review", "set": "huge"})
+        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok")
+        self.assertIn("Quick look, 1 views", page)
+        self.assertIn('name="view-blast_radius"', page)
+        self.assertIn('name="file-design:design.md"', page)
 
     def test_a_trusted_block_can_stop_being_trusted_and_says_why_it_asks_again(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")

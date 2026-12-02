@@ -42,6 +42,7 @@ from engine import schedules
 from engine.activities import flows as flow_acts
 from engine.factory import cost as factory_cost
 from engine.factory import usage as factory_usage
+from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
@@ -584,6 +585,9 @@ class FlowView:
     marks: dict[str, str] = field(default_factory=dict)  # step id -> new, moved or changed (by the draft)
     templates: tuple[tuple[str, str, str], ...] = ()  # (name, whose file: factory · overridden · project, purpose)
     sources: tuple[tuple[str, str], ...] = ()  # (name, what it gives)
+    views: tuple[tuple[str, str, str, str], ...] = ()  # what a decision can show: (id, name, group, does)
+    review_sets: tuple[tuple[str, str, tuple[str, ...], str], ...] = ()  # (id, name, views, detail)
+    review: dict[str, Any] = field(default_factory=dict)  # .factory.toml [review]: what a decision shows by default
 
 
 def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
@@ -658,6 +662,10 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft
             limits = dict(project.processes[process].get("limits", {}))
             tools = (tuple(project.cfg.agent_allowed_tools), tuple(project.cfg.agent_disallowed_tools))
             templates = tuple((t.name, t.source, t.purpose) for t in factory_templates.available(project.dir).values())
+            views = tuple((vid, v["name"], v["group"], v["does"]) for vid, v in project.catalog.views.items())
+            review_sets = tuple((sid, r["name"], tuple(r["views"]), r["detail"])
+                                for sid, r in project.catalog.review_sets.items())
+            review = {k: v for k, v in vars(project.cfg.review).items() if v}
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     marks: dict[str, str] = {}
@@ -670,7 +678,7 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft
             marks.setdefault(d.op.step, "changed")
     return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
                     session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
-                    tuple((n, src.does) for n, src in factory_sources.SOURCES.items()))
+                    tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review)
 
 
 # What a person controls on a step and on a flow, and how each is asked: only settings an executor applies today
@@ -791,6 +799,10 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
     entry = next((e for e in view.plan if e["id"] == step), None) if step else None
     if step and entry is None:
         raise OpError(f"{view.process} has no step {step}")
+    if form.get("op") == "set-review":
+        if entry is None or entry["kind"] != "human":
+            raise OpError("what you see is set on a You decide step")
+        return [Change(step, "review", review_change(view, entry, form) or None)]
     if form.get("op") in ("set-input", "remove-input"):
         if entry is None or entry["kind"] not in ("agent", "script"):
             raise OpError("inputs are given to an agent or a script step")
@@ -904,6 +916,30 @@ def input_change(view: FlowView, entry: dict[str, Any], form: dict[str, str]) ->
     return inputs
 
 
+def review_change(view: FlowView, entry: dict[str, Any], form: dict[str, str]) -> dict[str, Any]:
+    """The decision's `review` from the panel's form: a starting set, and only what differs from it."""
+    sets = {sid: (views, detail) for sid, _, views, detail in view.review_sets}
+    sid = form.get("set", "")
+    if sid not in sets:
+        raise OpError("pick a starting set from the list")
+    out: dict[str, Any] = {"set": sid}
+    views = [vid for vid, *_ in view.views if form.get(f"view-{vid}") == "on"]
+    if views and views != [v for v in (vid for vid, *_ in view.views) if v in sets[sid][0]]:
+        out["views"] = views
+    if form.get("detail") in ("short", "everything") and form["detail"] != sets[sid][1]:
+        out["detail"] = form["detail"]
+    made = {f"{x['id']}:{m}": x["id"] for x in view.plan[:[p["id"] for p in view.plan].index(entry["id"])]
+            for m in x.get("makes") or []}
+    files = [{"from": made[k], "file": k.split(":", 1)[1]} for k in made if form.get(f"file-{k}") == "on"]
+    if files:
+        out["files"] = files
+    if form.get("form"):
+        if form["form"] not in {n for n, _, _ in view.templates}:
+            raise OpError("pick the form from the templates")
+        out["form"] = form["form"]
+    return out
+
+
 def input_words(item: Any, names: dict[str, str]) -> str:
     """One input in words: "📄 notes.md from Write the notes", "template release-notes", "the text: users"."""
     if isinstance(item, str):
@@ -927,6 +963,13 @@ def _value_words(value: Any, key: str = "") -> str:
                 "its default" if key == "model" else "default")
     if key == "model":
         return str(value).capitalize()
+    if key == "review" and isinstance(value, dict):
+        parts = [f"set {value['set']}"] if value.get("set") else []
+        parts += [f"views {', '.join(value['views'])}"] if value.get("views") else []
+        parts += [f"{value['detail']}"] if value.get("detail") else []
+        parts += [f"files {', '.join(f['file'] for f in value.get('files', []))}"] if value.get("files") else []
+        parts += [f"form {value['form']}"] if value.get("form") else []
+        return "; ".join(parts) or "the project's default"
     if key == "inputs" and isinstance(value, dict):
         return "; ".join(f"{n}: {input_words(v, {})}" for n, v in value.items()) or "none"
     if key == "on_fail":
@@ -964,7 +1007,7 @@ def preview_change(settings: EngineSettings, repo_name: str, process: str, step:
 
 CHANGE_LABELS = {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure", "stage": "Stage",
                  "model": "Runs on", "budget_minutes": "Time budget", "instructions": "Extra instructions",
-                 "description": "Name", "asks": "Asks you", "announce": "Announces", "makes": "Must make", "inputs": "Inputs", "trusted_since": "Trusted since",
+                 "description": "Name", "asks": "Asks you", "announce": "Announces", "makes": "Must make", "inputs": "Inputs", "review": "What you see", "trusted_since": "Trusted since",
                  "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run",
                  "limits.budget_minutes": "Time budget per agent step"}
 
@@ -1373,6 +1416,8 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
         try:
             with flow_acts.merged(FlowRef(repo=str(root), repo_name=run.project, process=run.process)) as project:
                 item = factory_flow.waiting(project, run)
+                if item:
+                    item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         except Exception:  # noqa: BLE001 — one unreadable run never hides the others
             continue
         if item:
@@ -1380,9 +1425,31 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
     return items
 
 
+def decision_brief(settings: EngineSettings, run_id: str, step: str) -> dict[str, Any]:
+    """What a waiting decision shows (sfactory/brief.py): as kept when the run started waiting, else built now from
+    the record alone (no agent pass) where the run's checkout still is."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        raise OpError(f"no run {run_id}")
+    kept: dict[str, Any] | None = factory_brief.load(run_id, step)
+    if kept is not None:
+        return kept
+    roots = {name: root for root, name in flow_acts.repo_refs(settings)}
+    if run.project not in roots or not Path(run.root).is_dir():
+        raise OpError(f"no brief was kept for {step}, and the run's checkout is gone: `factory brief {run_id}`")
+    try:
+        with flow_acts.merged(FlowRef(repo=str(roots[run.project]), repo_name=run.project,
+                                      process=run.process)) as project:
+            made: dict[str, Any] = factory_brief.build(project, run, step, write=False, records=None)
+            return made
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+
+
 async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
-                      who: Who = "cli") -> str:
-    """Answer a run's waiting human step: a new FlowWorkflow on the same run records it and goes on."""
+                      who: Who = "cli", ticked: set[int] | bool = False) -> str:
+    """Answer a run's waiting human step: a new FlowWorkflow on the same run records it and goes on. Approve needs
+    every box of the decision's form ticked (`ticked`: their indexes, or True for all)."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
@@ -1391,6 +1458,9 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
         raise OpError(f"run {run_id} is not waiting for {step}")
     if outcome not in item["outcomes"]:
         raise OpError(f"an answer is one of {', '.join(item['outcomes'])}")
+    if outcome == "approved" and ticked is not True:
+        if left := [b for i, b in enumerate(item.get("boxes") or []) if i not in (ticked or set())]:
+            raise OpError("tick every box of the form before you approve: " + "; ".join(left))
     if run.executor != "engine":
         raise OpError("this run is in a developer's session: answer it there")
     ref = FlowRef(repo=str(_flow_root(settings, run.project)), repo_name=run.project, process=run.process)

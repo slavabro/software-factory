@@ -361,6 +361,14 @@ class Desk:
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
                                                 self.repo_processes(live)))
+        if path == "/decide":
+            run_id, step = args.get("run", ""), args.get("step", "")
+            try:
+                decision = ops.decision_brief(settings, run_id, step)
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Decision", str(e), "/"))
+            waiting = any(i["run"] == run_id and i["step"] == step for i in self.waiting())
+            return Response(200, pages.decide_page(settings, decision, form, waiting))
         if path in ("/templates", "/template"):
             repo_name = args.get("repo", "")
             try:
@@ -584,7 +592,9 @@ class Desk:
             return pages.deploy_url(ops.start_deploy(settings, who="desk").deploy_id)
         if action == "answer":
             run_id, step, outcome = fields.get("run", ""), fields.get("step", ""), fields.get("outcome", "")
-            self.on_engine(settings, lambda c: ops.answer_flow(c, settings, run_id, step, outcome, who="desk"))
+            ticked = {int(k[4:]) for k, v in fields.items() if k.startswith("box-") and k[4:].isdigit() and v}
+            self.on_engine(settings, lambda c: ops.answer_flow(c, settings, run_id, step, outcome, who="desk",
+                                                               ticked=ticked))
             return "/?" + urlencode({"done": "answer", "step": step, "outcome": outcome})
         if action == "sdlc-init":
             repo_name, process = fields.get("repo", ""), fields.get("process", "").strip()

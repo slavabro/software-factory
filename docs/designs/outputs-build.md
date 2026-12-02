@@ -113,23 +113,23 @@ on its PR.
 - [ ] FamilyOffice's flows move to the three kinds and to Open the PR, in its own PR.
 
 ### 5. What you see
-- [ ] The catalog lists:
-  - [ ] the views: the change, the code, judgement and money;
-  - [ ] the starting sets: Quick look, Document review, Design review, Code review, Everything.
-- [ ] `review` and `[review]` are validated.
-- [ ] A brief is built for a waiting decision:
-  - [ ] fact views come from the record (Code diff, Blast radius, Tests and CI, Stored data, Cost, Mockup files);
-  - [ ] written views (Summary, Architecture, Risks, Choices made) come from one cheap agent pass per head commit,
+- [x] The catalog lists:
+  - [x] the views: the change, the code, judgement and money;
+  - [x] the starting sets: Quick look, Document review, Design review, Code review, Everything.
+- [x] `review` and `[review]` are validated.
+- [x] A brief is built for a waiting decision:
+  - [x] fact views come from the record (Code diff, Blast radius, Tests and CI, Stored data, Cost, Mockup files);
+  - [x] written views (Summary, Architecture, Risks, Choices made) come from one cheap agent pass per head commit,
         kept with the run;
-  - [ ] a view that doesn't apply makes nothing;
-  - [ ] the kept files picked are shown in full;
-  - [ ] the form's questions are answered and its boxes listed.
-- [ ] The same brief everywhere:
-  - [ ] the terminal: `factory brief RUN` (text or JSON);
-  - [ ] `factory inbox` lists every waiting decision, from sessions and the engine, each with its answer command;
-  - [ ] the Desk's decision page shows the same brief; a form's boxes must be ticked before Approve, enforced on the
+  - [x] a view that doesn't apply makes nothing;
+  - [x] the kept files picked are shown in full;
+  - [x] the form's questions are answered and its boxes listed.
+- [x] The same brief everywhere:
+  - [x] the terminal: `factory brief RUN` (text or JSON);
+  - [x] `factory inbox` lists every waiting decision, from sessions and the engine, each with its answer command;
+  - [x] the Desk's decision page shows the same brief; a form's boxes must be ticked before Approve, enforced on the
         server.
-- [ ] The run skill shows the brief before it asks. The engine writes the brief when a run starts waiting.
+- [x] The run skill shows the brief before it asks. The engine writes the brief when a run starts waiting.
 
 ### 6. Default flows
 - [ ] Starters:

@@ -156,7 +156,7 @@ async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespa
         ops.stop_trusting(settings, a.repo, a.process, a.step)
         print(f"{a.step} asks you again from its next run")
         return 0
-    wid = await ops.answer_flow(client, settings, a.run, a.step, a.outcome)
+    wid = await ops.answer_flow(client, settings, a.run, a.step, a.outcome, ticked=bool(a.ticked))
     print(f"{wid}: answered {a.step} with {a.outcome}; the run goes on")
     return 0
 
@@ -168,7 +168,9 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
     for i in items:
         where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
         print(f"{i['project']} · {i['name']} · {i['task'] or i['run']}: {i['step_name']} — "
-              f"{' / '.join(i['outcomes'])}{where}\n  factory engine flow answer {i['run']} {i['step']} OUTCOME")
+              f"{' / '.join(i['outcomes'])}{where}\n  factory brief {i['run']}\n"
+              f"  factory engine flow answer {i['run']} {i['step']} OUTCOME"
+              + (" (approving: --ticked, once every box of its form is)" if i.get("boxes") else ""))
     return 0
 
 
@@ -213,6 +215,7 @@ def parser() -> argparse.ArgumentParser:
     fa.add_argument("run")
     fa.add_argument("step")
     fa.add_argument("outcome")
+    fa.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")
     fu.add_argument("--repo", required=True)
     fu.add_argument("--process", required=True)

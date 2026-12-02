@@ -39,6 +39,7 @@ SHORT = RetryPolicy(maximum_attempts=3)
 PATIENT = RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=5), backoff_coefficient=2)
 HEARTBEAT_TIMEOUT = timedelta(minutes=3)
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
+WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
 COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
 
 
@@ -105,7 +106,7 @@ class FlowWorkflow:
                 return FlowResult(state=nxt.result, run_id=self.run_id)
             self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "ask":
-                await self._state("flow_wait", this, FlowStepResult)
+                await self._state("flow_wait", this, FlowStepResult, WAIT)
                 self.state = f"waiting for {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"waiting for an answer to {nxt.step}")
             if nxt.how == "exec":

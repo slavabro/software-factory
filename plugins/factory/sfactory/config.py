@@ -93,6 +93,17 @@ class Files:
     schema: list[str] = field(default_factory=list)  # stored data: migrations, SQL, schema files
 
 
+@dataclass
+class Review:
+    """What a "You decide" step shows when it sets nothing (D-31): a starting set from the catalog, or views, and how
+    much; an optional form (a template's name). `factory sdlc check` checks the names against the catalog."""
+
+    set: str = ""
+    views: list[str] = field(default_factory=list)
+    detail: str = ""
+    form: str = ""
+
+
 # The efficiency scout's detector thresholds (docs/factory-toml.md → [efficiency]); a repo overrides any of them.
 DEFAULT_THRESHOLDS: dict[str, float] = {
     "min_usd": 0.25,  # a finding below this ($ at stake) is not reported
@@ -168,6 +179,7 @@ class Config:
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
+    review: Review = field(default_factory=Review)
     efficiency: Efficiency = field(default_factory=Efficiency)
     cost: costconfig.CostConfig = field(default_factory=costconfig.CostConfig)  # [cost] [departments.*] [[budgets]]
 
@@ -188,6 +200,7 @@ SECTIONS = {
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
+    "review": {f.name for f in fields(Review)},
     "efficiency": {f.name for f in fields(Efficiency)},
 }
 COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfactory/costconfig.py checks them
@@ -206,7 +219,7 @@ def _check(raw: dict, path: Path) -> None:
             if key not in SECTIONS[section]:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
     for section, defaults in (("upgrade", Upgrade()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
-                              ("efficiency", Efficiency())):
+                              ("review", Review()), ("efficiency", Efficiency())):
         for key, value in raw.get(section, {}).items():
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
@@ -351,6 +364,8 @@ def parse(root: Path, text: str | None, path: Path) -> Config:
         setattr(cfg.sdlc, key, value)
     for key, value in raw.get("files", {}).items():
         setattr(cfg.files, key, value)
+    for key, value in raw.get("review", {}).items():
+        setattr(cfg.review, key, value)
     for key, value in raw.get("efficiency", {}).items():
         setattr(cfg.efficiency, key, value)
     try:

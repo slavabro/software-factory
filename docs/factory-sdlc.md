@@ -176,7 +176,7 @@ model = "sonnet"
 |------|----------|
 | agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes`, `inputs` |
 | script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs` |
-| human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `trusted_since` (with `until-trusted`) |
+| human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `trusted_since` (with `until-trusted`), `review` (what it shows: below) |
 
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
 order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,
@@ -272,6 +272,52 @@ its result, so its link shows on the run page.
 `factory sdlc init` ends every flow it builds with Open the PR. The repo's own gate merges the PR: its CI, its
 review, the tower or the principal. An agent may run `factory step open-pr` (the upgrade skill does, once per
 grouped PR, with `--branch` and `--body-file`), but never `publish-release`.
+
+## What you see when you decide
+
+A "You decide" step's `review` picks what the person sees before answering. Its keys:
+- `set`: a starting set;
+- `views`: views by id;
+- `files`: kept files shown in full, `[{"from": step, "file": name}]`;
+- `detail`: `short` or `everything`;
+- `form`: a template's name.
+
+Without `review`, `.factory.toml` `[review]` applies, then Quick look. `factory sdlc check` checks every name: a
+file must be one an earlier step `makes`, and a form must resolve.
+
+| Group | Views (made from) |
+|---|---|
+| The change | Summary (written), Mockup (kept pages and pictures), Architecture (written), Stored data (schema files and their diff) |
+| The code | Blast radius (files by kind and folder), Code diff (stat when short, the patch when everything), Tests and CI (tests changed, every check the run ran) |
+| Judgement and money | Risks (written), Choices made (written), Cost (the run's tokens and cost per step) |
+
+**Starting sets:**
+- Quick look: Summary;
+- Document review: Summary, everything;
+- Design review: Summary, Mockup, Architecture, Choices, Risks;
+- Code review: Summary, Blast radius, Code diff, Tests and CI, Stored data, Risks, Cost;
+- Everything: every view.
+
+The catalog owns both lists (`[views]`, `[review_sets]`); a project picks from them.
+
+**The brief** is what a decision shows, built by `sfactory/brief.py`:
+- fact views from the run's record;
+- written views and the form's answers from one agent pass on the cheapest model, kept per head commit, so asking
+  again costs nothing;
+- a view that doesn't apply says so.
+
+The engine writes the brief when a run starts waiting, while its worktree is there. Where it shows:
+- `factory brief RUN` prints it;
+- `factory inbox` lists every decision that waits, from sessions and the engine, each with its answer command;
+- the Desk's decision page (`/decide`, linked from the overview) shows the same brief;
+- the run skill shows it before it asks.
+
+A form's boxes are ticked before Approve:
+- the Desk checks them on the server;
+- the terminal takes `--ticked`;
+- an unticked approval is refused, and the refusal names the boxes.
+
+On the Flow page, a decision's panel has a "What you see" part to change it, through the draft.
 
 ## Who checks what
 

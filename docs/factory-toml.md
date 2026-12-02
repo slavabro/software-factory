@@ -63,6 +63,12 @@ docs = []                     # defaults: docs/**, *.md, *.mdx, *.rst, *.adoc, L
 config = []                   # defaults: .factory.toml, .factory/**, .github/**, *.toml, *.yml, *.yaml, Dockerfile*, …
 schema = []                   # stored data; defaults: **/migrations/**, *.sql, schema.prisma, schema.graphql
 
+[review]                      # what a "You decide" step shows when it sets no `review` of its own (D-31)
+set = "code"                  # a starting set: quick (the default) · document · design · code · everything
+views = []                    # or the views themselves (factory sdlc check names them); empty: the set's
+detail = ""                   # short or everything; empty: the set's
+form = ""                     # a template whose questions are answered for you and whose boxes you tick
+
 [efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md); when it runs is a flow
                               # (factory sdlc new efficiency --from efficiency); `factory efficiency scan` works either way
 scope = "repo"                # "repo": this repo, its worktrees and `repos` · "all": every project on the machine
@@ -282,6 +288,7 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 | `factory task …` | the task system ([tasks.md](tasks.md)): `init`, `new`, `start`, `subtask`, `complete`, `close`, `set`, `show`, `check`, `check-pr`, `render`, `exists`; with `system = "commands"` only `new` / `exists`, running the repo's commands with every value shell-quoted |
 | `factory sdlc check` · `blocks` · `block REF` · `show P` · `starters` · `new P --from S` · `templates` · `template show\|override NAME` · `sources` | the repo's SDLC ([factory-sdlc.md](factory-sdlc.md)): validate its processes and gates, list blocks and their cards, resolve a process's settings, start a flow from a starter, list and override document templates, list sources |
 | `factory step open-pr` · `publish-release` · `add-to-file` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)) |
+| `factory brief RUN [--step S] [--json] [--facts-only]` · `factory inbox [--json]` | what a decision shows, as the Desk shows it; every decision that waits, from sessions and the engine, with its answer command ([factory-sdlc.md](factory-sdlc.md#what-you-see-when-you-decide)) |
 | `factory doc check [DOC] [--template T]` | every section of the document's template answered (a step's `document` and `template` inputs by default); exit 1 naming each unanswered section ([factory-sdlc.md](factory-sdlc.md)) |
 | `factory spec check` | every capability spec in `[specs] dir` is well formed, history-free and proven by tests that exist; exit 1 with each problem and its fix |
 | `factory run efficiency [--dry-run] [--keep]` | the efficiency scout unattended, like `run upgrade`: the agent runs `/factory:efficiency`, files tasks or factory PRs |

@@ -33,6 +33,7 @@ from engine import factory
 from engine.activities.agent import slept_in_budget, slept_marker
 from engine import settings as settings_mod
 from engine.factory import config
+from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
 from engine.factory import runlog
@@ -231,13 +232,25 @@ class FlowActivities:
 
     @activity.defn(name="flow_wait")
     async def flow_wait(self, inp: FlowStepInput) -> FlowStepResult:
-        """The human step opens: the run waits in the inbox. Asking again (a retry) changes nothing."""
+        """The human step opens: its brief is written while the run's worktree is there (the same as `factory brief`;
+        its written views come from one cheap agent pass, kept per head commit), and the run waits in the inbox.
+        Asking again (a retry) changes nothing. A brief that can't be made never stops the run from waiting."""
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
             if run.open_step is None:
                 runlog.begin(run.id, inp.step)
-            return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}")
+                run = runlog.get(inp.run_id)
+                assert run is not None
+            note = ""
+            try:
+                with merged(inp.ref) as project:
+                    made = factory_brief.build(project, run, inp.step)
+                factory_brief.save(made)
+                note = f"; its brief is kept{' (' + made['written'] + ')' if made['written'] else ''}"
+            except Exception as e:  # noqa: BLE001 — the decision is still asked; the brief is built on request
+                note = f"; no brief: {str(e)[:200]}"
+            return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
 
         return await asyncio.to_thread(go)
 

@@ -21,7 +21,7 @@ from temporalio.testing import WorkflowEnvironment
 from factory_runtime.temporal import data_converter
 from engine import ops, schedules
 from engine.cli import COMMANDS, parser
-from engine.factory import install, runlog
+from engine.factory import brief, install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
@@ -37,7 +37,8 @@ DEMO = {
     "steps": [
         {"id": "plan", "block": "repo:plan",
          "before": [{"name": "has a task", "run": "test -n \"$FACTORY_TASK\""}]},
-        {"id": "approve", "block": "factory:approve", "description": "Approve the plan"},
+        {"id": "approve", "block": "factory:approve", "description": "Approve the plan",
+         "review": {"set": "code", "form": "pr-review"}},
         {"id": "build", "block": "repo:build", "model": "haiku"},
         {"id": "verify", "block": "factory:verify"},
         {"id": "announce", "block": "factory:emit", "announce": "demo.built"},
@@ -150,6 +151,12 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((item["run"], item["step"], item["step_name"], item["executor"]),
                              (run_id, "approve", "Approve the plan", "engine"))
             self.assertIn("approved", item["outcomes"])
+            self.assertEqual(item["boxes"], ["Tests cover the change", "No rule of the repository is broken"])
+            # its brief was kept when it started waiting, while the worktree was there (no agent pass here: the
+            # stand-in agent can't write one, and the decision is asked all the same)
+            kept = brief.load(run_id, "approve")
+            self.assertEqual((kept["set_name"], kept["form"]["template"]), ("Code review", "pr-review"))
+            self.assertIn("not written", kept["written"])
             # in the engine every step is its own session, on its resolved model (here the catalog's default)
             self.assertEqual(self.calls(), ["/write-plan T-1 --model sonnet"])
             # a second run of the same task waits its turn: the first is still open (waiting for a person)
@@ -158,7 +165,9 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"a run of task T-1 is still open ({run_id})", again["summary"])
             with self.assertRaises(ops.OpError):
                 await ops.answer_flow(self.client, self.settings, run_id, "build", "approved")  # not what it waits for
-            second = await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved")
+            with self.assertRaisesRegex(ops.OpError, "tick every box of the form before you approve: No rule"):
+                await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved", ticked={0})
+            second = await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved", ticked={0, 1})
             done = await self.result(second)
             self.assertEqual((done["state"], done["run_id"]), ("ok", run_id))
             self.assertEqual(self.calls(), ["/write-plan T-1 --model sonnet", "/build-note T-1 --model haiku"])
