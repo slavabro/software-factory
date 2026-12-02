@@ -129,6 +129,94 @@ All of this is the development side (D-15). The steps run in a developer's sessi
 touches a product's production. Hosting a published map or site is a target the project chooses; the factory never
 runs it.
 
+## 7. Writing a document
+
+Release notes, "What's new", technical docs and marketing drafts are written the way code is: by a flow, with one
+writing step, landing through a PR. Each is a **document** defined in the repo: where its template is, what it is
+written from, and where the result goes. Nothing here is specific to a kind of document: release notes are one
+definition, a launch post is another. (What a "You decide" step shows is a separate concept: [reviews.md](reviews.md).)
+
+### A document is four lines
+
+```toml
+# .factory.toml
+[documents.whats-new]
+template = "docs/templates/whats-new.md"   # a repo path, an https:// URL, or factory:<name>
+from = ["prs", "tasks", "specs"]            # what it is written from, since it was last written
+to = "docs/whats-new/{version}.md"          # where the new document goes
+audience = "users"                          # optional: who reads it; changes the words, never the facts
+
+[documents.changelog]
+template = "factory:changelog"
+from = ["prs", "upgrades"]
+to = "CHANGELOG.md"
+place = "prepend"                           # new (default) | prepend | replace
+```
+
+| Key | Values |
+|---|---|
+| `template` | a repo path, an `https://` URL fetched at write time (a Google Doc's export link, a raw file in another repo), or a factory template: `changelog`, `whats-new`, `release-notes`, `design-doc`, `decision-record`, `announcement`, `incident-report` |
+| `from` | `prs` (merged since it was last written), `tasks` (their records), `specs` (capability promises added, changed, removed), `upgrades`, `diff`, `map`, `run` (the run that triggered it, with its review), `files` (globs, e.g. `["docs/designs/*.md"]`) |
+| `to` | a repo path, with `{version}`, `{date}`, `{task}` filled in; or `github-release` (the release's body); or `pr-comment` |
+| `place` | `new` (fails if the file exists), `prepend`, `replace` |
+| `audience` | `developers`, `users`, `buyers`, or any word the template's guidance uses |
+
+**Templates** are the same plain Markdown as anywhere in the factory: a heading per section, the text under it saying
+what goes there, `(optional)` on a heading that may be skipped. They are **files the definition points to, not
+something kept in the Desk.**
+- **A repo path** is the default: versioned, reviewed in a PR, readable in the engine and in CI.
+- **A URL** suits a template owned elsewhere (marketing's Google Doc).
+- **A file on a laptop** (Word, HTML, PDF) isn't reachable from the engine or CI. It is brought in once:
+  `factory doc import ~/Downloads/launch.docx docs/templates/launch.md` converts Markdown, HTML and Word directly,
+  and anything else through an agent, which asks before spending.
+
+### Three ways to run it, one engine
+
+| Where | How |
+|---|---|
+| A flow | the `factory:write-doc` block, with `document = "whats-new"`; the flow listens on an event |
+| A session | `/factory:write-doc whats-new` (the skill: how to write to a template from its sources) |
+| A shell or CI | `factory doc write whats-new [--since v1.4]`; it runs the skill unattended, like `factory run` |
+
+The deterministic parts are commands that the skill and the block call:
+- `factory doc sources whats-new`: gathers `from` since the last write, which is recorded per document;
+- `factory doc check FILE --template T`: every heading answered, nothing left from the guidance. It also runs in CI on
+  documents people write (`[docs] check = ["docs/designs/*.md:design-doc"]`).
+
+An incomplete draft goes back to the agent once with what is missing.
+
+### Triggers
+
+A document flow starts the way any flow does: on an event, a schedule or a click. Other flows trigger it by
+emitting an event:
+- **Feature delivery** emits `capability.shipped` when a landed task changed a capability spec;
+- **Release** emits `release.published` (section 4);
+- **Tagging** a version emits `version.tagged`.
+
+The factory's templates: **Release notes** (on `release.published`: `changelog` and `whats-new`), **Launch** (on
+`capability.shipped`: `announcement`, opt-in, section 5), and **Docs drift** (weekly). The blocks in section 3
+(`release-notes`, `marketing`) are `write-doc` with these definitions.
+
+### Where it lands
+
+- **In the repo**, through the flow's PR, whose merge gate decides whether a person approves (the default for
+  marketing is always, by the floor in section 5).
+- **`github-release` and `pr-comment`** are written after the PR merges.
+- **Outside the repo** (a Google Drive folder, Notion, a website) is a destination added later, one adapter each.
+  Each always asks a person first.
+
+### On the Desk
+
+A **Documents** page per project, read-only like the map wall. Each document shows:
+- its template (a link), sources and destination;
+- the flows that write it, and when it was last written, with a link to that PR.
+
+The Desk's controls are limited:
+- **Write now** starts the flow, asking before it spends;
+- the four keys can be edited through the draft, as one PR.
+
+The Desk has no template editor: a template is a file, edited where files are edited.
+
 ## Build order
 
 1. **The map as a product (F-07):**
@@ -143,6 +231,10 @@ runs it.
 5. **Docs drift (F-36):** a standing process (F-23's code health).
 6. **Marketing (F-37):** opt-in, with its floor.
 
+Writing a document (section 7, F-74) comes before 4 and 6: `[documents]`, `factory doc sources|check|write|import`,
+the `write-doc` skill and block, the repo-path and URL templates, and the factory's templates. Release notes and
+marketing are then definitions, not code.
+
 ## Tests
 
 - `factory map check` fails on:
@@ -155,6 +247,9 @@ runs it.
 - A Feature delivery run on a change that renames a module updates the map in the same PR.
 - Release notes for users name only behaviour a capability spec promises.
 - A marketing draft can't leave the repo without a person's yes (the floor).
+- `factory doc check` fails on an unanswered heading and passes on "Not applicable: why" under an `(optional)` one.
+- `factory doc sources` gathers only what came after the last write, and the same definition writes the same
+  document from a flow, a session and the CLI.
 
 ## Out of scope
 
