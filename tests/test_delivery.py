@@ -220,6 +220,11 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, "land"):
             config.load(self.repo)
         self.assertIn("Bash(factory step publish-release*)", config.DEFAULT_DISALLOWED_TOOLS)
+        done = subprocess.run([str(ROOT / "home/bin/factory"), "sdlc", "check"], cwd=self.repo, capture_output=True,
+                              text=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertTrue(done.stderr.startswith("factory: ") and "unknown section [land]" in done.stderr, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
 
 
 if __name__ == "__main__":
