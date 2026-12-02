@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import outputs, runlog, sdlc
+from . import outputs, runlog, sdlc, sources, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -67,6 +67,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     entry["face"] = "production" if production else {"human": "gate"}.get(block.kind, block.kind)
     entry["touches"] = (f"{block.touches}: {value.get('env') or 'production'}" if block.touches == "deploy" else "")
     entry["makes"] = list(value.get("makes", []))
+    entry["inputs"] = dict(value.get("inputs", {}))
+    entry["takes"] = list(block.takes)
     if block.kind == "agent":
         # a model the step or its block names runs it on its own context in a session; without one it runs in
         # the conversation. The engine runs every step on the resolved model (the catalog's when none is named).
@@ -230,19 +232,90 @@ def _expect(project: sdlc.Project, run: runlog.Run, step: str, kinds: Iterable[s
 
 # ---- the deterministic parts ---------------------------------------------------------------------------------------
 
-def _env(run: runlog.Run, step: str, phase: str, attempt: int) -> dict[str, str]:
+def _env(run: runlog.Run, step: str, phase: str, attempt: int,
+         given: dict[str, str] | None = None) -> dict[str, str]:
     out = outputs.folder(run.id, step, attempt)
     return dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step,
                 FACTORY_PHASE=phase, FACTORY_TASK=run.task, FACTORY_ATTEMPT=str(attempt),
-                FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)))
+                FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)),
+                **{f"FACTORY_IN_{k.upper()}": v for k, v in (given or {}).items()})
 
 
-def context(entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
-    """What an agent is told besides its skill and task, the same in a session and the engine: where to keep files,
-    and the ones it must make."""
+def inputs_folder(run_id: str, step: str, attempt: int) -> Path:
+    """Where a step's templates and sources are written when it starts: beside its output folder, never in it."""
+    out = outputs.folder(run_id, step, attempt)
+    return out.parent / f"{out.name}.in"
+
+
+def _latest_kept(run: runlog.Run, step: str, file: str) -> Path | None:
+    """The file as the latest attempt of `step` in this run kept it."""
+    for o in reversed(runlog.outputs(run.id)):
+        if o["step"] == step and file in {k["name"] for k in o["kept"]}:
+            return outputs.folder(run.id, step, o["attempt"]) / file
+    return None
+
+
+def input_values(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], attempt: int) -> dict[str, str]:
+    """Each input as the step sees it: a file's absolute path (a kept file, a template or a source, the last two in
+    the step's inputs folder; a repo path in the run's checkout), or the text as given. Pure: `prepare_inputs`
+    writes the files."""
+    folder = inputs_folder(run.id, entry["id"], attempt)
+    out: dict[str, str] = {}
+    for name, item in entry.get("inputs", {}).items():
+        if isinstance(item, str):
+            out[name] = item
+        elif "from" in item:
+            found = _latest_kept(run, item["from"], item["file"])
+            out[name] = str(found or outputs.folder(run.id, item["from"], 1) / item["file"])
+        elif "template" in item:
+            out[name] = str(folder / f"{item['template']}.md")
+        elif "source" in item:
+            out[name] = str(folder / f"{item['source']}.md")
+        else:
+            out[name] = str(Path(run.root) / item["path"])
+    return out
+
+
+def prepare_inputs(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], attempt: int) -> tuple[dict[str, str], str]:
+    """Make the step's inputs real when it starts: templates and sources written into its inputs folder, a file from
+    an earlier step found. (the values, a problem that stops the step or "")"""
+    values = input_values(project, run, entry, attempt)
+    for name, item in entry.get("inputs", {}).items():
+        if isinstance(item, str):
+            continue
+        target = Path(values[name])
+        if "from" in item and not target.is_file():
+            return values, f"input `{name}`: step `{item['from']}` hasn't kept `{item['file']}` in this run"
+        if "template" in item:
+            found = templates.resolve(project.dir, item["template"])
+            if found is None:
+                return values, f"input `{name}`: no template `{item['template']}`"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(found.text)
+        elif "source" in item:
+            try:
+                sources.make(item["source"], Path(run.root), run, target)
+            except sources.SourceError as e:
+                return values, f"input `{name}`: {e}"
+    return values, ""
+
+
+def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
+    """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, where to
+    keep files, and the ones it must make."""
     out = outputs.folder(run.id, entry["id"], attempt)
-    lines = [f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo changes "
-             "stay in the repo, where the factory commits them after this step."]
+    lines = []
+    if entry.get("inputs"):
+        values = input_values(project, run, entry, attempt)
+        lines.append("Your inputs:")
+        for name, item in entry["inputs"].items():
+            what = ("" if isinstance(item, str) else f" (the template {item['template']})" if "template" in item
+                    else f" ({sources.SOURCES[item['source']].does})" if "source" in item and item["source"] in sources.SOURCES
+                    else f" ({item['file']} from step {item['from']})" if "from" in item
+                    else " (a path in the repo)")
+            lines.append(f"- {name}: {values[name]}{what}")
+    lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
+                 "changes stay in the repo, where the factory commits them after this step.")
     if entry.get("makes"):
         lines.append("This step must save there: " + ", ".join(entry["makes"]) + ".")
     return "\n".join(lines)
@@ -259,7 +332,7 @@ def _open_outputs(run: runlog.Run, row: runlog.StepRow) -> None:
 
 
 def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any],
-                   ok: bool) -> tuple[bool, dict[str, Any]]:
+                   ok: bool, problem: str = "") -> tuple[bool, dict[str, Any]]:
     """A step attempt ends: what changed (sorted by kind) committed as one commit named after the step, its kept
     files and result recorded. A step that ends ok without a file it `makes` fails. (ok, the outputs)"""
     root, out = Path(run.root), outputs.folder(run.id, row.step, row.attempt)
@@ -267,7 +340,7 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     if record is None:  # begun before outputs were recorded: start from here
         _open_outputs(run, row)
         record = next(o for o in runlog.outputs(run.id) if o["seq"] == row.seq)
-    notes: list[str] = []
+    notes: list[str] = [problem] if problem else []
     files: list[dict[str, Any]] = []
     after = made = ""
     try:
@@ -316,11 +389,11 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str]) -> dict[
 
 
 def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
-             actions: list[dict[str, Any]]) -> tuple[bool, list[dict[str, Any]]]:
+             actions: list[dict[str, Any]], given: dict[str, str] | None = None) -> tuple[bool, list[dict[str, Any]]]:
     """Run the actions in order, each recorded; stop at the first blocking failure. (all blocking ones passed, results)"""
     results = []
     for action in actions:
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt))
+        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given))
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
         if result["code"] != 0 and result["blocking"]:
@@ -337,18 +410,20 @@ def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_se
     if (open_row := run.open_step) is not None:
         return {"step": step, "ok": True, "already": True, "hooks": [], "attempt": open_row.attempt,
                 "out": str(outputs.folder(run.id, step, open_row.attempt)),
-                "context": context(entry, run, open_row.attempt)}
+                "context": context(project, entry, run, open_row.attempt)}
     used = entry["model"] if entry["runs"] == "subagent" or own_session else model
     row = runlog.begin(run_id, step, used)
     _open_outputs(run, row)
-    ok, results = _actions(run, row.seq, row.attempt, step, "before", entry["before"])
+    given, problem = prepare_inputs(project, run, entry, row.attempt)
+    ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "before", entry["before"],
+                                                       given)
     found: dict[str, Any] = {}
     if not ok:
-        _, found = _close_outputs(project, run, row, entry, False)
+        _, found = _close_outputs(project, run, row, entry, False, problem)
         runlog.end(run_id, "failed")
     return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results,
-            "out": str(outputs.folder(run.id, step, row.attempt)), "context": context(entry, run, row.attempt),
-            **({"outputs": found} if found else {})}
+            "out": str(outputs.folder(run.id, step, row.attempt)), "context": context(project, entry, run, row.attempt),
+            **({"outputs": found} if found else {}), **({"problem": problem} if problem else {})}
 
 
 def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str, Any]:
@@ -362,7 +437,8 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str,
     entry = {e["id"]: e for e in plan(project, run.process)}[step]
     results: list[dict[str, Any]] = []
     if result == "ok":
-        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []))
+        given = input_values(project, run, entry, open_step.attempt)
+        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok")
     if result == "ok" and not ok:
@@ -380,9 +456,10 @@ def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
     if row is None:
         row = runlog.begin(run_id, step)
         _open_outputs(run, row)
+    given, problem = prepare_inputs(project, run, entry, row.attempt)
     actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
-    ok, results = _actions(run, row.seq, row.attempt, step, "run", actions)
-    ok, found = _close_outputs(project, run, row, entry, ok)
+    ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
+    ok, found = _close_outputs(project, run, row, entry, ok, problem)
     runlog.end(run_id, "ok" if ok else "failed")
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else ""}
@@ -966,6 +1043,11 @@ def _open_pr(cfg: Config, branch: str, change: Any, gh: str) -> dict[str, str]:
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=root, capture_output=True)
         subprocess.run(["git", "branch", "-D", branch], cwd=root, capture_output=True)
+
+
+def publish_change(cfg: Config, prefix: str, change: Any, *, gh: str = "gh") -> dict[str, str]:
+    """`change(tree) -> (repo paths it may touch, title, body)` as a PR off origin's default branch."""
+    return _open_pr(cfg, f"{prefix}-{_stamp()}", change, gh)
 
 
 def _stamp() -> str:

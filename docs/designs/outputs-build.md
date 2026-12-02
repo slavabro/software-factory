@@ -76,27 +76,27 @@ on its PR.
       both ways and gets the same record.
 
 ### 3. Inputs and templates
-- [ ] `inputs` is validated by `factory sdlc check`:
-  - [ ] a `from` must name an earlier step that `makes` that file;
-  - [ ] a `template` must resolve;
-  - [ ] a `source` must be one the factory knows;
-  - [ ] a `path` must stay inside the repo.
-- [ ] Inputs reach the step:
-  - [ ] files as absolute paths (`$FACTORY_IN_<NAME>`, and a list in the agent's prompt);
-  - [ ] sources made into files at the step's start;
-  - [ ] plain values as is.
-- [ ] Ten default templates ship. A project template overrides a factory one by name. `factory sdlc templates`
+- [x] `inputs` is validated by `factory sdlc check`:
+  - [x] a `from` must name an earlier step that `makes` that file;
+  - [x] a `template` must resolve;
+  - [x] a `source` must be one the factory knows;
+  - [x] a `path` must stay inside the repo.
+- [x] Inputs reach the step:
+  - [x] files as absolute paths (`$FACTORY_IN_<NAME>`, and a list in the agent's prompt);
+  - [x] sources made into files at the step's start;
+  - [x] plain values as is.
+- [x] Ten default templates ship. A project template overrides a factory one by name. `factory sdlc templates`
       lists each with whose file is used. `factory sdlc template override NAME` copies it and records the hash it
       copied.
-- [ ] The ready-made steps:
-  - [ ] **Fill a template** (agent, skill `fill-template`) writes the document to a kept file, or to a repo path
+- [x] The ready-made steps:
+  - [x] **Fill a template** (agent, skill `fill-template`) writes the document to a kept file, or to a repo path
         when the step gives `write_to`;
-  - [ ] **Check a document** (script, `factory doc check`) fails on an unanswered section, names each one, and
+  - [x] **Check a document** (script, `factory doc check`) fails on an unanswered section, names each one, and
         accepts "Not applicable: why" for an optional section.
-- [ ] The Desk:
-  - [ ] the panel's Inputs part, with each input picked from lists (earlier steps' files, templates, sources),
+- [x] The Desk:
+  - [x] the panel's Inputs part, with each input picked from lists (earlier steps' files, templates, sources),
         saved through the draft;
-  - [ ] a Templates page with Preview, Override (as a PR) and "changed since you copied".
+  - [x] a Templates page with Preview, Override (as a PR) and "changed since you copied".
 
 ### 4. Delivery
 - [ ] **Open the PR** (`factory step open-pr`):

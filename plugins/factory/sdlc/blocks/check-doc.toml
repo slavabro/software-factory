@@ -1,0 +1,6 @@
+kind = "script"
+name = "Check a document"
+does = "Every section of the document's template is answered; an optional one may say “Not applicable: why”. A failure names each unanswered section."
+run = ["factory doc check"]
+runs_in = ["session", "engine"]
+takes = ["document", "template"]

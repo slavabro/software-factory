@@ -5,7 +5,8 @@ Every layer is data, and none names a project (reference: docs/factory-sdlc.md; 
 - the factory catalog, `plugins/factory/sdlc/catalog.toml`: the vocabularies (models, ask modes, executors,
   resources, events) and the defaults per block kind;
 - factory blocks, `plugins/factory/sdlc/blocks/<id>.toml`, referenced as `factory:<id>`;
-- factory templates, `plugins/factory/sdlc/processes/<id>.json`, a project's starting points;
+- factory starters, `plugins/factory/sdlc/processes/<id>.json`, ready-made flows a project starts from;
+- document templates, `plugins/factory/templates/<name>.md`, overridden by name in `<dir>/templates/` (templates.py);
 - the project, configured by `.factory.toml` [sdlc]: in its folder (default `.factory/`) its own blocks
   (`blocks/<id>.toml`, referenced as `repo:<id>`) and its processes (`processes/<id>.json`);
 - the project's skills, each an agent block as it is, referenced as `skill:<name>` (its SKILL.md says what it does).
@@ -45,13 +46,16 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS. An agent step that (or
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
-    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes"}),
-    "script": frozenset({"on_fail", "announce", "env", "makes"}),
+    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs"}),
+    "script": frozenset({"on_fail", "announce", "env", "makes", "inputs"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since"}),
 }
 COMMON_KEYS = frozenset({"id", "block", "stage", "description"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
-BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "touches", "defaults"})
+BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "touches", "takes",
+                        "defaults"})
+INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
+INPUT_KINDS = ("from", "template", "source", "path")  # besides plain text
 PROCESS_KEYS = frozenset({"name", "description", "runs_in", "triggers", "limits", "steps"})
 LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd"})
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
@@ -91,6 +95,7 @@ class Block:
     runs_in: list[str] = field(default_factory=list)
     needs: list[str] = field(default_factory=list)  # .factory.toml settings that must be set
     touches: str = ""  # a resource its steps touch, shown with them (e.g. deploy)
+    takes: list[str] = field(default_factory=list)  # inputs every step of it must be given (e.g. template)
     defaults: dict[str, Any] = field(default_factory=dict)
 
 
@@ -183,7 +188,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     for key in ("name", "does"):
         if not isinstance(raw.get(key), str) or not raw[key].strip():
             problems.append(f"`{key}` is required (text)")
-    for key in ("runs_in", "needs", "run"):
+    for key in ("runs_in", "needs", "run", "takes"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
     problems += [f"unknown executor `{x}`" for x in raw.get("runs_in", []) if x not in catalog.executors]
@@ -208,7 +213,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         ref=ref, kind=kind, name=str(raw.get("name", "")), does=str(raw.get("does", "")), path=path,
         skill=str(raw.get("skill", "")), run=list(raw.get("run", [])), run_from=str(raw.get("run_from", "")),
         runs_in=list(raw.get("runs_in", [])), needs=list(raw.get("needs", [])), touches=str(raw.get("touches", "")),
-        defaults=dict(defaults),
+        takes=list(raw.get("takes", [])), defaults=dict(defaults),
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -262,7 +267,8 @@ def factory_blocks(catalog: Catalog | None = None) -> dict[str, Block]:
     return blocks
 
 
-def templates() -> dict[str, Path]:
+def starters() -> dict[str, Path]:
+    """The factory's ready-made flows, by id: what `factory sdlc new ID --from STARTER` copies."""
     return {p.stem: p for p in sorted((FACTORY_DIR / "processes").glob("*.json"))}
 
 
@@ -323,6 +329,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return [] if isinstance(value, str) and value.strip() else [f"{key}: must be text"]
     if key == "asks":
         return one_of(catalog.asks)
+    if key == "inputs":
+        return input_shape_problems(value)
     if key == "makes":
         ok = isinstance(value, list) and all(isinstance(v, str) and FILE_NAME.fullmatch(v) for v in value)
         if not ok or len(set(value)) != len(value):
@@ -410,6 +418,73 @@ def cron_problem(cron: Any) -> str | None:
     return None
 
 
+def input_shape_problems(value: Any) -> list[str]:
+    """`inputs`: {name: an input}. An input is plain text, or exactly one of {"from": an earlier step, "file": a file
+    it makes}, {"template": a name}, {"source": a name}, {"path": a repo path}."""
+    if not isinstance(value, dict):
+        return ['inputs: {name: input}, e.g. {"notes": {"from": "write", "file": "notes.md"}}']
+    found = []
+    for name, given in value.items():
+        if not INPUT.fullmatch(name):
+            found.append(f"inputs.{name}: a name is lowercase letters, digits and _")
+        elif isinstance(given, str):
+            continue
+        elif not isinstance(given, dict) or len(set(given) & set(INPUT_KINDS)) != 1:
+            found.append(f"inputs.{name}: plain text, or one of " + ", ".join(f"`{k}`" for k in INPUT_KINDS))
+        elif "from" in given:
+            if set(given) != {"from", "file"} or not all(isinstance(v, str) for v in given.values()):
+                found.append(f"inputs.{name}: a file from an earlier step is {{\"from\": step, \"file\": name}}")
+            elif not FILE_NAME.fullmatch(given["file"]):
+                found.append(f"inputs.{name}: `{given['file']}` is not a file name")
+        elif len(given) != 1 or not isinstance(next(iter(given.values())), str):
+            found.append(f"inputs.{name}: {{\"{next(iter(set(given) & set(INPUT_KINDS)))}\": text}}")
+        elif "path" in given:
+            rel = Path(given["path"])
+            if not given["path"].strip() or rel.is_absolute() or ".." in rel.parts:
+                found.append(f"inputs.{name}: `{given['path']}` must be a path inside the repo")
+    return found
+
+
+def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
+    """What the shape check can't see: a `from` names an earlier step that makes that file, a template resolves, a
+    source exists, and every input a block takes is given."""
+    from . import sources, templates
+
+    found: list[str] = []
+    made: dict[str, list[str]] = {}  # earlier steps' files, in run order
+    names = set(templates.available(project.dir))
+    for step in _all_steps(process):
+        block = project.blocks.get(step.get("block", ""))
+        if block is None or "steps" in step:
+            continue
+        values = resolve(step, block, project.catalog)
+        given = values.get("inputs", ({}, ""))[0]
+        label = f"step `{step.get('id')}`"
+        if isinstance(given, dict):
+            for name, item in given.items():
+                if not isinstance(item, dict):
+                    continue
+                if "from" in item and isinstance(item.get("file"), str):
+                    if item["from"] not in made:
+                        found.append(f"{label}: inputs.{name}: `{item['from']}` is not an earlier step")
+                    elif item["file"] not in made[item["from"]]:
+                        found.append(f"{label}: inputs.{name}: step `{item['from']}` doesn't make "
+                                     f"`{item['file']}` (its `makes`: {', '.join(made[item['from']]) or 'none'})")
+                elif "template" in item and item["template"] not in names:
+                    found.append(f"{label}: inputs.{name}: no template `{item['template']}` (the factory's, or "
+                                 f"{project.cfg.sdlc.dir}/templates/)")
+                elif "source" in item and item["source"] not in sources.SOURCES:
+                    found.append(f"{label}: inputs.{name}: no source `{item['source']}` "
+                                 f"(known: {', '.join(sources.SOURCES)})")
+            missing = [t for t in block.takes if t not in given]
+            if missing:
+                found.append(f"{label}: block `{block.ref}` takes inputs " + ", ".join(f"`{m}`" for m in missing))
+        if isinstance(step.get("id"), str):
+            makes = values.get("makes", ([], ""))[0]
+            made[step["id"]] = list(makes) if isinstance(makes, list) else []
+    return found
+
+
 def emitted(process: dict[str, Any], blocks: dict[str, Block]) -> set[str]:
     """Events a process may emit: what its scripts announce (the step's, else its block's default)."""
     found: set[str] = set()
@@ -470,6 +545,7 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
         if isinstance(step, dict) and isinstance(step.get("id"), str):
             earlier.append(step["id"])
     problems += _stage_problems(steps)
+    problems += input_problems(process, project)
     return problems
 
 
@@ -655,7 +731,7 @@ def card(project: Project, ref: str) -> dict[str, Any]:
         "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
         "skill": block.skill, "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
-        "runs_in": block.runs_in, "needs": block.needs, "touches": block.touches,
+        "runs_in": block.runs_in, "needs": block.needs, "touches": block.touches, "takes": block.takes,
         "defaults": {**project.catalog.defaults.get(block.kind, {}), **block.defaults}, "used_by": used,
     }
 
@@ -663,7 +739,8 @@ def card(project: Project, ref: str) -> dict[str, Any]:
 def _card_text(c: dict[str, Any]) -> str:
     lines = [f"{c['name']}  ({c['kind']}, {c['ref']})", f"  {c['does']}", ""]
     for label, key in (("Source", "source"), ("Skill", "skill"), ("Runs", "run"), ("Runs in", "runs_in"),
-                       ("Needs", "needs"), ("Touches", "touches"), ("Defaults", "defaults"), ("Used by", "used_by")):
+                       ("Needs", "needs"), ("Touches", "touches"), ("Takes", "takes"), ("Defaults", "defaults"),
+                       ("Used by", "used_by")):
         value = c[key]
         if isinstance(value, dict):
             value = ", ".join(f"{k} {v}" for k, v in value.items())
@@ -756,10 +833,17 @@ def main(argv: list[str], cfg: Config) -> int:
     ra.add_argument("run")
     ra.add_argument("step")
     ra.add_argument("outcome")
-    sub.add_parser("templates", help="the factory's template processes")
-    np = sub.add_parser("new", help="start a process from a template")
+    sub.add_parser("starters", help="the factory's ready-made flows")
+    np = sub.add_parser("new", help="start a flow from a starter")
     np.add_argument("process")
-    np.add_argument("--from", dest="template", required=True)
+    np.add_argument("--from", dest="starter", required=True)
+    tp = sub.add_parser("templates", help="every document template: the factory's, overridden here, or the project's")
+    tp.add_argument("--json", action="store_true")
+    t1 = sub.add_parser("template", help="one document template: show it, or override the factory's here")
+    t1.add_argument("template_action", choices=["show", "override"])
+    t1.add_argument("name")
+    t1.add_argument("--pr", action="store_true", help="override: as a PR on the default branch")
+    sub.add_parser("sources", help="the sources a step can be given as an input")
     args = ap.parse_args(argv)
     if args.action == "diff":
         from . import sdlcdiff
@@ -823,20 +907,22 @@ def main(argv: list[str], cfg: Config) -> int:
                 settings = ", ".join(f"{k} {v['value']} ({v['from']})" for k, v in s["settings"].items())
                 print(f"  {s['id']:<16} {s['type']:<8} {s['block'] or '':<26} {settings}")
         return 0
-    if args.action == "templates":
-        for tid, path in templates().items():
+    if args.action == "starters":
+        for tid, path in starters().items():
             data, _ = _json(path)
-            print(f"{tid:<16} {(data or {}).get('name', '')}: {(data or {}).get('description', '')}")
+            print(f"{tid:<20} {(data or {}).get('name', '')}: {(data or {}).get('description', '')}")
         return 0
+    if args.action in ("templates", "template", "sources"):
+        return _templates_main(args, cfg, project)
     if args.action == "new":
-        found = templates()
-        if args.template not in found:
-            print(f"no template `{args.template}` (see `factory sdlc templates`)", file=sys.stderr)
+        found = starters()
+        if args.starter not in found:
+            print(f"no starter `{args.starter}` (see `factory sdlc starters`)", file=sys.stderr)
             return 1
         if args.process in project.processes:
             print(f"process `{args.process}` already exists", file=sys.stderr)
             return 1
-        data, problems = _json(found[args.template])
+        data, problems = _json(found[args.starter])
         if problems:
             print(problems[0], file=sys.stderr)
             return 1
@@ -847,6 +933,63 @@ def main(argv: list[str], cfg: Config) -> int:
             return 1
         return 0
     return 2
+
+
+TEMPLATE_WORDS = {"factory": "factory", "overridden": "overridden here", "project": "this project only"}
+
+
+def _templates_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
+    """`templates`, `template show|override NAME`, `sources`: what a step can be given (templates.py, sources.py)."""
+    from . import sources, templates
+
+    if args.action == "sources":
+        for name, source in sources.SOURCES.items():
+            print(f"{name:<26} {source.does}")
+        return 0
+    found = templates.available(project.dir)
+    if args.action == "templates":
+        if args.json:
+            print(json.dumps([{"name": t.name, "source": t.source, "purpose": t.purpose, "path": str(t.path),
+                               "sections": [s.title for s in t.sections], "factory_changed": t.factory_changed,
+                               "problems": list(t.problems)} for t in found.values()], indent=2))
+            return 0
+        for t in found.values():
+            changed = " · the factory's version changed since it was copied" if t.factory_changed else ""
+            print(f"{t.name:<18} {TEMPLATE_WORDS[t.source]:<18} {t.purpose[:80]}{changed}")
+        return 0
+    t = found.get(args.name)
+    if t is None:
+        print(f"no template `{args.name}` (see `factory sdlc templates`)", file=sys.stderr)
+        return 1
+    if args.template_action == "show":
+        print(t.text, end="")
+        return 0
+    if t.source == "project":
+        print(f"`{args.name}` is this project's own template: there is no factory one to override", file=sys.stderr)
+        return 1
+    rel = f"{cfg.sdlc.dir}/templates/{args.name}.md"
+    if args.pr:
+        from . import flow
+
+        def change(tree: Path) -> tuple[list[str], str, str]:
+            target = tree / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(templates.override_text(args.name))
+            return [rel], f"sdlc: override the {args.name} template", (
+                f"A copy of the factory's `{args.name}` template in `{rel}`, to change for this project. It "
+                "names the factory version it was copied from, so the Desk can say when that one changes.")
+
+        made = flow.publish_change(cfg, f"factory/template-{args.name}", change)
+        print(f"opened {made['url']} ({made['title']})")
+        return 0
+    target = cfg.root / rel
+    if target.exists():
+        print(f"{rel} exists already: edit it there", file=sys.stderr)
+        return 1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(templates.override_text(args.name))
+    print(f"wrote {rel}: this project's copy of the factory's {args.name} template")
+    return 0
 
 
 def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:

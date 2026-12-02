@@ -12,6 +12,8 @@
                                            which run the repo's [tasks] new / exists with every value quoted
     factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
+    factory doc check [DOC] [--template T] every section of a document's template answered (default: the step's
+                                           inputs `document` and `template`, $FACTORY_IN_DOCUMENT / _TEMPLATE)
     factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `upgrade`);
                                            scheduled and event-driven runs belong to the engine
     factory engine ...                     the factory engine: install, upgrade, status, flow run … (`factory engine --help`)
@@ -69,6 +71,39 @@ def task(argv: list[str], repo: Path | None) -> int:
     return subprocess.run(cmd, shell=True, cwd=cfg.root).returncode
 
 
+def doc_check(cfg: config_mod.Config, document: Path | None, template: str) -> int:
+    """Check a Document (D-31): every section of its template answered. Inside a step its inputs give both, and the
+    result's summary says what is missing."""
+    import os
+
+    from . import templates
+
+    doc = document or (Path(os.environ["FACTORY_IN_DOCUMENT"]) if os.environ.get("FACTORY_IN_DOCUMENT") else None)
+    given = template or os.environ.get("FACTORY_IN_TEMPLATE", "")
+    if doc is None or not given:
+        print("factory doc check: give the document and its template (or run it as a step with inputs "
+              "`document` and `template`)", file=sys.stderr)
+        return 2
+    path = Path(given)
+    if path.suffix == ".md" and path.is_file():
+        found = templates.parse(path.stem, path, path.read_text(), "given")
+    else:
+        found = templates.resolve(cfg.root / cfg.sdlc.dir, given)
+        if found is None:
+            print(f"factory doc check: no template `{given}` (see `factory sdlc templates`)", file=sys.stderr)
+            return 2
+    if not doc.is_file():
+        print(f"factory doc check: no document at {doc}", file=sys.stderr)
+        return 1
+    problems = templates.check(found, doc.read_text())
+    summary = (f"{doc.name}: every section of {found.name} answered" if not problems
+               else f"{doc.name}: {len(problems)} of {len(found.sections)} sections unanswered: " + "; ".join(problems))
+    if result := os.environ.get("FACTORY_RESULT"):
+        Path(result).write_text(json.dumps({"summary": summary}))
+    print(summary if not problems else "\n".join([summary.split(": ", 1)[0] + ":", *(f"- {p}" for p in problems)]))
+    return 1 if problems else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     lead = 2 if argv[:1] == ["--repo"] else 0
@@ -102,6 +137,9 @@ def main(argv: list[str] | None = None) -> int:
     dp.add_argument("--json", action="store_true")
     dp.add_argument("--base", type=Path, help="directory the tool ran in (default: repo root)")
     spc = sub.add_parser("spec").add_subparsers(dest="action", required=True).add_parser("check")
+    dc = sub.add_parser("doc").add_subparsers(dest="action", required=True).add_parser("check")
+    dc.add_argument("document", nargs="?", type=Path)
+    dc.add_argument("--template", default="", help="a template's name, or its file")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
     es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")
@@ -117,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("capability")
     rn.add_argument("--dry-run", action="store_true")
     rn.add_argument("--keep", action="store_true", help="keep the worktree even if nothing was pushed")
-    for p in (sc, dp, rn, spc, es, eh):
+    for p in (sc, dp, rn, spc, es, eh, dc):
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
@@ -153,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"spec check passed: {counts}")
         return 0
+    if args.cmd == "doc":
+        return doc_check(cfg, args.document, args.template)
     if args.cmd == "efficiency" and args.action == "scan":
         try:
             report = efficiency.scan(cfg, since=args.since, all_repos=True if args.all else None)

@@ -1,0 +1,9 @@
+kind = "agent"
+name = "Fill a template"
+does = "Writes a document from a template and the sources it is given: every section answered, in the reader's words. It keeps the document (its `makes`), or writes it into the repo at its `write_to` input."
+skill = "fill-template"
+runs_in = ["session", "engine"]
+takes = ["template"]
+[defaults]
+model = "sonnet"
+budget_minutes = 30

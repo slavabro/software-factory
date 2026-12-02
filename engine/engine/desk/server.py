@@ -361,6 +361,20 @@ class Desk:
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
                                                 self.repo_processes(live)))
+        if path in ("/templates", "/template"):
+            repo_name = args.get("repo", "")
+            try:
+                found = ops.templates_view(settings, repo_name)
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Templates", str(e), "/projects"))
+            if path == "/templates":
+                note = pages.template_notice(args) if done == "template-override" else ""
+                return Response(200, pages.templates_page(settings, repo_name, found, form, note))
+            t = next((x for x in found if x.name == args.get("name")), None)
+            if t is None:
+                return Response(404, pages.error_page(settings, "Template", "no such template",
+                                                      pages.templates_url(repo_name)))
+            return Response(200, pages.template_page(settings, repo_name, t))
         if path == "/setup":
             repo_name = args.get("repo", "")
             try:
@@ -462,6 +476,9 @@ class Desk:
             if entry not in settings.repos:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             return Response(200, pages.confirm_remove_repo(settings, self.live(settings), entry, form))
+        if action == "template-override":
+            return Response(200, pages.confirm_template_override(settings, args.get("repo", ""), args.get("name", ""),
+                                                                 form))
         if action == "sdlc-init":
             repo_name = args.get("repo", "")
             values = {k: args.get(k, "").strip() for k in ("process", "name", "steps")}
@@ -575,6 +592,12 @@ class Desk:
                                 fields.get("steps", "").strip(), who="desk")
             return "/projects?" + urlencode({"done": "sdlc-init", "repo": repo_name, "process": process,
                                              "pr": made["url"]}) + "#" + pages.anchor(repo_name)
+        if action == "template-override":
+            repo_name, name = fields.get("repo", ""), fields.get("name", "")
+            made = ops.override_template(settings, repo_name, name, who="desk")
+            self.github.forget(ops.repo_root(settings, repo_name))
+            return pages.templates_url(repo_name) + "&" + urlencode({"done": "template-override", "name": name,
+                                                                    "pr": made["url"]})
         if action == "trust-stop":
             repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
             ops.stop_trusting(settings, repo_name, process, step, who="desk")

@@ -8,7 +8,8 @@ the factory's tests validate the factory's own layers.
 |-------|-------|---------------|-----------|
 | Catalog | `plugins/factory/sdlc/catalog.toml` | — | a PR to the factory |
 | Factory blocks | `plugins/factory/sdlc/blocks/<id>.toml` | `factory:<id>` | a PR to the factory |
-| Templates | `plugins/factory/sdlc/processes/<id>.json` | `factory sdlc new P --from <id>` | a PR to the factory |
+| Starters | `plugins/factory/sdlc/processes/<id>.json` | `factory sdlc new P --from <id>` | a PR to the factory |
+| Document templates | `plugins/factory/templates/<name>.md`; a project's `<dir>/templates/<name>.md` wins by name | `factory sdlc templates` | a PR to the factory, or the project's own |
 | Project settings | `.factory.toml` `[sdlc]` | — | a PR to the repo |
 | Project skills | `<skills dir>/<name>/SKILL.md` | `skill:<name>` | a PR to the repo (the skill is the block) |
 | Project blocks | `<dir>/blocks/<id>.toml` | `repo:<id>` | a PR to the repo; only for defaults of its own on top of a skill |
@@ -24,8 +25,11 @@ factory sdlc check                       # validate the project's blocks and pro
 factory sdlc blocks [--json]             # every block the project can use
 factory sdlc block REF [--json]          # one block's card: what it does, where it runs, what it needs, where used
 factory sdlc show PROCESS [--json]       # a process with each step's settings resolved, and where each came from
-factory sdlc templates                   # the factory's template processes
-factory sdlc new PROCESS --from TEMPLATE # copy a template into <dir>/processes/ (validated; never overwrites)
+factory sdlc starters                    # the factory's ready-made flows
+factory sdlc new PROCESS --from STARTER  # copy a starter into <dir>/processes/ (validated; never overwrites)
+factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
+factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
+factory sdlc sources                     # the sources a step can be given as an input
 factory sdlc init --steps a,b:opus,approve,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
@@ -132,6 +136,7 @@ run_from = "verify"              # … or the .factory.toml setting that holds t
 runs_in = ["engine", "session"]
 needs = ["verify"]               # .factory.toml settings that must be set
 touches = "deploy"               # what its steps touch (its steps name their env)
+takes = ["template"]             # inputs every step of it must give
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
 ```
@@ -168,8 +173,8 @@ model = "sonnet"
 
 | Kind | Settings |
 |------|----------|
-| agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes` |
-| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes` |
+| agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes`, `inputs` |
+| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs` |
 | human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `trusted_since` (with `until-trusted`) |
 
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
@@ -207,6 +212,49 @@ leaves its decision.
 Scripts and actions see `$FACTORY_OUT` and `$FACTORY_RESULT` besides `$FACTORY_RUN`, `$FACTORY_STEP` and the rest.
 `factory sdlc run outputs RUN` prints it all. The Desk shows it on the run page, in a block's Output part, and as
 the block's "makes" line.
+
+## What a step is given
+
+An agent or script step's `inputs` names what it is given, `{name: input}` (a name is lowercase letters, digits and
+`_`). Each input is one of:
+
+| Input | What the step gets | Checked by `factory sdlc check` |
+|---|---|---|
+| `"plain text"` | the text | — |
+| `{"from": "write", "file": "notes.md"}` | the file the latest attempt of an earlier step kept | the step is earlier and `makes` that file |
+| `{"template": "release-notes"}` | the template, written into the step's inputs folder | it resolves (below) |
+| `{"source": "merged-prs-since-release"}` | a source made into a file when the step starts | the factory knows it (`factory sdlc sources`) |
+| `{"path": "docs/architecture.md"}` | the repo file's path in the run's checkout | it stays inside the repo |
+
+A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text). An agent gets the same list in
+its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
+output folder, never in it. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
+start with the reason. A block's `takes` lists inputs every step of it must give.
+
+**Sources:** `task` (the run's task and the event that started it), `diff` (what the run changed so far),
+`commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
+
+**Document templates** say what a document must contain, never where it lives. A template is Markdown:
+- a paragraph before the first section says who it is for;
+- each `##` heading is a section to answer, with guidance under it, and `(optional)` marks one that may say
+  "Not applicable: why";
+- `- [ ]` lines are boxes for the person who decides.
+
+The factory ships ten (`plugins/factory/templates/`): release-notes, changelog, whats-new, architecture, readme,
+design-doc, decision-record, design-review, pr-review and incident-report. A project's
+`<dir>/templates/<name>.md` wins by name, or adds its own. `factory sdlc template override NAME` copies the
+factory's with a marker naming the version it copied, so the Desk's Templates page can say when the factory's has
+changed since.
+
+**Ready-made steps:**
+- `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,
+  into its kept file (its `makes`), or at the repo path its `write_to` input gives.
+- `factory:check-doc` (script, `factory doc check`, takes `document` and `template`): fails on each unanswered
+  section and names it.
+
+On the Desk, a block's panel has an Inputs part: each input picked from lists (files earlier steps make, templates,
+sources), saved through the draft. A project's Templates page lists every template with whose file is used, a
+preview, and Override as a PR.
 
 ## Who checks what
 
