@@ -55,13 +55,16 @@ Getting an artifact somewhere is a step like any other, made from a small set of
 | `factory:release` | writes an artifact as the GitHub release's notes |
 | a command step or a repo script | anything else; each artifact it names reaches it as a path (`$ARTIFACT_NOTES`) |
 
-**How the Desk shows a flow:** each step is written in plain words:
-- who does it (an agent, an automatic check, you);
-- what it does;
-- the document it makes, reads or sends somewhere.
-
-Block names (`factory:pr`) appear only in a small "Engineers" line under each step. A block's card carries the
-sentence for this, so every flow reads the same way.
+**How the Desk shows it:** a document flow is a flow like any other, on the same Flow page: stages of
+building blocks, and each block opens its side panel. Two things are added for every flow:
+- **On a block,** one line says what document it makes, reads or sends ("makes 📄 Release notes", "sends 📄 →
+  CHANGELOG.md").
+- **In its panel,** new parts appear beside Settings, The skill, Spend and Recent runs:
+  - an agent step gets **Makes** (its artifacts), **Template** (the factory's default, or this project's override,
+    with Override and Use another) and **Written from**;
+  - a check gets **Reads**;
+  - a delivery block gets **Sends** (which artifact, where);
+  - a "You decide" block gets **What you see** (section 5).
 
 Feature delivery's PR becomes `factory:pr` delivering the worktree's changes: the same block, no special case.
 Destinations outside the repo (a page, a drive, a chat) are more blocks of this kind, added later. Each one always
