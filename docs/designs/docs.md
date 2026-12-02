@@ -129,6 +129,12 @@ All of this is the development side (D-15). The steps run in a developer's sessi
 touches a product's production. Hosting a published map or site is a target the project chooses; the factory never
 runs it.
 
+## 7. How these are written
+
+Release notes, the architecture doc and marketing drafts are ordinary flows with no machinery of their own. A step
+fills a template and produces an artifact, a person may decide on it, and `factory:pr` or `factory:release`
+delivers it. The factory's default templates and flows, and how a project overrides them: [outputs.md](outputs.md).
+
 ## Build order
 
 1. **The map as a product (F-07):**
@@ -142,6 +148,8 @@ runs it.
    batch comes first.
 5. **Docs drift (F-36):** a standing process (F-23's code health).
 6. **Marketing (F-37):** opt-in, with its floor.
+
+The primitives these flows are made of (artifacts, templates, delivery, decisions) come first: [outputs.md](outputs.md), F-73.
 
 ## Tests
 
