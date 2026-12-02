@@ -107,6 +107,36 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
         "outside": bucket, "total": spent, "runs": [run]}, ("opus", "sonnet", "haiku"))
 
 
+class ScriptFieldsTest(unittest.TestCase):
+    """A script step's settings on the Desk (D-31): if it fails (stop, go on, or back to an earlier step) and what it
+    announces, as fields and back as changes."""
+
+    def view(self, on_fail: object) -> ops.FlowView:
+        v = view()
+        verify = {"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "face": "script",
+                  "commands": ["make test"], "on_fail": on_fail, "announce": "",
+                  "settings": {"on_fail": {"value": on_fail, "from": "step"}}}
+        return ops.FlowView(v.repo_name, v.root, v.process, v.name, v.ref, [*v.plan, verify], v.spend, v.models)
+
+    def test_if_it_fails_and_announce_are_fields_and_come_back_as_changes(self):
+        v = self.view({"back_to": "build", "retries": 2})
+        entry = v.plan[-1]
+        fields = {f.key: f for f in ops.step_fields(v, entry)}
+        self.assertEqual([o for o, _ in fields["on_fail"].options], ["stop", "continue", "back:design", "back:build"])
+        self.assertEqual(ops.field_now(v, entry, fields["on_fail"])[0], "back:build")
+        self.assertIn("on_fail.retries", fields)
+        self.assertIn("announce", fields)
+        go_on = ops.form_changes(v, "verify", {"f.on_fail": "continue"})
+        self.assertEqual([(c.key, c.value) for c in go_on], [("on_fail", "continue")])
+        back = ops.form_changes(v, "verify", {"f.on_fail": "back:design", "f.announce": "demo.checked"})
+        self.assertEqual([(c.key, c.value) for c in back],
+                         [("on_fail", {"back_to": "design", "retries": 1}), ("announce", "demo.checked")])
+        stop = self.view("stop")
+        self.assertNotIn("on_fail.retries", {f.key for f in ops.step_fields(stop, stop.plan[-1])})
+        sentence = pages.step_sentence(stop, stop.plan[-1], {"build": "Build"})
+        self.assertIn("a failure stops the flow", sentence)
+
+
 class FlowRenderTest(unittest.TestCase):
     def test_the_finding_and_the_flow_as_blocks_that_open(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -444,7 +474,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
     def test_a_draft_gathers_structure_and_settings_then_publishes_as_one_pr(self):
         status, _, page = self.get("/add-step?repo=demo&process=feature&stage=0")
         self.assertEqual(status, 200, page)
-        self.assertIn("<legend>Checks <span", page)
+        self.assertIn("<legend>Scripts <span", page)
         self.assertIn('value="factory:verify"', page)
         self.assertIn("<legend>You decide <span", page)
         # a check added in a new stage, Build moved earlier, a setting: each into the draft, nothing published

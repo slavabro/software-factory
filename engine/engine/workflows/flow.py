@@ -4,7 +4,7 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
 
     flow_start (spend switch, budgets, a run in the run log) → prepare_worktree → loop:
         agent step:  flow_begin (cost cap, `before` actions) → run_agent_session (its prompt and model) → flow_end
-        check/command: flow_exec            event: flow_emit (starts the flows listening)
+        script step: flow_exec (its commands; then what it announces starts the flows listening)
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
     done → deliver_report (once, when an agent ran) → remove_worktree (unpushed work is kept) → flow_close (a run of
@@ -39,7 +39,7 @@ SHORT = RetryPolicy(maximum_attempts=3)
 PATIENT = RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=5), backoff_coefficient=2)
 HEARTBEAT_TIMEOUT = timedelta(minutes=3)
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
-COMMANDS = timedelta(hours=2)  # a check's or command's commands (each has its own timeout)
+COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
 
 
 @workflow.defn(name="FlowWorkflow", versioning_behavior=VersioningBehavior.PINNED)
@@ -110,9 +110,6 @@ class FlowWorkflow:
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"waiting for an answer to {nxt.step}")
             if nxt.how == "exec":
                 await self._state("flow_exec", this, FlowStepResult, COMMANDS)
-                continue
-            if nxt.kind == "event":
-                await self._state("flow_emit", this, FlowStepResult)
                 continue
             began = await self._state("flow_begin", this, FlowStepResult)
             assert isinstance(began, FlowStepResult)

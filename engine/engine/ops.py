@@ -706,13 +706,18 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
         out.append(Field("instructions", "Extra instructions", "longtext",
                          "Added after what the skill is asked, e.g. “keep the PR under 400 lines”."))
         return out
-    elif kind == "check":
-        out.append(Field("blocking", "When it fails", "choice", options=(
-            ("yes", "Stop the flow there"), ("no", "Note it and go on"))))
-        if entry.get("on_fail"):
+    elif kind == "script":
+        earlier = [x for x in view.plan[:[x["id"] for x in view.plan].index(entry["id"])] if x["kind"] != "human"]
+        out.append(Field("on_fail", "If it fails", "choice", options=(
+            ("stop", "Stop the flow there"), ("continue", "Note it and go on"),
+            *((f"back:{x['id']}", f"Go back to {x['name']}") for x in earlier))))
+        if isinstance(entry.get("on_fail"), dict):
             back = next((x["name"] for x in view.plan if x["id"] == entry["on_fail"].get("back_to")), "")
             out.append(Field("on_fail.retries", "Retries", "number",
                              f"Times a failure goes back to {back} before the run fails."))
+        out.append(Field("announce", "Announce when done", "text",
+                         "An event, e.g. release.published: every flow that starts on it runs once this step is ok. "
+                         "Only the engine delivers events."))
     elif kind == "human":
         out.append(Field("asks", "Asks you", "choice", options=(
             ("always", "Every time"), ("until-trusted", "Until you trust it"), ("never", "Never: it approves itself"))))
@@ -749,8 +754,8 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
         return entry["name"], ""
     held = entry["settings"].get(f.key, {})
     value, source = held.get("value"), "" if held.get("from") == "step" else "default"
-    if f.key == "blocking":
-        return ("no" if value is False else "yes"), source
+    if f.key == "on_fail":
+        return (f"back:{value['back_to']}" if isinstance(value, dict) else str(value or "stop")), source
     if f.key == "model" and source:
         return "", source  # the default option says which
     return ("" if value in (None, "", [], {}) else str(value)), source
@@ -820,6 +825,15 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
         if f.key == "on_fail.retries":
             assert entry is not None
             out.append(Change(step, "on_fail", {**entry["on_fail"], "retries": value if value is not None else 1}))
+        elif f.key == "on_fail":
+            assert entry is not None
+            now = entry.get("on_fail")
+            if raw.startswith("back:"):
+                target = raw.split(":", 1)[1]
+                keep = now.get("retries", 1) if isinstance(now, dict) and now.get("back_to") == target else 1
+                out.append(Change(step, "on_fail", {"back_to": target, "retries": keep}))
+            else:
+                out.append(Change(step, "on_fail", raw))
         elif f.key == "runs_in":
             out.append(Change("", "runs_in", {"both": ["engine", "session"], "engine": ["engine"],
                                               "session": ["session"]}[raw]))
@@ -845,6 +859,10 @@ def _value_words(value: Any, key: str = "") -> str:
                 "its default" if key == "model" else "default")
     if key == "model":
         return str(value).capitalize()
+    if key == "on_fail":
+        if isinstance(value, dict):
+            return f"back to {value.get('back_to')}, up to {value.get('retries', 1)}×"
+        return {"stop": "stop the flow", "continue": "note it and go on"}.get(str(value), str(value))
     if isinstance(value, bool):
         return "yes" if value else "no"
     if isinstance(value, list) and value and isinstance(value[0], dict):
@@ -874,7 +892,7 @@ def preview_change(settings: EngineSettings, repo_name: str, process: str, step:
 
 CHANGE_LABELS = {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure", "stage": "Stage",
                  "model": "Runs on", "budget_minutes": "Time budget", "instructions": "Extra instructions",
-                 "description": "Name", "asks": "Asks you", "blocking": "When it fails", "trusted_since": "Trusted since",
+                 "description": "Name", "asks": "Asks you", "announce": "Announces", "trusted_since": "Trusted since",
                  "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run",
                  "limits.budget_minutes": "Time budget per agent step"}
 
@@ -1027,19 +1045,19 @@ class Choice:
 
 def step_choices(settings: EngineSettings, repo_name: str, process: str) -> list[tuple[str, list[Choice]]]:
     """What can be added to a flow, grouped as a person looks for it: the repo's skills, the factory's agents,
-    checks, a person's decision, an event. Only blocks that run where the flow runs."""
+    scripts, a person's decision. Only blocks that run where the flow runs."""
     root, cfg = _sdlc_repo(settings, repo_name)
     with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
         runs_in = set(project.processes.get(process, {}).get("runs_in", []))
-        blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in) and b.kind != "command"]
+        blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in)]
     def group(b: Any) -> str:
         if b.ref.startswith("skill:"):
             return "Skills of this repo"
         if b.kind == "agent":
             return "Factory agents" if b.ref.startswith("factory:") else "This repo's own blocks"
-        return {"check": "Checks", "human": "You decide", "event": "Event"}.get(b.kind, "Other")
+        return {"script": "Scripts", "human": "You decide"}[b.kind]
     out = []
-    for title in ("Skills of this repo", "This repo's own blocks", "Factory agents", "Checks", "You decide", "Event"):
+    for title in ("Skills of this repo", "This repo's own blocks", "Factory agents", "Scripts", "You decide"):
         found = sorted((Choice(b.ref, b.name, b.kind, b.does) for b in blocks if group(b) == title),
                        key=lambda c: c.name.lower())
         if found:
@@ -1078,10 +1096,8 @@ def form_ops(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
             if form["model"] not in view.models:
                 raise OpError(f"{form['model']} is not a model the catalog knows")
             new["model"] = form["model"]
-        if ref == "factory:emit":
-            if not form.get("event", "").strip():
-                raise OpError("an event step names its event, e.g. design.ready")
-            new["event"] = form["event"].strip()
+        if form.get("announce", "").strip():  # a script that announces; one with no commands must (the check says so)
+            new["announce"] = form["announce"].strip()
         where = form.get("stage", "")
         if where == "new":
             name = form.get("new_stage", "").strip()

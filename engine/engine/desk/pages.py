@@ -578,9 +578,8 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
 # ---- a process's flow -------------------------------------------------------------------------------------------
 
 HOW_WORDS = {"conversation": "Agent, in your conversation", "subagent": "Agent, on its own context"}
-FACE_WORDS = {"agent": "Agent", "script": "Script", "gate": "You decide", "production": "Touches production",
-              "event": "Event"}
-FACE_ICONS = {"agent": "◆", "script": "▸", "gate": "✋", "production": "⚠", "event": "↯"}
+FACE_WORDS = {"agent": "Agent", "script": "Script", "gate": "You decide", "production": "Touches production"}
+FACE_ICONS = {"agent": "◆", "script": "▸", "gate": "✋", "production": "⚠"}
 RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "failed": ("failed", "Failed"),
                 "changes": ("paused", "Changes asked"), "rejected": ("stopped", "Rejected"),
                 "stopped": ("stopped", "Stopped"), "timeout": ("interrupted", "No answer"),
@@ -745,15 +744,15 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
                            f'{"the next step" if t == "next" else "stop" if t == "end" else e(names.get(t, t))}'
                            for o, t in exits.items())
         return f"Asks you to decide: {routes}."
-    if kind in ("check", "command"):
-        commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", [])) or "its commands"
-        fail = entry.get("on_fail")
-        then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, up to "
-                f"{e(fail.get('retries', 1))}×" if fail else "; a failure stops the flow"
-                if entry.get("blocking", True) else "; a failure is noted and the flow goes on")
-        touches = f' It touches {e(entry["touches"].replace("deploy: ", ""))}.' if entry.get("touches") else ""
-        return f"Runs {commands}{then}.{touches}"
-    return f'Sends <code>{e(entry.get("event", ""))}</code>: every flow listening for it starts.'
+    commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", []))
+    fail = entry.get("on_fail", "stop")
+    then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, up to "
+            f"{e(fail.get('retries', 1))}×" if isinstance(fail, dict) else "; a failure is noted and the flow goes on"
+            if fail == "continue" else "; a failure stops the flow")
+    touches = f' It touches {e(entry["touches"].replace("deploy: ", ""))}.' if entry.get("touches") else ""
+    announce = (f'{" Then a" if commands else "A"}nnounces <code>{e(entry["announce"])}</code>: every flow that starts '
+                "on it runs." if entry.get("announce") else "")
+    return (f"Runs {commands}{then}.{touches}{announce}" if commands else announce or "Runs nothing.")
 
 
 def field_control(f: ops.Field, value: str, label_for: str) -> str:
@@ -1169,8 +1168,8 @@ def add_step_page(settings: EngineSettings, view: ops.FlowView, stage: str,
                '<div class="setting"><label>Where in the stage</label><select name="after">' + after_opts + '</select>'
                '</div><div class="setting"><label>Name</label><input type="text" name="name" placeholder="its own name">'
                '</div><div class="setting"><label>Runs on (an agent)</label><select name="model">' + models +
-               '</select></div><div class="setting"><label>Event (an event step)</label><input type="text" '
-               'name="event" placeholder="design.ready"></div>')
+               '</select></div><div class="setting"><label>Announces (a script)</label><input type="text" '
+               'name="announce" placeholder="design.ready"></div>')
     fields = {"repo": view.repo_name, "process": view.process, "step": "", "op": "insert"}
     back = flow_url(view.repo_name, view.process)
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, view.name)} › Add a step</p>')
@@ -1257,7 +1256,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                 sub = ("asks you again (trust lost)" if entry.get("trust_lost") else "approves itself (trusted)"
                        if entry.get("trusted_since") and entry.get("asks") == "until-trusted" else "asks you")
             else:
-                sub = e(", ".join(entry.get("commands", [])) or entry.get("event", ""))
+                sub = e(", ".join(entry.get("commands", [])) or (f"announces {entry['announce']}"
+                                                                 if entry.get("announce") else ""))
             share = _bar(cost, whole) if entry["kind"] == "agent" and cost else ""
             flag = f' <span class="pill">{mark("running", "change open")}</span>' if step_prs else ""
             if view.marks.get(i):

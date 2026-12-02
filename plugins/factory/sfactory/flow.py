@@ -3,7 +3,7 @@
     plan(project, pid)                  the process's steps in order, each with its resolved settings and how it runs
     advance(project, run)               what the run does next, from what it has recorded (on_fail, human exits)
     begin / end / execute / answer      record a step; the deterministic parts run here: an agent step's `before`
-                                        and `after` actions, a check's or command's commands
+                                        and `after` actions, a script's commands
     spend(project, pid, records, runs)  tokens and cost per step: by recorded run first, by stage otherwise
     preview(project, pid, changes)      the process with settings changed (validated, nothing written), and each
                                         change with its old value
@@ -36,9 +36,8 @@ from . import runlog, sdlc
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
-COMMAND_TIMEOUT = 3600  # a check's or command's own commands
+COMMAND_TIMEOUT = 3600  # a script step's own commands
 TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
-SESSION_UNSUPPORTED = ("event",)  # step kinds a session can't run: the engine delivers events
 
 
 class FlowError(ValueError):
@@ -65,8 +64,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     }
     value = {k: v for k, (v, _) in values.items()}
     production = block.touches == "deploy" and (value.get("env") or "production") == "production"
-    entry["face"] = ("production" if production else {"agent": "agent", "check": "script", "command": "script",
-                                                       "human": "gate"}.get(block.kind, block.kind))
+    entry["face"] = "production" if production else {"human": "gate"}.get(block.kind, block.kind)
     entry["touches"] = (f"{block.touches}: {value.get('env') or 'production'}" if block.touches == "deploy" else "")
     if block.kind == "agent":
         # a model the step or its block names runs it on its own context in a session; without one it runs in
@@ -76,15 +74,13 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      model=value.get("model", ""),
                      instructions=value.get("instructions", ""),
                      before=value.get("before", []), after=value.get("after", []))
-    elif block.kind in ("check", "command"):
+    elif block.kind == "script":
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
-        entry.update(commands=commands, on_fail=value.get("on_fail"), blocking=value.get("blocking", True))
+        entry.update(commands=commands, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""))
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
                      outcomes=list(project.catalog.human_outcomes),
                      trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after)
-    elif block.kind == "event":
-        entry.update(event=value.get("event", ""))
     return entry
 
 
@@ -107,9 +103,9 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
 
 
 def session_problems(entries: list[dict[str, Any]]) -> list[str]:
-    """What a developer's session can't run: event steps (the engine delivers events)."""
-    return [f"step `{e['id']}`: an {e['kind']} step runs in the engine, not a session" for e in entries
-            if e["kind"] in SESSION_UNSUPPORTED]
+    """What a developer's session can't run: a script that announces an event (the engine delivers events)."""
+    return [f"step `{e['id']}`: it announces `{e['announce']}`, and only the engine delivers events" for e in entries
+            if e.get("announce")]
 
 
 # ---- what runs next ------------------------------------------------------------------------------------------------
@@ -117,7 +113,7 @@ def session_problems(entries: list[dict[str, Any]]) -> list[str]:
 def _how(entry: dict[str, Any]) -> str:
     if entry["kind"] == "agent":
         return entry["runs"]
-    return {"check": "exec", "command": "exec", "human": "ask"}.get(entry["kind"], "engine")
+    return {"script": "exec", "human": "ask"}[entry["kind"]]
 
 
 def _following(order: list[str], step: str) -> str | None:
@@ -141,11 +137,11 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
         return _following(order, last.step) or ("end", "ok") if target == "next" else target
     if result == "ok":
         return _following(order, last.step) or ("end", "ok")
-    if kind in ("check", "command"):
-        on_fail = entry.get("on_fail")
-        if on_fail:
+    if kind == "script":
+        on_fail = entry.get("on_fail", "stop")
+        if isinstance(on_fail, dict):
             return on_fail["back_to"] if run.failures(last.step) <= on_fail.get("retries", 1) else ("end", "failed")
-        if kind == "check" and entry.get("blocking") is False:
+        if on_fail == "continue":
             return _following(order, last.step) or ("end", "ok")
     return ("end", "failed")
 
@@ -307,14 +303,16 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str,
 
 
 def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
-    """A check or command step: its commands, in order, in the repo's root; ok when all pass."""
+    """A script step: its commands, in order, in the repo's root; ok when all pass. What it announces is the
+    engine's to deliver (the entry's `announce`), once the step is ok."""
     run = _reload(run_id)
-    entry = _expect(project, run, step, ("check", "command"))
+    entry = _expect(project, run, step, ("script",))
     row = run.open_step or runlog.begin(run_id, step)
     actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
     ok, results = _actions(run, row.seq, row.attempt, step, "run", actions)
     runlog.end(run_id, "ok" if ok else "failed")
-    return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results}
+    return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results,
+            "announce": entry.get("announce", "") if ok else ""}
 
 
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str) -> dict[str, Any]:
@@ -703,7 +701,8 @@ def _referrers(process: dict[str, Any], step: str) -> list[str]:
     """Steps whose on_fail or exits lead to `step`."""
     found = []
     for s in sdlc._all_steps(process):
-        if (s.get("on_fail") or {}).get("back_to") == step or step in (s.get("exits") or {}).values():
+        on_fail = s.get("on_fail")
+        if (isinstance(on_fail, dict) and on_fail.get("back_to") == step) or step in (s.get("exits") or {}).values():
             found.append(str(s.get("id")))
     return found
 
