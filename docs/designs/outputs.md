@@ -55,6 +55,14 @@ Getting an artifact somewhere is a step like any other, made from a small set of
 | `factory:release` | writes an artifact as the GitHub release's notes |
 | a command step or a repo script | anything else; each artifact it names reaches it as a path (`$ARTIFACT_NOTES`) |
 
+**How the Desk shows a flow:** each step is written in plain words:
+- who does it (an agent, an automatic check, you);
+- what it does;
+- the document it makes, reads or sends somewhere.
+
+Block names (`factory:pr`) appear only in a small "Engineers" line under each step. A block's card carries the
+sentence for this, so every flow reads the same way.
+
 Feature delivery's PR becomes `factory:pr` delivering the worktree's changes: the same block, no special case.
 Destinations outside the repo (a page, a drive, a chat) are more blocks of this kind, added later. Each one always
 asks a person first (a floor).
@@ -108,7 +116,7 @@ One line per capability, with where to find it.
   difference.
 - A Word, HTML or PDF file is brought in once with `factory sdlc template import FILE NAME` (converted to Markdown).
 
-**Checking a filled one** is a factory check block: `factory:filled` with
+**Checking a filled one** is a factory check block: `factory:template-check` with
 `{ "artifact": "write.notes", "template": "release-notes" }` fails when a heading is unanswered. An agent step's
 `on_fail` sends the gaps back once.
 
@@ -155,6 +163,9 @@ default in `.factory.toml` `[review]`:
 | `decisions` | choices someone might question | always |
 | `cost` | spend so far and the estimate to finish | always |
 
+- **On the Desk** the views are grouped toggles (the change, the code, judgement and money), with starting sets
+  (Quick look, Design review, Code review, Everything, the project default) and a preview of what the decision will
+  look like. Plain names are shown; the keys above are for the files.
 - A ticked view that doesn't apply is one line ("No UI changed, so no mockup").
 - The written parts come from one agent pass on the cheap model, cached per commit.
 
@@ -205,7 +216,7 @@ same command to answer. Briefs and decisions don't change.
 
 1. **Artifacts:** `produces`, collection, the run log's record, `factory sdlc run artifacts`, the run page's list.
 2. **Templates:** the format, lookup and override, `factory sdlc templates|template override|template import`, the
-   factory's default set, `factory:filled`, and the Desk's Templates page.
+   factory's default set, `factory:template-check`, and the Desk's Templates page.
 3. **Inputs and delivery:** `with`, `factory:write-from-template`, `factory:pr`, `factory:release`, and artifacts as
    paths for scripts. Feature delivery's PR moves onto `factory:pr`.
 4. **Decisions:** `shows` and `[review]`, the read views, then the writing pass with `fill`, the brief, and the
@@ -221,7 +232,7 @@ same command to answer. Briefs and decisions don't change.
 - `step.name` resolves in `with`, in `factory:pr` and in `shows`, and an unknown address fails `factory sdlc check`.
 - A project template overrides the factory's by name; `factory:` forces the factory's; `factory sdlc templates`
   names each one's source; a changed factory original is flagged on the override.
-- `factory:filled` fails on an unanswered heading and passes on "Not applicable: why" under `(optional)`.
+- `factory:template-check` fails on an unanswered heading and passes on "Not applicable: why" under `(optional)`.
 - A ticked view that doesn't apply makes nothing; concise and verbose show the same views.
 - The same brief file is what the Desk renders and the terminal prints. An answer from either is recorded once, and
   the other surface then shows it as decided.
