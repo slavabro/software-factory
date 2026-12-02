@@ -81,6 +81,18 @@ class Sdlc:
     extra_events: list[str] = field(default_factory=list)  # event names this repo's sources deliver
 
 
+@dataclass
+class Files:
+    """How a step's changed files are sorted (D-31): globs per kind, tried before the factory's defaults
+    (sfactory/outputs.py DEFAULT_GLOBS); a path nothing claims is code. `code` claims a path back from the defaults."""
+
+    code: list[str] = field(default_factory=list)
+    tests: list[str] = field(default_factory=list)
+    docs: list[str] = field(default_factory=list)
+    config: list[str] = field(default_factory=list)
+    schema: list[str] = field(default_factory=list)  # stored data: migrations, SQL, schema files
+
+
 # The efficiency scout's detector thresholds (docs/factory-toml.md → [efficiency]); a repo overrides any of them.
 DEFAULT_THRESHOLDS: dict[str, float] = {
     "min_usd": 0.25,  # a finding below this ($ at stake) is not reported
@@ -156,6 +168,7 @@ class Config:
     upgrade: Upgrade = field(default_factory=Upgrade)
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
+    files: Files = field(default_factory=Files)
     efficiency: Efficiency = field(default_factory=Efficiency)
     cost: costconfig.CostConfig = field(default_factory=costconfig.CostConfig)  # [cost] [departments.*] [[budgets]]
 
@@ -176,6 +189,7 @@ SECTIONS = {
     "upgrade": {f.name for f in fields(Upgrade)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
+    "files": {f.name for f in fields(Files)},
     "efficiency": {f.name for f in fields(Efficiency)},
 }
 COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfactory/costconfig.py checks them
@@ -193,7 +207,8 @@ def _check(raw: dict, path: Path) -> None:
         for key in body:
             if key not in SECTIONS[section]:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
-    for section, defaults in (("upgrade", Upgrade()), ("specs", Specs()), ("sdlc", Sdlc()), ("efficiency", Efficiency())):
+    for section, defaults in (("upgrade", Upgrade()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
+                              ("efficiency", Efficiency())):
         for key, value in raw.get(section, {}).items():
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
@@ -215,6 +230,10 @@ def _check(raw: dict, path: Path) -> None:
             raise ConfigError(f"{path}: sdlc.{key} must be a list of non-empty strings")
     if not all(_inside(d) for d in sdlc.get("skills_dirs", [])):
         raise ConfigError(f"{path}: sdlc.skills_dirs must be folders inside the repo")
+    for key, globs in raw.get("files", {}).items():
+        if not all(isinstance(g, str) and g.strip() and not g.startswith("/") and ".." not in g.split("/")
+                   for g in globs):
+            raise ConfigError(f"{path}: files.{key} must be repo-relative globs, e.g. \"docs/**\" or \"*.md\"")
     pattern = raw.get("tasks", {}).get("id_pattern")
     if pattern is not None:
         try:
@@ -333,6 +352,8 @@ def parse(root: Path, text: str | None, path: Path) -> Config:
         setattr(cfg.specs, key, value)
     for key, value in raw.get("sdlc", {}).items():
         setattr(cfg.sdlc, key, value)
+    for key, value in raw.get("files", {}).items():
+        setattr(cfg.files, key, value)
     for key, value in raw.get("efficiency", {}).items():
         setattr(cfg.efficiency, key, value)
     try:

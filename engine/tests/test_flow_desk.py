@@ -131,6 +131,9 @@ class ScriptFieldsTest(unittest.TestCase):
         back = ops.form_changes(v, "verify", {"f.on_fail": "back:design", "f.announce": "demo.checked"})
         self.assertEqual([(c.key, c.value) for c in back],
                          [("on_fail", {"back_to": "design", "retries": 1}), ("announce", "demo.checked")])
+        made = ops.form_changes(v, "verify", {"f.makes": "notes.md, plan.md"})
+        self.assertEqual([(c.key, c.value) for c in made], [("makes", ["notes.md", "plan.md"])])
+        self.assertIn('name="f.makes"', pages.settings_form(v, entry, "tok"))
         stop = self.view("stop")
         self.assertNotIn("on_fail.retries", {f.key for f in ops.step_fields(stop, stop.plan[-1])})
         sentence = pages.step_sentence(stop, stop.plan[-1], {"build": "Build"})
@@ -195,9 +198,34 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("about <strong>$0.01</strong> now and <strong>$0</strong> after: $0.01 less", confirm)
         self.assertIn("Settings only", confirm)
         build = next(x for x in v.plan if x["id"] == "build")
-        prod = dict(build, kind="command", face="production", touches="deploy: production", commands=["make deploy"])
+        prod = dict(build, kind="script", face="production", touches="deploy: production", commands=["make deploy"])
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
+
+    def test_what_each_step_left_on_the_run_page_its_block_and_its_panel(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        build = v.spend["runs"][0]["steps"][1]
+        build["outputs"] = {"seq": 2, "step": "build", "attempt": 1, "base": "a", "after": "b", "head": "c",
+                            "commit_sha": "0123456789abcdef", "summary": "Built the export.",
+                            "links": [{"label": "PR #4", "url": "https://example.com/pr/4"}], "note": "",
+                            "files": [{"path": "src/export.py", "kind": "code", "change": "added", "added": 40,
+                                       "removed": 0},
+                                      {"path": "tests/test_export.py", "kind": "tests", "change": "added", "added": 12,
+                                       "removed": 0}],
+                            "kept": [{"name": "plan.md", "bytes": 2048, "sha256": "x"}]}
+        run_html = pages.run_page(settings, v, v.spend["runs"][0], [])
+        self.assertIn("Changed 1 code · 1 test in commit <code>0123456789</code>", run_html)
+        self.assertIn('href="/kept?run=feature-1&amp;seq=2&amp;name=plan.md"', run_html)
+        self.assertIn("Built the export.", run_html)
+        self.assertIn('href="https://example.com/pr/4"', run_html)
+        page = pages.flow_page(settings, v, None, form="tok")
+        self.assertIn('<span class="makes">last changed 1 code · 1 test</span>', page)
+        self.assertIn('<span class="makes">makes a decision</span>', page)
+        self.assertIn('<span class="makes">makes repo changes</span>', page)  # Design: nothing recorded yet
+        self.assertIn('<span class="sub-title">Output</span>', page)
+        v.plan[0]["makes"] = ["design.md"]
+        self.assertIn("makes 📄 design.md", pages.flow_page(settings, v, None, form="tok"))
 
     def test_numbers_read_at_the_precision_a_decision_needs(self):
         self.assertEqual([pages.usd(x) for x in (0, 0.004, 0.97, 432.78, 3428.81)],
@@ -460,6 +488,27 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         git("merge", "-q", "--ff-only", f"origin/{branch}", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
         self.assertIn("on Haiku in its own context", ops_page(self))
+
+    def test_a_kept_file_opens_from_its_runs_record_and_nothing_else(self):
+        from engine.factory import outputs
+        run = runlog.start("demo", str(self.repo), "feature", task="T-1", session="s-none")
+        row = runlog.begin(run.id, "design")
+        runlog.output_begin(run.id, row.seq, "design", 1, "")
+        folder = outputs.folder(run.id, "design", 1)
+        folder.mkdir(parents=True)
+        (folder / "plan.md").write_text("# Plan <b>bold</b>\n")
+        (folder / "mockup.html").write_text("<p>mockup</p><script>alert(1)</script>")
+        runlog.output_end(run.id, row.seq, kept=outputs.kept(folder))
+        runlog.end(run.id, "ok")
+        status, _, body = self.get("/kept?" + urlencode({"run": run.id, "seq": 1, "name": "plan.md"}))
+        self.assertEqual(status, 200, body)
+        self.assertIn("# Plan &lt;b&gt;bold&lt;/b&gt;", body)  # text shows as text, escaped
+        status, headers, body = self.get("/kept?" + urlencode({"run": run.id, "seq": 1, "name": "mockup.html"}))
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["content-security-policy"].startswith("sandbox"), headers)
+        for bad in ({"run": run.id, "seq": 1, "name": "../../runs.db"}, {"run": run.id, "seq": 9, "name": "plan.md"},
+                    {"run": "nope", "seq": 1, "name": "plan.md"}):
+            self.assertEqual(self.get("/kept?" + urlencode(bad))[0], 404, bad)
 
     def test_a_draft_change_never_reads_the_transcripts_again(self):
         self.assertEqual(self.get("/flow?repo=demo&process=feature")[0], 200)  # the one slow read

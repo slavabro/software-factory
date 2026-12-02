@@ -52,7 +52,7 @@ from engine.activities import flows as flow_acts
 from engine.desk import pages, repos
 from engine.desk.kept import Kept
 from engine.factory import flow as factory_flow
-from engine.factory import install, runlog
+from engine.factory import install, outputs, runlog
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 
@@ -66,6 +66,11 @@ BODY_LIMIT = 16 * 1024  # bytes a form may have
 NOTE_CHARS = 300  # a pause or resume note
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
 TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
+KEPT_LIMIT = 8 * 1024 * 1024  # a kept file shows at most this many bytes
+# Kept files served as they are (in a sandbox); every other kept file shows as text.
+KEPT_TYPES = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".png": "image/png",
+              ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+              ".svg": "image/svg+xml", ".pdf": "application/pdf"}
 COOKIE_MAX_AGE = 30 * 24 * 3600
 MARKER = "X-Factory-Desk"
 HEADERS = {
@@ -153,7 +158,7 @@ class EngineDown(Exception):
 @dataclass
 class Response:
     status: int
-    body: str
+    body: str | bytes
     content_type: str = "text/html; charset=utf-8"
     headers: dict[str, str] = field(default_factory=dict)
 
@@ -435,6 +440,8 @@ class Desk:
             return self.confirm(args, settings, form)
         if path == "/log":
             return self.log(args.get("run", ""), settings)
+        if path == "/kept":
+            return self.kept(args, settings)
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
 
     # ---- changes ------------------------------------------------------------------------------------------------
@@ -600,6 +607,24 @@ class Desk:
                                                                          "pr": made["url"]})
         raise ops.OpError(f"no such change: {action}")
 
+    def kept(self, args: dict[str, str], settings: EngineSettings) -> Response:
+        """A file a step kept, found from its run's record (a name the record lists), never from a client path.
+        Text shows as text; a page or a picture is served as it is, sandboxed: no script, no form, no network."""
+        run = runlog.get(args.get("run", "")) if 0 < len(args.get("run", "")) <= 200 else None
+        seq = args.get("seq", "")
+        path = outputs.kept_file(run.id, int(seq), args.get("name", "")) if run and seq.isdigit() else None
+        if run is None or path is None:
+            return Response(404, pages.message_page(settings, "Not found", "No such kept file."))
+        data = path.read_bytes()[:KEPT_LIMIT]
+        kind = KEPT_TYPES.get(path.suffix.lower())
+        if kind:
+            return Response(200, data, kind, {"Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; "
+                                                                         "style-src 'unsafe-inline'"})
+        back = pages.run_url_of(run.project, run.process, run.id)
+        note = f"The first {KEPT_LIMIT // 1024} KB." if path.stat().st_size > KEPT_LIMIT else ""
+        return Response(200, pages.text_page(settings, f"{run.process} · {args.get('name', '')}", back,
+                                             data.decode(errors="replace"), note))
+
     def log(self, run_id: str, settings: EngineSettings) -> Response:
         """An engine flow run's agent log, found from its run in the run log, never from a client path."""
         run = runlog.get(run_id) if 0 < len(run_id) <= 200 else None
@@ -644,7 +669,7 @@ class Handler(BaseHTTPRequestHandler):
                 resp = self.desk.handle(req)
             except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
                 resp = refused(500, f"Factory Desk: this page failed: {_short(e)}\n")
-        body = resp.body.encode()
+        body = resp.body if isinstance(resp.body, bytes) else resp.body.encode()
         self.send_response(resp.status)
         for key, value in {**HEADERS, **resp.headers, "Content-Type": resp.content_type,
                            "Content-Length": str(len(body))}.items():

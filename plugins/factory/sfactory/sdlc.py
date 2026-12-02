@@ -37,6 +37,7 @@ KINDS = ("agent", "script", "human")  # an AI runs a skill · code runs · a per
 ON_FAIL_WORDS = ("stop", "continue")  # a script's on_fail, besides going back: {"back_to": step, "retries": n}
 PARALLEL = "parallel"  # the kind of a step that groups `steps`: they run one after another today
 ID = re.compile(r"[a-z][a-z0-9-]*")
+FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # a file a step keeps (sfactory/outputs.py names it the same)
 EVENT = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+")
 REF = re.compile(r"(factory|repo|skill):([a-z][a-z0-9-]*)")
 EXIT_TARGETS = ("next", "end")  # besides a step id
@@ -44,8 +45,8 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS. An agent step that (or
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
-    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after"}),
-    "script": frozenset({"on_fail", "announce", "env"}),
+    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes"}),
+    "script": frozenset({"on_fail", "announce", "env", "makes"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since"}),
 }
 COMMON_KEYS = frozenset({"id", "block", "stage", "description"})
@@ -322,6 +323,11 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return [] if isinstance(value, str) and value.strip() else [f"{key}: must be text"]
     if key == "asks":
         return one_of(catalog.asks)
+    if key == "makes":
+        ok = isinstance(value, list) and all(isinstance(v, str) and FILE_NAME.fullmatch(v) for v in value)
+        if not ok or len(set(value)) != len(value):
+            return ["makes: a list of distinct file names the step saves in its output folder, e.g. [\"notes.md\"]"]
+        return []
     if key == "announce":
         return [] if isinstance(value, str) and EVENT.fullmatch(value) else [f"announce: `{value}` is not an event name (source.what)"]
     if key == "exits":
@@ -732,6 +738,7 @@ def main(argv: list[str], cfg: Config) -> int:
     r1.add_argument("--billing", choices=["plan", "billed"], default="plan")
     r1.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
     for name, help_text in (("next", "what the run does next"), ("status", "the run and its recorded steps"),
+                            ("outputs", "what each step left: result, commit, files by kind, kept files"),
                             ("stop", "end the run where it is")):
         rs.add_parser(name, help=help_text).add_argument("run")
     rb = rs.add_parser("begin", help="an agent step starts: its `before` actions run")
@@ -927,7 +934,10 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
         if run is None:
             raise flow.FlowError(f"no run `{args.run}`")
         if args.run_action == "status":
-            out(run.as_dict() | {"actions": runlog.hooks(run.id)})
+            out(run.as_dict() | {"actions": runlog.hooks(run.id), "outputs": runlog.outputs(run.id)})
+            return 0
+        if args.run_action == "outputs":
+            print(flow.outputs_text(run))
             return 0
         if args.run_action == "stop":
             out(runlog.finish(run.id, "stopped").as_dict())

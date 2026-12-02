@@ -6,14 +6,17 @@ deterministic commands around its steps. The one record every executor writes (a
     set_root(run_id, root)                      a run's checkout, once known (the engine names its worktree after the run)
     begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
-    hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a check's command
+    hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a script step's command
+    output_begin / output_end / outputs(run_id)   what each step attempt left (D-31; sfactory/outputs.py finds it)
     finish(run_id, result) -> Run               the run ends: ok, failed, stopped, or a human outcome that ended it
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
 
 Store: SQLite `runs.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
 `$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts: runs exist only here.
-Only names, times, models, results and exit codes are kept: never a command's output.
+Only names, times, models, results and exit codes are kept, never a command's output; a step's outputs are kept as
+what changed (paths, kinds, line counts), its commit, its kept files' names and hashes, and its result's summary and
+links. The kept files themselves live in the output folders beside this file.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import secrets
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, task TEXT, session TEXT,
@@ -36,6 +40,9 @@ CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEG
 CREATE TABLE IF NOT EXISTS hooks(run TEXT, seq INTEGER, phase TEXT, name TEXT, kind TEXT, code INTEGER,
     seconds REAL, ts TEXT);
 CREATE TABLE IF NOT EXISTS trust_lost(project TEXT, process TEXT, step TEXT, at TEXT, reason TEXT, run TEXT);
+CREATE TABLE IF NOT EXISTS outputs(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, base TEXT, after TEXT DEFAULT '',
+    head TEXT DEFAULT '', commit_sha TEXT DEFAULT '', files TEXT DEFAULT '[]', kept TEXT DEFAULT '[]',
+    summary TEXT DEFAULT '', links TEXT DEFAULT '[]', note TEXT DEFAULT '', PRIMARY KEY(run, seq));
 """
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
 
@@ -216,6 +223,51 @@ def hooks(run_id: str) -> list[dict]:
             "SELECT seq, phase, name, kind, code, seconds, ts FROM hooks WHERE run=? ORDER BY ts", (run_id,))]
     finally:
         con.close()
+
+
+OUTPUT_COLUMNS = ("seq", "step", "attempt", "base", "after", "head", "commit_sha", "files", "kept", "summary", "links",
+                  "note")
+_JSON_COLUMNS = {"files", "kept", "links"}
+
+
+def output_begin(run_id: str, seq: int, step: str, attempt: int, base: str) -> None:
+    """A step attempt starts: the working tree it starts from (a snapshot's tree id)."""
+    con = connect()
+    try:
+        con.execute("INSERT OR IGNORE INTO outputs(run, seq, step, attempt, base) VALUES(?,?,?,?,?)",
+                    (run_id, seq, step, attempt, base))
+        con.commit()
+    finally:
+        con.close()
+
+
+def output_end(run_id: str, seq: int, **found: Any) -> None:
+    """What the attempt left: after (tree id), head, commit_sha, files, kept, summary, links, note."""
+    unknown = set(found) - set(OUTPUT_COLUMNS[4:])
+    if unknown:
+        raise RunLogError(f"unknown output fields {sorted(unknown)}")
+    if not found:
+        return
+    cols = ", ".join(f"{k}=?" for k in found)
+    values = [json.dumps(v) if k in _JSON_COLUMNS else v for k, v in found.items()]
+    con = connect()
+    try:
+        con.execute(f"UPDATE outputs SET {cols} WHERE run=? AND seq=?", (*values, run_id, seq))
+        con.commit()
+    finally:
+        con.close()
+
+
+def outputs(run_id: str) -> list[dict[str, Any]]:
+    """Every step attempt's outputs in the run, in order."""
+    con = connect()
+    try:
+        rows = con.execute(f"SELECT {', '.join(OUTPUT_COLUMNS)} FROM outputs WHERE run=? ORDER BY seq",
+                           (run_id,)).fetchall()
+    finally:
+        con.close()
+    return [{k: json.loads(v or "[]") if k in _JSON_COLUMNS else v for k, v in zip(OUTPUT_COLUMNS, row)}
+            for row in rows]
 
 
 def finish(run_id: str, result: str) -> Run:

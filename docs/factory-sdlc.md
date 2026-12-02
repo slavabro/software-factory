@@ -35,6 +35,7 @@ factory sdlc run start PROCESS [--task ID] [--billing plan|billed]   # a run in 
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
 factory sdlc run begin|end RUN STEP …                     # an agent step: its before / after actions run here
 factory sdlc run exec RUN STEP                            # a script step: its commands run here
+factory sdlc run outputs RUN                              # what each step left: result, commit, files by kind, kept files
 factory sdlc run answer RUN STEP OUTCOME                  # a human step's answer, which picks its exit
 ```
 
@@ -167,8 +168,8 @@ model = "sonnet"
 
 | Kind | Settings |
 |------|----------|
-| agent | `model`, `budget_minutes`, `instructions`, `before`, `after` |
-| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`) |
+| agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes` |
+| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes` |
 | human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `trusted_since` (with `until-trusted`) |
 
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
@@ -186,6 +187,26 @@ says which one each value came from.
 
 Processes that start each other through events in a loop are reported as a warning; the engine stops such a chain
 at the catalog's `chain_depth`.
+
+## What a step leaves
+
+Every agent and script step leaves three things (D-31, [designs/outputs.md](designs/outputs.md)); a human step
+leaves its decision.
+
+- **A result:** ok or failed, and an optional summary and links. To give them, the step writes `$FACTORY_RESULT`:
+  `{"summary": "…", "links": [{"label": "PR #12", "url": "https://…"}]}`.
+- **Repo changes:** the factory snapshots the working tree when the step starts and when it ends. It records each
+  changed path with its kind (code, tests, docs, config or stored data: `.factory.toml` `[files]` globs first, then
+  the factory's defaults) and its added and removed lines. It then commits what the step left uncommitted as one
+  commit named after the step. Only the paths the step touched go in, so a developer's own edits stay out.
+- **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`
+  (`<state>/outputs/<run>/<step>-<attempt>/`, beside the run log, never in the repo). An agent is told the folder
+  in its prompt; `begin` prints it as `context`. A step's `makes` names files it must keep, and ending ok without
+  one fails it.
+
+Scripts and actions see `$FACTORY_OUT` and `$FACTORY_RESULT` besides `$FACTORY_RUN`, `$FACTORY_STEP` and the rest.
+`factory sdlc run outputs RUN` prints it all. The Desk shows it on the run page, in a block's Output part, and as
+the block's "makes" line.
 
 ## Who checks what
 
