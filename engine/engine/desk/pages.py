@@ -1483,7 +1483,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
     return layout(view.name, "/projects", settings, None, body, crumbs)
 
 
-STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opus, verify, land"
+STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opus, verify"
 
 
 def setup_page(settings: EngineSettings, repo_name: str, skills: dict[str, str], form: str,
@@ -1494,7 +1494,8 @@ def setup_page(settings: EngineSettings, repo_name: str, skills: dict[str, str],
                    for name, does in skills.items())
     rows += ('<tr><td><code>approve</code></td><td>You decide: approve, ask for changes (back to the first step) or '
              'reject.</td></tr><tr><td><code>verify</code></td><td>The repo’s own checks ([verify] in .factory.toml); '
-             'a failure goes back to the agent step before it.</td></tr>')
+             'a failure goes back to the agent step before it.</td></tr><tr><td><code>open-pr</code></td><td>Pushes the '
+             'run’s branch and opens its PR; added at the end when the list leaves it out.</td></tr>')
     fields = (f'<label class="field">Flow id<input type="text" name="process" value="{e(v["process"])}" required '
               f'pattern="[a-z][a-z0-9-]*"></label>'
               f'<label class="field">Name<input type="text" name="name" value="{e(v["name"])}" required></label>'

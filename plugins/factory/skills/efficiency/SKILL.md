@@ -60,8 +60,8 @@ State the fix exactly (the line, the hook, the config key), where it goes, the o
 
 ## 5. File
 
-- A fix in the factory itself (a skill, hook, check or default here): a small PR on `$FACTORY_BRANCH-<slug>`
-  through `[land]`, like any change.
+- A fix in the factory itself (a skill, hook, check or default here): a small PR on `$FACTORY_BRANCH-<slug>`,
+  opened with `factory step open-pr --branch $FACTORY_BRANCH-<slug> --title "…" --body-file <file>`.
 - Anything else: a task. First `factory task exists "<title>"`; if it exists, skip it. Otherwise write the body to a
   file and `factory task new --title "<title>" --body-file <file> --priority 2`. When the task system is files in
   the repo, commit them on `$FACTORY_BRANCH-tasks` and land that branch, or they are lost when the run ends.

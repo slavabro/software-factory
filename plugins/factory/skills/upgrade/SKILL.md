@@ -69,8 +69,10 @@ Per PR group, on its own branch `$FACTORY_BRANCH-<group>` cut from the default b
 ## 6. Land
 
 Tasks you filed are files in the repo for some task systems: commit them on `$FACTORY_BRANCH-tasks` and land
-that branch like any other, or they are lost when the run ends. Land each PR through the repo's own procedure (`[land] with`: `skill:<name>` → invoke that skill; otherwise run
-the command). The repo's review gate and CI apply as for any change — never merge, never push the default branch.
+that branch like any other, or they are lost when the run ends. Open each PR with
+`factory step open-pr --branch <branch> --title "<title>" --body-file <file>` (it pushes the branch and opens the PR,
+or updates the open one). The repo's own gate (CI, review, the tower or the principal) merges it — never merge,
+never push the default branch.
 PR body: what moved (from → to), why it is safe (notes read, usage checked, verify + deprecation results),
 code changes, links to every release note read.
 

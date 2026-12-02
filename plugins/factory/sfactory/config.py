@@ -41,7 +41,7 @@ DEFAULT_ALLOWED_TOOLS = [
 # the guard hook (sfactory/guard.py), which matches the refspec itself rather than a substring of the command.
 DEFAULT_DISALLOWED_TOOLS = [
     "Bash(gh pr merge*)", "Bash(gh api *merge*)", "Bash(gh api -X*)", "Bash(gh api --method*)", "Bash(gh repo *)",
-    "Bash(gh secret *)", "Bash(gh release create*)", "Bash(gh api graphql*)", "Bash(git push*--force*)",
+    "Bash(gh secret *)", "Bash(gh release create*)", "Bash(factory step publish-release*)", "Bash(gh api graphql*)", "Bash(git push*--force*)",
     "Bash(git push*-f *)", "Bash(git push*--delete*)", "Bash(git reset --hard*)", "Bash(git stash*)",
     "Bash(rm -rf /*)", "Bash(rm -rf ~*)", "Bash(sudo *)", "Bash(curl *|*sh*)",
 ]
@@ -143,7 +143,6 @@ class Config:
     name: str = ""
     default_branch: str = "main"
     verify: list[str] = field(default_factory=lambda: ["make ci"])  # proves the code still works
-    land: str = "skill:land"  # "skill:<name>" or a shell command that opens the PR
     # Tasks: "factory" = the factory's task system (docs/tasks/, `factory task`); "commands" = new/exists below.
     tasks_system: str = "factory"
     tasks_legacy_duplicate_ids: list[str] = field(default_factory=list)  # IDs that shipped twice before IDs were checked
@@ -180,7 +179,6 @@ class ConfigError(ValueError):
 SECTIONS = {
     "repo": {"name", "default_branch"},
     "verify": {"commands"},
-    "land": {"with"},
     "tasks": {"system", "new", "exists", "legacy_duplicate_ids", "id_pattern"},
     "worktree": {"setup", "path"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
@@ -325,7 +323,6 @@ def parse(root: Path, text: str | None, path: Path) -> Config:
     cfg.name = str(repo.get("name", cfg.name))
     cfg.default_branch = str(repo.get("default_branch", cfg.default_branch))
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
-    cfg.land = str(raw.get("land", {}).get("with", cfg.land))
     tasks = raw.get("tasks", {})
     cfg.tasks_system = str(tasks.get("system", "commands" if {"new", "exists"} & set(tasks) else cfg.tasks_system))
     if cfg.tasks_system not in ("factory", "commands"):

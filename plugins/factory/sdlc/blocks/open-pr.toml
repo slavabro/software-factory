@@ -1,0 +1,5 @@
+kind = "script"
+name = "Open the PR"
+does = "Pushes the run's branch and opens its PR on the default branch, or updates the one already open. The PR's body is the run's record: each step's result, its commits and the files it changed by kind, with the `body` input below it. The PR's link is the step's result. It never pushes the default branch; merging is the project's own gate."
+run = ["factory step open-pr"]
+runs_in = ["session", "engine"]

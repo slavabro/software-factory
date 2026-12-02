@@ -99,17 +99,17 @@ on its PR.
   - [x] a Templates page with Preview, Override (as a PR) and "changed since you copied".
 
 ### 4. Delivery
-- [ ] **Open the PR** (`factory step open-pr`):
-  - [ ] pushes the run's branch and opens the PR, or updates it if one is open;
-  - [ ] the PR body is the run's record (steps, commits, files by kind);
-  - [ ] the PR's link is the step's result;
-  - [ ] it refuses to push the default branch.
-- [ ] **Publish the release** (`factory step publish-release`):
-  - [ ] waits for the run's PR to merge (with a time limit);
-  - [ ] creates or updates the release with a kept file as its notes;
-  - [ ] the tag is from an input, else the run's task.
-- [ ] **Add to a file** (`factory step add-to-file`) puts a kept file at the top or bottom of a repo file.
-- [ ] `factory sdlc init` builds a flow ending in Open the PR (`open-pr`). The unused `[land]` key is gone.
+- [x] **Open the PR** (`factory step open-pr`):
+  - [x] pushes the run's branch and opens the PR, or updates it if one is open;
+  - [x] the PR body is the run's record (steps, commits, files by kind);
+  - [x] the PR's link is the step's result;
+  - [x] it refuses to push the default branch.
+- [x] **Publish the release** (`factory step publish-release`):
+  - [x] waits for the run's PR to merge (with a time limit);
+  - [x] creates or updates the release with a kept file as its notes;
+  - [x] the tag is from an input, else the run's task.
+- [x] **Add to a file** (`factory step add-to-file`) puts a kept file at the top or bottom of a repo file.
+- [x] `factory sdlc init` builds a flow ending in Open the PR (`open-pr`). The unused `[land]` key is gone.
 - [ ] FamilyOffice's flows move to the three kinds and to Open the PR, in its own PR.
 
 ### 5. What you see

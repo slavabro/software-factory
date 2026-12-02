@@ -487,7 +487,9 @@ class InitTests(Base):
         entries = flow.plan(sdlc.load(config.load(repo)), "feature-delivery")
         self.assertEqual([(e["id"], e["kind"]) for e in entries], [
             ("design-task", "agent"), ("approve", "human"), ("implement-feature", "agent"), ("verify", "script"),
-            ("land", "agent")])
+            ("land", "agent"), ("open-pr", "script")])  # a flow delivers through a PR, added when not given
+        given = flow.build_process("x", "X", flow.parse_steps("open-pr, land"), {"land": ""}, ["opus"])
+        self.assertEqual([s["id"] for s in given["steps"]], ["open-pr", "land"])
         self.assertEqual((entries[0]["runs"], entries[2]["runs"], entries[2]["model"]),
                          ("conversation", "subagent", "opus"))
         self.assertEqual(entries[1]["exits"], {"changes": "design-task", "rejected": "end"})

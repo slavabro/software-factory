@@ -30,7 +30,8 @@ factory sdlc new PROCESS --from STARTER  # copy a starter into <dir>/processes/ 
 factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
-factory sdlc init --steps a,b:opus,approve,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills
+factory sdlc init --steps a,b:opus,approve,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills, ending in open-pr
+factory step open-pr | publish-release | add-to-file   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
@@ -255,6 +256,22 @@ changed since.
 On the Desk, a block's panel has an Inputs part: each input picked from lists (files earlier steps make, templates,
 sources), saved through the draft. A project's Templates page lists every template with whose file is used, a
 preview, and Override as a PR.
+
+## Delivery
+
+Delivery is ready-made Scripts: mechanisms every project shares. Policy stays the project's: how its PRs merge, where
+it deploys (its own Script block, `touches = "deploy"`) and what its documents say. Each reads its inputs and writes
+its result, so its link shows on the run page.
+
+| Block | What it does | Inputs |
+|---|---|---|
+| `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind. It refuses to push the default branch: start a session run on a branch of its own | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
+| `factory:publish-release` (Publish the release) | waits for the run's PR to merge (`wait_minutes`, 45 by default), then creates the release on the default branch, or replaces the notes of the one that exists | `notes` (required), `tag` (else the run's task), `wait_minutes` |
+| `factory:add-to-file` (Add to a file) | puts a kept file into a repo file, at the top (below its title and first paragraph) or the bottom; committed with the step | `file`, `to` (required), `at` |
+
+`factory sdlc init` ends every flow it builds with Open the PR. The repo's own gate merges the PR: its CI, its
+review, the tower or the principal. An agent may run `factory step open-pr` (the upgrade skill does, once per
+grouped PR, with `--branch` and `--body-file`), but never `publish-release`.
 
 ## Who checks what
 
