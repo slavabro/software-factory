@@ -10,9 +10,9 @@ PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "factory"
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
-from sfactory import config, cost, events, flow, outputs, runlog, runner, sdlc, sdlcdiff, sources, templates, usage  # noqa: E402,E501
+from sfactory import brief, config, cost, events, flow, outputs, runlog, runner, sdlc, sdlcdiff, sources, templates, usage  # noqa: E402,E501
 from sfactory import engine as install  # noqa: E402
 from sfactory import status  # noqa: E402
 
-__all__ = ["config", "cost", "events", "flow", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status",
+__all__ = ["brief", "config", "cost", "events", "flow", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status",
            "templates", "usage"]

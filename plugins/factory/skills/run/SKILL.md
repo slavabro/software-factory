@@ -36,8 +36,11 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   <task> and follow it to its end. <instructions> <context> Reply with what you changed and whether it succeeded."
   Then `end` with `ok` or `failed` from its reply.
 - **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`.
-- **`ask`**: ask the principal with AskUserQuestion: the step's name and `shows`, with the outcomes as options
-  (`approved`, `changes`, `rejected`). Then `factory sdlc run answer RUN STEP <outcome>`.
+- **`ask`**: run `factory brief RUN --step STEP` and show its text to the principal as it prints: the views, the kept files in full, the form's answers and its boxes. (Its written views come from one
+  cheap agent pass, kept per commit.) Then ask with AskUserQuestion: the step's name and `shows`, with the outcomes
+  as options (`approved`, `changes`, `rejected`). When the brief has a form with boxes, ask first, as a multi-select,
+  which boxes hold. Approve only when every box is ticked, with `factory sdlc run answer RUN STEP approved --ticked`;
+  otherwise answer `changes`. Send any other outcome as `factory sdlc run answer RUN STEP <outcome>`.
 
 An `after` action that is not blocking may fail while the step stays ok: mention it, don't stop.
 

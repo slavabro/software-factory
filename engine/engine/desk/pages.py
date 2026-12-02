@@ -433,14 +433,16 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
         head = (f'<div class="row"><strong>{e(i["step_name"])}</strong> <span class="note">· {e(i["name"])} · '
                 f'{e(i["project"])}{" · " + e(i["task"]) if i.get("task") else ""} · waiting {e(since)}</span></div>')
         shows = f'<p class="note">{e(i["shows"])}</p>' if i.get("shows") else ""
+        brief_link = link(decide_url(i["run"], i["step"]), "Review and approve…" if i.get("boxes") else "Open the brief")
         if i.get("executor") != "engine":
-            act = '<p class="note">This run is in a developer’s session: answer it there.</p>'
+            act = f'<p class="note">This run is in a developer’s session: answer it there. {brief_link}</p>'
         elif form:
-            outcomes = [o for o in ("approved", "changes", "rejected") if o in i.get("outcomes", [])]
+            outcomes = [o for o in ("approved", "changes", "rejected") if o in i.get("outcomes", [])
+                        and not (o == "approved" and i.get("boxes"))]  # a form's boxes are ticked on its page
             act = actions(*(post_form("answer", {"run": i["run"], "step": i["step"], "outcome": o},
-                                      OUTCOME_LABELS.get(o, o), form) for o in outcomes))
+                                      OUTCOME_LABELS.get(o, o), form) for o in outcomes), brief_link)
         else:
-            act = ""
+            act = f'<p class="note">{brief_link}</p>'
         link_html = link(f'/run?repo={quote(i["project"])}&process={quote(i["process"])}&id={quote(i["run"])}',
                          "Open the run")
         trust = f'<p class="note">{trust_words(i.get("trust_lost"))}</p>' if i.get("trust_lost") else ""
@@ -459,6 +461,71 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
         rows += f'<li>{head}{shows}{act}{trust}<p class="note">{link_html}</p></li>'
     return (f'<section class="inbox"><h2>Waiting for you <span class="count">{len(items)}</span></h2>'
             f'<ul class="plain needs">{rows}</ul></section>')
+
+
+def decide_url(run_id: str, step: str) -> str:
+    return "/decide?" + urlencode({"run": run_id, "step": step})
+
+
+def _brief_text(text: str) -> str:
+    """A view's Markdown as plain text: a page never runs what an agent wrote; fenced blocks keep their lines."""
+    return f'<pre class="text brief">{e(text.strip())}</pre>' if text.strip() else ""
+
+
+def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting: bool) -> str:
+    """A decision, as `factory brief` prints it: the views by group, the kept files in full, the form's answers and
+    boxes, then the answers. Approve needs every box ticked (checked again on the server)."""
+    parts, group = [], ""
+    for v in b["views"]:
+        if v["group_name"] != group:
+            group = v["group_name"]
+            parts.append(f"<h2>{e(group)}</h2>")
+        if v.get("pending"):
+            body = f'<p class="note">Not written yet: {e(v["pending"])}</p>'
+        elif not v["applies"]:
+            body = '<p class="note">Doesn’t apply to this run.</p>'
+        else:
+            body = _brief_text(v["text"]) + ("<p>" + " · ".join(
+                link(kept_url(b["run"], i["seq"], i["name"]), f'{i["name"]} from {i["from"]}') for i in v["items"])
+                + "</p>" if v.get("items") else "")
+        parts.append(f'<section class="card view"><h3>{e(v["name"])}</h3>{body}</section>')
+    for f in b["files"]:
+        if f["missing"]:
+            body = '<p class="note">Not kept in this run.</p>'
+        elif f["text"] is not None:
+            body = _brief_text(f["text"])
+        else:
+            body = f'<p>{link(kept_url(b["run"], f["seq"], f["name"]), "Open " + f["name"])}</p>'
+        parts.append(f'<section class="card view"><h3>📄 {e(f["name"])} <span class="note">from {e(f["from"])}</span>'
+                     f'</h3>{body}</section>')
+    boxes = ""
+    if b["form"]:
+        answers = "".join(f'<h3>{e(s["title"])}</h3>' + (_brief_text(s["answer"]) or '<p class="note">Not answered.</p>')
+                          for s in b["form"]["sections"])
+        parts.append(f'<section class="card view"><h2>Form: {e(b["form"]["template"])}</h2>{answers}</section>')
+        boxes = "".join(f'<label class="check"><input type="checkbox" name="box-{i}"> {e(x)}</label>'
+                        for i, x in enumerate(b["form"]["boxes"]))
+    if not waiting:
+        act = '<p class="note">This decision is no longer waiting.</p>'
+    elif b["executor"] != "engine":
+        act = (f'<p class="note">This run is in a developer’s session: answer it there with '
+               f'<code>{e(b["answer"])}</code>.</p>')
+    elif form:
+        buttons = "".join(f'<button type="submit" name="outcome" value="{o}"{"" if o == "approved" else " class=secondary"}>'
+                          f'{e(OUTCOME_LABELS.get(o, o))}</button>'
+                          for o in ("approved", "changes", "rejected") if o in b["outcomes"])
+        tick = (f'<fieldset class="boxes"><legend>Before you approve, tick each</legend>{boxes}</fieldset>'
+                if boxes else "")
+        act = (f'<form method="post" action="/act/answer" class="decide">'
+               f'{hidden({"run": b["run"], "step": b["step"], "form": form})}{tick}'
+               f'<div class="actions">{buttons}</div></form>')
+    else:
+        act = ""
+    lede = (f'{e(b["set_name"])} · {e(b["detail"])}' + (f' · {e(b["shows"])}' if b["shows"] else "")
+            + (f' · <span class="note">written views: {e(b["written"])}</span>' if b["written"] else ""))
+    crumbs = (f'<p class="crumbs">{link("/", "Overview")} › {e(b["name"])} · {e(b["task"] or b["run"])}</p>')
+    body = f'<p class="lede">{lede}</p>{"".join(parts)}<section class="card confirm">{act}</section>'
+    return layout(f'{b["step_name"]} · {b["name"]}', "", settings, None, body, crumbs)
 
 
 def untrust_notice(step: str) -> str:
@@ -1056,6 +1123,57 @@ def size_words(n: int) -> str:
     return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
 
 
+GROUP_WORDS = {"change": "The change", "code": "The code", "judgement": "Judgement and money"}
+
+
+def review_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
+    """What a decision shows: its starting set, views by group, kept files in full, how much and its form; then the
+    form to change it (through the draft)."""
+    sees = entry.get("sees") or {}
+    chosen = set(sees.get("views", []))
+    names = {x["id"]: x["name"] for x in view.plan}
+    groups: dict[str, list[tuple[str, str, str]]] = {}
+    for vid, name, group, does in view.views:
+        groups.setdefault(group, []).append((vid, name, does))
+    rows = [("Starting set", e(sees.get("set_name", ""))), ("How much", e(sees.get("detail", "")))]
+    for group, items in groups.items():
+        shown = [n for vid, n, _ in items if vid in chosen]
+        rows.append((GROUP_WORDS.get(group, group), e(", ".join(shown)) if shown else '<span class="note">none</span>'))
+    files = sees.get("files") or []
+    rows.append(("Files in full", e(", ".join(f"{f['file']} from {names.get(f['from'], f['from'])}" for f in files))
+                 if files else '<span class="note">none</span>'))
+    rows.append(("Form", e(sees["form"]) if sees.get("form") else '<span class="note">none</span>'))
+    shown_now = facts(rows)
+    if not form:
+        return shown_now
+    ids = [x["id"] for x in view.plan]
+    earlier = view.plan[:ids.index(entry["id"])] if entry["id"] in ids else []
+    sets = "".join(f'<option value="{e(sid)}"{" selected" if sid == sees.get("set") else ""}>{e(name)}</option>'
+                   for sid, name, _, _ in view.review_sets)
+    boxes = ""
+    for group, items in groups.items():
+        boxes += (f'<fieldset class="setting wide"><legend>{e(GROUP_WORDS.get(group, group))}</legend>' + "".join(
+            f'<label class="check" title="{e(does)}"><input type="checkbox" name="view-{e(vid)}"'
+            f'{" checked" if vid in chosen else ""}> {e(name)}</label>' for vid, name, does in items) + "</fieldset>")
+    kept = {(f["from"], f["file"]) for f in files}
+    made = "".join(f'<label class="check"><input type="checkbox" name="file-{e(x["id"])}:{e(m)}"'
+                   f'{" checked" if (x["id"], m) in kept else ""}> 📄 {e(m)} from {e(x["name"])}</label>'
+                   for x in earlier for m in x.get("makes") or [])
+    detail = "".join(f'<option value="{d}"{" selected" if d == sees.get("detail") else ""}>{w}</option>'
+                     for d, w in (("short", "Short"), ("everything", "Everything")))
+    forms = '<option value="">None</option>' + "".join(
+        f'<option value="{e(n)}"{" selected" if n == sees.get("form") else ""}>{e(n)}</option>'
+        for n, _, _ in view.templates)
+    inner = (f'<div class="setting"><label>Starting set</label><select name="set">{sets}</select></div>'
+             f'<div class="setting"><label>How much</label><select name="detail">{detail}</select></div>{boxes}'
+             + (f'<fieldset class="setting wide"><legend>Files shown in full</legend>{made}</fieldset>' if made else "")
+             + f'<div class="setting"><label>Your form</label><select name="form">{forms}</select></div>')
+    change = draft_form({"repo": view.repo_name, "process": view.process, "step": entry["id"], "op": "set-review"},
+                        inner, "Add to the draft", form,
+                        note="Views left as the set has them follow the set; a form’s boxes are ticked before Approve.")
+    return shown_now + '<details class="add"><summary>Change what you see…</summary>' + change + "</details>"
+
+
 def inputs_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
     """A step's inputs, each with what it is and Remove; a form to give one, picked from lists (through the draft)."""
     names = {x["id"]: x["name"] for x in view.plan}
@@ -1148,6 +1266,11 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         parts.append(section("Spend", f"{usd(cost)} in 30 days" if spend["tokens"] else "none in 30 days",
                              facts(_spend_rows(spend, entry, est)) if spend["tokens"]
                              else '<p class="note">No session counted for this step in 30 days.</p>'))
+    if entry["kind"] == "human":
+        sees = entry.get("sees") or {}
+        parts.append(section("What you see", e(f"{sees.get('set_name', 'Quick look')}, {len(sees.get('views', []))} "
+                                               "views" + (f", form {sees['form']}" if sees.get("form") else "")),
+                             review_html(view, entry, form)))
     if entry["kind"] != "human":
         given = entry.get("inputs") or {}
         missing = [t for t in entry.get("takes") or [] if t not in given]
@@ -2069,6 +2192,12 @@ select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--
 min-height:44px;padding:0 10px}
 pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
 background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px}
+pre.text.brief{max-height:60vh;overflow:auto}
+section.view h3{margin:0 0 6px}
+label.check{display:flex;gap:8px;align-items:center;min-height:44px}
+label.check input{width:20px;height:20px}
+fieldset.boxes,fieldset.setting{border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin:8px 0}
+form.decide .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 @media (max-width:640px){
 form.settings,div.settings{grid-template-columns:1fr}
 ul.actions-list li{grid-template-columns:1fr}

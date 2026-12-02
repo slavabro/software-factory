@@ -20,6 +20,9 @@
     factory step add-to-file [--file F] [--to PATH] [--at top|bottom]
                                            put a kept file at the top (below the title) or bottom of a repo file
                                            (each `step` option defaults to the step's input of that name)
+    factory brief RUN [--step S] [--json] [--facts-only]
+                                           what a waiting decision shows: its views, kept files, form (D-31)
+    factory inbox [--json]                 every decision that waits, from sessions and the engine, with its answer
     factory doc check [DOC] [--template T] every section of a document's template answered (default: the step's
                                            inputs `document` and `template`, $FACTORY_IN_DOCUMENT / _TEMPLATE)
     factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `upgrade`);
@@ -77,6 +80,57 @@ def task(argv: list[str], repo: Path | None) -> int:
     for k, v in values.items():
         cmd = cmd.replace("{" + k + "}", shlex.quote(v))
     return subprocess.run(cmd, shell=True, cwd=cfg.root).returncode
+
+
+def show_brief(args: argparse.Namespace) -> int:
+    """`factory brief RUN`: built from the run's checkout when it is there (and kept), else as it was kept when the
+    run started waiting (an engine run's worktree is gone by then)."""
+    from . import brief, flow, runlog
+
+    run = runlog.get(args.run)
+    if run is None:
+        print(f"factory brief: no run `{args.run}`", file=sys.stderr)
+        return 1
+    step = args.step or (run.open_step.step if run.open_step else "")
+    if not step:
+        print(f"factory brief: run `{run.id}` waits for no decision (give --step)", file=sys.stderr)
+        return 1
+    found = None
+    root = Path(run.root)
+    if root.is_dir():
+        try:
+            cfg = config_mod.load(root)
+            with flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+                found = brief.build(project, run, step, write=not args.facts_only)
+            brief.save(found)
+        except (flow.FlowError, config_mod.ConfigError) as e:
+            print(f"factory brief: {e}", file=sys.stderr)
+            return 1
+    found = found or brief.load(run.id, step)
+    if found is None:
+        print(f"factory brief: run `{run.id}`'s checkout is gone and no brief was kept for {step}", file=sys.stderr)
+        return 1
+    print(json.dumps(found, indent=2) if args.json else brief.text(found))
+    return 0
+
+
+def show_inbox(as_json: bool) -> int:
+    from . import brief
+
+    items = brief.waiting()
+    if as_json:
+        print(json.dumps(items, indent=2))
+        return 0
+    if not items:
+        print("Nothing waits for you.")
+        return 0
+    for i in items:
+        where = "the engine" if i["executor"] == "engine" else "a session"
+        print(f"{i['step_name']} · {i['name']} · {i['project']}" + (f" · {i['task']}" if i["task"] else "")
+              + f" · in {where} since {i['since']}")
+        print(f"  factory brief {i['run']}")
+        print(f"  {i['answer'].replace('OUTCOME', ' | '.join(i['outcomes'] or ['OUTCOME']))}")
+    return 0
 
 
 def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
@@ -203,6 +257,13 @@ def main(argv: list[str] | None = None) -> int:
     dc = sub.add_parser("doc").add_subparsers(dest="action", required=True).add_parser("check")
     dc.add_argument("document", nargs="?", type=Path)
     dc.add_argument("--template", default="", help="a template's name, or its file")
+    bf = sub.add_parser("brief")
+    bf.add_argument("run")
+    bf.add_argument("--step", default="", help="a decision of the run (default: the one it waits for)")
+    bf.add_argument("--json", action="store_true")
+    bf.add_argument("--facts-only", action="store_true", help="no agent pass: the written views wait")
+    ib = sub.add_parser("inbox")
+    ib.add_argument("--json", action="store_true")
     st = sub.add_parser("step").add_subparsers(dest="action", required=True)
     so = st.add_parser("open-pr")
     so.add_argument("--branch", default="")
@@ -232,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("capability")
     rn.add_argument("--dry-run", action="store_true")
     rn.add_argument("--keep", action="store_true", help="keep the worktree even if nothing was pushed")
-    for p in (sc, dp, rn, spc, es, eh, dc, so, sr, sa):
+    for p in (sc, dp, rn, spc, es, eh, dc, so, sr, sa, bf, ib):
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
@@ -272,6 +333,10 @@ def main(argv: list[str] | None = None) -> int:
         return doc_check(cfg, args.document, args.template)
     if args.cmd == "step":
         return step(cfg, args)
+    if args.cmd == "brief":
+        return show_brief(args)
+    if args.cmd == "inbox":
+        return show_inbox(args.json)
     if args.cmd == "efficiency" and args.action == "scan":
         try:
             report = efficiency.scan(cfg, since=args.since, all_repos=True if args.all else None)

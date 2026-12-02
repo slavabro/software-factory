@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .config import Config
+from .config import CONFIG_NAME, Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
 KNOWN_EXECUTORS = ("session", "engine")  # where a skill can run as an agent step (CI runs checks only)
@@ -48,7 +48,7 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 KIND_SETTINGS: dict[str, frozenset[str]] = {
     "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs"}),
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs"}),
-    "human": frozenset({"asks", "shows", "exits", "trusted_since"}),
+    "human": frozenset({"asks", "shows", "exits", "trusted_since", "review"}),
 }
 COMMON_KEYS = frozenset({"id", "block", "stage", "description"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
@@ -80,6 +80,8 @@ class Catalog:
     resources: dict[str, str]
     events: dict[str, str]
     defaults: dict[str, dict[str, Any]]
+    views: dict[str, dict[str, str]] = field(default_factory=dict)  # id -> group, name, made, does (in order)
+    review_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, views, detail
 
 
 @dataclass
@@ -143,7 +145,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     lists = ("models", "asks", "executors", "human_outcomes")
     tables = ("resources", "events")
     ints = ("trust_after", "max_retries", "chain_depth")
-    known = set(lists) | set(tables) | set(ints) | {"defaults"}
+    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
     for key in lists:
@@ -160,12 +162,22 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     defaults = raw.get("defaults", {})
     if unknown := sorted(set(defaults) - set(KINDS)):
         raise SdlcError(f"{path}: [defaults] for unknown kinds {unknown}")
+    views, review_sets = raw.get("views", {}), raw.get("review_sets", {})
+    problems = []
+    for vid, view in views.items():
+        if not (isinstance(view, dict) and set(view) == {"group", "name", "made", "does"}
+                and view.get("group") in VIEW_GROUPS and view.get("made") in ("fact", "written")
+                and all(isinstance(v, str) and v for v in view.values())):
+            problems.append(f"[views.{vid}]: group ({', '.join(VIEW_GROUPS)}), name, made (fact or written) and does")
+    for sid, rset in review_sets.items():
+        if not (isinstance(rset, dict) and set(rset) == {"name", "views", "detail"} and isinstance(rset["name"], str)
+                and _strs(rset["views"]) and set(rset["views"]) <= set(views) and rset["detail"] in DETAIL):
+            problems.append(f"[review_sets.{sid}]: name, views (known views) and detail ({', '.join(DETAIL)})")
     catalog = Catalog(
         models=raw["models"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"],
         trust_after=raw["trust_after"], max_retries=raw["max_retries"], chain_depth=raw["chain_depth"],
-        resources=raw["resources"], events=raw["events"], defaults=defaults,
+        resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
     )
-    problems = []
     for kind, values in defaults.items():
         problems += [f"[defaults.{kind}] {key}: not a {kind} setting" for key in values if key not in KIND_SETTINGS[kind]]
         for key, value in values.items():
@@ -331,6 +343,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return one_of(catalog.asks)
     if key == "inputs":
         return input_shape_problems(value)
+    if key == "review":
+        return review_shape_problems(value, catalog)
     if key == "makes":
         ok = isinstance(value, list) and all(isinstance(v, str) and FILE_NAME.fullmatch(v) for v in value)
         if not ok or len(set(value)) != len(value):
@@ -445,9 +459,49 @@ def input_shape_problems(value: Any) -> list[str]:
     return found
 
 
+VIEW_GROUPS = {"change": "The change", "code": "The code", "judgement": "Judgement and money"}
+DETAIL = ("short", "everything")
+REVIEW_KEYS = ("set", "views", "files", "detail", "form")
+
+
+def review_shape_problems(value: Any, catalog: Catalog, where: str = "review") -> list[str]:
+    """A decision's `review` (or .factory.toml [review], without files): a starting set, views, kept files shown in
+    full, how much, and a form (a template's name)."""
+    if not isinstance(value, dict):
+        return [f"{where}: a table of {', '.join(REVIEW_KEYS)}"]
+    found = [f"{where}.{k}: unknown (known: {', '.join(REVIEW_KEYS)})" for k in value if k not in REVIEW_KEYS]
+    if "set" in value and value["set"] not in catalog.review_sets:
+        found.append(f"{where}.set: `{value['set']}` is not a starting set ({', '.join(catalog.review_sets)})")
+    if "views" in value and not (_strs(value["views"]) and set(value["views"]) <= set(catalog.views)):
+        found.append(f"{where}.views: a list of views ({', '.join(catalog.views)})")
+    if "detail" in value and value["detail"] not in DETAIL:
+        found.append(f"{where}.detail: {' or '.join(DETAIL)}")
+    if "form" in value and not (isinstance(value["form"], str) and value["form"]):
+        found.append(f"{where}.form: a template's name")
+    files = value.get("files", [])
+    if not (isinstance(files, list) and all(isinstance(f, dict) and set(f) == {"from", "file"}
+                                            and all(isinstance(v, str) and v for v in f.values()) for f in files)):
+        found.append(f'{where}.files: a list of {{"from": step, "file": name}}')
+    return found
+
+
+def effective_review(project: "Project", entry: dict[str, Any]) -> dict[str, Any]:
+    """What a decision shows: its `review`, over .factory.toml [review], over the Quick look set. The set gives the
+    views and how much unless they are given."""
+    own, base = dict(entry.get("review") or {}), project.cfg.review
+    sid = own.get("set") or base.set or "quick"
+    rset = project.catalog.review_sets.get(sid) or {"name": sid, "views": [], "detail": "short"}
+    views = own.get("views") or (base.views if not own.get("set") and base.views else None) or rset["views"]
+    order = list(project.catalog.views)
+    return {"set": sid, "set_name": rset["name"],
+            "views": sorted(dict.fromkeys(v for v in views if v in project.catalog.views), key=order.index),
+            "detail": own.get("detail") or (base.detail if not own.get("set") else "") or rset["detail"],
+            "files": list(own.get("files") or []), "form": own.get("form") or base.form}
+
+
 def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
     """What the shape check can't see: a `from` names an earlier step that makes that file, a template resolves, a
-    source exists, and every input a block takes is given."""
+    source exists, and every input a block takes is given; a decision's files and form likewise."""
     from . import sources, templates
 
     found: list[str] = []
@@ -479,6 +533,17 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
             missing = [t for t in block.takes if t not in given]
             if missing:
                 found.append(f"{label}: block `{block.ref}` takes inputs " + ", ".join(f"`{m}`" for m in missing))
+        review = values.get("review", (None, ""))[0]
+        if isinstance(review, dict):
+            for f in review.get("files", []) if isinstance(review.get("files"), list) else []:
+                if not isinstance(f, dict) or not isinstance(f.get("file"), str):
+                    continue
+                if f.get("from") not in made:
+                    found.append(f"{label}: review.files: `{f.get('from')}` is not an earlier step")
+                elif f["file"] not in made[f["from"]]:
+                    found.append(f"{label}: review.files: step `{f['from']}` doesn't make `{f['file']}`")
+            if isinstance(review.get("form"), str) and review["form"] not in names:
+                found.append(f"{label}: review.form: no template `{review['form']}`")
         if isinstance(step.get("id"), str):
             makes = values.get("makes", ([], ""))[0]
             made[step["id"]] = list(makes) if isinstance(makes, list) else []
@@ -691,6 +756,13 @@ def check(cfg: Config) -> Report:
         events |= emitted(proc, project.blocks)
     for pid, proc in project.processes.items():
         report.errors += [f"{project.paths[pid]}: {p}" for p in process_problems(proc, project, events)]
+    own = {k: v for k, v in vars(cfg.review).items() if v}
+    report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
+    if cfg.review.form:
+        from . import templates
+
+        if templates.resolve(project.dir, cfg.review.form) is None:
+            report.errors.append(f"{cfg.root / CONFIG_NAME}: [review] form: no template `{cfg.review.form}`")
     for block in project.blocks.values():
         if block.ref.startswith("repo:") and block.kind == "agent" and block.skill and not any(
                 (cfg.root / d / block.skill / "SKILL.md").is_file() for d in cfg.sdlc.skills_dirs):
@@ -833,6 +905,7 @@ def main(argv: list[str], cfg: Config) -> int:
     ra.add_argument("run")
     ra.add_argument("step")
     ra.add_argument("outcome")
+    ra.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     sub.add_parser("starters", help="the factory's ready-made flows")
     np = sub.add_parser("new", help="start a flow from a starter")
     np.add_argument("process")
@@ -1096,6 +1169,11 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             elif args.run_action == "exec":
                 result = flow.execute(merged, run.id, args.step)
             else:
+                from . import brief
+
+                if left := brief.unticked(merged, run.process, args.step, args.outcome, bool(args.ticked)):
+                    raise flow.FlowError("tick every box of the form before you approve (then --ticked): "
+                                         + "; ".join(left))
                 result = flow.answer(merged, run.id, args.step, args.outcome)
             fresh = runlog.get(run.id)
             assert fresh is not None

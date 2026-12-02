@@ -33,3 +33,91 @@ on_fail = "stop"
 
 [defaults.human]
 asks = "always"
+
+# What a "You decide" step can show (D-31). Each view is in one group, made from the run's record ("fact") or by one
+# cheap agent pass per head commit ("written"); a view that doesn't apply to a run shows nothing.
+[views.summary]
+group = "change"
+name = "Summary"
+made = "written"
+does = "what the run changed and why, in plain words"
+
+[views.mockup]
+group = "change"
+name = "Mockup"
+made = "fact"
+does = "the pages and pictures earlier steps kept, to open"
+
+[views.architecture]
+group = "change"
+name = "Architecture"
+made = "written"
+does = "the parts the change adds or moves, and how they connect"
+
+[views.stored_data]
+group = "change"
+name = "Stored data"
+made = "fact"
+does = "changes to schemas and migrations, with their diff"
+
+[views.blast_radius]
+group = "code"
+name = "Blast radius"
+made = "fact"
+does = "how much changed, of which kind, in which folders"
+
+[views.code_diff]
+group = "code"
+name = "Code diff"
+made = "fact"
+does = "the code and test changes, as a diff"
+
+[views.tests_ci]
+group = "code"
+name = "Tests and CI"
+made = "fact"
+does = "the tests changed, and the result of every check the run ran"
+
+[views.risks]
+group = "judgement"
+name = "Risks"
+made = "written"
+does = "what could go wrong, and what would show it"
+
+[views.choices]
+group = "judgement"
+name = "Choices made"
+made = "written"
+does = "the decisions the agents took that you might have taken differently"
+
+[views.cost]
+group = "judgement"
+name = "Cost"
+made = "fact"
+does = "the run's tokens and cost, per step"
+
+# Starting sets a "You decide" step (or .factory.toml [review]) picks from; `detail` is short or everything.
+[review_sets.quick]
+name = "Quick look"
+views = ["summary"]
+detail = "short"
+
+[review_sets.document]
+name = "Document review"
+views = ["summary"]
+detail = "everything"
+
+[review_sets.design]
+name = "Design review"
+views = ["summary", "mockup", "architecture", "choices", "risks"]
+detail = "short"
+
+[review_sets.code]
+name = "Code review"
+views = ["summary", "blast_radius", "code_diff", "tests_ci", "stored_data", "risks", "cost"]
+detail = "short"
+
+[review_sets.everything]
+name = "Everything"
+views = ["summary", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
+detail = "everything"

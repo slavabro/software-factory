@@ -1,0 +1,411 @@
+"""The brief: what a person sees before they decide (D-31, docs/designs/outputs.md section 5).
+
+A "You decide" step's `review` (over .factory.toml [review], over the Quick look set) picks views, kept files shown
+in full, how much, and a form. The brief is built from what the run's steps left:
+
+- fact views from the record: Blast radius, Code diff, Tests and CI, Stored data, Mockup, Cost;
+- written views (Summary, Architecture, Risks, Choices made) and the form's answers from one cheap agent pass per
+  head commit, kept beside the run's outputs, so asking again on the same commit costs nothing;
+- a view that doesn't apply to the run says so and shows nothing.
+
+The same brief is printed in the terminal (`factory brief RUN`), listed by `factory inbox` and shown on the Desk.
+The engine writes it when a run starts waiting; the run skill shows it before it asks.
+
+    build(project, run, step) -> dict          the brief (JSON-able)
+    save(brief) / load(run_id, step)           kept as <outputs>/<run>/brief-<step>.json
+    text(brief) -> str                         for a terminal
+    waiting() -> list[dict]                    every decision that waits, from sessions and the engine
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+from . import outputs, runlog, sdlc, templates
+
+DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
+FILE_LIMIT = 200_000  # a kept text file shown in full up to this
+PROMPT_DIFF = 60_000  # what the written pass reads of the diff
+WRITTEN_TIMEOUT = 300
+TEXT = {".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ".log", ".patch", ".diff", ".py", ".sql"}
+PAGES = {".html", ".htm"}
+PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+NOT_APPLICABLE = re.compile(r"\A\s*not applicable\b", re.I)
+
+
+# ---- what the run left --------------------------------------------------------------------------------------------
+
+def _git(root: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    return done.stdout if done.returncode == 0 else ""
+
+
+def record(run: runlog.Run) -> dict[str, Any]:
+    """The run's changes as one: every changed file (the latest record of each path), the tree its first step
+    started on, the tree and commit its last step left."""
+    left = runlog.outputs(run.id)
+    files: dict[str, dict[str, Any]] = {}
+    for o in left:
+        for f in o["files"]:
+            files[f["path"]] = f
+    bases = [o["base"] for o in left if o["base"]]
+    afters = [o["after"] for o in left if o["after"]]
+    heads = [o["head"] for o in left if o["head"]]
+    return {"outputs": left, "files": sorted(files.values(), key=lambda f: f["path"]),
+            "base": bases[0] if bases else "", "after": afters[-1] if afters else "", "head": heads[-1] if heads else ""}
+
+
+def _kind(name: str) -> str:
+    suffix = Path(name).suffix.lower()
+    return "page" if suffix in PAGES else "picture" if suffix in PICTURES else "text" if suffix in TEXT else "other"
+
+
+def _kept(run: runlog.Run, left: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every file the run's steps kept, the latest attempt of each step winning."""
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    for o in left:
+        for k in o["kept"]:
+            path = outputs.folder(run.id, o["step"], o["attempt"]) / k["name"]
+            latest[(o["step"], k["name"])] = {"name": k["name"], "from": o["step"], "attempt": o["attempt"],
+                                              "path": str(path), "bytes": k["bytes"], "seq": o["seq"],
+                                              "kind": _kind(k["name"])}
+    return list(latest.values())
+
+
+# ---- fact views ---------------------------------------------------------------------------------------------------
+
+def _blast_radius(rec: dict[str, Any], **_: Any) -> dict[str, Any] | None:
+    files = rec["files"]
+    if not files:
+        return None
+    folders: dict[str, list[dict[str, Any]]] = {}
+    for f in files:
+        parts = f["path"].split("/")
+        folders.setdefault("/".join(parts[:2]) + "/" if len(parts) > 2 else parts[0] + ("/" if len(parts) > 1 else ""),
+                           []).append(f)
+    added, removed = sum(f["added"] for f in files), sum(f["removed"] for f in files)
+    lines = [f"{len(files)} files ({outputs.tally_words(files)}), +{added} −{removed} lines, in {len(folders)} places:"]
+    for folder, fs in sorted(folders.items(), key=lambda kv: -sum(f["added"] + f["removed"] for f in kv[1])):
+        lines.append(f"- {folder} {outputs.tally_words(fs)}, +{sum(f['added'] for f in fs)} −"
+                     f"{sum(f['removed'] for f in fs)}")
+    return {"text": "\n".join(lines)}
+
+
+def _diff(root: Path, rec: dict[str, Any], paths: list[str], limit: int) -> str:
+    left, right = rec["base"], rec["after"] or rec["head"]
+    if not (paths and left and right):
+        return ""
+    stat = _git(root, "diff", "--stat=100", left, right, "--", *paths)
+    if not limit:
+        return f"```\n{stat}```" if stat else ""
+    patch = _git(root, "diff", "--no-color", left, right, "--", *paths)
+    cut = f"\n… cut at {limit // 1000} KB" if len(patch) > limit else ""
+    return f"```\n{stat}```\n\n```diff\n{patch[:limit]}{cut}\n```"
+
+
+def _code_diff(rec: dict[str, Any], root: Path, detail: str, **_: Any) -> dict[str, Any] | None:
+    paths = [f["path"] for f in rec["files"] if f["kind"] in ("code", "tests")]
+    text = _diff(root, rec, paths, DIFF_LIMIT[detail])
+    return {"text": text} if text else None
+
+
+def _stored_data(rec: dict[str, Any], root: Path, detail: str, **_: Any) -> dict[str, Any] | None:
+    paths = [f["path"] for f in rec["files"] if f["kind"] == "schema"]
+    if not paths:
+        return None
+    return {"text": "Changed: " + ", ".join(f"`{p}`" for p in paths) + "\n\n" + _diff(root, rec, paths,
+                                                                                     DIFF_LIMIT["everything"])}
+
+
+def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], **_: Any) -> dict[str, Any] | None:
+    kinds = {e["id"]: e for e in plan}
+    lines = []
+    tests = [f["path"] for f in rec["files"] if f["kind"] == "tests"]
+    if tests:
+        lines.append(f"Tests changed ({len(tests)}): " + ", ".join(f"`{p}`" for p in tests[:20])
+                     + (" …" if len(tests) > 20 else ""))
+    for s in run.steps:
+        e = kinds.get(s.step)
+        if e and e["kind"] == "script" and s.result:
+            attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
+            lines.append(f"- {e['name']}{attempt}: {s.result}")
+    names = {s.seq: s.step for s in run.steps}
+    for h in runlog.hooks(run.id):
+        verdict = "passed" if h["code"] == 0 else f"failed (exit {h['code']})"
+        step = names.get(h["seq"], h["seq"])
+        where = f"a command of {step}" if h["phase"] == "run" else f"{h['phase']} {step}"
+        lines.append(f"- {h['name']} ({where}): {verdict}")
+    return {"text": "\n".join(lines)} if lines else None
+
+
+def _mockup(kept: list[dict[str, Any]], **_: Any) -> dict[str, Any] | None:
+    shown = [k for k in kept if k["kind"] in ("page", "picture")]
+    if not shown:
+        return None
+    return {"text": "\n".join(f"- {k['name']} from {k['from']}: {k['path']}" for k in shown), "items": shown}
+
+
+def _cost(run: runlog.Run, records: list[Any] | None, **_: Any) -> dict[str, Any] | None:
+    if records is None:
+        return None
+    from . import flow
+
+    timeline = flow.run_timelines([run], records)[0]
+    if not timeline["tokens"]:
+        return None
+    lines = [f"{flow.usd(timeline['cost'])} in all, {timeline['tokens']:,} tokens:"]
+    for s in timeline["steps"]:
+        if s["tokens"]:
+            attempt = f" (attempt {s['attempt']})" if s["attempt"] > 1 else ""
+            lines.append(f"- {s['step']}{attempt}: {flow.usd(s['cost'])}, {s['tokens']:,} tokens")
+    return {"text": "\n".join(lines)}
+
+
+FACTS: dict[str, Callable[..., dict[str, Any] | None]] = {
+    "blast_radius": _blast_radius, "code_diff": _code_diff, "stored_data": _stored_data, "tests_ci": _tests_ci,
+    "mockup": _mockup, "cost": _cost,
+}
+
+
+def _records(run: runlog.Run) -> list[Any] | None:
+    """The run's turns as the costs page prices them; None when the usage store can't be read."""
+    try:
+        from . import cost
+
+        settings = cost.load()
+        since = runlog.parse_ts(run.started) or dt.datetime.now(dt.timezone.utc)
+        return [r for r in cost.session_records(settings, since) if r.project == run.project]
+    except Exception:  # noqa: BLE001 — Cost is one view; the brief stands without it
+        return None
+
+
+# ---- written views: one cheap agent pass per head commit ----------------------------------------------------------
+
+def _written_path(run_id: str, head: str, form: str) -> Path:
+    return outputs.root() / run_id / f"brief-written-{(head or 'none')[:12]}{'-' + form if form else ''}.json"
+
+
+def _prompt(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: list[dict[str, Any]],
+            form: templates.Template | None) -> str:
+    written = {vid: v for vid, v in project.catalog.views.items() if v["made"] == "written"}
+    steps = "\n".join(f"- {o['step']}: {o['summary'] or 'no summary'}" for o in rec["outputs"])
+    texts = ""
+    for k in kept:
+        if k["kind"] == "text" and k["bytes"] <= 20_000 and Path(k["path"]).is_file():
+            texts += f"\n\n--- {k['name']} (kept by {k['from']}) ---\n{Path(k['path']).read_text(errors='replace')}"
+    diff = _diff(Path(run.root), rec, [f["path"] for f in rec["files"]], PROMPT_DIFF)
+    keys = {vid: f"{v['name']}: {v['does']}" for vid, v in written.items()}
+    if form:
+        keys["form"] = ("an object answering each of these questions from what the run did, by its title: "
+                        + "; ".join(f"{s.title}: {s.guidance}" for s in form.sections))
+    return (
+        "You write the brief a person reads before deciding on a software change. Use only what is below; say "
+        "\"Not applicable\" for anything the change doesn't touch. Plain words, short lines, no colour words.\n\n"
+        f"Task: {run.task or 'none given'} (flow {run.process})\nSteps so far:\n{steps or '- none'}\n"
+        f"Files: {outputs.tally_words(rec['files']) or 'none'}\n{diff}{texts}\n\n"
+        "Reply with one JSON object and nothing else, with these keys (each value Markdown text):\n"
+        + "\n".join(f"- {k}: {v}" for k, v in keys.items()))
+
+
+def _parse(reply: str) -> dict[str, Any]:
+    start, end = reply.find("{"), reply.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in the reply")
+    found = json.loads(reply[start:end + 1])
+    if not isinstance(found, dict):
+        raise ValueError("the reply is not a JSON object")
+    return found
+
+
+def written(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: list[dict[str, Any]],
+            form: templates.Template | None) -> tuple[dict[str, Any], str]:
+    """The written views and the form's answers for the run's head commit: kept, else one agent pass on the cheapest
+    model the catalog knows. (texts by view id, plus "form"; "" or why there are none)"""
+    from . import runner
+
+    head = rec["head"] or _git(Path(run.root), "rev-parse", "HEAD").strip()
+    path = _written_path(run.id, head, form.name if form else "")
+    if path.is_file():
+        return json.loads(path.read_text()), ""
+    prompt = _prompt(project, run, rec, kept, form)
+    argv = runner.agent_argv(project.cfg, prompt, project.catalog.models[-1])
+    try:
+        done = subprocess.run(argv, cwd=run.root if Path(run.root).is_dir() else None, capture_output=True,
+                              text=True, timeout=WRITTEN_TIMEOUT)
+        if done.returncode:
+            return {}, f"the agent exited {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}"
+        texts = _parse(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        return {}, f"not written: {e}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(texts, indent=2))
+    return texts, ""
+
+
+# ---- the brief ----------------------------------------------------------------------------------------------------
+
+def answer_command(run: runlog.Run, step: str) -> str:
+    if run.executor == "engine":
+        return f"factory engine flow answer {run.id} {step} OUTCOME"
+    return f"factory sdlc run answer {run.id} {step} OUTCOME --repo {run.root}"
+
+
+def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = True,
+          records: list[Any] | None | bool = True) -> dict[str, Any]:
+    """The brief for the decision `step` of `run`. `write=False` leaves the written views out (no agent pass);
+    `records`: the run's usage records for Cost (True: read them; None: no Cost)."""
+    from . import flow
+
+    plan = flow.plan(project, run.process)
+    entry = next((e for e in plan if e["id"] == step), None)
+    if entry is None or entry["kind"] != "human":
+        raise flow.FlowError(f"`{step}` is not a decision of {run.process}")
+    review = sdlc.effective_review(project, entry)
+    rec = record(run)
+    kept = _kept(run, rec["outputs"])
+    root = Path(run.root)
+    form = templates.resolve(project.dir, review["form"]) if review["form"] else None
+    wants_written = any(project.catalog.views[v]["made"] == "written" for v in review["views"]) or form is not None
+    texts, why = written(project, run, rec, kept, form) if write and wants_written else ({}, "")
+    used = _records(run) if records is True and "cost" in review["views"] else (records or None)
+    views = []
+    for vid in review["views"]:
+        v = project.catalog.views[vid]
+        if v["made"] == "fact":
+            made = FACTS[vid](rec=rec, root=root, detail=review["detail"], run=run, plan=plan, kept=kept,
+                              records=used)
+        else:
+            text = texts.get(vid)
+            made = None if text is None or NOT_APPLICABLE.match(str(text)) else {"text": str(text)}
+            if text is None and wants_written:
+                made = {"text": "", "pending": why or "written when the brief is built with its agent pass"}
+        views.append({"id": vid, "name": v["name"], "group": v["group"], "group_name": sdlc.VIEW_GROUPS[v["group"]],
+                      "made": v["made"], "applies": made is not None, **(made or {"text": ""})})
+    files = []
+    for want in review["files"]:
+        found = next((k for k in kept if k["from"] == want["from"] and k["name"] == want["file"]), None)
+        item = {"name": want["file"], "from": want["from"], "path": found["path"] if found else "",
+                "seq": found["seq"] if found else 0,
+                "kind": _kind(want["file"]), "bytes": found["bytes"] if found else 0, "text": None,
+                "missing": found is None}
+        if found and item["kind"] == "text" and found["bytes"] <= FILE_LIMIT and Path(found["path"]).is_file():
+            item["text"] = Path(found["path"]).read_text(errors="replace")
+        files.append(item)
+    form_part = None
+    if form:
+        answers = texts.get("form") if isinstance(texts.get("form"), dict) else {}
+        form_part = {"template": form.name, "purpose": form.purpose,
+                     "sections": [{"title": s.title, "answer": str(answers.get(s.title, ""))} for s in form.sections],
+                     "boxes": list(form.boxes)}
+    open_step = run.open_step
+    return {
+        "run": run.id, "project": run.project, "process": run.process,
+        "name": str(project.processes[run.process].get("name", run.process)), "task": run.task,
+        "executor": run.executor, "step": step, "step_name": entry["name"], "asks": entry.get("asks", "always"),
+        "shows": entry.get("shows", ""), "since": open_step.begun if open_step and open_step.step == step else "",
+        "set": review["set"], "set_name": review["set_name"], "detail": review["detail"], "head": rec["head"],
+        "views": views, "files": files, "form": form_part, "written": why,
+        "outcomes": list(entry.get("outcomes", [])), "answer": answer_command(run, step),
+    }
+
+
+def path_for(run_id: str, step: str) -> Path:
+    return outputs.root() / run_id / f"brief-{step}.json"
+
+
+def save(brief: dict[str, Any]) -> Path:
+    path = path_for(brief["run"], brief["step"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(brief, indent=2))
+    return path
+
+
+def load(run_id: str, step: str) -> dict[str, Any] | None:
+    path = path_for(run_id, step)
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def text(brief: dict[str, Any]) -> str:
+    """The brief for a terminal: the decision, each view under its group, the files in full, the form, the answer."""
+    lines = [f"{brief['step_name']} · {brief['name']} · {brief['project']}" + (f" · {brief['task']}" if brief["task"]
+                                                                               else ""),
+             f"{brief['set_name']} ({brief['detail']})" + (f" · {brief['shows']}" if brief["shows"] else ""), ""]
+    group = ""
+    for v in brief["views"]:
+        if v["group_name"] != group:
+            group = v["group_name"]
+            lines += [f"== {group} ==", ""]
+        if v.get("pending"):
+            lines += [f"## {v['name']}", f"(not written yet: {v['pending']})", ""]
+        elif not v["applies"]:
+            lines += [f"## {v['name']}: doesn't apply to this run", ""]
+        else:
+            lines += [f"## {v['name']}", v["text"].rstrip(), ""]
+    for f in brief["files"]:
+        if f["missing"]:
+            lines += [f"== {f['name']} from {f['from']}: not kept in this run ==", ""]
+        elif f["text"] is not None:
+            lines += [f"== {f['name']} from {f['from']} ==", f["text"].rstrip(), ""]
+        else:
+            lines += [f"== {f['name']} from {f['from']}: open {f['path']} ==", ""]
+    if brief["form"]:
+        lines += [f"== Form: {brief['form']['template']} =="]
+        for s in brief["form"]["sections"]:
+            lines += [f"## {s['title']}", s["answer"] or "(not answered)", ""]
+        lines += [f"[ ] {b}" for b in brief["form"]["boxes"]]
+        if brief["form"]["boxes"]:
+            lines += ["(tick every box before you approve)", ""]
+    lines.append("Answer: " + brief["answer"].replace("OUTCOME", " | ".join(brief["outcomes"]) or "OUTCOME"))
+    return "\n".join(lines)
+
+
+def form_boxes(project: sdlc.Project, process: str, step: str) -> list[str]:
+    """The boxes of a decision's form: what the person confirms before Approve."""
+    from . import flow
+
+    entry = next((e for e in flow.plan(project, process) if e["id"] == step), None)
+    form = sdlc.effective_review(project, entry)["form"] if entry and entry["kind"] == "human" else ""
+    found = templates.resolve(project.dir, form) if form else None
+    return list(found.boxes) if found else []
+
+
+def unticked(project: sdlc.Project, process: str, step: str, outcome: str, ticked: set[int] | bool) -> list[str]:
+    """The form's boxes an approval leaves unticked (`ticked`: their indexes, or True for all): none may be."""
+    if outcome != "approved" or ticked is True:
+        return []
+    return [b for i, b in enumerate(form_boxes(project, process, step)) if not ticked or i not in ticked]
+
+
+def waiting() -> list[dict[str, Any]]:
+    """Every decision that waits, oldest first, from sessions and the engine: its saved brief's head (written when it
+    started waiting), else what the run's own checkout says."""
+    from . import config, flow
+
+    found = []
+    for run in runlog.open_runs():
+        open_step = run.open_step
+        if open_step is None:
+            continue
+        saved = load(run.id, open_step.step)
+        if saved is None:
+            root = Path(run.root)
+            if not root.is_dir():
+                continue
+            try:
+                cfg = config.load(root)
+                with flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+                    item = flow.waiting(project, run)
+            except Exception:  # noqa: BLE001 — one unreadable run never hides the others
+                continue
+            if item is None:
+                continue
+            saved = {**item, "answer": answer_command(run, item["step"])}
+        found.append({k: saved.get(k) for k in ("run", "project", "process", "name", "task", "executor", "step",
+                                                 "step_name", "since", "outcomes", "answer")}
+                     | {"since": open_step.begun})
+    return found

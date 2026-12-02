@@ -83,7 +83,9 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
                      outcomes=list(project.catalog.human_outcomes),
-                     trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after)
+                     trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after,
+                     review=dict(value.get("review") or {}))
+        entry["sees"] = sdlc.effective_review(project, entry)  # what it shows, with the project's defaults
     return entry
 
 
