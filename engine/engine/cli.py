@@ -78,6 +78,7 @@ def desk_line(settings: EngineSettings) -> str:
     state = desk.probe(settings.desk_port)
     hint = {"up": "up; `factory engine desk` prints the sign-in link",
             "not running": "not running (`factory engine start` starts its service)",
+            "not answering": "not answering within 2 s (busy, or the machine is loaded); try again",
             "port held by something else": "port held by something else (set desk_port in engine.toml)"}[state]
     return f"desk: {desk.base_url(settings.desk_port)} — {hint}"
 

@@ -779,11 +779,22 @@ def install(repos: list[str]) -> int:
     return 0
 
 
+HOST_COMMANDS = ("install", "upgrade", "start", "stop", "build-id")
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in {"-h", "--help"}:
         print(__doc__)
         return 0
     cmd, rest = argv[0], argv[1:]
+    if cmd in HOST_COMMANDS:  # the engine's own CLI parses the rest; these act on the host, so they check first
+        if {"-h", "--help"} & set(rest):
+            print(__doc__)
+            return 0
+        extra = [a for i, a in enumerate(rest) if not (cmd == "install" and (
+            a == "--repo" and i + 1 < len(rest) or i > 0 and rest[i - 1] == "--repo"))]
+        if extra:
+            raise SystemExit(f"factory engine {cmd} doesn't take {' '.join(extra)} (factory engine --help)")
     if cmd == "install":
         repos = [rest[i + 1] for i, a in enumerate(rest) if a == "--repo" and i + 1 < len(rest)]
         with deploy_lock("install"):
