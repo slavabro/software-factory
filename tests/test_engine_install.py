@@ -399,6 +399,23 @@ class EngineInstallTest(unittest.TestCase):
                 comp.assert_not_called()
                 self.assertIn("upgrade (pid", str(caught.exception))
 
+    def test_host_commands_answer_help_and_refuse_what_they_dont_take(self):
+        """`upgrade --help` once ran an upgrade: a host command never acts on arguments it doesn't know."""
+        for argv in (["upgrade", "--help"], ["install", "-h"], ["start", "--help"], ["stop", "-h"]):
+            with mock.patch.object(engine, "server_up") as up, mock.patch.object(engine, "compose") as comp, \
+                 mock.patch.object(engine, "deploy") as dep, mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(engine.main(argv), 0, argv)
+            for m in (up, comp, dep):
+                m.assert_not_called()
+            self.assertIn("factory engine upgrade", out.getvalue())
+        for argv in (["upgrade", "now"], ["install", "--repos", "x"], ["start", "--all"], ["stop", "x"]):
+            with mock.patch.object(engine, "server_up") as up, mock.patch.object(engine, "compose") as comp, \
+                 self.assertRaises(SystemExit) as caught:
+                engine.main(argv)
+            up.assert_not_called()
+            comp.assert_not_called()
+            self.assertIn("doesn't take", str(caught.exception))
+
     def test_a_second_deploy_is_refused_while_one_runs(self):
         with engine.deploy_lock("upgrade"):
             with mock.patch.object(engine, "server_up") as up, self.assertRaises(SystemExit) as caught:

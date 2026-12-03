@@ -378,6 +378,14 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         free = other.server_port + 1 if other.server_port + 1 != self.port else other.server_port + 2
         self.assertIn(desk_server.probe(free), ("not running", "port held by something else"))
 
+    def test_a_desk_too_busy_to_answer_is_slow_not_another_program(self):
+        """On a loaded machine the desk can take longer than the probe waits: that is not another program."""
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)  # accepts the connection, never answers
+        self.addCleanup(listener.close)
+        self.assertEqual(desk_server.probe(listener.getsockname()[1], timeout=0.3), "not answering")
+
     def test_the_desk_command_prints_the_sign_in_link_and_makes_the_token(self):
         out = io.StringIO()
         settings = replace(self.settings, desk_port=self.port)

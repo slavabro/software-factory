@@ -121,7 +121,7 @@ def cookie_named(header: str | None, name: str) -> str | None:
     return None
 
 
-DeskState = Literal["up", "not running", "port held by something else"]
+DeskState = Literal["up", "not running", "not answering", "port held by something else"]
 
 
 def probe(port: int, timeout: float = 2.0) -> DeskState:
@@ -134,6 +134,8 @@ def probe(port: int, timeout: float = 2.0) -> DeskState:
         return "up" if resp.getheader(MARKER) == "1" else "port held by something else"
     except ConnectionRefusedError:
         return "not running"
+    except TimeoutError:  # something listens but doesn't answer in time: most often the desk on a loaded machine
+        return "not answering"
     except (OSError, http.client.HTTPException):
         return "port held by something else"
     finally:
