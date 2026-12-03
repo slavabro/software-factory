@@ -132,15 +132,15 @@ on its PR.
 - [x] The run skill shows the brief before it asks. The engine writes the brief when a run starts waiting.
 
 ### 6. Default flows
-- [ ] Starters:
-  - [ ] **Release notes**: write → check → approve → add to the changelog → open the PR → publish the release;
-  - [ ] **Architecture doc**: write → check → approve → open the PR.
-- [ ] Each passes `factory sdlc check` in a fresh repo after `factory sdlc new`. A test runs each, with a stand-in
+- [x] Starters:
+  - [x] **Release notes**: write → check → approve → add to the changelog → open the PR → publish the release;
+  - [x] **Architecture doc**: write → check → approve → open the PR.
+- [x] Each passes `factory sdlc check` in a fresh repo after `factory sdlc new`. A test runs each, with a stand-in
       agent, through every step to its end.
-- [ ] Docs:
-  - [ ] `docs/factory-sdlc.md` covers kinds, outputs, inputs, templates, delivery, views and the brief;
-  - [ ] the run skill follows the new contract;
-  - [ ] the backlog row F-73 is done.
+- [x] Docs:
+  - [x] `docs/factory-sdlc.md` covers kinds, outputs, inputs, templates, delivery, views and the brief;
+  - [x] the run skill follows the new contract;
+  - [x] the backlog row F-73 is done.
 
 ## Not in this build
 - "Changes nothing" (so CI may run a script) waits for a CI step runner to read it (D-28).
