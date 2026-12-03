@@ -72,7 +72,7 @@ The critical path, each step landing on its own, each the base for the next (rul
 | Step | What | Task | Today |
 |---|---|---|---|
 | 0 | **Clean base.** Open PRs merged; the run state moves out of `/.factory/` so the rulebook is visible to git; the upgrade team's first run by hand on FamilyOffice, which proves engine → agent → PR on this project | F-26, F-01 | blocker known; upgrade team paused, spend off |
-| 1 | **The engine runs processes:** the factory step types (agent, check, command, human, event), long waits that end and resume, and the engine built from the runtime's kit | F-26 step 1b, F-51 | not built |
+| 1 | **The engine runs processes:** the factory step types (Agent, Script, You decide), long waits that end and resume, and the engine built from the runtime's kit | F-26 step 1b, F-51 | mostly built: FlowWorkflow runs all three kinds, waits and resumes; F-51 left |
 | 2 | **The inbox and the chat window:** the decisions module in the engine, `factory inbox`, `/factory:inbox` | F-13, F-43 | the tower's needs-you queue exists in its own notes |
 | 3 | **FamilyOffice's rulebook:** its Feature delivery process from its own skills, its gates, `[sdlc]` | F-26 step 5 | its pipeline skills exist, run by hand |
 | 4 | **Intake and shaping:** idea → recorded → questions → split into tasks; `task.ready` | F-10 | not built |
