@@ -10,11 +10,12 @@ import stat
 import subprocess
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from engine import ops
+from engine import ops, schedules
 from engine import settings as settings_mod
 from engine.desk import pages
 from engine.desk.repos import PR, Read
@@ -404,7 +405,7 @@ class FlowScheduleTest(unittest.TestCase):
                                             "schedule/demo/qa": ops.ScheduleView("schedule/demo/qa", "demo", "qa",
                                                                                  False, "", None)})
         self.assertEqual([(f.process, f.index) for f in found], [("nightly-check", 1)])  # a dash in the id is fine
-        repo = ops.RepoView("/r/demo", "/r/demo", "demo", (), flows=found)
+        repo = ops.RepoView("/r/demo", "/r/demo", "demo", flows=found)
         snap = ops.EngineSnapshot(settings, (repo,), (), (), "b1")
         html = pages.needs_you(snap, form="tok")
         self.assertIn("demo · nightly-check</a></strong> is paused until its first run by hand", html)
@@ -464,11 +465,14 @@ class CostsRenderTest(unittest.TestCase):
 
 class ProjectsListTest(unittest.TestCase):
     def test_each_repo_card_links_its_processes_or_says_why_not(self):
-        repo = ops.RepoView("~/x", "/x", "demo")
-        self.assertIn('href="/flow?repo=demo&amp;process=feature"', pages.processes_html(repo, {"feature": "Feature"}))
-        self.assertIn('href="/setup?repo=demo">Add a flow…', pages.processes_html(repo, {}))
-        self.assertIn("none yet", pages.processes_html(repo, {}))
-        self.assertIn("could not be read: broken", pages.processes_html(repo, "broken"))
+        repo = ops.RepoView("~/x", "/x", "demo", processes={"feature": "Feature"})
+        self.assertIn('href="/flow?repo=demo&amp;process=feature">Feature', pages.processes_html(repo))
+        none = pages.processes_html(replace(repo, processes={}))
+        self.assertIn('href="/setup?repo=demo">Add a flow…', none)
+        self.assertIn("none yet", none)  # genuinely none: said, with the way to add one
+        broken = replace(repo, problem=schedules.Problem("flows", "its flows can't be read", "bad.json", "Fix it."))
+        self.assertEqual(pages.processes_html(broken), '<span class="note">not read while its flows can&#x27;t be read '
+                                                       '(above)</span>')
 
 
 class FlowDeskTest(unittest.TestCase, Isolated, Served):

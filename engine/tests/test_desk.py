@@ -772,7 +772,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         git("push", "-q", "origin", "main", cwd=other)
         status, _, body = await asyncio.to_thread(self.post, "add-repo", path=str(other))
         self.assertEqual(status, 409)
-        self.assertIn("not opted in (no .factory.toml on its default branch)", body)
+        self.assertIn("it is not opted in: origin/main has no .factory.toml. Add one in a PR", body)
         self.assertEqual(settings_mod.load().repos, (str(self.repo),))
 
         runlog.start("demo", str(self.repo), "qa", task="T-9", executor="engine")  # still open

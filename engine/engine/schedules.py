@@ -24,6 +24,7 @@ import subprocess
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 from temporalio.client import (
     Client,
@@ -61,7 +62,7 @@ class Desired:
 @dataclass
 class Wanted:
     schedules: dict[str, Desired] = field(default_factory=dict)
-    unreadable: dict[str, str] = field(default_factory=dict)  # repo name → why its schedules were left alone
+    unreadable: dict[str, Problem] = field(default_factory=dict)  # repo name → why its schedules were left alone
     github: bool = False  # some flow listens for a GitHub event: the event reader runs
 
 
@@ -71,16 +72,66 @@ def fetch_default(root: Path) -> None:
     subprocess.run(["git", "fetch", "--quiet", "origin", branch], cwd=root, capture_output=True, timeout=120)
 
 
-def committed_config(root: Path) -> tuple[str, object | None]:
-    """(repo name, its config on the already-fetched origin/<default>), or (name, None) when it isn't opted in.
-    Never fetches, so a read (status, the desk) stays local and quick."""
-    ref = f"origin/{config.default_branch(root)}"
+@dataclass(frozen=True)
+class Problem:
+    """Why a repo's setup as merged can't be read, in the reader's words, and what puts it right. `kind`: "checkout"
+    (its folder or default branch is not there), "not opted in" (no .factory.toml), "settings" (.factory.toml is
+    refused) or "flows" (its SDLC folder is refused)."""
+    kind: str
+    what: str  # a few words: "its settings are refused"
+    detail: str  # what the reader said, naming the file and the key
+    fix: str  # what to do, and what holds until then
+
+    def __str__(self) -> str:
+        return f"{self.what}: {self.detail}. {self.fix}"
+
+
+@dataclass(frozen=True)
+class Committed:
+    """A repo as its already-fetched default branch sets it up: the one read behind reconcile, status and the Desk."""
+    root: Path
+    name: str
+    ref: str  # origin/<default>
+    cfg: Any = None  # sfactory Config; None when there is a problem
+    processes: dict[str, dict[str, Any]] = field(default_factory=dict)  # flow id → the flow as merged
+    problem: Problem | None = None
+
+
+def read_committed(root: Path) -> Committed:
+    """The repo as merged: its config and flows, or the problem that stops them being read. Never fetches (a read,
+    status or the Desk, stays local and quick) and never raises: one repo's problem never hides another repo."""
+    root = root.expanduser().resolve()
+    if not root.is_dir():
+        return Committed(root, root.name, "", problem=Problem(
+            "checkout", "its checkout is gone", f"{root} is not a folder",
+            "Clone it there again, or remove the repo from the engine. Until then its schedules stay as they are."))
+    name, ref = config.repo_name(root), f"origin/{config.default_branch(root)}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True).returncode:
-        raise ValueError(f"{ref} not found")
+        return Committed(root, name, ref, problem=Problem(
+            "checkout", "its default branch can't be found", f"{ref} is not in {root}",
+            "Fetch it there (git fetch origin), or fix the repo's path in engine.toml. Until then its schedules stay "
+            "as they are."))
     if not config.committed(root, ref):
-        return root.resolve().name, None
-    cfg = config.load_ref(root, ref)
-    return cfg.name, cfg
+        return Committed(root, name, ref, problem=Problem(
+            "not opted in", "it is not opted in", f"{ref} has no {config.CONFIG_NAME}",
+            f"Add one in a PR to {name} (factory sdlc init writes it), or remove the repo from the engine."))
+    try:
+        cfg = config.load_ref(root, ref)
+    except Exception as e:  # noqa: BLE001 — a refused key, a TOML syntax error: the reader's own words
+        return Committed(root, name, ref, problem=Problem(
+            "settings", "its settings are refused", str(e)[:400],
+            f"Fix {config.CONFIG_NAME} on its default branch in a PR to {name}: `factory config` in its checkout "
+            "shows the same, and docs/factory-toml.md in software-factory is the reference. Until it merges, its "
+            "flows are not read and its schedules stay as they are."))
+    try:
+        with flow.at_ref(root, ref) as project:
+            processes = dict(project.processes)
+    except Exception as e:  # noqa: BLE001 — a broken SDLC folder
+        return Committed(root, cfg.name, ref, problem=Problem(
+            "flows", "its flows can't be read", str(e)[:400],
+            f"Fix {cfg.sdlc.dir}/ on its default branch in a PR to {cfg.name}: `factory sdlc check` in its checkout "
+            "says what and where. Until it merges, its schedules stay as they are."))
+    return Committed(root, cfg.name, ref, cfg, processes)
 
 
 def desired(settings: EngineSettings) -> Wanted:
@@ -88,26 +139,18 @@ def desired(settings: EngineSettings) -> Wanted:
     is an action)."""
     out = Wanted()
     for root in settings.repo_paths():
-        try:
+        if root.is_dir():
             fetch_default(root)
-            name, cfg = committed_config(root)
-        except Exception as e:  # noqa: BLE001 — one repo's problem must not touch the others' schedules
-            name = config.repo_name(root)
-            out.unreadable[name] = str(e)[:200]
+        repo = read_committed(root)
+        if repo.problem is not None:
+            if repo.problem.kind != "not opted in":  # a repo that opted out has no schedules
+                out.unreadable[repo.name] = repo.problem  # one repo's problem never touches the others' schedules
             continue
-        if cfg is None:
-            continue  # not opted in
-        try:  # each flow's `schedule:` triggers, as the default branch has them (sfactory/flow.py `scheduled`)
-            with flow.at_ref(root, f"origin/{cfg.default_branch}") as project:  # type: ignore[attr-defined]
-                found = [(pid, i, cron) for pid, i, cron in flow.scheduled(project)
-                         if "engine" in project.processes[pid].get("runs_in", [])]
-                out.github |= bool(flow.events_listened(project) & set(events.GITHUB_EVENTS))
-        except Exception as e:  # noqa: BLE001 — a broken SDLC folder leaves this repo's flow schedules alone
-            out.unreadable[name] = f"flows: {str(e)[:180]}"
-            continue
-        for pid, i, cron in found:
-            fref = FlowRef(repo=str(root), repo_name=name, process=pid)
-            out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron)
+        out.github |= bool(flow.events_listened(repo.processes) & set(events.GITHUB_EVENTS))
+        for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
+            if "engine" in repo.processes[pid].get("runs_in", []):
+                fref = FlowRef(repo=str(root), repo_name=repo.name, process=pid)
+                out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron)
     return out
 
 
@@ -196,7 +239,7 @@ async def ensure_event_poll(client: Client, wanted: bool) -> str:
 async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     want = await asyncio.to_thread(desired, settings)  # git fetches: off the event loop (the desk shares it)
     have = {s.id async for s in await client.list_schedules() if s.id.startswith(PREFIX)}
-    report = [f"left {name}'s schedules alone: {why}" for name, why in sorted(want.unreadable.items())]
+    report = [f"needs you: {name} — {why}" for name, why in sorted(want.unreadable.items())]
     for sid, w in sorted(want.schedules.items()):
         try:
             if sid not in have:

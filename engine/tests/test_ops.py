@@ -20,6 +20,7 @@ from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
 from engine import cli, ops, schedules, settings as settings_mod
+from engine.desk import pages
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
@@ -68,7 +69,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         install.CURRENT.write_text("abc123")
         snap = await ops.snapshot(self.client, self.settings)
         (repo,) = snap.repos
-        self.assertEqual((repo.name, repo.problem), ("demo", ""))
+        self.assertEqual((repo.name, repo.problem), ("demo", None))
         (qa,) = repo.flows
         self.assertEqual((qa.process, qa.index, qa.schedule.schedule_id), ("qa", 0, SID))
         self.assertEqual((qa.schedule.paused, qa.schedule.note), (True, schedules.NEW_FLOW_NOTE))
@@ -84,7 +85,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         with mock.patch.object(schedules, "fetch_default", side_effect=AssertionError("a read fetched")), \
              mock.patch.object(schedules.subprocess, "run", wraps=schedules.subprocess.run) as run:
             snap = await ops.snapshot(self.client, self.settings)
-        self.assertEqual(snap.repos[0].problem, "")
+        self.assertIsNone(snap.repos[0].problem)
         self.assertFalse([c for c in run.call_args_list if "fetch" in c.args[0]])
 
     async def test_pause_and_resume_show_in_the_snapshot_and_the_log(self):
@@ -159,6 +160,48 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
                 await ops.add_repo(self.client, self.settings, relative)
             self.assertIn("absolute path or a ~/… path", str(caught.exception))
         self.assertEqual(settings_mod.load().repos, (str(self.repo),))
+
+    async def test_a_refused_config_needs_you_everywhere_with_its_fix_and_keeps_its_schedules(self):
+        await ops.reconcile(self.client, self.settings)
+        toml = self.repo / ".factory.toml"
+        toml.write_text(toml.read_text() + '\n[land]\nwith = "skill:land"\n')  # a key a newer factory took away
+        git("commit", "-qam", "an old key", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+        report = await ops.reconcile(self.client, self.settings)
+        said = next(line for line in report if line.startswith("needs you: demo — its settings are refused: "))
+        self.assertIn("origin/main:.factory.toml: unknown section [land]", said)
+        self.assertIn("Fix .factory.toml on its default branch in a PR to demo", said)
+        snap = await ops.snapshot(self.client, self.settings)
+        self.assertEqual([s.schedule_id for s in snap.schedules], [SID])  # left alone, not deleted
+        (repo,) = snap.repos
+        assert repo.problem is not None
+        self.assertEqual((repo.name, repo.problem.kind, repo.processes), ("demo", "settings", {}))
+        self.assertEqual([f.schedule.schedule_id for f in repo.flows], [SID])  # still shown
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            await cli.cmd_status(self.client, self.settings, cli.parser().parse_args(["status"]))
+        first = out.getvalue().splitlines()[0]  # what needs the principal comes first
+        self.assertTrue(first.startswith("demo: ✕ Can’t be read — its settings are refused: origin/main:.factory.toml: "
+                                         "unknown section [land]"), first)
+        self.assertIn("`factory config` in its checkout shows the same", first)
+
+        needs = pages.needs_you(snap, "f")
+        self.assertIn('href="/projects#repo-demo">demo</a></strong> <span class="mark', needs)
+        self.assertIn('data-state="failed"', needs)
+        self.assertIn("<span>Its settings are refused</span>", needs)  # a shape and a word, never colour alone
+        self.assertIn("<strong>What to do:</strong> Fix .factory.toml", needs)
+        self.assertNotIn("Nothing needs you", needs)
+        card = pages.project_card(repo, None, None, full=True, settings=self.settings)
+        self.assertIn("Can’t be read", card)
+        self.assertIn("not read while its settings are refused (above)", card)  # Flows: says why, never a bare dash
+        self.assertIn("As they were before it broke", card)
+        self.assertNotIn('href="/flow?', card)  # its flow pages can't be read either: no link to a dead end
+        with self.assertRaises(ops.OpError) as caught:
+            await ops.run_flow(self.client, self.settings, str(self.repo), "qa")
+        self.assertIn("demo: its settings are refused: ", str(caught.exception))
+        self.assertEqual(await ops.flow_schedule_ids(self.client, str(self.repo), "qa"), [SID])  # still pausable
 
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)

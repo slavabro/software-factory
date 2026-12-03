@@ -1283,15 +1283,15 @@ def listeners(project: sdlc.Project, event: str) -> list[str]:
                   if any(isinstance(t, dict) and t.get("event") == event for t in proc.get("triggers", [])))
 
 
-def events_listened(project: sdlc.Project) -> set[str]:
-    """Every event some flow of the project starts on."""
-    return {t["event"] for proc in project.processes.values() for t in proc.get("triggers", [])
+def events_listened(processes: dict[str, dict[str, Any]]) -> set[str]:
+    """Every event some flow (a project's `processes`) starts on."""
+    return {t["event"] for proc in processes.values() for t in proc.get("triggers", [])
             if isinstance(t, dict) and isinstance(t.get("event"), str)}
 
 
-def scheduled(project: sdlc.Project) -> list[tuple[str, int, str]]:
-    """(flow id, trigger index, cron) for every `schedule:` trigger, in file order."""
-    return [(pid, i, t["schedule"]) for pid, proc in sorted(project.processes.items())
+def scheduled(processes: dict[str, dict[str, Any]]) -> list[tuple[str, int, str]]:
+    """(flow id, trigger index, cron) for every `schedule:` trigger of a project's `processes`, in file order."""
+    return [(pid, i, t["schedule"]) for pid, proc in sorted(processes.items())
             for i, t in enumerate(proc.get("triggers", [])) if isinstance(t, dict) and isinstance(t.get("schedule"), str)]
 
 
