@@ -533,8 +533,19 @@ class ViewTest(unittest.TestCase):
         engine = next(c for c in v.checks() if c.name == "Engine")
         self.assertEqual([x.label for x in engine.variants], ["3.11", "3.13"])
         self.assertEqual(engine.took(NOW), 600)  # its slowest variant
-        self.assertEqual([c.name for c in v.skipped], ["Full"])
+        self.assertEqual([c.name for c in v.skipped], ["Full (manual)"])  # a lone job, not a matrix
         self.assertEqual(v.slowest(NOW).name, "Engine")
+
+    def test_a_lone_job_named_with_brackets_is_not_a_matrix_and_a_plumbing_workflow_folds_whole(self):
+        jobs = [job("Full Integration Tests (manual)", created=NOW - 900), job("Tests (3.11)", created=NOW - 900),
+                job("Tests (3.13)", created=NOW - 900)]
+        v = view.build(pipe(jobs=jobs), settings(), ("Pick runner",))
+        self.assertEqual(sorted(c.name for c in v.checks()), ["Full Integration Tests (manual)", "Tests"])
+        retry = view.build(pipe(workflow="CI retry", jobs=[job("Re-run the jobs the runner ended")]),
+                           settings(plumbing=["CI retry"]), ("Pick runner",))
+        self.assertEqual((retry.stages, len(retry.plumbing)), ([], 1))
+        with self.assertRaises(CiSettingsError):
+            settings(stages=[{"name": "A", "jobs": ["x"]}, {"name": " A ", "jobs": ["y"]}])
 
     def test_the_project_names_its_stages_and_says_what_a_check_proves(self):
         s = settings(stages=[{"name": "Lint and unit", "jobs": ["Tests*"]}],

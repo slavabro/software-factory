@@ -101,7 +101,8 @@ def build(p: Pipeline, settings: CiSettings, provider_plumbing: tuple[str, ...],
     """The pipeline's meaning. `history`: earlier runs of the same workflow (with their jobs) to read the usual from."""
     jobs = list(p.jobs or ())
     globs = (*provider_plumbing, *settings.plumbing)
-    plumbing = [j for j in jobs if matches(j.name, globs)]
+    whole = matches(p.workflow, settings.plumbing)  # a workflow that only runs CI itself: every job of it
+    plumbing = [j for j in jobs if whole or matches(j.name, globs)]
     real = [j for j in jobs if j not in plumbing]
     ran = [j for j in real if j.state is not State.SKIPPED]
     skipped = _checks([j for j in real if j.state is State.SKIPPED], settings)
@@ -122,10 +123,16 @@ def build(p: Pipeline, settings: CiSettings, provider_plumbing: tuple[str, ...],
 
 
 def _checks(jobs: list[Job], settings: CiSettings) -> list[Check]:
+    """One check per job, or per job run across a matrix: `X (a)` and `X (b)` together are `X` with two variants; a
+    lone `X (manual)` is a job named so, not a matrix of one."""
+    bases: dict[str, int] = {}
+    for j in jobs:
+        if m := MATRIX.match(j.name):
+            bases[m.group("name")] = bases.get(m.group("name"), 0) + 1
     out: dict[str, Check] = {}
     for j in jobs:
         m = MATRIX.match(j.name)
-        name, label = (m.group("name"), m.group("variant")) if m else (j.name, "")
+        name, label = (m.group("name"), m.group("variant")) if m and bases[m.group("name")] > 1 else (j.name, "")
         check = out.setdefault(name, Check(name, proves(name, settings) or proves(j.name, settings)))
         check.variants.append(Variant(label, j))
     for c in out.values():

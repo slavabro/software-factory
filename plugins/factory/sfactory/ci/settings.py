@@ -153,10 +153,11 @@ def _stages(raw: object, path: Path | str) -> tuple[tuple[str, tuple[str, ...]],
         name = stage.get("name")
         if not isinstance(name, str) or not name.strip():
             raise CiSettingsError(f"{where}.name is required")
+        name = name.strip()
         if name in names:
             raise CiSettingsError(f"{where}.name {name!r} names another stage too")
         names.add(name)
-        out.append((name.strip(), _globs(stage.get("jobs", []), f"{where}.jobs")))
+        out.append((name, _globs(stage.get("jobs", []), f"{where}.jobs")))
     return tuple(out)
 
 
