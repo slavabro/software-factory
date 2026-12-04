@@ -1,5 +1,7 @@
 # F-32 — Efficiency scout
 
+**Status.** Built 2026-11-29 (#25). Next: switch onto `usage.py` and `org.py` (the `TODO(F-33)` marks), FamilyOffice 2.53.
+
 **Goal.** Find where agents spend tokens on work that was repeated or not needed, and turn each pattern into a fix,
 so cost falls without the principal reading transcripts. Agents here means the sessions the principal types in, the
 factory's own unattended runs, and the model calls a product makes at run time. It is the measuring half of the

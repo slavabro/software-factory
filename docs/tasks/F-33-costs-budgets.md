@@ -1,5 +1,7 @@
 # F-33 — Costs page and budgets for agent spend
 
+**Status.** Built 2026-11-29 (#26). Open: D-32 in the backlog, budget amounts, engine-run caps (F-68), FamilyOffice 2.52.
+
 **Goal.** The principal sees what agent work costs and what it buys: by department (a function of the factory's org)
 and project (a repo), by agent, task, process and model; what a task that landed cost each department; and, beside
 it, what the products themselves spend on models at runtime. Budgets cap it: a factory run over a hard limit does not
