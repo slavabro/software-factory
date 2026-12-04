@@ -305,6 +305,12 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
                 res = await asyncio.wait_for(handle.result(), timeout=60)
         self.assertEqual(ticked, [self.repo])
         self.assertIn("CI now runs on hosted", res.said["demo"][0])
+        # engine.toml is read at each tick: a repo removed after the worker started is no longer steered
+        self.toml.write_text('repos = []\ntime_zone = "UTC"\n')
+        ticked.clear()
+        with mock.patch.object(ci_acts.ci, "tick", tick):
+            self.assertEqual((await ci_acts.CiActivities().ci_control()).said, {})
+        self.assertEqual(ticked, [])
 
     async def test_three_failed_runs_in_a_row_pause_the_flows_schedules(self):
         await schedules.reconcile(self.client, self.settings)
