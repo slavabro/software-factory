@@ -286,8 +286,15 @@ def spend_card(settings: EngineSettings, form: str = "") -> str:
             f'{actions(button) if form else ""}</section>')
 
 
+def problem_html(problem: schedules.Problem) -> str:
+    """A repo the engine can't read: what is wrong (a shape and words), the reader's own words, and what to do."""
+    return (f'{mark("failed", problem.what[0].upper() + problem.what[1:])}'
+            f'<div class="note">{e(problem.detail)}</div><div><strong>What to do:</strong> {e(problem.fix)}</div>')
+
+
 def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
-    items = []
+    items = [f'<li><strong>{link("/projects#" + anchor(r.name), r.name)}</strong> {problem_html(r.problem)}</li>'
+             for r in snap.repos if r.problem is not None]  # a repo the engine can't read: nothing of it runs right
     for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
         for fs in repo.flows:
             if not fs.schedule.paused:
@@ -305,17 +312,21 @@ def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
 
 
 def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
-    """Each of the repo's flow schedules in a few words: paused, or when it next runs."""
-    if repo.problem:
-        return f'{mark("unknown")} <span class="note">{e(repo.problem)}</span>'
+    """Each of the repo's flow schedules in a few words: paused, or when it next runs. A repo that can't be read
+    keeps the schedules it had, untouched, and says so."""
     if not repo.flows:
+        if repo.problem is not None:
+            return '<span class="note">none in the engine</span>'
         return '<span class="note">none: flows start by hand or on events</span>'
     parts = []
     for fs in repo.flows:
         s = fs.schedule
         state = mark("paused") if s.paused else (f'next {when(s.next_run, settings)}' if s.next_run else "—")
-        parts.append(f'{link(flow_url(repo.name, fs.process), fs.process)} {state}')
-    return " · ".join(parts)
+        name = e(fs.process) if repo.problem is not None else link(flow_url(repo.name, fs.process), fs.process)
+        parts.append(f'{name} {state}')
+    kept = ('<div class="note">As they were before it broke: left alone until it can be read again.</div>'
+            if repo.problem is not None else "")
+    return " · ".join(parts) + kept
 
 
 def anchor(name: str) -> str:
@@ -326,17 +337,16 @@ def flow_url(repo_name: str, process: str) -> str:
     return "/flow?" + urlencode({"repo": repo_name, "process": process})
 
 
-def processes_html(repo: ops.RepoView, processes: dict[str, str] | str | None) -> str:
-    """Links to each process's flow; why they can't be listed; or none."""
-    if processes is None:
-        return "—"
-    if isinstance(processes, str):
-        return unread(processes)
+def processes_html(repo: ops.RepoView) -> str:
+    """Links to each of the repo's flows as merged; none yet; or why they are not read."""
+    if repo.problem is not None:
+        return f'<span class="note">not read while {e(repo.problem.what)} (above)</span>'
     add = link("/setup?" + urlencode({"repo": repo.name}), "Add a flow…")
     kept = link(templates_url(repo.name), "Templates")
-    if not processes:
+    if not repo.processes:
         return f'<span class="note">none yet</span> · {add} · {kept}'
-    return ", ".join(link(flow_url(repo.name, pid), name) for pid, name in processes.items()) + f" · {add} · {kept}"
+    return (", ".join(link(flow_url(repo.name, pid), name) for pid, name in repo.processes.items())
+            + f" · {add} · {kept}")
 
 
 def templates_url(repo_name: str) -> str:
@@ -405,9 +415,10 @@ def template_notice(args: dict[str, str]) -> str:
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,
-                 settings: EngineSettings, form: str = "", processes: dict[str, str] | str | None = None) -> str:
-    # What the principal uses first; the plumbing (pin, path) last.
-    rows = [("Flows", processes_html(repo, processes))]
+                 settings: EngineSettings, form: str = "") -> str:
+    # What is wrong first, then what the principal uses; the plumbing (pin, path) last.
+    rows = [("Can’t be read", problem_html(repo.problem))] if repo.problem is not None else []
+    rows.append(("Flows", processes_html(repo)))
     if gh is not None:
         rows += [("Main branch CI", ci_mark(gh.ci)), ("Open factory PRs", prs_html(gh.prs))]
     rows.append(("Schedules", schedules_html(repo, settings)))
@@ -547,15 +558,14 @@ def answer_notice(args: dict[str, str]) -> str:
 
 def overview(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
              pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
-             processes: dict[str, dict[str, str] | str] | None = None,
              waiting: list[dict[str, Any]] | None = None, runs: list[Any] | None = None) -> str:
     body = notice + inbox_html(waiting or [], settings, form) + spend_card(settings, form)
     snap = live.snap
     if snap is None:
         return layout("Overview", "/", settings, live, body + unreachable(live))
     body += needs_you(snap, form)
-    cards = "".join(project_card(r, github.get(r.root), pins.get(r.root), full=False, settings=settings,
-                                processes=(processes or {}).get(r.root)) for r in snap.repos)
+    cards = "".join(project_card(r, github.get(r.root), pins.get(r.root), full=False, settings=settings)
+                    for r in snap.repos)
     body += f'<section><h2>Projects</h2><div class="grid">{cards or "<p class=note>No repos yet.</p>"}</div></section>'
     body += (f'<section><h2>Recent runs</h2>{flow_runs_html(runs or [], settings)}'
              f'<p>{link("/runs", "All recent runs")}</p></section>')
@@ -576,8 +586,7 @@ def add_repo_form(form: str) -> str:
 
 
 def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
-             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
-             processes: dict[str, dict[str, str] | str] | None = None) -> str:
+             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "") -> str:
     snap = live.snap
     adding = add_repo_form(form) if form else ""
     if snap is None:
@@ -588,8 +597,7 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
     body = notice + (f'<p class="note">Schedules are in the engine\'s time zone, {e(settings.time_zone)}; each flow '
                      'sets its own in <code>.factory/processes</code>.</p>')
     for repo in snap.repos:
-        body += project_card(repo, github.get(repo.root), pins.get(repo.root), full=True, settings=settings, form=form,
-                             processes=(processes or {}).get(repo.root))
+        body += project_card(repo, github.get(repo.root), pins.get(repo.root), full=True, settings=settings, form=form)
     if not snap.repos:
         body += '<p class="note">No repos yet: add one below, or <code>factory engine repo add PATH</code>.</p>'
     return layout("Projects", "/projects", settings, live, body + adding)

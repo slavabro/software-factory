@@ -14,8 +14,8 @@ Not real time: pages read fresh on load and the principal reloads; nothing polls
 | Header | engine health in words (running / stopped / degraded) and the current build; link to Temporal's UI | — |
 | Spend | the spend switch (`engine.toml` `unattended`) and, once F-33 lands, budgets near or over their limit | turn the switch on / off |
 | Waiting for you | the decisions flow runs wait for (human steps), with one-click answers; why a trusted step asks again | answer; trust it… |
-| Needs you | flows whose schedule is paused waiting for their first run, or after three failed runs in a row (with the note); budgets over their limit | run once now…, resume |
-| Projects | each repo in `engine.toml`: its flows, main's CI, open factory PRs, its flows' schedules (paused, or the next run) | open a flow; add a flow; add a repo; remove a repo |
+| Needs you | a repo the engine can't read (its settings or flows refused, its checkout gone, not opted in), in the reader's words and with what to do; flows whose schedule is paused waiting for their first run, or after three failed runs in a row (with the note); budgets over their limit | run once now…, resume |
+| Projects | each repo in `engine.toml`: why it can't be read, first, when it can't; its flows ("none yet" when it has none, "not read" while it can't be read); main's CI; open factory PRs; its flows' schedules (paused, or the next run; kept and shown while it can't be read) | open a flow; add a flow; add a repo; remove a repo |
 | Flow (per process) | the process as its building blocks; a block opens on one sentence (what runs, on what, for how long), then parts that each show one fact closed: settings (open), the skill (its whole SKILL.md on its own page), what it's asked, the checks around it, spend, recent runs. Flow settings closed to one line: schedules, cost cap, time budget, where it runs, what its agents may use | any setting a person controls (`ops.step_fields`, `ops.flow_fields`): model, context, time budget, instructions, name; a check's failure handling; how a human step asks; add or remove a check; the flow's schedule, cost cap, time budget and where it runs. Every change goes into the flow's draft: settings, checks, and its structure (**Add a step** from a grouped, filterable picker; move a step earlier, later or to another stage; remove it; rename, start or join stages). The page shows the draft applied, with each change marked and undoable; **Review and open the PR…** shows before → after and opens one PR (`ops.add_to_draft`, `publish_draft`; drafts are lists of `sfactory/flow.py` ops in `<state>/drafts/`, replayed on what is merged). Stop trusting and pause / resume act at once |
 | Runs | every project's flow runs from the run log: task, flow, result as a word and a shape, where it ran and what started it; each run's steps, spend and log | — |
 | Engine | server, workers per build (current, draining), time zone, the running build's commit next to the source checkout's HEAD | deploy the checkout's HEAD |
@@ -25,8 +25,8 @@ Semantics the page states where the button is:
 
 - **Spend switch off** stops runs that have not started; a session already running finishes. **Run once now** while the
   switch is off asks first, because the run would only stop at once.
-- **Needs you** comes from current state (a schedule's pause and its note), not from history, so it empties when
-  things are fixed.
+- **Needs you** comes from current state (a repo's read, a schedule's pause and its note), not from history, so it
+  empties when things are fixed.
 - **Remove a repo** deletes its schedules (reconcile) and lists the runs still open; they finish, nothing new starts.
   **Add a repo** requires a `.factory.toml` on its default branch, then reconciles (new schedules start paused).
 

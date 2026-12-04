@@ -119,7 +119,11 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
 - **Declared by the flow** (a `schedule:` trigger) as merged on each repo's default branch. `engine.schedules`
   reconciles one Temporal Schedule per trigger, ID `schedule/<repo>/flow-<process>-<index>`, starting
   `FlowWorkflow` directly: created, updated through `handle.update()`, or deleted to match, whenever `factory
-  engine upgrade` or `reconcile` runs. A repo that can't be read keeps its schedules untouched and is reported. An
+  engine upgrade` or `reconcile` runs. A repo that can't be read (its checkout or default branch gone, not opted
+  in, its `.factory.toml` or flows refused by this build) keeps its schedules untouched and needs a person: the one
+  read of a repo as merged (`schedules.read_committed`) says what is wrong and what to do, and reconcile, `factory
+  engine status` and the Desk's Needs you all say it in those words. A key a newer factory removed is the usual
+  cause: the repo's CI checks it at its own factory pin, the engine at the build it runs. An
   unchanged schedule is left alone and not reported: the server keeps a cron as calendars, so each schedule carries
   a digest of what reconcile built in its action's memo, and only a differing digest (or a drifted field) is updated.
 - **Overlap policy `SKIP`:** a schedule never starts a second run while its last one is open.

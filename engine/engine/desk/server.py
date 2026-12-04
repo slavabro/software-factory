@@ -245,7 +245,8 @@ class Desk:
             return pages.Live(None, _short(e))
 
     def repo_reads(self, live: pages.Live) -> tuple[dict[str, repos.RepoGitHub], dict[str, tuple[str, ...] | None]]:
-        roots = [Path(r.root) for r in live.snap.repos if not r.problem] if live.snap else []
+        roots = ([Path(r.root) for r in live.snap.repos if r.problem is None or r.problem.kind != "checkout"]
+                 if live.snap else [])  # a broken config still has its CI, PRs and pin to show
         return self.github.repos(roots), {str(r): repos.factory_pins(r) for r in roots}
 
     def flow(self, settings: EngineSettings, repo_name: str, process: str) -> ops.FlowView:
@@ -270,31 +271,15 @@ class Desk:
             return
         self._costs.refresh("costs", lambda: ops.costs_view(settings))
         for entry in settings.repos:
-            root = Path(entry).expanduser().resolve()
-            try:
-                repo_name, _ = schedules.committed_config(root)
-                flows = ops.processes(root)
-            except Exception:  # noqa: BLE001 — that repo's page says what's wrong
-                continue
-            for process in flows:
-                self._usage.refresh((repo_name, process), partial(ops.flow_usage, settings, repo_name, process))
+            repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
+            for process in repo.processes:
+                self._usage.refresh((repo.name, process), partial(ops.flow_usage, settings, repo.name, process))
 
     def waiting(self) -> list[dict[str, Any]]:
         try:
             return ops.inbox(self.load_settings())
         except Exception:  # noqa: BLE001 — the inbox never fails the overview
             return []
-
-    def repo_processes(self, live: pages.Live) -> dict[str, dict[str, str] | str]:
-        out: dict[str, dict[str, str] | str] = {}
-        for r in live.snap.repos if live.snap else ():
-            if r.problem:
-                continue
-            try:
-                out[r.root] = ops.processes(r.root)
-            except Exception as e:  # noqa: BLE001 — one repo's broken SDLC folder must not fail the page
-                out[r.root] = _short(e)
-        return out
 
     # ---- the request path ---------------------------------------------------------------------------------------
 
@@ -356,13 +341,12 @@ class Desk:
             notice = pages.spend_notice(settings) if done == "spend" else ""
             notice = pages.answer_notice(args) if done == "answer" else notice
             return Response(200, pages.overview(settings, live, *self.repo_reads(live), form, notice,
-                                                self.repo_processes(live), self.waiting(), runlog.recent(pages.RECENT)))
+                                                self.waiting(), runlog.recent(pages.RECENT)))
         if path == "/projects":
             live = self.live(settings)
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
-            return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
-                                                self.repo_processes(live)))
+            return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice))
         if path == "/decide":
             run_id, step = args.get("run", ""), args.get("step", "")
             try:

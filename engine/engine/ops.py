@@ -49,7 +49,6 @@ from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
 from engine.factory import sources as factory_sources
 from engine.factory import templates as factory_templates
-from engine.factory import config as factory_config
 from engine.factory import install
 from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
@@ -88,8 +87,9 @@ class RepoView:
     entry: str  # as engine.toml has it
     root: str
     name: str
-    problem: str = ""  # why it can't be read (not opted in, origin/<default> missing, a broken config)
-    flows: tuple[FlowSchedule, ...] = ()  # its flows' schedules
+    problem: schedules.Problem | None = None  # why it can't be read, and what puts it right
+    flows: tuple[FlowSchedule, ...] = ()  # its flows' schedules, as the engine has them (kept while it is broken)
+    processes: dict[str, str] = field(default_factory=dict)  # flow id → its name, as merged
 
 
 def flow_schedules(name: str, scheduled: dict[str, ScheduleView]) -> tuple[FlowSchedule, ...]:
@@ -194,29 +194,23 @@ def split_id(kind_id: str) -> tuple[str, str]:
 
 def _committed(repo: str, fetch: bool) -> tuple[Path, str, Any]:
     """(root, name, config) as the repo's default branch configures it, the same view schedules and runs use (so
-    workflow IDs agree); `fetch` first brings that branch up to date."""
+    workflow IDs agree); `fetch` first brings that branch up to date. A repo that can't be read says why, and the fix."""
     root = Path(repo).expanduser().resolve()
-    try:
-        if fetch:
+    if fetch and root.is_dir():
+        try:
             schedules.fetch_default(root)
-        name, cfg = schedules.committed_config(root)
-    except Exception as e:  # noqa: BLE001 — a missing checkout, a broken config: say which
-        raise OpError(f"{root}: {e}") from e
-    if cfg is None:
-        raise OpError(f"{root} is not opted in (no .factory.toml on its default branch)")
-    return root, name, cfg
+        except Exception as e:  # noqa: BLE001 — a hung fetch: say which
+            raise OpError(f"{root}: {e}") from e
+    found = schedules.read_committed(root)
+    if found.problem is not None:
+        raise OpError(f"{found.name}: {found.problem}")
+    return root, found.name, found.cfg
 
 
 def _repo_view(settings: EngineSettings, entry: str, scheduled: dict[str, ScheduleView]) -> RepoView:
-    root = Path(entry).expanduser().resolve()
-    try:
-        name, cfg = schedules.committed_config(root)
-    except Exception as e:  # noqa: BLE001 — one repo's problem must not fail the page
-        return RepoView(entry, str(root), root.name, problem=str(e)[:200])
-    if cfg is None:
-        return RepoView(entry, str(root), name, problem="not opted in: no .factory.toml on its default branch",
-                        flows=flow_schedules(name, scheduled))
-    return RepoView(entry, str(root), name, flows=flow_schedules(name, scheduled))
+    repo = schedules.read_committed(Path(entry))  # never raises: one repo's problem must not fail the page
+    return RepoView(entry, str(repo.root), repo.name, repo.problem, flow_schedules(repo.name, scheduled),
+                    {pid: str(proc.get("name", pid)) for pid, proc in sorted(repo.processes.items())})
 
 
 # ---- reads --------------------------------------------------------------------------------------------------------
@@ -323,7 +317,7 @@ async def _schedule_state(client: Client, schedule_id: str) -> dict[str, Any]:
 
 async def flow_schedule_ids(client: Client, repo: str, process: str) -> list[str]:
     """Every Temporal Schedule of a flow of the repo at `repo` (a path or a configured repo's name)."""
-    _, name, _ = _committed(repo, fetch=False)
+    name = schedules.read_committed(Path(repo)).name  # a broken repo's schedules can still be paused or resumed
     views = {s.schedule_id: s for s in await schedule_views(client)}
     return [f.schedule.schedule_id for f in flow_schedules(name, views) if f.process == process]
 
@@ -399,10 +393,7 @@ async def remove_repo(client: Client, settings: EngineSettings, path: str, who: 
     """Remove a repo, then reconcile, which deletes its schedules. Its open runs finish; nothing new starts."""
     def checked() -> tuple[str, dict[str, Any], dict[str, Any]]:
         root = Path(path).expanduser().resolve()
-        try:
-            name = schedules.committed_config(root)[0]
-        except Exception:  # noqa: BLE001 — a deleted or broken checkout can still be removed
-            name = root.name
+        name = schedules.read_committed(root).name  # a deleted or broken checkout can still be removed
         try:
             before, after = install.remove_repo(path)
         except KeyError as e:
@@ -593,25 +584,16 @@ class FlowView:
 def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
     """A configured repo by its name, with its config as its default branch has it (local reads only)."""
     for entry in settings.repos:
-        root = Path(entry).expanduser().resolve()
-        try:
-            name, cfg = schedules.committed_config(root)
-        except Exception:  # noqa: BLE001 — another repo's problem; this one is looked up by name
-            continue
-        if name == repo_name and cfg is not None:
-            return root, cfg
-    raise OpError(f"{repo_name} is not one of the engine's repos (or has no .factory.toml on its default branch)")
+        repo = schedules.read_committed(Path(entry))  # another repo's problem is never this one's
+        if repo.name == repo_name:
+            if repo.problem is not None:
+                raise OpError(f"{repo_name}: {repo.problem}")
+            return repo.root, repo.cfg
+    raise OpError(f"{repo_name} is not one of the engine's repos")
 
 
 def repo_root(settings: EngineSettings, repo_name: str) -> Path:
     return _sdlc_repo(settings, repo_name)[0]
-
-
-def processes(root: str | Path) -> dict[str, str]:
-    """(id, name) of each process a repo's default branch defines; [] when it has none."""
-    root = Path(root)
-    with factory_flow.at_ref(root, f"origin/{factory_config.default_branch(root)}") as project:
-        return {pid: str(proc.get("name", pid)) for pid, proc in sorted(project.processes.items())}
 
 
 def flow_usage(settings: EngineSettings, repo_name: str, process: str) -> factory_flow.Usage:
@@ -1320,7 +1302,7 @@ def preview_flow(settings: EngineSettings, repo_name: str, process: str, name: s
                                                            list(factory_sdlc.load_catalog().models))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    if process in processes(_sdlc_repo(settings, repo_name)[0]):
+    if process in schedules.read_committed(_sdlc_repo(settings, repo_name)[0]).processes:
         raise OpError(f"{repo_name} already has a flow {process}")
     return built
 

@@ -63,6 +63,9 @@ def schedule_line(s: ops.ScheduleView) -> str:
 
 async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
     snap = await ops.snapshot(client, settings)
+    for repo in snap.repos:  # what needs the principal first: a repo the engine can't read, and the fix
+        if repo.problem is not None:
+            print(f"{repo.name}: {status.text('failed', 'Can’t be read')} — {repo.problem}")
     for s in snap.schedules:
         print(schedule_line(s))
     for run in runlog.recent(a.recent):

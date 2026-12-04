@@ -198,7 +198,7 @@ class FlowActivities:
         if failures < PAUSE_AFTER_FAILURES:
             return FlowStepResult(ok=True, message=f"{failures} failed in a row")
         with merged(inp.ref) as project:
-            indexes = [i for pid, i, _ in factory_flow.scheduled(project) if pid == inp.ref.process]
+            indexes = [i for pid, i, _ in factory_flow.scheduled(project.processes) if pid == inp.ref.process]
         paused = 0
         for i in indexes:
             try:
@@ -278,7 +278,7 @@ class FlowActivities:
             for root, name in repo_refs(self.settings):
                 ref = FlowRef(repo=str(root), repo_name=name, process="")
                 with merged(ref) as project:
-                    wanted = factory_flow.events_listened(project) & set(factory_events.GITHUB_EVENTS)
+                    wanted = factory_flow.events_listened(project.processes) & set(factory_events.GITHUB_EVENTS)
                 if not wanted:
                     continue
                 branch = config.default_branch(root)
