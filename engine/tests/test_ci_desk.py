@@ -95,6 +95,11 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn('class="wait"', html)
         self.assertNotIn("style=", html)
 
+    def test_the_finding_reads_the_latest_main_run_that_ran(self):
+        skipped = M.Pipeline(id="2", workflow="CI retry", state=M.State.SKIPPED, branch="main", commit="c", event="x",
+                             title="t", created=NOW, updated=NOW, jobs=())
+        self.assertIn("The latest run on main passed", ci_pages.finding(snap(pipelines=(skipped, pipeline()))))
+
     def test_names_from_github_are_escaped(self):
         html = ci_pages.ci_page(self.settings, [("demo", Read(snap(pipelines=(pipeline(title=SCRIPT),)), NOW))], NOW)
         self.assertNotIn(SCRIPT, html)
