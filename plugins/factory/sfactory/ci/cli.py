@@ -23,7 +23,9 @@ from pathlib import Path
 
 from .. import config as config_mod
 from .. import status as words
-from . import control, graph
+from ..ui import fmt
+from . import control
+from . import view as view_mod
 from .model import Job, Pipeline, Snapshot, State
 from .providers import ProviderError, for_project
 from .settings import CiSettingsError
@@ -36,19 +38,7 @@ def say(state: State, word: str | None = None) -> str:
     return words.text(STATE_KEY[state], word)
 
 
-def span(seconds: float | None) -> str:
-    if seconds is None:
-        return "—"
-    seconds = int(round(seconds))
-    if seconds < 60:
-        return f"{seconds} s"
-    if seconds < 3600:
-        return f"{seconds // 60} m {seconds % 60:02d} s"
-    return f"{seconds // 3600} h {seconds % 3600 // 60:02d} m"
-
-
-def ago(at: float | None, now: float) -> str:
-    return "—" if at is None else f"{span(now - at)} ago"
+span = fmt.duration  # one owner of how a duration reads: sfactory/ui/fmt.py
 
 
 def where(job: Job, snap_targets: dict) -> str:
@@ -59,15 +49,11 @@ def where(job: Job, snap_targets: dict) -> str:
     return (name or ",".join(job.labels) or "—") + runner
 
 
-def mini(p: Pipeline, gate: str) -> str:
-    """The stages as one line of shapes, the gate as ◆: ✓ ✓ ◷ ◆."""
-    if p.jobs is None:
+def mini(v: view_mod.View | None) -> str:
+    """The stages as one line of shapes, the gate as ◆: ✓ ✓ ◷ ◆✓ (plumbing left out)."""
+    if v is None:
         return ""
-    out = []
-    for st in graph.stages(p.jobs, gate):
-        glyph = words.status(STATE_KEY[st.state]).glyph
-        out.append(f"◆{glyph}" if st.gate else glyph)
-    return " ".join(out)
+    return " ".join(("◆" if st.gate else "") + words.status(STATE_KEY[st.state]).glyph for st in v.stages)
 
 
 def status_text(snap: Snapshot, now: float) -> str:
@@ -94,10 +80,10 @@ def status_text(snap: Snapshot, now: float) -> str:
         lines.append(f"stuck        {words.text('stuck')}  {s.pipeline.workflow} · {s.job.name}: {s.why}. {s.fix}")
     if snap.pipelines:
         lines.append("")
-        lines.append(f"{'pipeline':<12} {'state':<13} {'workflow':<16} {'branch':<26} {'took':>9}  stages")
+        lines.append(f"{'pipeline':<12} {'state':<13} {'workflow':<16} {'branch':<26} {'took':>11}  stages")
         for p in snap.pipelines:
             lines.append(f"{p.id:<12} {say(p.state):<13} {p.workflow[:16]:<16} {p.branch[:26]:<26} "
-                         f"{span(p.took()):>9}  {mini(p, snap.gate)}")
+                         f"{span(p.took()):>11}  {mini(snap.views.get(p.id))}")
     if snap.moves:
         lines.append("")
         for m in snap.moves[:5]:
@@ -113,14 +99,23 @@ def move_words(m: dict) -> str:
     return f"CI {m.get('from') or 'not set'} → {m.get('to')}: {m.get('why', '')}"
 
 
-def pipeline_text(snap: Snapshot, p: Pipeline, now: float) -> str:
-    lines = [f"{p.workflow} · {p.branch} · {p.commit[:12]} · {say(p.state)} · took {span(p.took())}", p.url, ""]
-    for i, st in enumerate(graph.stages(p.jobs or (), snap.gate), 1):
-        lines.append(f"{'gate' if st.gate else f'stage {i}'}")
-        for j in st.jobs:
-            lines.append(f"  {say(j.state):<13} {j.name[:40]:<40} {where(j, snap.targets)[:48]:<48} "
-                         f"waited {span(j.waited(now)):>9}  took {span(j.took(now)):>9}"
-                         + (f"  refused: {j.refused}" if j.refused else ""))
+def pipeline_text(v: view_mod.View, gate: str, now: float) -> str:
+    p = v.pipeline
+    lines = [f"{p.workflow} · {p.branch} · {p.commit[:7]}", f"{say(p.state)}  {view_mod.verdict(v, gate, now)}", ""]
+    for st in v.stages:
+        lines.append(("◆ " if st.gate else "") + st.name)
+        for c in st.checks:
+            states = " ".join((f"{x.label} " if x.label else "") + words.status(STATE_KEY[x.job.state]).glyph
+                              for x in c.variants)
+            usual, slow = fmt.against(c.took(now), c.usual)
+            pace = f"  ({'▲ slower than ' if slow else ''}{usual})" if usual else ""
+            lines.append(f"  {c.name[:40]:<40} {states:<18} {span(c.took(now)):>11}{pace}"
+                         + (f"\n    {c.proves}" if c.proves else ""))
+    if v.skipped:
+        lines.append(f"not run this time: {', '.join(c.name for c in v.skipped)}")
+    if v.plumbing:
+        lines.append(f"plumbing: {', '.join(j.name for j in v.plumbing)}")
+    lines.append(p.url)
     return "\n".join(lines)
 
 
@@ -149,17 +144,12 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             print(json.dumps(control.summary(snap, now), indent=2) if args.json else status_text(snap, now))
             return 1 if snap.error and not snap.targets else 0
         if args.cmd == "pipeline":
-            snap = control.snapshot(root, now=now)
-            _, found = control.pipeline(root, args.id)
+            ci_settings, found = control.pipeline(root, args.id)
             if found is None:
                 print(f"factory ci: no pipeline {args.id} among the newest 100", file=sys.stderr)
                 return 1
-            from dataclasses import replace
-
-            if args.json:
-                print(json.dumps(control.summary(replace(snap, pipelines=(found,)), now)["pipelines"][0], indent=2))
-            else:
-                print(pipeline_text(snap, found, now))
+            print(json.dumps(control.view_summary(found, ci_settings.gate, now), indent=2) if args.json
+                  else pipeline_text(found, ci_settings.gate, now))
             return 0
         if args.cmd == "use":
             order = None if args.order == "default" else [t.strip() for t in args.order.split(",") if t.strip()]

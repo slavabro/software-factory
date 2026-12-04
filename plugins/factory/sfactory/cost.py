@@ -31,6 +31,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+from .ui import fmt as ui_fmt
 from . import config as config_mod
 from . import costconfig, usage
 from . import org as org_mod
@@ -576,16 +577,8 @@ def cost_per_landed_task(records: list[UsageRecord], status: dict[tuple[str, str
 # ── Formatting ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def fmt_usd(value: float, decimals: int | None = None) -> str:
-    dp = decimals if decimals is not None else (2 if abs(value) >= 1 or value == 0 else 4)
-    return f"${value:,.{dp}f}"
-
-
-def fmt_tokens(value: float) -> str:
-    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if abs(value) >= size:
-            return f"{value / size:.1f}{suffix}"
-    return f"{value:,.0f}"
+fmt_usd = ui_fmt.usd_exact  # one owner of how an amount reads: sfactory/ui/fmt.py
+fmt_tokens = ui_fmt.tokens
 
 
 def agent_words(agent: str) -> str:

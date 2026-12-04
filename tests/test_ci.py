@@ -16,7 +16,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import config  # noqa: E402
-from sfactory.ci import cli, control, github, graph, policy, providers  # noqa: E402
+from sfactory.ci import cli, control, github, graph, policy, providers, view  # noqa: E402
+from sfactory.ui import fmt  # noqa: E402
 from sfactory.ci.model import Health, Job, Kind, Pipeline, Runner, State  # noqa: E402
 from sfactory.ci.providers import Provider  # noqa: E402
 from sfactory.ci.settings import CiSettings, CiSettingsError, hosted, parse, pool  # noqa: E402
@@ -413,6 +414,9 @@ class FakeProvider(Provider):
     def rerun(self, p):
         self.reran.append(p.id)
 
+    def plumbing(self):
+        return ("Pick runner",)
+
     def router_files(self):
         return {}
 
@@ -501,12 +505,73 @@ class ControlTest(unittest.TestCase):
         self.assertIn("✕ down: no runner online", text)
         self.assertIn("! Stuck", text)
         data = control.summary(snap, NOW)
-        self.assertEqual(data["pipelines"][0]["stages"][0][0]["state"], "queued")
+        self.assertEqual(data["pipelines"][0]["stages"][0]["checks"][0]["state"], "queued")
 
     def test_an_unusable_live_order_is_reported_and_the_file_order_holds(self):
         order, source, note = control.order_in_force(settings(), {"order": "gpu,pool"})
         self.assertEqual((order, source), (("pool", "hosted"), "file"))
         self.assertIn("not usable", note)
+
+
+class ViewTest(unittest.TestCase):
+    """What a pipeline means: plumbing folded, stages named, a matrix as one check, usual times."""
+
+    def jobs(self, engine_313=600.0):
+        t = NOW - 1000
+        return [job("Pick runner", created=t, started=t + 2, finished=t + 9),
+                job("Tests (3.11)", created=t + 10, started=t + 12, finished=t + 40),
+                job("Tests (3.13)", created=t + 10, started=t + 12, finished=t + 42),
+                job("Engine (3.11)", created=t + 10, started=t + 12, finished=t + 110),
+                job("Engine (3.13)", created=t + 11, started=t + 12, finished=t + 12 + engine_313),
+                job("Full (manual)", State.SKIPPED, created=t + 10, started=t + 10, finished=t + 10),
+                job("CI OK", created=t + 700, started=t + 701, finished=t + 710)]
+
+    def test_plumbing_is_folded_a_matrix_is_one_check_and_the_gate_stands_apart(self):
+        v = view.build(pipe(jobs=self.jobs()), settings(), ("Pick runner",))
+        self.assertEqual([j.name for j in v.plumbing], ["Pick runner"])
+        self.assertEqual([(s.name, s.gate) for s in v.stages], [("Engine and Tests", False), ("Gate", True)])
+        engine = next(c for c in v.checks() if c.name == "Engine")
+        self.assertEqual([x.label for x in engine.variants], ["3.11", "3.13"])
+        self.assertEqual(engine.took(NOW), 600)  # its slowest variant
+        self.assertEqual([c.name for c in v.skipped], ["Full"])
+        self.assertEqual(v.slowest(NOW).name, "Engine")
+
+    def test_the_project_names_its_stages_and_says_what_a_check_proves(self):
+        s = settings(stages=[{"name": "Lint and unit", "jobs": ["Tests*"]}],
+                     checks={"Engine*": "the engine's workflows pass"}, plumbing=["CI retry"])
+        v = view.build(pipe(jobs=self.jobs()), s, ("Pick runner",))
+        self.assertEqual([st.name for st in v.stages], ["Lint and unit", "Engine", "Gate"])
+        self.assertEqual(next(c for c in v.checks() if c.name == "Engine").proves, "the engine's workflows pass")
+        with self.assertRaises(CiSettingsError):
+            settings(stages=[{"name": "A", "jobs": ["x"]}, {"name": "A", "jobs": ["y"]}])
+
+    def test_usual_times_come_from_earlier_passing_runs_and_slow_is_said(self):
+        history = [pipe(f"h{i}", jobs=self.jobs(engine_313=100.0), created=NOW - 5000 - i) for i in range(3)]
+        v = view.build(pipe(jobs=self.jobs()), settings(), ("Pick runner",), history)
+        engine = next(c for c in v.checks() if c.name == "Engine")
+        self.assertEqual(engine.usual, 100)
+        self.assertEqual(fmt.against(engine.took(NOW), engine.usual), ("usual 1 min 40 s", True))
+        self.assertEqual(view.build(pipe(jobs=self.jobs()), settings(), ("Pick runner",), history[:2]).checks()[0].usual,
+                         None)  # fewer than three: no usual
+
+    def test_the_verdict_is_the_decision(self):
+        ok = view.build(pipe(jobs=self.jobs()), settings(), ("Pick runner",))
+        self.assertTrue(view.verdict(ok, "CI OK", NOW).startswith("CI OK passed: all 4 checks passed in"))
+        bad = self.jobs()
+        bad[4] = replace(bad[4], state=State.FAILED)
+        failed = view.build(pipe(state=State.FAILED, jobs=bad), settings(), ("Pick runner",))
+        self.assertEqual(view.verdict(failed, "CI OK", NOW), "Failed: Engine (3.13); 1 other check passed.")
+
+
+class FmtTest(unittest.TestCase):
+    def test_figures_read_one_way_everywhere(self):
+        self.assertEqual([fmt.usd(x) for x in (0, 0.004, 4.5, 3954.2, None)], ["$0", "<$0.01", "$4.50", "$3,954", "—"])
+        self.assertEqual([fmt.duration(x) for x in (0.4, 45, 118, 1500, 7500, None)],
+                         ["<1 s", "45 s", "1 min 58 s", "25 min", "2 h 05 min", "—"])
+        self.assertEqual([fmt.tokens(x) for x in (950, 21_500_000, 9_840_000_000)], ["950", "21.5M", "9.84B"])
+        self.assertEqual((fmt.plural(1, "step"), fmt.plural(2, "step"), fmt.plural(2, "entry", "entries")),
+                         ("1 step", "2 steps", "2 entries"))
+        self.assertEqual((fmt.share(1, 300), fmt.share(0, 0), fmt.share(61, 100)), ("<1%", "—", "61%"))
 
 
 class PoolAndHostedTargetsTest(unittest.TestCase):

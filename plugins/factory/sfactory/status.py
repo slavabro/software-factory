@@ -2,7 +2,7 @@
 
 A state is always a word plus a shape, never colour alone (CLAUDE.md rule 6, the principal is red-green
 colour-deficient): the shape is a glyph in plain text and an icon on a page, and the colour (a tone) only adds to
-them. Pages (the Factory Desk, the costs page) take `mark()` and the stylesheet `CSS`; terminal output takes `text()`.
+them. Pages (the Factory Desk, the costs page) take `mark()` and, through sfactory/ui, `MARK_CSS`; terminal output takes `text()`.
 
 States:
 
@@ -95,16 +95,10 @@ def mark(key: str, word: str | None = None) -> str:
             f"{s.icon}</svg><span>{html.escape(word or s.word)}</span></span>")
 
 
-# The shared tokens (light and dark) and the mark's rules; a page appends its own layout. Tones are amber and
-# crimson, which stay apart for red-green colour deficiency, and each always comes with its shape and word.
-CSS = """
-:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);
---track:hsl(0 0% 93%);--ok:hsl(0 0% 11% / .55);--warn:hsl(36 92% 40%);--danger:hsl(345 70% 46%);--ink:hsl(213 53% 45%);
---serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
---sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);
---muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--track:hsl(0 0% 18%);--ok:hsl(0 0% 98% / .55);--warn:hsl(38 92% 55%);
---danger:hsl(345 72% 63%);--ink:hsl(213 60% 62%)}}
+# The mark's rules; the tokens they use (tones, sizes) are the design system's (sfactory/ui/tokens.py), and pages take
+# both through sfactory/ui/html.py CSS. Tones are amber and crimson, which stay apart for red-green colour deficiency,
+# and each always comes with its shape and word.
+MARK_CSS = """
 .mark{display:inline-flex;align-items:center;gap:4px;font-size:12px}
 .mark svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .mark.neutral{color:var(--muted)}.mark.info{color:var(--ink)}.mark.attention{color:var(--warn)}
