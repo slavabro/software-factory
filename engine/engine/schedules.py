@@ -64,6 +64,7 @@ class Wanted:
     schedules: dict[str, Desired] = field(default_factory=dict)
     unreadable: dict[str, Problem] = field(default_factory=dict)  # repo name → why its schedules were left alone
     github: bool = False  # some flow listens for a GitHub event: the event reader runs
+    ci: bool = False  # some project declares [ci]: CI control runs
 
 
 def fetch_default(root: Path) -> None:
@@ -147,6 +148,7 @@ def desired(settings: EngineSettings) -> Wanted:
                 out.unreadable[repo.name] = repo.problem  # one repo's problem never touches the others' schedules
             continue
         out.github |= bool(flow.events_listened(repo.processes) & set(events.GITHUB_EVENTS))
+        out.ci |= bool(repo.cfg.ci.declared)
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in repo.processes[pid].get("runs_in", []):
                 fref = FlowRef(repo=str(root), repo_name=repo.name, process=pid)
@@ -236,6 +238,33 @@ async def ensure_event_poll(client: Client, wanted: bool) -> str:
     return f"created {EVENTS_SCHEDULE} (GitHub events every {int(EVENTS_EVERY.total_seconds() // 60)} min)"
 
 
+CI_SCHEDULE = "ci/control"
+CI_EVERY = timedelta(minutes=1)
+
+
+async def ensure_ci_control(client: Client, wanted: bool | None) -> str:
+    """The schedule that runs CI control every minute (engine/workflows/ci.py), while some project declares [ci];
+    removed when none does (None: a repo could not be read, so it is left as it is). It starts no agent session, so
+    the spend switch doesn't hold it."""
+    try:
+        await client.get_schedule_handle(CI_SCHEDULE).describe()
+        exists = True
+    except RPCError:
+        exists = False
+    if wanted is None:
+        return ""
+    if exists and not wanted:
+        await client.get_schedule_handle(CI_SCHEDULE).delete()
+        return f"deleted {CI_SCHEDULE} (no project declares [ci])"
+    if exists or not wanted:
+        return ""
+    await client.create_schedule(CI_SCHEDULE, Schedule(
+        action=ScheduleActionStartWorkflow("CiControl", id="ci/control-run", task_queue=TASK_QUEUE),
+        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=CI_EVERY)]),
+        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=CI_EVERY)))
+    return f"created {CI_SCHEDULE} (CI control every minute)"
+
+
 async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     want = await asyncio.to_thread(desired, settings)  # git fetches: off the event loop (the desk shares it)
     have = {s.id async for s in await client.list_schedules() if s.id.startswith(PREFIX)}
@@ -269,5 +298,7 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
             await client.get_schedule_handle(sid).delete()
             report.append(f"deleted {sid} (no longer in config)")
     if made := await ensure_event_poll(client, want.github):
+        report.append(made)
+    if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False):
         report.append(made)
     return report

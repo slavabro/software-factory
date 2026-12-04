@@ -1,0 +1,108 @@
+# CI on every project: see it, and choose where it runs
+
+The factory shows every project's CI the same way, whatever CI system runs it: where it runs and why, whether each
+place can take jobs, what is queued or stuck, and each pipeline as stages left to right with the gate as its own
+shape. A project that declares `[ci]` is also **steered**: you give an order of places to try, and CI control keeps
+CI on the first healthy one, moves it when that goes down, and brings it back.
+
+Settings: [`.factory.toml` `[ci]`](factory-toml.md). Design and what comes next: [designs/ci.md](designs/ci.md).
+Code: `plugins/factory/sfactory/ci/` (standard library), `engine/engine/workflows/ci.py`, `engine/engine/desk/ci_pages.py`.
+
+## Words
+
+| Word | Means |
+|------|-------|
+| **CI system** (provider) | What runs the jobs: GitHub Actions today. Everything above it reads one model, so another system is one new provider class |
+| **Target** | A place jobs can run. `hosted`: the CI system's own runners (they cost its minutes). `pool`: runners on your own machines, found by a label (free) |
+| **Order** | The targets in order of preference. CI runs on the first healthy one |
+| **Health** | Whether a target can take jobs now: a pool while at least one of its runners is online; GitHub's hosted runners while GitHub reports no Actions outage and refused no run of this project on billing in the last hour |
+| **Pipeline** | One run of one workflow on one commit; its jobs, where each ran, how long it waited for a runner and how long it took |
+| **Stage** | Jobs that became ready together (the jobs they need had finished). Read from when each job became ready, so it holds for any CI system without reading its workflow files |
+| **Gate** | The job merge and deploy wait for (`[ci] gate`, e.g. FamilyOffice's `CI OK`): drawn as ◆ |
+| **Stuck** | A job queued past `stall_minutes` that nothing will take, or a run the CI system refused |
+
+## How CI control decides
+
+Every minute (the engine's `ci/control` schedule, which exists while some project declares `[ci]`), for each
+project that declares `[ci]`:
+
+1. **Choose.** The first healthy target in the order. A target in use that goes down keeps CI for
+   `fail_over_minutes` (a pool rebuilding its image, a blip at GitHub), then the next healthy one takes over. When an
+   earlier target is healthy again, CI moves back at once. When none is healthy, CI stays and jobs wait in the
+   queue: they never run nowhere.
+2. **Route.** When the choice changed, it is written where the CI system reads it before any runner exists, and the
+   move is recorded with its reason (the project's Changes on the Desk; `factory ci status`).
+3. **Rescue.** A job left queued on a target CI moved away from, or a run the CI system refused while CI was
+   somewhere that couldn't take it, has its run re-run once: a re-run is placed again. Only the newest run of a
+   workflow on a branch is re-run. Nothing is re-run in a project whose jobs don't follow the router.
+
+The order in force is the live one (set on the Desk or with `factory ci use`), else `[ci] order`. `factory ci use
+default` (or the Desk's "Back to .factory.toml's order") drops the live one.
+
+Examples: `["pool", "hosted"]`: the free pool first, GitHub's runners while it is down (FamilyOffice).
+`["hosted", "pool"]`: GitHub's runners, your own while GitHub is down or out of minutes. `["pool"]`: only your own;
+jobs wait while it is down.
+
+## GitHub Actions
+
+Routing lives in repository variables, because GitHub reads a job's `runs-on` before any runner exists (with no
+minutes left, no hosted job could run to make the decision):
+
+| Variable | Holds | Written by |
+|----------|-------|------------|
+| `FACTORY_CI_TARGET` | the target new runs go to | CI control |
+| `FACTORY_CI_LIGHT`, `FACTORY_CI_HEAVY` | that target's `runs-on`, as JSON, for short jobs and for test tiers | CI control |
+| `FACTORY_CI_ORDER` | a live order (`pool,hosted`); absent: `.factory.toml` | the Desk, `factory ci use` |
+
+**The router** (`.github/workflows/factory-ci-router.yml`, written by `factory ci init` from `[ci]`) is the first job
+of every workflow. It reads the variables once per run, so every job of a run lands on the same target; before CI
+control first sets them it uses the order's first target, and a fork's pull request always runs on the first hosted
+target, never on a pool. Its job is named `Pick runner`. Every other job:
+
+```yaml
+jobs:
+  runner:
+    uses: ./.github/workflows/factory-ci-router.yml
+  tests:
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.heavy) }}   # or .light for short, single-threaded jobs
+```
+
+`factory ci check` (run it in the repo's CI) fails when the router differs from what `[ci]` gives, or when a job
+names its runner itself, which would leave it behind when CI moves. A reusable workflow takes the router's output as
+an input (`runs-on: ${{ fromJSON(inputs.runs-on) }}`).
+
+`gh` is the only credential: the user's login on the machine that runs the engine (variables and re-runs need write
+access to the repo; reading runners needs admin, as GitHub requires).
+
+## On the Desk
+
+- **CI** (in the menu): every project the engine serves — where its CI runs and whether that is healthy, its order,
+  what is stuck, its own runners online — then the newest pipelines across projects, each a row of stage shapes
+  ending in ◆.
+- **A project's CI**: the finding first, then its targets with their health, the order as choices (each opens a
+  confirm page; hosted runners cost minutes), what is stuck with what to do, its runners, its pipelines and the
+  changes CI control and people made.
+- **A pipeline**: its stages as columns, left to right, each job a card with its state, where it ran, how long it
+  waited and took; the gate apart; then where the time went, waiting (dotted) and running (solid) on one scale.
+
+A project without `[ci]` is shown, not steered: its page says what to add.
+
+## Commands
+
+| Command | Does |
+|---------|------|
+| `factory ci status [--json]` | where CI runs and why, each target's health, runners, recent pipelines with their stages, what is stuck, the last changes |
+| `factory ci pipeline ID [--json]` | one pipeline's stages and jobs |
+| `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
+| `factory ci tick` | one pass of CI control now (what the engine does every minute) |
+| `factory ci init` | write the router workflow from `[ci]` |
+| `factory ci check` | `[ci]` is valid and every job follows the router; exit 1 with each problem |
+
+## Adding
+
+- **A CI system:** a `Provider` subclass in `sfactory/ci/` (reads: pipelines, jobs, runners, health, the routing
+  state; changes: route, set the order, re-run; the router files and their check) and its name in `PROVIDERS`. The
+  model, policy, graph, CLI, engine and Desk need no change.
+- **A kind of target:** a `Kind`, its keys in `settings.TARGET_KEYS`, and how each provider places jobs on it and
+  tells its health.

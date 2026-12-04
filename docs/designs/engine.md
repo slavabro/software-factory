@@ -147,9 +147,14 @@ two minutes while some flow listens for a GitHub event (and deleted when none do
 starts with the event's data; a chain of flows starting each other stops at the catalog's `chain_depth`. The events
 and their data: [factory-sdlc.md](../factory-sdlc.md).
 
+**CI control** is the schedule `ci/control`, running `CiControl` every minute while some served project declares
+`[ci]` (kept when a project can't be read, deleted when none declares it): for each such project it routes CI by its
+order of targets and re-runs what is stuck ([factory-ci.md](../factory-ci.md)). It starts no agent session, so the
+spend switch doesn't hold it.
+
 ## 6. Deploying new engine code: Worker Versioning
 
-Every workflow type (`FlowWorkflow`, `EventPoll`) is **Pinned**: a run finishes on the code it started with, so
+Every workflow type (`FlowWorkflow`, `EventPoll`, `CiControl`) is **Pinned**: a run finishes on the code it started with, so
 changing workflow code never breaks a run in flight and needs no patching. A run that waits for a person has
 already ended, so it holds no build.
 

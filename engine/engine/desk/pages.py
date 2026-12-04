@@ -28,7 +28,8 @@ from engine.settings import NAMESPACE, EngineSettings
 RECENT = 5  # flow runs on the overview
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
-NAV = (("/", "Overview"), ("/projects", "Projects"), ("/runs", "Runs"), ("/costs", "Costs"), ("/engine", "Engine"))
+NAV = (("/", "Overview"), ("/projects", "Projects"), ("/runs", "Runs"), ("/ci", "CI"), ("/costs", "Costs"),
+       ("/engine", "Engine"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
 
@@ -184,9 +185,9 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 
 ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override")
+           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick")
 CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "draft-publish",
-           "template-override")
+           "template-override", "ci-use")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -2224,4 +2225,36 @@ table.flowt td.num{text-align:left}
 table.flowt td.n{display:none}
 table.flowt td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
 }
+p.finding{font-family:var(--serif);font-size:18px;max-width:72ch;margin:6px 0 14px}
+.mini{display:inline-flex;gap:3px;align-items:center;font-size:12px;white-space:nowrap}
+.mini .ms{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 4px;border:1px solid var(--border);
+border-radius:999px;color:var(--fg)}
+.mini .ms.gate{border-radius:5px;border:2px solid var(--ink);color:var(--ink)}
+.mini .ms[data-state=failed]{border:2px solid var(--danger);color:var(--danger);font-weight:700}
+.mini .ms[data-state=running],.mini .ms[data-state=queued]{border-color:var(--ink);color:var(--ink)}
+.mini .ms[data-state=skipped],.mini .ms[data-state=cancelled]{border-style:dashed;color:var(--muted)}
+table.pipes td{vertical-align:middle}
+td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.chosen{display:inline-flex;align-items:center;min-height:36px;padding:0 10px;border:2px solid var(--fg);border-radius:8px}
+.pgraph{display:flex;align-items:flex-start;min-width:max-content;padding:4px 0 8px}
+.pstage{display:grid;gap:8px;width:220px}
+.pstage h3{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.pstage.pgate{width:170px}
+.pstage.pgate h3{color:var(--ink)}
+.pstage.pgate h3::before{content:"◆ "}
+.pconn{align-self:center;padding:0 8px;color:var(--muted);font-size:18px}
+.pjob{display:grid;gap:2px;min-width:0;padding:8px 10px;background:var(--card);border:1px solid var(--border);
+border-radius:10px}
+.pjob[data-state=skipped],.pjob[data-state=cancelled]{border-style:dashed}
+.pjob[data-state=failed]{border:2px solid var(--danger)}
+.pgate .pjob{border:2px solid var(--ink)}
+.pname{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.timeline{display:grid;gap:6px}
+.trow{display:grid;grid-template-columns:minmax(90px,220px) 1fr 76px;gap:10px;align-items:center;font-size:13px}
+.trow .tname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trow svg{display:block;width:100%;height:14px}
+.trow .track{fill:var(--track)}
+.trow .run{fill:var(--fg);opacity:.75}
+.trow .wait{stroke:var(--warn);stroke-width:3;stroke-dasharray:6 5}
+.trow .num{text-align:right;font-variant-numeric:tabular-nums}
 """

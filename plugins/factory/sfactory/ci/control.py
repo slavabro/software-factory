@@ -1,0 +1,278 @@
+"""CI control for one project: read its CI (`snapshot`), keep it running where the order says (`tick`), and change
+the order (`use`). The engine ticks every project each minute (engine/workflows/ci.py); `factory ci` and the Desk call
+the same functions.
+
+What a tick does, in order:
+
+1. reads the order in force (the live one, else `.factory.toml`), every target's health and the routing state;
+2. decides the target (policy.choose) and, when it changed or the CI system's routing state is not that target's,
+   routes there, recording the move and why;
+3. re-runs the pipelines a re-run would place again (policy.rescues): jobs left queued on a target CI moved away
+   from, and runs the CI system refused while CI was somewhere that can't take them.
+
+Its memory between ticks (since when each target has been down) and the moves it made live in the factory's state
+folder (`$FACTORY_ENGINE_STATE/ci/`), so the history survives restarts and the Desk shows it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .. import config as config_mod
+from . import graph, policy
+from .model import Health, Pipeline, Snapshot, State
+from .providers import Provider, ProviderError, for_project
+from .settings import CiSettings, CiSettingsError
+
+PIPELINES = 12  # read per snapshot
+JOBS_FOR = PIPELINES  # finished pipelines whose jobs are read (every unfinished one's are; finished ones are kept)
+MOVES_SHOWN = 10
+REFUSED_LOOKBACK = 24 * 3600.0
+
+
+def state_dir() -> Path:
+    from .. import engine  # the one owner of the factory's state folder
+
+    return engine.state_dir() / "ci"
+
+
+@dataclass
+class Project:
+    root: Path
+    name: str
+    settings: CiSettings
+    default_branch: str
+
+
+def project(root: Path) -> Project:
+    """The project's CI settings as its default branch has them (what every run uses)."""
+    root = root.expanduser().resolve()
+    cfg = config_mod.load_committed(root)
+    return Project(root, cfg.name, cfg.ci, cfg.default_branch)
+
+
+# ---- memory between ticks ------------------------------------------------------------------------------------------
+
+def _memory_path(name: str) -> Path:
+    return state_dir() / f"{name}.json"
+
+
+def _moves_path(name: str) -> Path:
+    return state_dir() / f"{name}.moves.jsonl"
+
+
+def read_memory(name: str) -> dict:
+    try:
+        data = json.loads(_memory_path(name).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_memory(name: str, data: dict) -> None:
+    path = _memory_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True))
+    os.replace(tmp, path)
+
+
+def record_move(name: str, entry: dict) -> None:
+    path = _moves_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as f:  # one write per line: appends never interleave
+        f.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def moves(name: str, limit: int = MOVES_SHOWN) -> tuple[dict, ...]:
+    """The controller's and people's changes for this project, newest first."""
+    try:
+        lines = _moves_path(name).read_text(errors="replace").splitlines()
+    except OSError:
+        return ()
+    out = []
+    for line in reversed(lines):
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+        if len(out) >= limit:
+            break
+    return tuple(out)
+
+
+def _now_iso(now: float) -> str:
+    return datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds")
+
+
+# ---- reads ---------------------------------------------------------------------------------------------------------
+
+def order_in_force(settings: CiSettings, live: dict[str, str]) -> tuple[tuple[str, ...], str, str]:
+    """(order, "live" or "file", a problem with the live order in words)."""
+    raw = live.get("order", "").strip()
+    if not raw:
+        return settings.order, "file", ""
+    try:
+        return settings.check_order([t.strip() for t in raw.split(",") if t.strip()]), "live", ""
+    except CiSettingsError as e:
+        return settings.order, "file", f"the live order {raw!r} is not usable ({e}); the file's order is in force"
+
+
+def routable(provider: Provider, ref: str) -> tuple[bool, list[str]]:
+    problems = provider.router_problems(provider.ci_files(ref))
+    return not problems, problems
+
+
+@dataclass
+class Read:
+    """What one pass over the CI system found (shared by snapshot and tick)."""
+
+    live: dict[str, str]
+    order: tuple[str, ...]
+    order_source: str
+    health: dict[str, Health]
+    runners: list = field(default_factory=list)
+    pipelines: list[Pipeline] = field(default_factory=list)
+    note: str = ""
+
+
+def read(proj: Project, provider: Provider, now: float, limit: int = PIPELINES, jobs_for: int = JOBS_FOR) -> Read:
+    live = provider.live()
+    order, source, note = order_in_force(proj.settings, live)
+    runners = provider.runners()
+    health = {name: provider.health(t, runners, now) for name, t in proj.settings.targets.items()}
+    listed = provider.pipelines(limit)
+    pipelines = []
+    for i, p in enumerate(listed):
+        wanted = not p.state.finished or i < jobs_for or (
+            p.state is State.FAILED and p.created is not None and now - p.created < REFUSED_LOOKBACK)
+        pipelines.append(_with_jobs(provider, p) if wanted else p)
+    return Read(live, order, source, health, runners, pipelines, note)
+
+
+def _with_jobs(provider: Provider, p: Pipeline) -> Pipeline:
+    from dataclasses import replace
+
+    return replace(p, jobs=provider.jobs(p))
+
+
+def snapshot(root: Path, provider: Provider | None = None, now: float | None = None) -> Snapshot:
+    """One project's CI now. A part that can't be read leaves `error` saying why; the rest is what could be read."""
+    now = time.time() if now is None else now
+    try:
+        proj = project(root)
+    except (config_mod.ConfigError, CiSettingsError, OSError) as e:
+        return Snapshot(Path(root).name, "", (), "file", "", False, error=str(e))
+    provider = provider or for_project(proj.root, proj.settings)
+    s = proj.settings
+    try:
+        ok, problems = routable(provider, f"origin/{proj.default_branch}")
+        r = read(proj, provider, now)
+    except ProviderError as e:
+        return Snapshot(proj.name, s.provider, s.order, "file", "", False, s.declared, (), dict(s.targets),
+                        gate=s.gate, moves=moves(proj.name), error=str(e))
+    found = policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now, s.stall_minutes * 60)
+    return Snapshot(proj.name, s.provider, r.order, r.order_source, r.live.get("target", ""), ok, s.declared,
+                    tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
+                    s.gate, moves(proj.name), error=r.note)
+
+
+def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None) -> tuple[CiSettings, Pipeline | None]:
+    """One pipeline with its jobs, among the newest 100 (None when it isn't there)."""
+    proj = project(root)
+    provider = provider or for_project(proj.root, proj.settings)
+    found = next((p for p in provider.pipelines(100) if p.id == pipeline_id), None)
+    return proj.settings, (_with_jobs(provider, found) if found is not None else None)
+
+
+# ---- changes -------------------------------------------------------------------------------------------------------
+
+def tick(root: Path, provider: Provider | None = None, now: float | None = None, who: str = "control") -> list[str]:
+    """Keep the project's CI where its order says; what it did, in words ([] when nothing changed)."""
+    now = time.time() if now is None else now
+    proj = project(root)
+    provider = provider or for_project(proj.root, proj.settings)
+    s = proj.settings
+    r = read(proj, provider, now)
+    report = [r.note] if r.note else []
+    memory = read_memory(proj.name)
+    down: dict[str, float] = {k: float(v) for k, v in memory.get("down_since", {}).items() if isinstance(v, (int, float))}
+    for name, h in r.health.items():
+        if h.ok:
+            down.pop(name, None)
+        else:
+            down.setdefault(name, now)
+    current = r.live.get("target", "")
+    decision = policy.choose(r.order, r.health, current, down.get(current), now, s.fail_over_minutes * 60)
+    target = s.targets[decision.target]
+    if decision.moved or not provider.routes_to(r.live, target):
+        provider.route(target)
+        entry = {"at": _now_iso(now), "who": who, "from": current, "to": target.name, "why": decision.why}
+        record_move(proj.name, entry)
+        report.append(f"CI now runs on {target.name} (was {current or 'not set'}): {decision.why}")
+        current = target.name
+    write_memory(proj.name, {"down_since": down, "checked_at": now, "target": current})
+    ok, _ = routable(provider, f"origin/{proj.default_branch}")
+    if not ok:
+        return report  # its jobs don't follow the router: a re-run would land where it already waits
+    found = policy.stuck(r.pipelines, s.targets, r.health, current, now, s.stall_minutes * 60)
+    for p in policy.rescues(found, r.pipelines):
+        try:
+            provider.rerun(p)
+            report.append(f"re-ran {p.workflow} on {p.branch} ({p.id}): it goes to {current}")
+            record_move(proj.name, {"at": _now_iso(now), "who": who, "rerun": p.id, "workflow": p.workflow,
+                                    "branch": p.branch, "to": current})
+        except ProviderError as e:  # someone re-ran it first, or GitHub was slow: said, the next tick tries again
+            report.append(f"could not re-run {p.workflow} on {p.branch} ({p.id}): {e}")
+    return report
+
+
+def live_order(root: Path) -> str:
+    """The live order as the CI system keeps it ("" for none: the file's order is in force)."""
+    proj = project(root)
+    return for_project(proj.root, proj.settings).live().get("order", "")
+
+
+def use(root: Path, order: list[str] | None, who: str, provider: Provider | None = None,
+        now: float | None = None) -> list[str]:
+    """Set the live order (None: back to the project's file), then tick at once so it takes effect now."""
+    now = time.time() if now is None else now
+    proj = project(root)
+    provider = provider or for_project(proj.root, proj.settings)
+    checked = proj.settings.check_order(order) if order is not None else None
+    before = provider.live().get("order", "")
+    provider.set_order(checked)
+    after = ",".join(checked) if checked else ""
+    if before != after:
+        record_move(proj.name, {"at": _now_iso(now), "who": who, "order": after or "file",
+                                "was": before or "file"})
+    said = (f"order: {' → '.join(checked)}" if checked else
+            f"order: back to .factory.toml ({' → '.join(proj.settings.order)})")
+    return [said, *tick(root, provider, now, who)]
+
+
+def summary(snap: Snapshot, now: float) -> dict:
+    """The snapshot as plain data (`factory ci status --json`, and the Desk's tests)."""
+    def job(j):
+        return {"name": j.name, "state": j.state.value, "runner": j.runner, "labels": list(j.labels),
+                "waited": j.waited(now), "took": j.took(now), "refused": j.refused}
+
+    return {
+        "project": snap.project, "provider": snap.provider, "order": list(snap.order), "order_source": snap.order_source,
+        "current": snap.current, "routable": snap.routable, "steered": snap.steered, "problems": list(snap.problems),
+        "gate": snap.gate, "error": snap.error,
+        "health": {k: {"ok": h.ok, "why": h.why, "online": h.online, "busy": h.busy} for k, h in snap.health.items()},
+        "runners": [{"name": r.name, "online": r.online, "busy": r.busy, "labels": list(r.labels)} for r in snap.runners],
+        "pipelines": [{"id": p.id, "workflow": p.workflow, "state": p.state.value, "branch": p.branch,
+                       "commit": p.commit[:12], "event": p.event, "title": p.title, "url": p.url, "took": p.took(),
+                       "stages": [[job(j) for j in st.jobs] for st in graph.stages(p.jobs, snap.gate)]
+                       if p.jobs is not None else None} for p in snap.pipelines],
+        "stuck": [{"pipeline": s.pipeline.id, "job": s.job.name, "why": s.why, "fix": s.fix, "rescue": s.rescue}
+                  for s in snap.stuck],
+        "moves": list(snap.moves),
+    }

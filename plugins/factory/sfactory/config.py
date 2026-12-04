@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from . import costconfig
+from .ci import settings as ci_settings
 
 CONFIG_NAME = ".factory.toml"
 
@@ -182,6 +183,7 @@ class Config:
     review: Review = field(default_factory=Review)
     efficiency: Efficiency = field(default_factory=Efficiency)
     cost: costconfig.CostConfig = field(default_factory=costconfig.CostConfig)  # [cost] [departments.*] [[budgets]]
+    ci: ci_settings.CiSettings = field(default_factory=ci_settings.CiSettings)  # [ci]: sfactory/ci/settings.py
 
 
 class ConfigError(ValueError):
@@ -208,10 +210,10 @@ COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfa
 
 def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
-        if section in COST_SECTIONS:
-            continue  # parse() checks them through costconfig
+        if section in COST_SECTIONS or section == "ci":
+            continue  # parse() checks them through costconfig and ci.settings
         if section not in SECTIONS:
-            known = sorted(set(SECTIONS) | set(COST_SECTIONS))
+            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci"})
             raise ConfigError(f"{path}: unknown section [{section}] (known: {', '.join(known)})")
         if not isinstance(body, dict):
             raise ConfigError(f"{path}: [{section}] must be a table")
@@ -371,5 +373,9 @@ def parse(root: Path, text: str | None, path: Path) -> Config:
     try:
         cfg.cost = costconfig.parse(raw, path, owner_repo=cfg.name)
     except costconfig.CostConfigError as exc:
+        raise ConfigError(str(exc)) from None
+    try:
+        cfg.ci = ci_settings.parse(raw.get("ci"), path, cfg.name)
+    except ci_settings.CiSettingsError as exc:
         raise ConfigError(str(exc)) from None
     return cfg

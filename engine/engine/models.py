@@ -106,3 +106,10 @@ class EmitInput(BaseModel):
 class EmitResult(BaseModel):
     started: list[str] = Field(default_factory=list)  # workflow ids
     stopped: str = ""  # why nothing started past the chain depth
+
+
+class CiControlResult(BaseModel):
+    """What one pass of CI control did, per project that declares [ci] (sfactory/ci/control.py)."""
+
+    said: dict[str, list[str]] = Field(default_factory=dict)  # project → what changed, in words
+    failed: dict[str, str] = Field(default_factory=dict)  # project → why it could not be read or changed
