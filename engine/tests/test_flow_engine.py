@@ -340,7 +340,9 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         sweeps = ops.test_server_sweeps(self.settings)
         self.assertEqual((sweeps.stopped, sweeps.failed), (1, ()))
         self.assertIn("test servers: stopped 1 left behind by test runs that ended", sweep_lines(sweeps)[0])
-        self.assertIn("Stopped 1 test server in the last day", pages.sweeps_html(sweeps, self.settings))
+        shown = pages.sweeps_html(sweeps, self.settings)
+        self.assertIn("Stopped 1 test server in the last day", shown)
+        self.assertIn("(latest <time datetime=", shown)  # a time, not its markup escaped as text
         with mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
             self.assertEqual(await upkeep.sweep_test_servers(), SweepResult())
         self.assertEqual(ops.test_server_sweeps(self.settings), sweeps)

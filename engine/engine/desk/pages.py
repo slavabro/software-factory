@@ -760,7 +760,7 @@ def sweeps_html(sweeps: ops.TestServerSweeps, settings: EngineSettings) -> str:
     if sweeps.stopped:
         last = when(datetime.fromisoformat(sweeps.last), settings) if sweeps.last else ""
         return (f"Stopped {e(plural(sweeps.stopped, 'test server'))} in the last day, left behind by test runs that "
-                f"ended{f' (latest {e(last)})' if last else ''}" + why)
+                f"ended{f' (latest {last})' if last else ''}" + why)  # `when` is markup, escaped already
     return "None in the last day" + why
 
 
