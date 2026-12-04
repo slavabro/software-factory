@@ -236,6 +236,10 @@ def main(argv: list[str] | None = None) -> int:
         except sdlc.SdlcError as e:  # a factory file is broken: say which, never a traceback
             print(f"factory sdlc: {e}", file=sys.stderr)
             return 1
+    if argv[lead:lead + 1] == ["ci"]:  # its own parser, like task
+        from .ci import cli as ci_cli
+
+        return ci_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
     if argv[:1] == ["engine"]:  # machine-wide, not per repo: it takes its own --repo options
         return engine.main(argv[1:])
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend
@@ -289,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     eh.add_argument("--json", action="store_true")
     sub.add_parser("task", help="the task system: factory task --help")  # parsed by task() above
     sub.add_parser("sdlc", help="the repo's SDLC: factory sdlc --help")  # parsed by sdlc.main above
+    sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
     rn = sub.add_parser("run")
     rn.add_argument("capability")
     rn.add_argument("--dry-run", action="store_true")

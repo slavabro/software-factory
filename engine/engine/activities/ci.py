@@ -1,0 +1,48 @@
+"""CI control for every project the engine serves that declares `[ci]` (sfactory/ci/control.py): route each by its
+order and re-run what is stuck. One project's failure never stops the others."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from temporalio import activity
+
+from engine.factory import ci
+from engine.models import CiControlResult
+from engine.schedules import read_committed
+from engine.settings import EngineSettings
+
+
+def declared(root: Path) -> tuple[str, bool]:
+    """(project name, whether its default branch declares [ci]): only those are steered; every project is shown. A
+    project whose setup can't be read is left alone (its page says why)."""
+    repo = read_committed(root)
+    return repo.name, repo.problem is None and bool(repo.cfg.ci.declared)
+
+
+class CiActivities:
+    def __init__(self, settings: EngineSettings) -> None:
+        self.settings = settings
+
+    @activity.defn(name="ci_control")
+    async def ci_control(self) -> CiControlResult:
+        def run_all() -> CiControlResult:
+            out = CiControlResult()
+            for root in self.settings.repo_paths():
+                name, steered = declared(root)
+                if not steered:
+                    continue
+                try:
+                    said = ci.tick(root, who="control")
+                except Exception as e:  # noqa: BLE001 — said, and tried again next minute
+                    out.failed[name] = str(e)[:300]
+                    activity.logger.warning(f"ci control {name}: {e}")
+                    continue
+                if said:
+                    out.said[name] = said
+                    for line in said:
+                        activity.logger.info(f"ci control {name}: {line}")
+            return out
+
+        return await asyncio.to_thread(run_all)

@@ -1,0 +1,16 @@
+# software-factory as a project of its own factory (docs/factory-toml.md). Only what differs from the defaults.
+
+[repo]
+name = "software-factory"
+default_branch = "main"
+
+[verify]
+commands = ["python3 -m unittest discover -s tests", "PYTHONPATH=plugins/factory python3 -m skillcheck . --strict"]
+
+[ci]                       # docs/factory-ci.md: GitHub's runners only (no pool serves this repo yet), so a broken
+order = ["hosted"]         # pool or engine can never hold up the factory's own fix (designs/ci.md)
+
+[ci.targets.hosted]
+kind = "hosted"
+light = "ubuntu-slim"
+heavy = "ubuntu-latest"

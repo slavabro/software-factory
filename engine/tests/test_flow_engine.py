@@ -22,7 +22,8 @@ from factory_runtime.temporal import data_converter
 from engine import ops, schedules
 from engine.cli import COMMANDS, parser
 from engine.factory import brief, install, runlog
-from engine.settings import NAMESPACE, EngineSettings
+from engine.models import CiControlResult
+from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
 
@@ -276,6 +277,34 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("events/poll" in line for line in report), report)  # GitHub's events every 2 min
         poll = await self.client.get_schedule_handle(schedules.EVENTS_SCHEDULE).describe()
         self.assertEqual(poll.schedule.action.workflow, "EventPoll")
+
+    async def test_a_project_declaring_ci_gets_ci_control_every_minute(self):
+        report = await schedules.reconcile(self.client, self.settings)
+        self.assertFalse(any(schedules.CI_SCHEDULE in line for line in report), report)  # no [ci]: nothing steered
+        with open(self.repo / ".factory.toml", "a") as f:
+            f.write('\n[ci]\norder = ["hosted"]\n')
+        git("commit", "-qam", "ci", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        report = await schedules.reconcile(self.client, self.settings)
+        self.assertTrue(any(f"created {schedules.CI_SCHEDULE}" in line for line in report), report)
+        desc = await self.client.get_schedule_handle(schedules.CI_SCHEDULE).describe()
+        self.assertEqual(desc.schedule.action.workflow, "CiControl")
+        ticked: list[Path] = []
+
+        def tick(root, who):  # the CI system is sfactory/ci's to test (tests/test_ci.py); here: who is ticked
+            ticked.append(root)
+            return ["CI now runs on hosted (was not set): hosted is the first healthy target in the order"]
+
+        from engine.activities import ci as ci_acts
+
+        with mock.patch.object(ci_acts.ci, "tick", tick):
+            async with self.worker:
+                await self.current()
+                handle = await self.client.start_workflow("CiControl", id="ci/control-test", task_queue=TASK_QUEUE,
+                                                         result_type=CiControlResult)
+                res = await asyncio.wait_for(handle.result(), timeout=60)
+        self.assertEqual(ticked, [self.repo])
+        self.assertIn("CI now runs on hosted", res.said["demo"][0])
 
     async def test_three_failed_runs_in_a_row_pause_the_flows_schedules(self):
         await schedules.reconcile(self.client, self.settings)

@@ -32,8 +32,9 @@ import http.client
 import re
 import sys
 import threading
+import time
 from collections.abc import Callable, Coroutine
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from functools import partial
@@ -49,7 +50,7 @@ from factory_runtime.temporal import get_client
 from engine import ops, schedules
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.desk import pages, repos
+from engine.desk import ci_pages, pages, repos
 from engine.desk.kept import Kept
 from engine.factory import flow as factory_flow
 from engine.factory import install, outputs, runlog
@@ -60,6 +61,7 @@ T = TypeVar("T")
 
 CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
+CI_FRESH = 30  # seconds before a project's CI is read again behind the pages
 FLOW_FRESH = 120  # seconds before a flow's usage, or the costs view, is read again behind the pages
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
 BODY_LIMIT = 16 * 1024  # bytes a form may have
@@ -184,6 +186,7 @@ class Desk:
         # the slow reads (every transcript), kept and refreshed behind the pages: a flow's usage by (repo, process)
         self._usage: Kept[factory_flow.Usage] = Kept(FLOW_FRESH, background=background)
         self._costs: Kept[ops.CostsView] = Kept(FLOW_FRESH, background=background)
+        self._ci: Kept[Any] = Kept(CI_FRESH, CI_FRESH, background=background)  # a project's CI snapshot, by name
         self._flows_lock = threading.Lock()
         self._refused: dict[tuple[str, str, str], str] = {}  # a draft change refused: shown once, in its panel
         self.loop = asyncio.new_event_loop()
@@ -263,6 +266,18 @@ class Desk:
             raise ops.OpError(got.error)
         return got.value
 
+    def ci(self, settings: EngineSettings, repo_name: str) -> Any:
+        """A project's CI, kept and read again behind the pages."""
+        return self._ci.get(repo_name, partial(ops.ci_snapshot, settings, repo_name))
+
+    def ci_all(self, settings: EngineSettings) -> list[tuple[str, Any]]:
+        """Every project's CI at once, so the page waits for the slowest project, not the sum."""
+        names = [name for _, name in ops.ci_projects(settings)]
+        if not names:
+            return []
+        with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
+            return list(zip(names, pool.map(lambda n: self.ci(settings, n), names)))
+
     def warm(self) -> None:
         """Every slow read made once, behind the pages, as the desk starts: its first pages don't wait either."""
         try:
@@ -270,6 +285,8 @@ class Desk:
         except Exception:  # noqa: BLE001 — a broken engine.toml is the pages' to say
             return
         self._costs.refresh("costs", lambda: ops.costs_view(settings))
+        for _, name in ops.ci_projects(settings):
+            self._ci.refresh(name, partial(ops.ci_snapshot, settings, name))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             for process in repo.processes:
@@ -433,6 +450,8 @@ class Desk:
             except Exception as e:  # noqa: BLE001 — the reason, never a traceback
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
             return Response(200, pages.costs_page(settings, spend))
+        if path in ("/ci", "/ci/project", "/ci/pipeline"):
+            return self.ci_page(path, args, settings, form)
         if path == "/runs":
             return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS)))
         if path == "/engine":
@@ -451,6 +470,24 @@ class Desk:
         if path == "/kept":
             return self.kept(args, settings)
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
+
+    def ci_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
+        now = time.time()
+        if path == "/ci":
+            return Response(200, ci_pages.ci_page(settings, self.ci_all(settings), now))
+        name = args.get("repo", "")
+        if name not in {n for _, n in ops.ci_projects(settings)}:
+            return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+        if path == "/ci/project":
+            read = self.ci(settings, name)
+            note = ci_pages.ci_notice(args.get("done", ""), read.value)
+            return Response(200, ci_pages.ci_project_page(settings, name, read, form, note, now))
+        try:
+            ci_settings, found = ops.ci_pipeline(settings, name, args.get("id", ""))
+        except ops.OpError as e:
+            return Response(404, pages.error_page(settings, "Pipeline", str(e), ci_pages.project_url(name)))
+        return Response(200, ci_pages.ci_pipeline_page(settings, name, ci_settings.targets, ci_settings.gate, found,
+                                                       now))
 
     # ---- changes ------------------------------------------------------------------------------------------------
 
@@ -503,6 +540,12 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Change", str(e), back))
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             return Response(200, pages.confirm_flow_change(settings, view, step, shown, fields, form))
+        if action == "ci-use":
+            name = args.get("repo", "")
+            if name not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            return Response(200, ci_pages.confirm_ci_use(settings, name, self._ci.peek(name).value,
+                                                         args.get("order", ""), form))
         if action == "deploy":
             plan = ops.deploy_plan(settings)
             reason = ("no deploy has recorded the source checkout yet" if plan is None else plan.refusal)
@@ -574,6 +617,16 @@ class Desk:
                 raise ops.OpError(f"{entry} is not one of the engine's repos")
             removed = self.on_engine(settings, lambda c: ops.remove_repo(c, settings, entry, who="desk"))
             return "/projects?" + urlencode({"done": "remove-repo", "entry": removed.entry, "repo": removed.name})
+        if action in ("ci-use", "ci-tick"):
+            name = fields.get("repo", "")
+            if action == "ci-use":
+                raw = fields.get("order", "").strip()
+                order = None if raw == "default" else [t.strip() for t in raw.split(",") if t.strip()]
+                ops.ci_use(settings, name, order, who="desk")
+            else:
+                ops.ci_tick(settings, name, who="desk")
+            self._ci.reread(name, partial(ops.ci_snapshot, settings, name))
+            return ci_pages.project_url(name) + "&" + urlencode({"done": action})
         if action == "deploy":
             return pages.deploy_url(ops.start_deploy(settings, who="desk").deploy_id)
         if action == "answer":

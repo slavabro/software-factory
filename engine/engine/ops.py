@@ -40,6 +40,10 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import schedules
 from engine.activities import flows as flow_acts
+from engine.factory import ci as factory_ci
+from engine.factory import ci_model as factory_ci_model
+from engine.factory import ci_providers as factory_ci_providers
+from engine.factory import ci_settings as factory_ci_settings
 from engine.factory import cost as factory_cost
 from engine.factory import usage as factory_usage
 from engine.factory import brief as factory_brief
@@ -1506,3 +1510,54 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
                                            cost.group(tasks, lambda r: f"{r.project} · {r.task}")[:10]],
         meters=[{"label": m.label, "window": m.window, "state": m.state, "word": m.word, "shape": m.shape,
                  "used": m.figure(m.used), "limit": m.figure(m.limit), "pct": m.pct, "hard": m.hard} for m in found])
+
+
+# ---- CI (sfactory/ci): every project's CI, and where it runs --------------------------------------------------------
+
+def ci_projects(settings: EngineSettings) -> list[tuple[Path, str]]:
+    """(checkout, name) of every project the engine serves, in engine.toml's order: each shows its CI, opted in or
+    not."""
+    return [(root, schedules.read_committed(root).name) for root in settings.repo_paths()]
+
+
+def ci_root(settings: EngineSettings, repo_name: str) -> Path:
+    for root, name in ci_projects(settings):
+        if name == repo_name:
+            return root
+    raise OpError(f"{repo_name} is not one of the engine's repos")
+
+
+def ci_snapshot(settings: EngineSettings, repo_name: str) -> factory_ci_model.Snapshot:
+    """The project's CI now (the Desk keeps it and reads it again behind its pages)."""
+    return factory_ci.snapshot(ci_root(settings, repo_name))
+
+
+def ci_use(settings: EngineSettings, repo_name: str, order: list[str] | None, who: Who = "cli") -> list[str]:
+    """Set the project's live CI order (None: back to its .factory.toml) and route by it at once; logged."""
+    root = ci_root(settings, repo_name)
+    try:
+        before = factory_ci.live_order(root)
+        said: list[str] = list(factory_ci.use(root, order, who=who))
+    except (factory_ci_settings.CiSettingsError, factory_ci_providers.ProviderError) as e:
+        raise OpError(str(e)) from None
+    log_action(settings, who, "ci-use", repo_name, before or "file", ",".join(order) if order else "file")
+    return said
+
+
+def ci_pipeline(settings: EngineSettings, repo_name: str, pipeline_id: str) -> tuple[Any, Any]:
+    """(the project's CI settings, one pipeline with its jobs); OpError when it isn't among the newest 100."""
+    try:
+        ci_settings, found = factory_ci.pipeline(ci_root(settings, repo_name), pipeline_id)
+    except factory_ci_providers.ProviderError as e:
+        raise OpError(str(e)) from None
+    if found is None:
+        raise OpError(f"no run {pipeline_id} among {repo_name}'s newest 100")
+    return ci_settings, found
+
+
+def ci_tick(settings: EngineSettings, repo_name: str, who: Who = "cli") -> list[str]:
+    """One pass of CI control for the project now: route by its order, re-run what is stuck."""
+    try:
+        return list(factory_ci.tick(ci_root(settings, repo_name), who=who))
+    except factory_ci_providers.ProviderError as e:
+        raise OpError(str(e)) from None

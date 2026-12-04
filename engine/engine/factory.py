@@ -13,6 +13,8 @@ if str(PLUGIN) not in sys.path:
 from sfactory import brief, config, cost, events, flow, outputs, runlog, runner, sdlc, sdlcdiff, sources, templates, usage  # noqa: E402,E501
 from sfactory import engine as install  # noqa: E402
 from sfactory import status  # noqa: E402
+from sfactory.ci import cli as ci_words, control as ci, graph as ci_graph, model as ci_model  # noqa: E402
+from sfactory.ci import providers as ci_providers, settings as ci_settings  # noqa: E402
 
-__all__ = ["brief", "config", "cost", "events", "flow", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status",
+__all__ = ["ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_words", "brief", "config", "cost", "events", "flow", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status",
            "templates", "usage"]

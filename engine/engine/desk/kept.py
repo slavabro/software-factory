@@ -95,6 +95,11 @@ class Kept(Generic[T]):
         else:
             self._refresh(key, fetch)
 
+    def reread(self, key: Hashable, fetch: Callable[[], T]) -> Read[T]:
+        """Read `key` now and keep it, waiting for it (after a change: the next page shows what it did)."""
+        with self._key_lock(key):
+            return self._read(key, fetch)
+
     def peek(self, key: Hashable) -> Read[T]:
         with self._lock:
             return self._reads.get(key, Read())

@@ -1,0 +1,153 @@
+"""The Desk's CI pages (engine/desk/ci_pages.py) and their changes: every state a word and a shape, the gate its own
+shape, no inline style (the CSP), names escaped, and the order changed only through a confirm page and engine.ops."""
+
+from __future__ import annotations
+
+import os
+import unittest
+from unittest import mock
+
+from engine import ops
+from engine.desk import ci_pages
+from engine.desk.kept import Read
+from engine.factory import ci_model, ci_settings
+from engine.settings import EngineSettings
+from tests.repo_fixture import make_repo
+from tests.test_desk import Isolated, Served
+
+M = ci_model
+NOW = 1_800_000_000.0
+SCRIPT = "<script>alert(1)</script>"
+SETTINGS = ci_settings.parse({"order": ["pool", "hosted"], "gate": "CI OK", "targets": {
+    "pool": {"kind": "pool", "label": "demo-ci"}, "hosted": {"kind": "hosted"}}}, "f", "demo")
+POOL = ("self-hosted", "demo-ci")
+
+
+def job(name, state=M.State.PASSED, created=NOW - 600, started=NOW - 590, finished=NOW - 500, labels=POOL, **kw):
+    return M.Job(id=name, name=name, state=state, created=created, started=started, finished=finished,
+                 labels=labels, runner="minipc-1", **kw)
+
+
+def pipeline(pid="1", state=M.State.PASSED, jobs=None, branch="main", title="Merge #1"):
+    jobs = jobs if jobs is not None else (job("Pick runner", created=NOW - 700), job("Tests", created=NOW - 650),
+                                          job("CI OK", created=NOW - 400))
+    return M.Pipeline(id=pid, workflow="Tests", state=state, branch=branch, commit="abcdef123456", event="push",
+                      title=title, created=NOW - 700, updated=NOW - 300, url="https://example.com/r", jobs=tuple(jobs))
+
+
+def snap(**kw) -> M.Snapshot:
+    base = dict(project="demo", provider="github-actions", order=("pool", "hosted"), order_source="file",
+                current="pool", routable=True, steered=True, problems=(), targets=dict(SETTINGS.targets),
+                health={"pool": M.Health("pool", True, "3 runners online, 0 busy", 3),
+                        "hosted": M.Health("hosted", True, "GitHub reports Actions: operational")},
+                runners=(M.Runner("minipc-1", True, False, POOL),), pipelines=(pipeline(),), gate="CI OK")
+    base.update(kw)
+    return M.Snapshot(**base)
+
+
+class CiRenderTest(unittest.TestCase):
+    settings = EngineSettings(time_zone="UTC")
+
+    def project(self, s, form="x"):
+        return ci_pages.ci_project_page(self.settings, "demo", Read(s, NOW), form, "", NOW)
+
+    def test_every_project_shows_where_ci_runs_and_its_pipelines_as_shapes(self):
+        html = ci_pages.ci_page(self.settings, [("demo", Read(snap(), NOW)), ("broken", Read(None, None, "gh failed"))],
+                                NOW)
+        self.assertIn("Healthy", html)
+        self.assertIn("pool → hosted", html)
+        self.assertIn('aria-label="3 stages: passed, passed, gate passed"', html)
+        self.assertIn("gh failed", html)  # a project that can't be read says why; the others still show
+
+    def test_the_order_is_offered_only_where_it_can_move_ci(self):
+        html = self.project(snap())
+        self.assertIn('data-state="current"', html)  # the order in force, marked
+        self.assertIn("hosted → pool", html)
+        self.assertIn('name="action" value="ci-use"', html)  # each choice opens the confirm page
+        not_steered = self.project(snap(steered=False))
+        self.assertNotIn('value="ci-use"', not_steered)
+        self.assertIn("no <code>[ci]</code>", not_steered)
+        blocked = self.project(snap(routable=False, problems=("no workflow calls the router",)))
+        self.assertNotIn('value="ci-use"', blocked)
+        self.assertIn("no workflow calls the router", blocked)
+        self.assertNotIn('value="ci-use"', self.project(snap(), form=""))  # read-only without the form token
+
+    def test_a_down_target_and_a_stuck_job_say_why_and_what_to_do(self):
+        queued = job("Tests", M.State.QUEUED, created=NOW - 900, started=None, finished=None)
+        p = pipeline("9", M.State.QUEUED, (queued,))
+        s = snap(health={"pool": M.Health("pool", False, "no runner online"), "hosted": M.Health("hosted", True, "ok")},
+                 stuck=(M.Stuck(p, queued, "queued 15 min on pool, where CI no longer runs", "re-run it", True),),
+                 current="hosted")
+        html = self.project(s)
+        self.assertIn('data-state="stuck"', html)
+        self.assertIn("no runner online", html)
+        self.assertIn("where CI no longer runs", html)
+        self.assertIn('action="/act/ci-tick"', html)
+
+    def test_a_pipeline_draws_stages_left_to_right_with_the_gate_apart_and_no_inline_style(self):
+        slow = job("Frontend", created=NOW - 650, started=NOW - 300, finished=NOW - 200)
+        p = pipeline(jobs=(job("Pick runner", created=NOW - 700), job("Tests", created=NOW - 650), slow,
+                           job("CI OK", created=NOW - 150, started=NOW - 140, finished=NOW - 130)))
+        html = ci_pages.ci_pipeline_page(self.settings, "demo", SETTINGS.targets, "CI OK", p, NOW)
+        self.assertEqual(html.count('class="pstage'), 3)
+        self.assertIn('class="pstage pgate"', html)
+        self.assertIn("Frontend waited 5 m 50 s for a runner", html)
+        self.assertIn('class="wait"', html)
+        self.assertNotIn("style=", html)
+
+    def test_names_from_github_are_escaped(self):
+        html = ci_pages.ci_page(self.settings, [("demo", Read(snap(pipelines=(pipeline(title=SCRIPT),)), NOW))], NOW)
+        self.assertNotIn(SCRIPT, html)
+        self.assertIn("&lt;script&gt;", html)
+
+    def test_the_confirm_page_says_what_hosted_runners_cost(self):
+        html = ci_pages.confirm_ci_use(self.settings, "demo", snap(), "hosted,pool", "x")
+        self.assertIn("spend its minutes", html)
+        self.assertIn('name="confirmed" value="yes"', html)
+        self.assertNotIn("spend its minutes", ci_pages.confirm_ci_use(self.settings, "demo", snap(), "pool", "x"))
+
+
+class CiServedTest(unittest.TestCase, Isolated, Served):
+    def setUp(self):
+        self.base = self.isolate(self)
+        self.repo, _, tmp = make_repo("true")
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", server_port=1)
+        self.serve(self, self.settings)
+        self.sign_in()
+        for name, fake in (("ci_snapshot", lambda settings, name: snap()),
+                           ("ci_use", mock.MagicMock(return_value=["order: hosted → pool"])),
+                           ("ci_tick", mock.MagicMock(return_value=[]))):
+            patch = mock.patch.object(ops, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_ci_pages_are_served_and_a_stranger_repo_is_not(self):
+        status, _, body = self.get("/ci")
+        self.assertEqual(status, 200)
+        self.assertIn('aria-current="page">CI', body)
+        self.assertEqual(self.get("/ci/project?repo=demo")[0], 200)
+        self.assertEqual(self.get("/ci/project?repo=elsewhere")[0], 404)
+
+    def test_the_order_changes_only_after_its_confirm_page_and_as_the_desk(self):
+        status, headers, _ = self.post("ci-use", repo="demo", order="hosted,pool")
+        self.assertEqual(status, 303)
+        self.assertTrue(headers["location"].startswith("/confirm?"))
+        ops.ci_use.assert_not_called()  # type: ignore[attr-defined]
+        status, _, body = self.get(headers["location"])
+        self.assertIn("Change where CI runs?", body)
+        page = self.follow("ci-use", repo="demo", order="hosted,pool", confirmed="yes")
+        ops.ci_use.assert_called_once_with(self.settings, "demo", ["hosted", "pool"], who="desk")  # type: ignore[attr-defined]
+        self.assertIn("Order set", page)
+        self.follow("ci-use", repo="demo", order="default", confirmed="yes")
+        self.assertEqual(ops.ci_use.call_args.args[2], None)  # type: ignore[attr-defined]
+
+    def test_rerunning_what_is_stuck_needs_no_confirm(self):
+        page = self.follow("ci-tick", repo="demo")
+        ops.ci_tick.assert_called_once_with(self.settings, "demo", who="desk")  # type: ignore[attr-defined]
+        self.assertIn("Checked", page)
+
+
+if __name__ == "__main__":
+    unittest.main()

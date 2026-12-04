@@ -86,6 +86,22 @@ poll_commands = ["gh pr checks", "gh run view", "gh run watch", "gh run list", "
 corrections = []              # regexes for a prompt that corrects the agent; empty = the built-in patterns
 expensive_models = ["*opus*"] # model globs that count as top tier for runtime jobs
 max_tasks = 5                 # tasks or PRs one run files
+
+[ci]                          # the repo's CI and where it runs (docs/factory-ci.md); without it: shown, never moved
+provider = "github-actions"   # the CI system
+order = ["pool", "hosted"]    # targets in order of preference: CI runs on the first healthy one
+gate = "CI OK"                # the job merge and deploy wait for (drawn as the gate)
+fail_over_minutes = 10        # how long the target in use may be down before CI moves to the next
+stall_minutes = 10            # a job queued this long, with nothing to take it, is stuck
+
+[ci.targets.pool]             # one table per target; the name is yours (lowercase letters, digits, dashes)
+kind = "pool"                 # runners on your own machines, found by their label
+label = "my-repo-ci"          # default: "<repo>-ci"; a job asks for runs-on ["self-hosted", label]
+
+[ci.targets.hosted]
+kind = "hosted"               # the CI system's own runners
+light = "ubuntu-slim"         # short, single-threaded jobs (a label or a list)
+heavy = "ubuntu-latest"       # test tiers and multi-threaded jobs
 ```
 
 What runs unattended, and when, is not here: it is the repo's flows (`.factory/processes/*.json`, with `schedule:` and
@@ -298,6 +314,7 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 | `factory cost page [--since …] [--out PATH] [--open] [--no-landed]` | the costs page, one self-contained HTML file (default `~/.cache/software-factory/usage/costs.html`) |
 | `factory cost org [--json]` | the org as resolved: each department and the skills, subagent types and capabilities it owns |
 | `factory cost check --capability C` | exit 1 with the reason when a hard budget stops this repo's C runs |
+| `factory ci status [--json]` · `pipeline ID` · `use pool,hosted\|default` · `tick` · `init` · `check` | the repo's CI ([factory-ci.md](factory-ci.md)): where it runs and why, each target's health, runners, pipelines as stages, what is stuck; set the live order; one pass of CI control; write the router workflow; check that every job follows it |
 | `factory engine install --repo PATH` | the engine runs this repo's flows: each flow's `schedule:` trigger becomes a Temporal Schedule (in the engine's time zone, `engine.toml` `time_zone`, default the machine's), paused until its first run by hand |
 | `factory engine flow run` · `status` · `pause` · `resume` · `emit` · `inbox` | run a flow now, see schedules and recent flow runs, pause or resume a flow's schedules (`--repo R --flow P`), send an event, see what waits for you ([engine/README.md](../engine/README.md)) |
 

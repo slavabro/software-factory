@@ -5,6 +5,37 @@ the first product (FamilyOffice, where it runs today) into the factory, generic,
 The pool manager runs on the engine (Temporal), like the other background work (F-40). A host administrator may
 switch the safety guards off in host config: a deliberate, written choice, not a default.
 
+## Status (2026-12-04)
+
+**Built first, ahead of the build order below: see every project's CI and choose where it runs**
+([factory-ci.md](../factory-ci.md)). The principal asked for it before the pool moves: a provider-agnostic model
+(targets, pipelines, jobs, runners, health) with GitHub Actions as its first provider; an **order** of targets per
+project with fail-over and fail-back; CI control on the engine every minute (route, record the move, re-run what is
+stuck); the router workflow written and checked by `factory ci init|check`; `factory ci status|pipeline|use|tick`;
+the Desk's CI pages (every project, one project with its order, one pipeline as stages with the gate). It replaces
+task 4 (the route logic), the Desk panel, and the `mode`/`use` parts of tasks 1, 2 and 7.
+
+**What changed from the design below, and why:**
+
+- **An order, not a mode.** `[ci] order = ["pool", "hosted"]` (and a live order) replaces `mode = hosted |
+  self-hosted | auto`: `["hosted"]` is hosted, `["pool"]` self-hosted, `["pool", "hosted"]` auto, and
+  `["hosted", "pool"]` ("hosted, and the pool while GitHub is down") was not expressible. Targets are named tables
+  (`[ci.targets.<name>]`, kind `hosted` or `pool`), so a second pool is one more table.
+- **Health from the CI system, no heartbeat.** A pool is healthy while GitHub lists one of its runners online (the
+  runners API); hosted is healthy while GitHub's status page reports no Actions outage and no run was refused on
+  billing in the last hour. The pool manager no longer writes a heartbeat or decides the route: CI control does,
+  on the engine, for every project.
+- **The routing state is the target's labels.** `FACTORY_CI_TARGET`, `FACTORY_CI_LIGHT`, `FACTORY_CI_HEAVY` (JSON
+  `runs-on`) and `FACTORY_CI_ORDER` replace `FACTORY_CI_MODE`/`ROUTE`/`HEARTBEAT_AT`: the router reads labels and
+  needs no logic of its own, so any target works without regenerating it.
+- **Stages from readiness, not from workflow files.** The pipeline graph groups jobs by when they became ready,
+  which every CI system reports, instead of parsing each system's workflow format.
+
+Still to build, in the order below: the `[ci]` tiers and generated workflows (tasks 1–3 minus the order), the pool
+manager on the engine (5–7), gate runners and peak use (8), the `/factory:ci` skill (9), and the pool's move out of
+FamilyOffice (10; its routing moved on 2026-12-04, its pool manager has not). Where the text below still says
+`mode`, read the order.
+
 ## One config, no new files
 
 | Where | What | Why there |

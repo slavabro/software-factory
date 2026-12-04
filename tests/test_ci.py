@@ -1,0 +1,511 @@
+"""CI for every project (sfactory/ci): settings, the routing policy, stuck rules, the pipeline graph, the GitHub Actions
+provider against a fake `gh`, the router workflow, and CI control's ticks. Standard library only, no network."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+
+from sfactory import config  # noqa: E402
+from sfactory.ci import cli, control, github, graph, policy, providers  # noqa: E402
+from sfactory.ci.model import Health, Job, Kind, Pipeline, Runner, State  # noqa: E402
+from sfactory.ci.providers import Provider  # noqa: E402
+from sfactory.ci.settings import CiSettings, CiSettingsError, hosted, parse, pool  # noqa: E402
+
+NOW = 1_800_000_000.0
+FO = {"provider": "github-actions", "order": ["pool", "hosted"], "gate": "CI OK", "fail_over_minutes": 40,
+      "targets": {"pool": {"kind": "pool", "label": "familyoffice-ci"},
+                  "hosted": {"kind": "hosted", "light": "ubuntu-slim", "heavy": "ubuntu-latest"}}}
+
+
+def settings(**over) -> CiSettings:
+    return parse({**FO, **over}, "f.toml", "FamilyOffice")
+
+
+def job(name="j", state=State.PASSED, created=NOW - 600, started=NOW - 590, finished=NOW - 500, labels=(), **kw):
+    return Job(id=name, name=name, state=state, created=created, started=started, finished=finished,
+               labels=tuple(labels), **kw)
+
+
+def pipe(pid="1", state=State.PASSED, jobs=(), workflow="Tests", branch="main", created=NOW - 700, **kw):
+    return Pipeline(id=pid, workflow=workflow, state=state, branch=branch, commit="abc", event="push", title="t",
+                    created=created, updated=NOW - 100, jobs=tuple(jobs), **kw)
+
+
+POOL = ("self-hosted", "familyoffice-ci")
+
+
+class SettingsTest(unittest.TestCase):
+    def test_without_ci_a_project_runs_on_hosted_runners(self):
+        s = parse(None, "f.toml", "x")
+        self.assertEqual(s.order, ("hosted",))
+        self.assertEqual(s.targets["hosted"].light, ("ubuntu-slim",))
+        self.assertFalse(s.declared)
+
+    def test_a_pool_and_hosted_in_order(self):
+        s = settings()
+        self.assertEqual(s.order, ("pool", "hosted"))
+        self.assertEqual(s.targets["pool"].runs_on("heavy"), list(POOL))
+        self.assertEqual(s.targets["hosted"].runs_on("heavy"), "ubuntu-latest")
+        self.assertEqual((s.gate, s.fail_over_minutes, s.stall_minutes), ("CI OK", 40, 10))
+
+    def test_a_pool_label_defaults_from_the_repo_name(self):
+        s = parse({"targets": {"pool": {"kind": "pool"}}, "order": ["pool"]}, "f.toml", "My Repo")
+        self.assertEqual(s.targets["pool"].label, "my-repo-ci")
+
+    def test_every_mistake_names_the_file_and_the_key(self):
+        cases = [
+            ({"colour": 1}, "unknown key ci.colour"),
+            ({"provider": "jenkins"}, "ci.provider must be one of"),
+            ({"order": ["gpu"]}, "no target gpu"),
+            ({"order": ["pool", "pool"]}, "names a target twice"),
+            ({"order": []}, "names no target"),
+            ({"targets": {"pool": {"kind": "farm"}}, "order": ["pool"]}, "kind must be one of"),
+            ({"targets": {"pool": {"kind": "pool", "label": "self-hosted"}}, "order": ["pool"]}, "label"),
+            ({"targets": {"pool": {"kind": "pool", "light": "x"}}, "order": ["pool"]}, "light is not a key of a pool"),
+            ({"targets": {"Big": {"kind": "hosted"}}, "order": ["Big"]}, "lowercase"),
+            ({"targets": {"a": {"kind": "pool", "label": "l"}, "b": {"kind": "pool", "label": "l"}}, "order": ["a"]},
+             "already has the label"),
+            ({"stall_minutes": 0}, "stall_minutes"),
+            ({"fail_over_minutes": True}, "fail_over_minutes"),
+        ]
+        for raw, words in cases:
+            with self.subTest(raw=raw), self.assertRaises(CiSettingsError) as caught:
+                parse({**FO, **raw}, "f.toml", "x")
+            self.assertIn("f.toml", str(caught.exception))
+            self.assertIn(words, str(caught.exception))
+
+    def test_factory_toml_carries_ci(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, ".factory.toml").write_text('[repo]\nname = "FamilyOffice"\n[ci]\norder = ["pool", "hosted"]\n'
+                                                '[ci.targets.pool]\nkind = "pool"\n[ci.targets.hosted]\nkind = "hosted"\n')
+            cfg = config.load(Path(d))
+            self.assertEqual(cfg.ci.targets["pool"].label, "familyoffice-ci")
+            Path(d, ".factory.toml").write_text("[ci]\norder = [\"nowhere\"]\n")
+            with self.assertRaises(config.ConfigError):
+                config.load(Path(d))
+
+    def test_every_provider_name_has_a_class(self):
+        self.assertEqual(set(providers.PROVIDERS), set(providers.providers()))
+
+
+def up(name, why="ok"):
+    return Health(name, True, why)
+
+
+def down(name, why="down"):
+    return Health(name, False, why)
+
+
+class ChooseTest(unittest.TestCase):
+    ORDER = ("pool", "hosted")
+
+    def test_the_first_healthy_target_when_none_is_set(self):
+        d = policy.choose(self.ORDER, {"pool": up("pool"), "hosted": up("hosted")}, "", None, NOW, 600)
+        self.assertEqual((d.target, d.moved), ("pool", True))
+        d = policy.choose(self.ORDER, {"pool": down("pool"), "hosted": up("hosted")}, "", None, NOW, 600)
+        self.assertEqual(d.target, "hosted")
+
+    def test_a_target_in_use_that_goes_down_keeps_ci_for_the_fail_over_time(self):
+        h = {"pool": down("pool", "no runner online"), "hosted": up("hosted")}
+        stay = policy.choose(self.ORDER, h, "pool", NOW - 300, NOW, 600)
+        self.assertEqual((stay.target, stay.moved), ("pool", False))
+        self.assertIn("moves in about 5 min", stay.why)
+        move = policy.choose(self.ORDER, h, "pool", NOW - 601, NOW, 600)
+        self.assertEqual((move.target, move.moved), ("hosted", True))
+        self.assertIn("no runner online", move.why)
+
+    def test_ci_moves_back_to_an_earlier_target_at_once(self):
+        d = policy.choose(self.ORDER, {"pool": up("pool"), "hosted": up("hosted")}, "hosted", None, NOW, 600)
+        self.assertEqual((d.target, d.moved), ("pool", True))
+        d = policy.choose(self.ORDER, {"pool": up("pool"), "hosted": down("hosted")}, "hosted", NOW, NOW, 600)
+        self.assertEqual((d.target, d.moved), ("pool", True))
+
+    def test_with_nothing_healthy_ci_stays_and_jobs_wait(self):
+        d = policy.choose(self.ORDER, {"pool": down("pool"), "hosted": down("hosted")}, "pool", NOW - 9999, NOW, 600)
+        self.assertEqual((d.target, d.moved), ("pool", False))
+        self.assertIn("jobs wait", d.why)
+
+    def test_a_target_dropped_from_the_order_is_left(self):
+        d = policy.choose(("hosted",), {"pool": up("pool"), "hosted": up("hosted")}, "pool", None, NOW, 600)
+        self.assertEqual((d.target, d.moved), ("hosted", True))
+
+
+class StuckTest(unittest.TestCase):
+    T = settings().targets
+    H = {"pool": up("pool"), "hosted": up("hosted")}
+
+    def queued(self, labels, waited=900):
+        return job("Tests", State.QUEUED, created=NOW - waited, started=None, finished=None, labels=labels)
+
+    def test_a_job_left_on_a_target_ci_moved_from_is_rescued(self):
+        p = pipe(state=State.QUEUED, jobs=[self.queued(POOL)])
+        found = policy.stuck([p], self.T, self.H, "hosted", NOW, 600)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].rescue)
+        self.assertIn("where CI no longer runs", found[0].why)
+        self.assertEqual(policy.rescues(found, [p]), [p])
+        third = replace(p, attempt=3)
+        self.assertEqual(policy.rescues(policy.stuck([third], self.T, self.H, "hosted", NOW, 600), [third]), [])
+
+    def test_a_job_waiting_for_a_down_target_in_use_is_stuck_but_not_rescued(self):
+        p = pipe(state=State.QUEUED, jobs=[self.queued(POOL)])
+        found = policy.stuck([p], self.T, {**self.H, "pool": down("pool", "no runner online")}, "pool", NOW, 600)
+        self.assertFalse(found[0].rescue)
+        self.assertIn("no runner online", found[0].why)
+
+    def test_a_short_wait_is_not_stuck(self):
+        p = pipe(state=State.QUEUED, jobs=[self.queued(POOL, waited=60)])
+        self.assertEqual(policy.stuck([p], self.T, self.H, "hosted", NOW, 600), [])
+
+    def test_labels_no_target_carries(self):
+        p = pipe(state=State.QUEUED, jobs=[self.queued(("self-hosted", "old-pool"))])
+        found = policy.stuck([p], self.T, self.H, "pool", NOW, 600)
+        self.assertIn("no target", found[0].why)
+
+    def test_a_refused_run_is_rescued_once_ci_runs_elsewhere_and_only_the_newest(self):
+        refused = job("Tests", State.FAILED, labels=("ubuntu-latest",), refused="spending limit")
+        old = pipe("1", State.FAILED, [refused], created=NOW - 900)
+        new = pipe("2", State.FAILED, [refused], created=NOW - 300)
+        found = policy.stuck([new, old], self.T, self.H, "pool", NOW, 600)
+        self.assertTrue(all(s.rescue for s in found))
+        self.assertEqual([p.id for p in policy.rescues(found, [new, old])], ["2"])
+        still = policy.stuck([new], self.T, self.H, "hosted", NOW, 600)
+        self.assertFalse(still[0].rescue)
+
+
+class GraphTest(unittest.TestCase):
+    def test_jobs_ready_together_are_one_stage_and_the_gate_stands_alone(self):
+        jobs = [job("pick", created=NOW), job("sdlc", created=NOW + 11), job("skills", created=NOW + 12),
+                job("db", created=NOW + 47), job("py", created=NOW + 47), job("CI OK", created=NOW + 103)]
+        st = graph.stages(jobs, gate="CI OK")
+        self.assertEqual([[j.name for j in s.jobs] for s in st], [["pick"], ["sdlc", "skills"], ["db", "py"], ["CI OK"]])
+        self.assertEqual([s.gate for s in st], [False, False, False, True])
+
+    def test_a_stage_reads_as_its_worst_job(self):
+        self.assertEqual(graph.rollup([State.PASSED, State.FAILED, State.RUNNING]), State.FAILED)
+        self.assertEqual(graph.rollup([State.PASSED, State.SKIPPED]), State.PASSED)
+        self.assertEqual(graph.rollup([State.SKIPPED]), State.SKIPPED)
+
+    def test_wait_and_time_of_a_job(self):
+        j = job(created=NOW - 100, started=NOW - 40, finished=NOW - 10)
+        self.assertEqual((j.waited(NOW), j.took(NOW)), (60, 30))
+        q = job(state=State.QUEUED, created=NOW - 100, started=None, finished=None)
+        self.assertEqual((q.waited(NOW), q.took(NOW)), (100, None))
+        self.assertIsNone(job(state=State.SKIPPED).took(NOW))
+
+
+class FakeGh:
+    """`gh api` answers by path and method; records every change."""
+
+    def __init__(self, routes: dict, missing: set[str] = frozenset()):
+        self.routes, self.missing, self.calls = routes, set(missing), []
+
+    def __call__(self, cmd, **kw):
+        assert cmd[:3] == ["gh", "api", "-X"], cmd
+        method, path = cmd[3], cmd[4]
+        fields = dict(cmd[i + 1].split("=", 1) for i, a in enumerate(cmd) if a == "-f")
+        self.calls.append((method, path, fields))
+        name = path.rsplit("/", 1)[-1]
+        if method in ("PATCH", "DELETE") and name in self.missing:
+            return subprocess.CompletedProcess(cmd, 1, "", "gh: Not Found (HTTP 404)")
+        for (m, prefix), answer in self.routes.items():
+            if m == method and path.startswith(prefix):
+                out = answer(path) if callable(answer) else answer
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(out) if out is not None else "", "")
+        if method != "GET":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 1, "", f"no route {path}")
+
+    def changes(self):
+        return [c for c in self.calls if c[0] != "GET"]
+
+
+RUNS = {"workflow_runs": [
+    {"id": 7, "name": "Tests", "status": "completed", "conclusion": "failure", "head_branch": "main",
+     "head_sha": "abc123", "event": "push", "display_title": "Merge #200", "created_at": "2027-01-15T08:00:00Z",
+     "run_started_at": "2027-01-15T08:00:00Z", "updated_at": "2027-01-15T08:02:00Z", "html_url": "u", "run_attempt": 1},
+    {"id": 6, "name": "Tests", "status": "queued", "conclusion": None, "head_branch": "pr", "head_sha": "def",
+     "event": "pull_request", "display_title": "x", "created_at": "2027-01-15T07:00:00Z",
+     "updated_at": "2027-01-15T07:00:00Z", "html_url": "u", "run_attempt": 1}]}
+JOBS = {"jobs": [
+    {"id": 70, "name": "Pick runner", "status": "completed", "conclusion": "success", "created_at": "2027-01-15T08:00:01Z",
+     "started_at": "2027-01-15T08:00:03Z", "completed_at": "2027-01-15T08:00:12Z", "labels": ["ubuntu-slim"],
+     "runner_id": 5, "runner_name": "GitHub Actions 1", "steps": [{}]},
+    {"id": 71, "name": "Tests", "status": "completed", "conclusion": "failure", "created_at": "2027-01-15T08:00:13Z",
+     "started_at": "2027-01-15T08:00:13Z", "completed_at": "2027-01-15T08:00:13Z", "labels": ["ubuntu-latest"],
+     "runner_id": 0, "runner_name": None, "steps": []}]}
+RUNNERS = {"runners": [
+    {"name": "minipc-1", "status": "online", "busy": True, "labels": [{"name": "self-hosted"}, {"name": "familyoffice-ci"}]},
+    {"name": "minipc-2", "status": "offline", "busy": False, "labels": [{"name": "self-hosted"}, {"name": "familyoffice-ci"}]}]}
+
+
+def gh_routes(over=None):
+    routes = {
+        ("GET", "repos/{owner}/{repo}/actions/runs?"): RUNS,
+        ("GET", "repos/{owner}/{repo}/actions/runs/7/jobs"): JOBS,
+        ("GET", "repos/{owner}/{repo}/actions/runs/6/jobs"): {"jobs": []},
+        ("GET", "repos/{owner}/{repo}/check-runs/71/annotations"): [
+            {"message": "The job was not started because your spending limit needs to be increased."}],
+        ("GET", "repos/{owner}/{repo}/actions/runners"): RUNNERS,
+        ("GET", "repos/{owner}/{repo}/actions/variables"): {"variables": []},
+    }
+    routes.update(over or {})
+    return routes
+
+
+class GitHubTest(unittest.TestCase):
+    def setUp(self):
+        github._finished.clear()
+
+    def provider(self, routes=None, status="operational", missing=()):
+        fake = FakeGh(routes or gh_routes(), set(missing))
+        return github.GitHubActions(Path("."), settings(), run=fake, status=lambda: status, sleep=lambda s: None), fake
+
+    def test_runs_jobs_and_runners_read_into_the_model(self):
+        p, _ = self.provider()
+        runs = p.pipelines(10)
+        self.assertEqual([(r.id, r.state) for r in runs], [("7", State.FAILED), ("6", State.QUEUED)])
+        jobs = p.jobs(runs[0])
+        self.assertEqual([j.state for j in jobs], [State.PASSED, State.FAILED])
+        self.assertEqual(jobs[0].runner, "GitHub Actions 1")
+        self.assertIn("spending limit", jobs[1].refused)
+        self.assertEqual(jobs[0].waited(0), 2.0)
+        self.assertEqual([(r.name, r.online, r.busy) for r in p.runners()], [("minipc-1", True, True),
+                                                                             ("minipc-2", False, False)])
+
+    def test_a_finished_runs_jobs_are_read_once(self):
+        p, fake = self.provider()
+        run = p.pipelines(10)[0]
+        p.jobs(run)
+        again, fake2 = self.provider()
+        again.jobs(run)
+        self.assertFalse(any("runs/7/jobs" in c[1] for c in fake2.calls))
+
+    def test_a_pool_is_healthy_while_a_runner_of_its_label_is_online(self):
+        p, _ = self.provider()
+        s = settings()
+        h = p.health(s.targets["pool"], p.runners(), NOW)
+        self.assertTrue(h.ok)
+        self.assertEqual((h.online, h.busy), (1, 1))
+        h = p.health(s.targets["pool"], [Runner("m", False, False, POOL)], NOW)
+        self.assertFalse(h.ok)
+        self.assertIn("none of its 1 runners is online", h.why)
+        self.assertIn("no runner with the label", p.health(s.targets["pool"], [], NOW).why)
+
+    def test_hosted_is_down_in_an_actions_outage_or_after_a_billing_refusal(self):
+        p, _ = self.provider(status="major_outage")
+        self.assertFalse(p.health(settings().targets["hosted"], [], NOW).ok)
+        p, _ = self.provider()
+        refused_at = github.iso("2027-01-15T08:00:00Z")
+        h = p.health(settings().targets["hosted"], [], refused_at + 600)
+        self.assertFalse(h.ok)
+        self.assertIn("billing", h.why)
+        self.assertTrue(p.health(settings().targets["hosted"], [], refused_at + 7200).ok)
+
+    def test_routing_writes_the_labels_then_the_name_and_only_what_changed(self):
+        live = {"variables": [{"name": "FACTORY_CI_LIGHT", "value": '["self-hosted","familyoffice-ci"]'}]}
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/variables"): live}),
+                                missing={"FACTORY_CI_HEAVY", "FACTORY_CI_TARGET"})
+        p.route(settings().targets["pool"])
+        changes = [(m, path.rsplit("/", 1)[-1], f.get("value")) for m, path, f in fake.changes()]
+        self.assertEqual(changes, [
+            ("PATCH", "FACTORY_CI_HEAVY", '["self-hosted","familyoffice-ci"]'),
+            ("POST", "variables", '["self-hosted","familyoffice-ci"]'),
+            ("PATCH", "FACTORY_CI_TARGET", "pool"), ("POST", "variables", "pool")])
+
+    def test_a_live_order_is_set_and_cleared(self):
+        p, fake = self.provider(missing={"FACTORY_CI_ORDER"})
+        p.set_order(("hosted", "pool"))
+        p.set_order(None)  # absent already: nothing to clear, no error
+        self.assertEqual([c[0] for c in fake.changes()], ["PATCH", "POST", "DELETE"])
+
+    def test_a_rerun_cancels_a_run_still_waiting_first(self):
+        states = iter(["queued", "in_progress", "completed"])
+        routes = gh_routes({("GET", "repos/{owner}/{repo}/actions/runs/6"): lambda _: {"status": next(states)}})
+        p, fake = self.provider(routes)
+        p.rerun(pipe("6"))
+        self.assertEqual([path.rsplit("/", 1)[-1] for m, path, _ in fake.changes()], ["cancel", "rerun"])
+
+
+class RouterTest(unittest.TestCase):
+    def files(self, s=None, **extra):
+        s = s or settings()
+        return {github.ROUTER_PATH: github.render_router(s),
+                ".github/workflows/test.yml": "jobs:\n  runner:\n    uses: ./" + github.ROUTER_PATH + "\n"
+                "  t:\n    runs-on: ${{ fromJSON(needs.runner.outputs.heavy) }}\n", **extra}
+
+    def test_the_router_keeps_forks_off_the_pool_and_falls_back_to_the_first_target(self):
+        text = github.render_router(settings())
+        self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", text)
+        self.assertIn("vars.FACTORY_CI_LIGHT || '[\"self-hosted\",\"familyoffice-ci\"]'", text)
+        self.assertIn("'\"ubuntu-slim\"'", text)  # a fork's runner
+        self.assertIn("name: Pick runner", text)  # the check name deployers and gates already know
+        self.assertNotIn("${{ vars", text.split("run: |")[1])  # values reach the shell through env, never inline
+
+    def test_a_project_that_follows_the_router_has_no_problems(self):
+        self.assertEqual(github.router_problems(settings(), self.files()), [])
+
+    def test_what_keeps_jobs_from_moving_is_named(self):
+        edited = self.files()
+        edited[github.ROUTER_PATH] += "# edited\n"
+        self.assertIn("differs", github.router_problems(settings(), edited)[0])
+        missing = self.files()
+        del missing[github.ROUTER_PATH]
+        self.assertIn("missing", github.router_problems(settings(), missing)[0])
+        fixed = self.files(**{".github/workflows/x.yml": "jobs:\n  a:\n    # runs-on: ubuntu-latest\n"
+                                                         "    runs-on: ubuntu-latest\n"})
+        problems = github.router_problems(settings(), fixed)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("x.yml:4 names its runner itself", problems[0])
+        handed = self.files(**{".github/workflows/r.yml": "    runs-on: ${{ fromJSON(inputs.runs-on) }}\n"})
+        self.assertEqual(github.router_problems(settings(), handed), [])
+
+    def test_a_pool_only_project_still_sends_forks_to_hosted_runners(self):
+        s = parse({"order": ["pool"], "targets": {"pool": {"kind": "pool", "label": "p"}}}, "f", "x")
+        text = github.render_router(s)
+        self.assertIn("LIGHT='\"ubuntu-slim\"'", text)
+
+
+class FakeProvider(Provider):
+    name = "fake"
+
+    def __init__(self, s: CiSettings, health: dict[str, bool], pipelines=(), live=None, problems=()):
+        super().__init__(Path("."), s)
+        self._health, self._pipelines, self._problems = dict(health), list(pipelines), list(problems)
+        self.state = dict(live or {"order": "", "target": "", "light": "", "heavy": ""})
+        self.reran: list[str] = []
+
+    def pipelines(self, limit):
+        return [replace(p, jobs=None) for p in self._pipelines][:limit]
+
+    def jobs(self, p):
+        return next(x.jobs for x in self._pipelines if x.id == p.id)
+
+    def runners(self):
+        return []
+
+    def health(self, target, runners, now):
+        return Health(target.name, self._health[target.name], "up" if self._health[target.name] else "no runner online")
+
+    def live(self):
+        return dict(self.state)
+
+    def routes_to(self, live, target):
+        return github.GitHubActions.routes_to(self, live, target)  # type: ignore[arg-type]
+
+    def route(self, target):
+        self.state.update(target=target.name, light=github.runs_on_json(target, "light"),
+                          heavy=github.runs_on_json(target, "heavy"))
+
+    def set_order(self, order):
+        self.state["order"] = ",".join(order) if order else ""
+
+    def rerun(self, p):
+        self.reran.append(p.id)
+
+    def router_files(self):
+        return {}
+
+    def router_problems(self, files):
+        return list(self._problems)
+
+    def ci_files(self, ref):
+        return {}
+
+
+class ControlTest(unittest.TestCase):
+    def setUp(self):
+        self.state = tempfile.mkdtemp()
+        os.environ["FACTORY_ENGINE_STATE"] = self.state
+        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE")
+        self.proj = control.Project(Path("."), "FamilyOffice", settings(), "main")
+        patcher = mock.patch.object(control, "project", lambda root: self.proj)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_first_tick_routes_to_the_first_healthy_target_and_says_why(self):
+        p = FakeProvider(settings(), {"pool": True, "hosted": True})
+        report = control.tick(Path("."), p, NOW)
+        self.assertEqual(p.state["target"], "pool")
+        self.assertIn("CI now runs on pool", report[0])
+        self.assertEqual(control.tick(Path("."), p, NOW + 60), [])  # nothing changed: nothing said, nothing written
+        self.assertEqual(control.moves("FamilyOffice")[0]["to"], "pool")
+
+    def test_a_pool_that_stays_down_hands_ci_to_hosted_after_the_fail_over_time_and_gets_it_back(self):
+        p = FakeProvider(settings(), {"pool": True, "hosted": True})
+        control.tick(Path("."), p, NOW)
+        p._health["pool"] = False
+        self.assertEqual(control.tick(Path("."), p, NOW + 60), [])
+        self.assertEqual(p.state["target"], "pool")
+        control.tick(Path("."), p, NOW + 60 + 40 * 60)
+        self.assertEqual(p.state["target"], "hosted")
+        p._health["pool"] = True
+        control.tick(Path("."), p, NOW + 60 + 41 * 60)
+        self.assertEqual(p.state["target"], "pool")
+        self.assertEqual([m["to"] for m in control.moves("FamilyOffice")], ["pool", "hosted", "pool"])
+
+    def test_a_live_order_takes_effect_at_once_and_default_returns_to_the_file(self):
+        p = FakeProvider(settings(), {"pool": True, "hosted": True})
+        control.tick(Path("."), p, NOW)
+        said = control.use(Path("."), ["hosted", "pool"], "desk", p, NOW + 5)
+        self.assertEqual((p.state["order"], p.state["target"]), ("hosted,pool", "hosted"))
+        self.assertIn("order: hosted → pool", said[0])
+        control.use(Path("."), None, "desk", p, NOW + 10)
+        self.assertEqual((p.state["order"], p.state["target"]), ("", "pool"))
+        with self.assertRaises(CiSettingsError):
+            control.use(Path("."), ["gpu"], "desk", p, NOW)
+        whos = [m.get("who") for m in control.moves("FamilyOffice") if "order" in m]
+        self.assertEqual(whos, ["desk", "desk"])
+
+    def test_stuck_runs_are_rescued_only_where_the_jobs_follow_the_router(self):
+        queued = job("Tests", State.QUEUED, created=NOW - 900, started=None, finished=None, labels=POOL)
+        stuck = pipe("9", State.QUEUED, [queued])
+        live = {"order": "hosted", "target": "", "light": "", "heavy": ""}
+        p = FakeProvider(settings(), {"pool": True, "hosted": True}, [stuck], live)
+        report = control.tick(Path("."), p, NOW)
+        self.assertEqual(p.reran, ["9"])
+        self.assertTrue(any("re-ran Tests" in line for line in report))
+        q = FakeProvider(settings(), {"pool": True, "hosted": True}, [stuck], dict(live), problems=["no router"])
+        control.tick(Path("."), q, NOW)
+        self.assertEqual(q.reran, [])
+
+    def test_a_snapshot_has_health_stuck_and_moves(self):
+        queued = job("Tests", State.QUEUED, created=NOW - 900, started=None, finished=None, labels=POOL)
+        p = FakeProvider(settings(), {"pool": False, "hosted": True}, [pipe("9", State.QUEUED, [queued])],
+                         {"order": "", "target": "pool", "light": "", "heavy": ""})
+        snap = control.snapshot(Path("."), p, NOW)
+        self.assertEqual((snap.current, snap.order, snap.order_source), ("pool", ("pool", "hosted"), "file"))
+        self.assertFalse(snap.health["pool"].ok)
+        self.assertEqual(len(snap.stuck), 1)
+        text = cli.status_text(snap, NOW)
+        self.assertIn("✕ down: no runner online", text)
+        self.assertIn("! Stuck", text)
+        data = control.summary(snap, NOW)
+        self.assertEqual(data["pipelines"][0]["stages"][0][0]["state"], "queued")
+
+    def test_an_unusable_live_order_is_reported_and_the_file_order_holds(self):
+        order, source, note = control.order_in_force(settings(), {"order": "gpu,pool"})
+        self.assertEqual((order, source), (("pool", "hosted"), "file"))
+        self.assertIn("not usable", note)
+
+
+class PoolAndHostedTargetsTest(unittest.TestCase):
+    def test_targets_say_what_a_job_asks_for(self):
+        self.assertEqual(pool("x").runs_on("light"), ["self-hosted", "x"])
+        self.assertEqual(hosted().runs_on("light"), "ubuntu-slim")
+        self.assertEqual(pool("x").kind, Kind.POOL)
+        self.assertEqual(policy.target_of(job(labels=("ubuntu-latest",)), settings().targets), "hosted")
+
+
+if __name__ == "__main__":
+    unittest.main()
