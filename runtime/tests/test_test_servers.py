@@ -127,8 +127,9 @@ class KilledTestRunTest(unittest.TestCase):
         self.assertNotIn(server, [s.pid for s in servers.sweep(self.where)[0]])  # its run is alive: kept
         owner.send_signal(signal.SIGKILL)
         owner.wait()
-        stopped = {s.pid: s for s in servers.sweep(self.where)[0]}
-        self.assertIn(server, stopped)
+        found, failed = servers.sweep(self.where)
+        stopped = {s.pid: s for s in found}
+        self.assertIn(server, stopped, failed)
         self.assertEqual(stopped[server].why, "its test run had ended")
         self.assertFalse(list(self.where.glob("*.json")))  # its record is gone too
 

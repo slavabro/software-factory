@@ -56,8 +56,9 @@ class Proc:
     pid: int
     ppid: int
     uid: int
-    started: str  # `ps` lstart: with the pid, the process's identity (pids are reused)
+    started: str  # with the pid, the process's identity (pids are reused): see `processes`
     command: str
+    since: str = ""  # when it started, in words (`ps` lstart)
 
     @property
     def name(self) -> str:
@@ -97,18 +98,33 @@ def records_dir() -> Path:
     return Path(base).expanduser() / "factory-runtime" / "test-servers"
 
 
+def _proc_start(pid: int) -> str | None:
+    """Linux: the start time in clock ticks since boot (/proc/<pid>/stat, field 22), fixed for the process's life.
+    `ps` lstart can't be the identity there: procps-ng derives it from the current uptime, so two reads of one
+    process can differ by a second."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    fields = stat.rsplit(")", 1)[-1].split()  # after the command, which may hold spaces and parentheses
+    return f"tick {fields[19]}" if len(fields) > 19 else None
+
+
 def processes() -> dict[int, Proc]:
-    """Every process, by pid. `lstart` is five words, so the line is split into exactly eight fields."""
-    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "lstart=", "-o",
-                          "command="], capture_output=True, text=True, check=True,
+    """Every live process, by pid; a zombie (already dead, waiting to be reaped) is not one. `lstart` is five
+    words, so each line is split into exactly nine fields."""
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "stat=", "-o",
+                          "lstart=", "-o", "command="], capture_output=True, text=True, check=True,
                          env={**os.environ, "LC_ALL": "C"}).stdout
+    linux = Path("/proc/self/stat").exists()
     found = {}
     for line in out.splitlines():
-        parts = line.split(None, 8)
-        if len(parts) < 9 or not parts[0].isdigit():
+        parts = line.split(None, 9)
+        if len(parts) < 10 or not parts[0].isdigit() or parts[3].startswith("Z"):
             continue
-        pid, ppid, uid = int(parts[0]), int(parts[1]), int(parts[2])
-        found[pid] = Proc(pid, ppid, uid, " ".join(parts[3:8]), parts[8])
+        pid, ppid, uid, since = int(parts[0]), int(parts[1]), int(parts[2]), " ".join(parts[4:9])
+        started = (_proc_start(pid) if linux else None) or since
+        found[pid] = Proc(pid, ppid, uid, started, parts[9], since)
     return found
 
 
@@ -183,7 +199,7 @@ def sweep(where: Path | None = None) -> tuple[list[Stopped], list[str]]:
     stopped, failed = [], []
     for p, why in to_stop:
         if stop(p):
-            stopped.append(Stopped(p.pid, p.kind, p.started, why))
+            stopped.append(Stopped(p.pid, p.kind, p.since or p.started, why))
         else:
             failed.append(f"{p.kind} (pid {p.pid}): did not stop")
     return stopped, failed
