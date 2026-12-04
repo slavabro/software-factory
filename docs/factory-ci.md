@@ -107,13 +107,17 @@ access to the repo; reading runners needs admin, as GitHub requires).
 ## On the Desk
 
 - **CI** (in the menu): every project the engine serves — where its CI runs and whether that is healthy, its order,
-  what is stuck, its own runners online — then the newest pipelines across projects, each a row of stage shapes
-  ending in ◆.
-- **A project's CI**: the finding first, then its targets with their health, the order as choices (each opens a
-  confirm page; hosted runners cost minutes), what is stuck with what to do, its runners, its pipelines and the
-  changes CI control and people made.
-- **A pipeline**: its stages as columns, left to right, each job a card with its state, where it ran, how long it
-  waited and took; the gate apart; then where the time went, waiting (dotted) and running (solid) on one scale.
+  what is stuck, its own runners online, a link to its Settings — then the newest runs across projects. Each run's
+  **Progress** names its stages in order with their state, `Checks ✓ → Tests ▶ running → ◆ CI OK`: a stage that passed
+  shows its shape, any other says its state in a word too.
+- **A project's CI**: the finding first, then where CI runs (its targets and their health, and the order as buttons
+  that switch it at once, live), its **Settings**, what is stuck with what to do, its runs and its runners.
+- **Settings** is one form for the project's `[ci]`: the order the file gives, fail-over and stuck times, the gate,
+  each target's labels, its stages, what each check proves and its plumbing. **Review changes…** shows each change
+  before → after; **Open the PR** saves them as one PR to `.factory.toml` (and the router workflow when its fallback
+  changes), which applies once merged. A line you didn't change is kept exactly as written, comments included.
+- **A run**: the decision first, then each stage as a table of its checks with what each proves, its variants and
+  its time against its usual; the time line and the mechanics folded away.
 
 A project without `[ci]` is shown, not steered: its page says what to add.
 

@@ -51,15 +51,21 @@ def duration(seconds: float | None) -> str:
     return e(ui_fmt.duration(seconds))
 
 
-def mini(view: View | None) -> str:
-    """The run's stages as a row of shapes, the gate as ◆ (read aloud as words)."""
+def progress(view: View | None) -> str:
+    """The run's stages in order, each by its name with its state's shape: `Checks ✓ → Tests ▶ running → ◆ CI OK ✓`.
+    A stage that passed shows its shape; any other says its state in a word too."""
     if view is None:
         return '<span class="note">—</span>'
-    said = ", ".join(f"{'gate' if s.gate else s.name}: {STATE_KEY[s.state]}" for s in view.stages)
-    dots = "".join(f'<span class="ms{" gate" if s.gate else ""}" data-state="{STATE_KEY[s.state]}" title="{e(s.name)}">'
-                   f'{"◆" if s.gate else ""}{e(ci_words.words.status(STATE_KEY[s.state]).glyph)}</span>'
-                   for s in view.stages)
-    return f'<span class="mini" role="img" aria-label="{e(said or "no stage ran")}">{dots}</span>'
+    if not view.stages:
+        return '<span class="note">nothing ran</span>'
+    steps = []
+    for st in view.stages:
+        key = STATE_KEY[st.state]
+        name = ("◆ " + (st.checks[0].name if len(st.checks) == 1 else st.name)) if st.gate else st.name
+        word = "" if st.state is State.PASSED else f" {ci_words.words.status(key).word.lower()}"
+        steps.append(f'<span class="step{" gate" if st.gate else ""}" data-state="{e(key)}">{mark(key, name + word)}'
+                     "</span>")
+    return '<span class="progress">' + '<span class="arrow" aria-hidden="true">→</span>'.join(steps) + "</span>"
 
 
 def target_word(snap: Snapshot, name: str) -> str:
@@ -120,7 +126,8 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Read[Snapshot]]], no
         stuck += len(snap.stuck)
         order = " → ".join(e(t) for t in snap.order) + (' <span class="note">(live)</span>'
                                                          if snap.order_source == "live" else "")
-        projects.append([link(project_url(name), name) + stale,
+        projects.append([link(project_url(name), name) + stale
+                         + f'<div class="note">{link(project_url(name) + "#settings", "Settings")}</div>',
                          target_word(snap, snap.current) + " " + (health_mark(snap, snap.current) if h else ""),
                          order + ("" if snap.steered else ' <span class="note">shown only: no [ci]</span>'),
                          mark("stuck", f"{len(snap.stuck)} stuck") if snap.stuck else mark("passed", "None"),
@@ -140,11 +147,11 @@ def pipelines_table(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with
     for name, snap, p in rows:
         cells = [link(project_url(name), name)] if with_project else []
         cells += [state_mark(p.state), f'{link(pipeline_url(name, p.id), p.workflow)}<div class="note">'
-                  f'{e(p.title[:80])}</div>', f"<code>{e(p.branch[:40])}</code>", mini(snap.views.get(p.id)),
+                  f'{e(p.title[:80])}</div>', f"<code>{e(p.branch[:40])}</code>", progress(snap.views.get(p.id)),
                   duration(p.took()), e(ago(now - p.created) if p.created else "—")]
         out.append(cells)
     cols = [Col("Project", phone=False)] if with_project else []
-    cols += [Col("Result"), Col("Workflow", phone=False), Col("Branch"), Col("Stages"), Col("Took", num=True),
+    cols += [Col("Result"), Col("Workflow", phone=False), Col("Branch"), Col("Progress"), Col("Took", num=True),
              Col("Started")]
     return table(cols, out, "pipes", empty_text="No runs yet.")
 
@@ -172,6 +179,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Read[Snapshot], f
     note_line = f'<p class="alert">{mark("unknown", "Note")} {e(snap.error)}</p>' if snap.error else ""
     body = note + stale + note_line + lede(finding(snap))
     body += targets_section(snap, name, form)
+    body += settings_section(snap, name, form)
     if snap.stuck:
         body += stuck_section(snap, name, form)
     body += part("Runs", pipelines_table([(name, snap, p) for p in shown(snap)[:SHOWN]], now))
@@ -229,6 +237,50 @@ def targets_section(snap: Snapshot, name: str, form: str) -> str:
     return part("Where CI runs", tbl + choose)
 
 
+SETTINGS_INFO = ("Saved as one PR to the project's .factory.toml ([ci]), which applies once you merge it; the order "
+                 "buttons above switch where CI runs at once instead. Each change is shown before and after first.")
+
+
+def settings_section(snap: Snapshot, name: str, form: str) -> str:
+    """The project's [ci] as one form: change any field, review the changes, save them as one PR."""
+    f = snap.fields
+    if not snap.steered or not f:
+        return ""
+    if not form:
+        return part("Settings", empty("Sign in with the link <code>factory engine desk</code> prints to change them."),
+                    info(SETTINGS_INFO), anchor="settings")
+
+    def text(key: str, label: str, help_: str, wide: bool = False) -> str:
+        return (f'<div class="setting{" wide" if wide else ""}"><label for="ci-{e(key)}">{e(label)}</label>'
+                f'<input type="text" id="ci-{e(key)}" name="{e(key)}" value="{e(f.get(key, ""))}">'
+                f'<span class="help">{e(help_)}</span></div>')
+
+    def area(key: str, label: str, help_: str) -> str:
+        rows = max(3, f.get(key, "").count("\n") + 2)
+        return (f'<div class="setting wide"><label for="ci-{e(key)}">{e(label)}</label>'
+                f'<textarea id="ci-{e(key)}" name="{e(key)}" rows="{rows}">{e(f.get(key, ""))}</textarea>'
+                f'<span class="help">{e(help_)}</span></div>')
+
+    where = (text("order", "Order (from the file)", "targets, first healthy runs CI; the order buttons above override "
+                                                    "it live")
+             + text("fail_over_minutes", "Fail over after (minutes)", "how long the target in use may be down")
+             + text("stall_minutes", "Stuck after (minutes)", "a job queued this long with nothing to take it")
+             + text("gate", "Gate", "the job merge and deploy wait for"))
+    targets = "".join(text(k, f"Target {k.split('.')[1]}: {k.split('.')[2]}",
+                           "its runners' label" if k.endswith(".label") else "runs-on label(s), comma-separated")
+                      for k in f if k.startswith("target."))
+    meaning = (area("stages", "Stages", "one per line, in order: Name: job, job* (globs on job names)")
+               + area("checks", "What each check proves", "one per line: job (or glob) = what it proves")
+               + text("plumbing", "Plumbing", "workflows or jobs that only run CI itself, comma-separated", wide=True))
+    inner = (f'<h3>Where it runs</h3><div class="settings">{where}{targets}</div>'
+             f'<h3>What a run means</h3><div class="settings">{meaning}</div>')
+    body = (f'<form method="post" action="/act/ci-settings" class="settings-form" data-dirty>'
+            f'<input type="hidden" name="repo" value="{e(name)}"><input type="hidden" name="form" value="{e(form)}">'
+            f'{inner}<div class="sticky-submit"><button type="submit">Review changes…</button>'
+            f'<span class="help">Nothing changes until you open the PR on the next page.</span></div></form>')
+    return part("Settings", body, info(SETTINGS_INFO), anchor="settings")
+
+
 def stuck_section(snap: Snapshot, name: str, form: str) -> str:
     items = "".join(stuck_item(name, s) for s in snap.stuck)
     button = ""
@@ -256,7 +308,7 @@ def ci_pipeline_page(settings: EngineSettings, name: str, gate: str, view: View,
     waits = [w for c in view.checks() if (w := c.waited(now)) is not None]
     if waits and max(waits) >= ci_view.WAIT_SAID:
         said += f" Jobs waited up to {duration(max(waits))} for a runner."
-    body = lede(f"{state_mark(p.state)} {said}") + f'<p>{mini(view)}</p>'
+    body = lede(f"{state_mark(p.state)} {said}") + f'<p>{progress(view)}</p>'
     for st in view.stages:
         body += part(("◆ " if st.gate else "") + st.name, checks_table(st, now))
     if view.skipped:
@@ -335,8 +387,28 @@ def confirm_ci_use(settings: EngineSettings, name: str, snap: Snapshot | None, o
                         "Change the order", form, back)
 
 
-def ci_notice(done: str, snap: Snapshot | None) -> str:
+def confirm_ci_settings(settings: EngineSettings, name: str, rows: list[tuple[str, str, str]], fields: dict[str, str],
+                        form: str) -> str:
+    """The changes to [ci], before → after, and the one button that opens the PR."""
+    tbl = table([Col("", phone=False), Col("Now"), Col("After")],
+                [[f"<strong>{e(what)}</strong>", _lines(before), f"<strong>{_lines(after)}</strong>"]
+                 for what, before, after in rows])
+    body = (f"<p><strong>{e(name)}</strong> · <code>.factory.toml</code> [ci]</p>{tbl}"
+            "<p class=\"note\">This opens one PR that changes only the [ci] table (and the router workflow when its "
+            "fallback changes). Runs read the default branch, so it applies once you merge it.</p>")
+    title = "Open a PR for this change?" if len(rows) == 1 else f"Open a PR for these {len(rows)} changes?"
+    return confirm_page(settings, title, body, "ci-settings", {"repo": name, **fields}, "Open the PR", form,
+                        project_url(name) + "#settings")
+
+
+def _lines(text: str) -> str:
+    return "<br>".join(e(x) for x in text.splitlines()) or "—"
+
+
+def ci_notice(done: str, snap: Snapshot | None, pr: str = "") -> str:
     """What the change did, read back from the CI system after the redirect (never echoed from the form)."""
+    if done == "ci-settings":
+        return notice("running", "PR opened", f"the change to [ci] is {pr or 'opened'}; it applies once you merge it")
     if snap is None or done not in ("ci-use", "ci-tick"):
         return ""
     where = f"CI runs on {snap.current or 'no target yet'}; order {' → '.join(snap.order)}"

@@ -10,7 +10,7 @@ from unittest import mock
 from engine import ops
 from engine.desk import ci_pages
 from engine.desk.kept import Read
-from engine.factory import ci_model, ci_settings, ci_view
+from engine.factory import ci_model, ci_settings, ci_view, ci_write
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -36,6 +36,7 @@ def pipeline(pid="1", state=M.State.PASSED, jobs=None, branch="main", title="Mer
 
 
 def snap(**kw) -> M.Snapshot:
+    kw.setdefault("fields", ci_write.to_fields(SETTINGS))
     pipes = kw.get("pipelines", (pipeline(),))
     kw.setdefault("views", {p.id: ci_view.build(p, SETTINGS, ("Pick runner",)) for p in pipes})
     base = dict(project="demo", provider="github-actions", order=("pool", "hosted"), order_source="file",
@@ -58,7 +59,12 @@ class CiRenderTest(unittest.TestCase):
                                 NOW)
         self.assertIn("Healthy", html)
         self.assertIn("pool → hosted", html)
-        self.assertIn('aria-label="Tests: passed, gate: passed"', html)  # the router is plumbing, not a stage
+        progress = html.split('class="progress"')[1].split("</td>")[0]
+        self.assertIn("<span>Tests</span>", progress)  # each stage by its name; the router is plumbing, not a stage
+        self.assertIn("<span>◆ CI OK</span>", progress)  # the gate by the job it is
+        running = ci_pages.progress(ci_view.build(pipeline(state=M.State.RUNNING, jobs=(
+            job("Tests", M.State.RUNNING, finished=None),)), SETTINGS, ()))
+        self.assertIn("<span>Tests running</span>", running)  # a state other than passed is said in a word
         self.assertIn("gh failed", html)  # a project that can't be read says why; the others still show
 
     def test_the_order_is_offered_only_where_it_can_move_ci(self):
@@ -73,6 +79,20 @@ class CiRenderTest(unittest.TestCase):
         self.assertNotIn('value="ci-use"', blocked)
         self.assertIn("no workflow calls the router", blocked)
         self.assertNotIn('value="ci-use"', self.project(snap(), form=""))  # read-only without the form token
+
+    def test_the_settings_form_shows_the_project_ci_and_saves_through_a_review(self):
+        html = self.project(snap())
+        self.assertIn('id="settings"', html)
+        self.assertIn('action="/act/ci-settings"', html)
+        self.assertIn('name="target.pool.label" value="demo-ci"', html)
+        self.assertIn("Review changes…", html)
+        self.assertNotIn('action="/act/ci-settings"', self.project(snap(), form=""))  # read-only when not signed in
+        self.assertNotIn('action="/act/ci-settings"', self.project(snap(steered=False)))  # no [ci]: nothing to edit
+        page = ci_pages.confirm_ci_settings(self.settings, "demo", [("Stuck after (minutes)", "10", "15")],
+                                            {"stall_minutes": "15"}, "x")
+        self.assertIn('<td data-label="Now">10</td>', page)
+        self.assertIn('name="stall_minutes" value="15"', page)
+        self.assertIn("Open the PR", page)
 
     def test_a_down_target_and_a_stuck_job_say_why_and_what_to_do(self):
         queued = job("Tests", M.State.QUEUED, created=NOW - 900, started=None, finished=None)
@@ -127,6 +147,8 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         self.serve(self, self.settings)
         self.sign_in()
         for name, fake in (("ci_snapshot", lambda settings, name: snap()),
+                           ("ci_settings_preview", mock.MagicMock(return_value=[("Stuck after (minutes)", "10", "15")])),
+                           ("ci_settings_save", mock.MagicMock(return_value={"url": "https://example.com/pr/9"})),
                            ("ci_use", mock.MagicMock(return_value=["order: hosted → pool"])),
                            ("ci_tick", mock.MagicMock(return_value=[]))):
             patch = mock.patch.object(ops, name, fake)
@@ -152,6 +174,20 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Order set", page)
         self.follow("ci-use", repo="demo", order="default", confirmed="yes")
         self.assertEqual(ops.ci_use.call_args.args[2], None)  # type: ignore[attr-defined]
+
+    def test_ci_settings_open_a_pr_only_after_the_review_and_as_the_desk(self):
+        status, headers, _ = self.post("ci-settings", repo="demo", stall_minutes="15")
+        self.assertEqual(status, 303)
+        _, _, review = self.get(headers["location"])
+        self.assertIn("Stuck after (minutes)", review)
+        ops.ci_settings_save.assert_not_called()  # type: ignore[attr-defined]
+        page = self.follow("ci-settings", repo="demo", stall_minutes="15", confirmed="yes")
+        ops.ci_settings_save.assert_called_once_with(self.settings, "demo", {"stall_minutes": "15"}, who="desk")  # type: ignore[attr-defined]
+        self.assertIn("PR opened", page)
+        self.assertIn("https://example.com/pr/9", page)
+        ops.ci_settings_preview.return_value = []  # type: ignore[attr-defined]
+        status, headers, _ = self.post("ci-settings", repo="demo", stall_minutes="10")
+        self.assertIn("Nothing to change", self.get(headers["location"])[2])
 
     def test_rerunning_what_is_stuck_needs_no_confirm(self):
         page = self.follow("ci-tick", repo="demo")

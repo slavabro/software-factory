@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import config  # noqa: E402
-from sfactory.ci import cli, control, github, graph, policy, providers, view  # noqa: E402
+from sfactory.ci import cli, control, github, graph, policy, providers, view, write  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
 from sfactory.ci.model import Health, Job, Kind, Pipeline, Runner, State  # noqa: E402
 from sfactory.ci.providers import Provider  # noqa: E402
@@ -572,6 +572,76 @@ class ViewTest(unittest.TestCase):
         bad[4] = replace(bad[4], state=State.FAILED)
         failed = view.build(pipe(state=State.FAILED, jobs=bad), settings(), ("Pick runner",))
         self.assertEqual(view.verdict(failed, "CI OK", NOW), "Failed: Engine (3.13); 1 other check passed.")
+
+
+FO_TOML = """[repo]
+name = "FamilyOffice"
+
+[ci]
+# where CI runs
+order = ["pool", "hosted"]   # the free pool first
+gate = "CI OK"
+fail_over_minutes = 40       # an image rebuild takes up to 30 minutes
+
+[ci.targets.pool]
+kind = "pool"
+label = "familyoffice-ci"    # the pool manager's label
+
+[ci.targets.hosted]
+kind = "hosted"
+
+[[ci.stages]]
+name = "Checks"
+jobs = ["SDLC"]
+
+[ci.checks]
+"SDLC" = "the flows are valid"
+
+[upgrade]
+max_prs = 3
+"""
+
+
+class WriteTest(unittest.TestCase):
+    """[ci] changed from a form: validated by the reader every run uses, written back with nothing else touched."""
+
+    def test_a_change_rewrites_only_its_line_and_keeps_its_comment(self):
+        new, after, rows = write.apply(FO_TOML, "FamilyOffice", {"fail_over_minutes": "30"})
+        self.assertEqual(rows, [("Fail over after (minutes)", "40", "30")])
+        changed = [(a, b) for a, b in zip(FO_TOML.splitlines(), new.splitlines()) if a != b]
+        self.assertEqual(changed, [("fail_over_minutes = 40       # an image rebuild takes up to 30 minutes",
+                                    "fail_over_minutes = 30  # an image rebuild takes up to 30 minutes")])
+        self.assertIn("[upgrade]\nmax_prs = 3", new)  # the rest of the file as it was
+        self.assertEqual(after.fail_over_minutes, 30)
+
+    def test_the_form_as_shown_changes_nothing(self):
+        before = parse(__import__("tomllib").loads(FO_TOML)["ci"], "f", "FamilyOffice")
+        new, _, rows = write.apply(FO_TOML, "FamilyOffice", write.to_fields(before))
+        self.assertEqual((new, rows), (FO_TOML, []))
+
+    def test_stages_and_checks_are_lines_and_each_change_is_its_own_row(self):
+        fields = {"stages": "Checks: SDLC, skills / *\nTests: *Tests",
+                  "checks": "SDLC = the flows and the CI setup are valid\n*Tests = every tier passes",
+                  "plumbing": "CI retry"}
+        new, after, rows = write.apply(FO_TOML, "FamilyOffice", fields)
+        self.assertEqual(after.stages, (("Checks", ("SDLC", "skills / *")), ("Tests", ("*Tests",))))
+        self.assertEqual([r[0] for r in rows], ["Plumbing", "Stage “Checks”", "Stage “Tests”", "What “SDLC” proves",
+                                                "What “*Tests” proves"])
+        self.assertIn('"*Tests" = "every tier passes"', new)
+
+    def test_a_form_the_reader_refuses_writes_nothing(self):
+        for fields, words in (({"order": "pool, gpu"}, "no target gpu"), ({"stall_minutes": "soon"}, "whole number"),
+                              ({"stages": "no colon here"}, "Name: job"), ({"checks": "SDLC proves it"}, "job = what"),
+                              ({"target.pool.colour": "x"}, "no such setting")):
+            with self.subTest(fields=fields), self.assertRaises(CiSettingsError) as caught:
+                write.apply(FO_TOML, "FamilyOffice", fields)
+            self.assertIn(words, str(caught.exception))
+
+    def test_a_project_without_ci_gets_its_table(self):
+        new, after, rows = write.apply('[repo]\nname = "x"\n', "x", {"stall_minutes": "15"})
+        self.assertIn("[ci]", new)
+        self.assertEqual(after.stall_minutes, 15)
+        self.assertEqual(rows, [("Stuck after (minutes)", "10", "15")])
 
 
 class FmtTest(unittest.TestCase):

@@ -207,9 +207,9 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 
 ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick")
+           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings")
 CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "draft-publish",
-           "template-override", "ci-use")
+           "template-override", "ci-use", "ci-settings")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -2262,13 +2262,10 @@ table.flowt td.n{display:none}
 table.flowt td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
 }
 p.finding{font-family:var(--serif);font-size:18px;max-width:72ch;margin:6px 0 14px}
-.mini{display:inline-flex;gap:3px;align-items:center;font-size:12px;white-space:nowrap}
-.mini .ms{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 4px;border:1px solid var(--border);
+.progress{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
+.progress .arrow{color:var(--muted);font-size:12px}
+.progress .step.gate .mark{color:var(--ink)}
 border-radius:999px;color:var(--fg)}
-.mini .ms.gate{border-radius:5px;border:2px solid var(--ink);color:var(--ink)}
-.mini .ms[data-state=failed]{border:2px solid var(--danger);color:var(--danger);font-weight:700}
-.mini .ms[data-state=running],.mini .ms[data-state=queued]{border-color:var(--ink);color:var(--ink)}
-.mini .ms[data-state=skipped],.mini .ms[data-state=cancelled]{border-style:dashed;color:var(--muted)}
 table.pipes td{vertical-align:middle}
 td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
 .chosen{display:inline-flex;align-items:center;min-height:36px;padding:0 10px;border:2px solid var(--fg);border-radius:8px}

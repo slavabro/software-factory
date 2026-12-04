@@ -156,3 +156,4 @@ class Snapshot:
     moves: tuple[dict, ...] = ()  # the controller's last decisions, newest first
     error: str = ""
     views: dict = field(default_factory=dict)  # pipeline id → its meaning (sfactory/ci/view.py View), for those read
+    fields: dict = field(default_factory=dict)  # the project's [ci] as a settings form shows it (sfactory/ci/write.py)

@@ -26,6 +26,7 @@ from pathlib import Path
 from .. import config as config_mod
 from . import policy
 from . import view as view_mod
+from . import write as write_mod
 from .model import Health, Pipeline, Snapshot, State
 from .providers import Provider, ProviderError, for_project
 from .settings import CiSettings, CiSettingsError
@@ -183,7 +184,8 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
     return Snapshot(proj.name, s.provider, r.order, r.order_source, r.live.get("target", ""), ok, s.declared,
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
                     s.gate, moves(proj.name), error=r.note,
-                    views={p.id: view_mod.build(p, s, plumbing) for p in r.pipelines if p.jobs is not None})
+                    views={p.id: view_mod.build(p, s, plumbing) for p in r.pipelines if p.jobs is not None},
+                    fields=write_mod.to_fields(s))
 
 
 def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
@@ -320,3 +322,59 @@ def summary(snap: Snapshot, now: float) -> dict:
                   for s in snap.stuck],
         "moves": list(snap.moves),
     }
+
+
+# ---- changing the project's [ci]: reviewed, then one PR ------------------------------------------------------------
+
+def _committed_toml(proj: Project) -> str:
+    import subprocess
+
+    shown = subprocess.run(["git", "show", f"origin/{proj.default_branch}:{config_mod.CONFIG_NAME}"], cwd=proj.root,
+                           capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else ""
+
+
+def settings_preview(root: Path, fields: dict[str, str]) -> list[tuple[str, str, str]]:
+    """What the form would change in the project's [ci], as its default branch has it: (what, before, after) rows,
+    validated by the reader every run uses. CiSettingsError with the reason when the form can't be written."""
+    from . import write
+
+    proj = project(root)
+    _, _, changed = write.apply(_committed_toml(proj), proj.name, fields)
+    return changed
+
+
+def settings_publish(root: Path, fields: dict[str, str]) -> dict[str, str]:
+    """The form's change to [ci] as one PR off the default branch: `.factory.toml`, and the router workflow when the
+    settings change what it falls back to (the provider's files, rendered from the new settings). Runs read the
+    default branch, so it applies once merged."""
+    from .. import flow as flow_mod
+    from . import write
+
+    proj = project(root)
+    if not settings_preview(root, fields):
+        raise CiSettingsError("nothing to change: the form matches the project's [ci]")
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / config_mod.CONFIG_NAME
+        text, after, changed = write.apply(path.read_text() if path.is_file() else "", proj.name, fields)
+        path.write_text(text)
+        touched = [config_mod.CONFIG_NAME]
+        for rel, body in for_project(tree, after).router_files().items():
+            target = tree / rel
+            if target.is_file() and target.read_text() != body:  # only a project that uses the router
+                target.write_text(body)
+                touched.append(rel)
+        lines = "\n".join(f"- **{what}:** {before} → {after_}" for what, before, after_ in changed)
+        title = (f"ci: {changed[0][0][0].lower()}{changed[0][0][1:]}" if len(changed) == 1
+                 else f"ci: {len(changed)} changes to [ci]")
+        body = (f"Changes `[ci]` in `.factory.toml` from the Factory Desk:\n\n{lines}\n\n"
+                + ("The router workflow is rewritten to match (`factory ci init`).\n\n" if len(touched) > 1 else "")
+                + "Runs read the default branch, so this applies once it merges.")
+        return touched, title, body
+
+    cfg = config_mod.load_committed(proj.root)
+    try:
+        return flow_mod.publish_change(cfg, "factory/ci-settings", change)
+    except flow_mod.FlowError as e:
+        raise ProviderError(str(e)) from None

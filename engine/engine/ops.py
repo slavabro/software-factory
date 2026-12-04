@@ -1585,3 +1585,23 @@ def ci_tick(settings: EngineSettings, repo_name: str, who: Who = "cli") -> list[
         return list(factory_ci.tick(ci_root(settings, repo_name), who=who))
     except factory_ci_providers.ProviderError as e:
         raise OpError(str(e)) from None
+
+
+def ci_settings_preview(settings: EngineSettings, repo_name: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:
+    """What a change to the project's [ci] would do, before anything is written: (what, before, after) rows."""
+    try:
+        return list(factory_ci.settings_preview(ci_root(settings, repo_name), fields))
+    except factory_ci_settings.CiSettingsError as e:
+        raise OpError(str(e)) from None
+
+
+def ci_settings_save(settings: EngineSettings, repo_name: str, fields: dict[str, str], who: Who = "cli") -> dict[str, str]:
+    """The change to the project's [ci] as one PR in the repo; logged with each setting before and after."""
+    root = ci_root(settings, repo_name)
+    try:
+        rows = factory_ci.settings_preview(root, fields)
+        made: dict[str, str] = dict(factory_ci.settings_publish(root, fields))
+    except (factory_ci_settings.CiSettingsError, factory_ci_providers.ProviderError) as e:
+        raise OpError(str(e)) from None
+    log_action(settings, who, "ci-settings", repo_name, [list(r) for r in rows], {"pr": made["url"]})
+    return made

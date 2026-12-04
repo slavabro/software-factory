@@ -480,7 +480,7 @@ class Desk:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
         if path == "/ci/project":
             read = self.ci(settings, name)
-            note = ci_pages.ci_notice(args.get("done", ""), read.value)
+            note = ci_pages.ci_notice(args.get("done", ""), read.value, args.get("pr", ""))
             return Response(200, ci_pages.ci_project_page(settings, name, read, form, note, now))
         try:
             ci_settings, view = ops.ci_pipeline(settings, name, args.get("id", ""))
@@ -539,6 +539,18 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Change", str(e), back))
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             return Response(200, pages.confirm_flow_change(settings, view, step, shown, fields, form))
+        if action == "ci-settings":
+            name = args.get("repo", "")
+            fields = {k: v for k, v in args.items() if k not in ("action", "repo", "form", "confirmed")}
+            back = ci_pages.project_url(name) + "#settings"
+            try:
+                rows = ops.ci_settings_preview(settings, name, fields)
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "CI settings", str(e), back))
+            if not rows:
+                return Response(200, pages.message_page(settings, "Nothing to change",
+                                                        "The form matches the project's [ci]; nothing was saved."))
+            return Response(200, ci_pages.confirm_ci_settings(settings, name, rows, fields, form))
         if action == "ci-use":
             name = args.get("repo", "")
             if name not in {n for _, n in ops.ci_projects(settings)}:
@@ -616,6 +628,10 @@ class Desk:
                 raise ops.OpError(f"{entry} is not one of the engine's repos")
             removed = self.on_engine(settings, lambda c: ops.remove_repo(c, settings, entry, who="desk"))
             return "/projects?" + urlencode({"done": "remove-repo", "entry": removed.entry, "repo": removed.name})
+        if action == "ci-settings":
+            name = fields.get("repo", "")
+            made = ops.ci_settings_save(settings, name, {k: v for k, v in fields.items() if k != "repo"}, who="desk")
+            return ci_pages.project_url(name) + "&" + urlencode({"done": "ci-settings", "pr": made["url"]}) + "#settings"
         if action in ("ci-use", "ci-tick"):
             name = fields.get("repo", "")
             if action == "ci-use":
