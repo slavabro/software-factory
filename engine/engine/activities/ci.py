@@ -11,14 +11,17 @@ from temporalio import activity
 
 from engine.factory import ci
 from engine.models import CiControlResult
-from engine.schedules import read_committed
+from engine.schedules import fetch_default, read_committed
 from engine import settings as settings_mod
 from engine.settings import EngineSettings
 
 
 def declared(root: Path) -> tuple[str, bool]:
-    """(project name, whether its default branch declares [ci]): only those are steered; every project is shown. A
-    project whose setup can't be read is left alone (its page says why)."""
+    """(project name, whether its default branch declares [ci], fetched first so a [ci] merged a minute ago is
+    steered now): only those are steered; every project is shown. A project whose setup can't be read is left alone
+    (its page says why)."""
+    if root.is_dir():
+        fetch_default(root)
     repo = read_committed(root)
     return repo.name, repo.problem is None and bool(repo.cfg.ci.declared)
 

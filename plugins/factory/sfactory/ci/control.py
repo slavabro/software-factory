@@ -176,10 +176,20 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
     except ProviderError as e:
         return Snapshot(proj.name, s.provider, s.order, "file", "", False, s.declared, (), dict(s.targets),
                         gate=s.gate, moves=moves(proj.name), error=str(e))
-    found = policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now, s.stall_minutes * 60)
+    found = will_rescue(policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now,
+                                     s.stall_minutes * 60), r.pipelines)
     return Snapshot(proj.name, s.provider, r.order, r.order_source, r.live.get("target", ""), ok, s.declared,
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
                     s.gate, moves(proj.name), error=r.note)
+
+
+def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
+    """The stuck jobs, each marked rescued only when CI control's next tick will re-run its pipeline (the newest of
+    its workflow on its branch, below the attempt cap): what the Desk, `factory ci status` and a lander read."""
+    from dataclasses import replace
+
+    chosen = {p.id for p in policy.rescues(found, pipelines)}
+    return [replace(x, rescue=x.pipeline.id in chosen) for x in found]
 
 
 def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None) -> tuple[CiSettings, Pipeline | None]:
@@ -272,7 +282,8 @@ def summary(snap: Snapshot, now: float) -> dict:
                        "commit": p.commit[:12], "event": p.event, "title": p.title, "url": p.url, "took": p.took(),
                        "stages": [[job(j) for j in st.jobs] for st in graph.stages(p.jobs, snap.gate)]
                        if p.jobs is not None else None} for p in snap.pipelines],
-        "stuck": [{"pipeline": s.pipeline.id, "job": s.job.name, "why": s.why, "fix": s.fix, "rescue": s.rescue}
+        "stuck": [{"pipeline": s.pipeline.id, "commit": s.pipeline.commit, "workflow": s.pipeline.workflow,
+                   "job": s.job.name, "refused": s.job.refused, "why": s.why, "fix": s.fix, "rescue": s.rescue}
                   for s in snap.stuck],
         "moves": list(snap.moves),
     }
