@@ -750,6 +750,20 @@ def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], fo
     return out
 
 
+def sweeps_html(sweeps: ops.TestServerSweeps, settings: EngineSettings) -> str:
+    """What the engine's sweep of leftover Temporal test servers did in the last day (activities/upkeep.py)."""
+    why = info("A test run killed midway can't stop the Temporal test server it started. Every 10 minutes the engine "
+               "stops the ones whose test run has ended, and only those.")
+    if sweeps.failed:
+        return (mark("failed", f"Could not stop {len(sweeps.failed)}") + why
+                + "".join(f'<div class="note">{e(f)}</div>' for f in sweeps.failed))
+    if sweeps.stopped:
+        last = when(datetime.fromisoformat(sweeps.last), settings) if sweeps.last else ""
+        return (f"Stopped {e(plural(sweeps.stopped, 'test server'))} in the last day, left behind by test runs that "
+                f"ended{f' (latest {last})' if last else ''}" + why)  # `when` is markup, escaped already
+    return "None in the last day" + why
+
+
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
                 form: str = "") -> str:
     reachable = (mark("running", "Reachable") if live.reachable
@@ -779,8 +793,9 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         ("Desk", f"127.0.0.1:{settings.desk_port}"),
         ("Settings file", f"<code>{e(install.home_form(install.SETTINGS))}</code>"),
     ])
+    upkeep = facts([("Leftover test servers", sweeps_html(ops.test_server_sweeps(settings), settings))])
     body = (lede(finding) + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
-            + part("Settings", settings_facts + plumbing))
+            + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
     return layout("Engine", "/engine", settings, live, body)
 
 

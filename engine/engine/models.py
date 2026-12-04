@@ -113,3 +113,10 @@ class CiControlResult(BaseModel):
 
     said: dict[str, list[str]] = Field(default_factory=dict)  # project → what changed, in words
     failed: dict[str, str] = Field(default_factory=dict)  # project → why it could not be read or changed
+
+
+class SweepResult(BaseModel):
+    """What one sweep of leftover Temporal test servers did (factory_runtime/testing/servers.py), in words."""
+
+    stopped: list[str] = Field(default_factory=list)
+    failed: list[str] = Field(default_factory=list)

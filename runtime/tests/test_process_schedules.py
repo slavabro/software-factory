@@ -770,9 +770,9 @@ class SyncOnServerTest(unittest.IsolatedAsyncioTestCase):
     """Schedules need the dev server (the time-skipping one has no schedule API)."""
 
     async def asyncSetUp(self):
-        from temporalio.testing import WorkflowEnvironment
+        from factory_runtime.testing import local_env
 
-        self.env = await WorkflowEnvironment.start_local(data_converter=data_converter())
+        self.env = await local_env(data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
 
     async def test_sync_creates_then_converges_on_real_server(self):

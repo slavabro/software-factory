@@ -4,6 +4,9 @@
   runner and the strict import policy, so a workflow that pulls settings or I/O into the sandbox is reported in
   tests, not in production. Pass `workflow_runner=` to override.
 - `time_skipping_env(...)`: the SDK's time-skipping test server with the shared data converter.
+- `local_env(**kwargs)`: the SDK's local dev server (`WorkflowEnvironment.start_local`), the shared data converter
+  unless one is passed. Both are guarded so the server never outlives its test run, however the run ends
+  (`factory_runtime.testing.servers`, which also has the `sweep()` a long-running host calls on a timer).
 - `query_eventually(...)`: poll a workflow query until a predicate holds.
 - `factory_runtime.testing.golden`: golden runs of the process engine (`GoldenHarness`), with the generic stubs in
   `factory_runtime.testing.golden_stubs`; imported by its own name.
@@ -22,6 +25,10 @@ from temporalio.worker import Worker
 from factory_runtime.temporal.converter import data_converter
 from factory_runtime.temporal.sandbox import STRICT_IMPORT_POLICY, build_workflow_runner
 from factory_runtime.temporal.settings import DEFAULT_COMPRESS_MIN_BYTES, DEFAULT_WARN_BYTES
+from factory_runtime.testing import servers
+from factory_runtime.testing.servers import local_env
+
+__all__ = ["TEST_PASSTHROUGH_MODULES", "local_env", "make_worker", "query_eventually", "servers", "time_skipping_env"]
 
 # Workflow classes defined in test modules (a product's, and this kit's golden stubs), and the test runners' own
 # machinery those modules import.
@@ -39,8 +46,8 @@ def make_worker(client: Client, passthrough: Iterable[str] = (), **kwargs: Any) 
 async def time_skipping_env(
     min_bytes: int = DEFAULT_COMPRESS_MIN_BYTES, warn_bytes: int = DEFAULT_WARN_BYTES
 ) -> WorkflowEnvironment:
-    """Start the time-skipping test server (downloaded on first use); `async with` it, or call `shutdown()`."""
-    return await WorkflowEnvironment.start_time_skipping(data_converter=data_converter(min_bytes, warn_bytes))
+    """Start the time-skipping test server (downloaded on first use), guarded; `async with` it, or `shutdown()`."""
+    return await servers.time_skipping_env(data_converter=data_converter(min_bytes, warn_bytes))
 
 
 async def query_eventually(

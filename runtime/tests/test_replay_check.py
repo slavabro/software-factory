@@ -15,7 +15,6 @@ from temporalio.api.common.v1 import WorkflowExecution as ExecutionRef
 from temporalio.api.taskqueue.v1 import TaskQueue
 from temporalio.api.workflowservice.v1 import PollWorkflowTaskQueueRequest, ResetWorkflowExecutionRequest
 from temporalio.client import Client, Schedule, ScheduleActionStartWorkflow, ScheduleSpec, ScheduleState
-from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner
 
 from factory_runtime.temporal import build_workflow_runner, data_converter
@@ -33,7 +32,7 @@ from factory_runtime.temporal.replay_check import (
     check_open_runs,
 )
 from factory_runtime.temporal.replay_check import main as check_main
-from factory_runtime.testing import TEST_PASSTHROUGH_MODULES, query_eventually
+from factory_runtime.testing import TEST_PASSTHROUGH_MODULES, local_env, query_eventually
 from tests.patch_import_workflows import VALUE_PATCH, ValueDeprecated, ValueOld, ValuePatched
 from tests.replay_workflows import (
     ACTIVITIES,
@@ -58,7 +57,7 @@ VISIBILITY_SECONDS = 10
 
 class LocalServerTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.env = await WorkflowEnvironment.start_local(data_converter=data_converter())
+        self.env = await local_env(data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.server = self.client.service_client.config.target_host

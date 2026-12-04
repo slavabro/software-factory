@@ -16,13 +16,13 @@ from pathlib import Path
 from unittest import mock
 
 from temporalio.client import Client
-from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
+from factory_runtime.testing import local_env
 from engine import ops, schedules
 from engine.cli import COMMANDS, parser
 from engine.factory import brief, install, runlog
-from engine.models import CiControlResult
+from engine.models import CiControlResult, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
@@ -96,7 +96,7 @@ def make_flow_repo(base: Path) -> Path:
 
 class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await WorkflowEnvironment.start_local(
+        self.env = await local_env(
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
@@ -311,6 +311,44 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(ci_acts.ci, "tick", tick):
             self.assertEqual((await ci_acts.CiActivities().ci_control()).said, {})
         self.assertEqual(ticked, [])
+
+    async def test_leftover_test_servers_are_stopped_every_10_minutes_and_said(self):
+        from engine.activities import upkeep
+        from engine.cli import sweep_lines
+        from engine.desk import pages
+        from factory_runtime.testing.servers import Stopped
+
+        report = await schedules.reconcile(self.client, self.settings)
+        self.assertIn(f"created {schedules.SWEEP_SCHEDULE} (leftover test servers stopped every 10 min)", report)
+        self.assertFalse(any(schedules.SWEEP_SCHEDULE in line for line in await schedules.reconcile(
+            self.client, self.settings)))  # there: left alone
+        desc = await self.client.get_schedule_handle(schedules.SWEEP_SCHEDULE).describe()
+        self.assertEqual(desc.schedule.action.workflow, "TestServerSweep")
+        self.assertEqual(ops.test_server_sweeps(self.settings), ops.TestServerSweeps())
+        self.assertEqual(sweep_lines(ops.test_server_sweeps(self.settings)), [])  # nothing stopped: nothing said
+        self.assertIn("None in the last day", pages.sweeps_html(ops.test_server_sweeps(self.settings), self.settings))
+        # which servers are leftovers is factory_runtime's to test (runtime/tests/test_test_servers.py); here: what
+        # the engine does with what a sweep stopped
+        found = Stopped(4242, "Temporal dev server", "Fri Dec  4 10:00:00 2026", "its test run had ended")
+        with mock.patch.object(upkeep.servers, "sweep", return_value=([found], [])):
+            async with self.worker:
+                await self.current()
+                handle = await self.client.start_workflow("TestServerSweep", id="upkeep/test-servers-test",
+                                                         task_queue=TASK_QUEUE, result_type=SweepResult)
+                res = await asyncio.wait_for(handle.result(), timeout=60)
+        self.assertEqual(res, SweepResult(stopped=[str(found)]))
+        sweeps = ops.test_server_sweeps(self.settings)
+        self.assertEqual((sweeps.stopped, sweeps.failed), (1, ()))
+        self.assertIn("test servers: stopped 1 left behind by test runs that ended", sweep_lines(sweeps)[0])
+        shown = pages.sweeps_html(sweeps, self.settings)
+        self.assertIn("Stopped 1 test server in the last day", shown)
+        self.assertIn("(latest <time datetime=", shown)  # a time, not its markup escaped as text
+        with mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
+            self.assertEqual(await upkeep.sweep_test_servers(), SweepResult())
+        self.assertEqual(ops.test_server_sweeps(self.settings), sweeps)
+        failed = ops.TestServerSweeps(failed=("Temporal dev server (pid 9): did not stop",))
+        self.assertIn("✕ Could not stop", sweep_lines(failed)[0])  # a shape and a word, never a colour alone
+        self.assertIn("Could not stop 1", pages.sweeps_html(failed, self.settings))
 
     async def test_three_failed_runs_in_a_row_pause_the_flows_schedules(self):
         await schedules.reconcile(self.client, self.settings)

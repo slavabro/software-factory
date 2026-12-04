@@ -4,7 +4,8 @@ is an `OpError` with the reason in words.
 
 Reads (`snapshot`) never run `git fetch`: schedules come from their IDs and each repo's already-fetched
 origin/<default>. Actions fetch where they need the current config (reconcile, add a repo, run a flow).
-Every change is appended to `<state>/actions.jsonl`: time, who (`cli` or `desk`), action, target, before, after.
+Every change is appended to `<state>/actions.jsonl`: time, who (`cli`, `desk`, or `engine` for its own upkeep),
+action, target, before, after.
 Git and file work inside an async action runs in a thread, so the desk's one event loop keeps serving pages.
 
 A deploy is the CLI's own `factory engine upgrade` run from the source checkout; `start_deploy` starts it for the
@@ -40,6 +41,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import schedules
 from engine.activities import flows as flow_acts
+from engine.activities import upkeep as upkeep_acts
 from engine.factory import ci as factory_ci
 from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_providers as factory_ci_providers
@@ -57,7 +59,7 @@ from engine.factory import install
 from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
-Who = Literal["cli", "desk"]
+Who = Literal["cli", "desk", "engine"]  # engine: its own upkeep (activities/upkeep.py)
 ACTIONS_LOG = "actions.jsonl"
 
 
@@ -185,6 +187,27 @@ def read_actions(settings: EngineSettings) -> list[Change]:
         except (ValueError, TypeError):
             continue
     return out
+
+
+@dataclass(frozen=True)
+class TestServerSweeps:
+    """What the engine's sweeps of leftover test servers did in a window (activities/upkeep.py logs each)."""
+
+    stopped: int = 0
+    failed: tuple[str, ...] = ()
+    last: str | None = None  # when the latest sweep that did something ran (ISO time)
+
+
+def test_server_sweeps(settings: EngineSettings, hours: int = 24) -> TestServerSweeps:
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+    stopped, failed, last = 0, [], None
+    for c in read_actions(settings):
+        if c.action != upkeep_acts.ACTION or c.time < since or not isinstance(c.after, dict):
+            continue
+        stopped += len(c.after.get("stopped", []))
+        failed += c.after.get("failed", [])
+        last = c.time
+    return TestServerSweeps(stopped, tuple(failed), last)
 
 
 # ---- repos ----------------------------------------------------------------------------------------------

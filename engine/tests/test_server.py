@@ -13,9 +13,9 @@ from unittest import mock
 
 from temporalio.client import Client
 from temporalio.common import VersioningBehavior
-from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
+from factory_runtime.testing import local_env
 from engine import schedules
 from engine import ops
 from engine.cli import COMMANDS, parser
@@ -29,7 +29,7 @@ SID = QA_SCHEDULE
 
 class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await WorkflowEnvironment.start_local(
+        self.env = await local_env(
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
@@ -51,7 +51,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_schedules_follow_the_config_and_keep_their_pause(self):
         report = await schedules.reconcile(self.client, self.settings)
-        self.assertEqual(report, [f"created {SID} (0 2 * * *, paused until a first run by hand)"])  # nothing else
+        self.assertEqual(report, [f"created {SID} (0 2 * * *, paused until a first run by hand)",
+                                  f"created {schedules.SWEEP_SCHEDULE} (leftover test servers stopped every 10 min)"])
         self.assertEqual(await self.state(), (True, schedules.NEW_FLOW_NOTE))
         await self.client.get_schedule_handle(SID).unpause(note="first run was good")
         await schedules.reconcile(self.client, self.settings)  # an update keeps a person's pause and note
@@ -115,7 +116,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         (self.repo / ".factory.toml").unlink()
         git("commit", "-qam", "opt out", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
-        self.assertEqual(await schedules.reconcile(self.client, self.settings), [])
+        report = await schedules.reconcile(self.client, self.settings)
+        self.assertEqual([line for line in report if schedules.SWEEP_SCHEDULE not in line], [])  # the machine's own
 
     async def test_a_versioned_worker_runs_a_flow_pinned_to_its_build(self):
         build = f"test-{uuid.uuid4().hex[:8]}"
