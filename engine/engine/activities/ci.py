@@ -4,6 +4,7 @@ order and re-run what is stuck. One project's failure never stops the others."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 
 from temporalio import activity
@@ -11,6 +12,7 @@ from temporalio import activity
 from engine.factory import ci
 from engine.models import CiControlResult
 from engine.schedules import read_committed
+from engine import settings as settings_mod
 from engine.settings import EngineSettings
 
 
@@ -22,14 +24,17 @@ def declared(root: Path) -> tuple[str, bool]:
 
 
 class CiActivities:
-    def __init__(self, settings: EngineSettings) -> None:
-        self.settings = settings
+    """`load` reads engine.toml at each tick: a repo added or removed after the worker started (`factory engine repo
+    add`, the Desk) is steered from the next minute, without a restart."""
+
+    def __init__(self, load: Callable[[], EngineSettings] = settings_mod.load) -> None:
+        self.load = load
 
     @activity.defn(name="ci_control")
     async def ci_control(self) -> CiControlResult:
         def run_all() -> CiControlResult:
             out = CiControlResult()
-            for root in self.settings.repo_paths():
+            for root in self.load().repo_paths():
                 name, steered = declared(root)
                 if not steered:
                     continue

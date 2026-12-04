@@ -30,5 +30,5 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         flows.flow_answer,
         flows.emit_event,
         flows.poll_events,
-        CiActivities(settings).ci_control,
+        CiActivities().ci_control,
     ]
