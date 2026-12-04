@@ -104,7 +104,7 @@ light = "ubuntu-slim"         # short, single-threaded jobs (a label or a list)
 heavy = "ubuntu-latest"       # test tiers and multi-threaded jobs
 
 # What a run means, in the project's words (docs/factory-ci.md#what-a-run-means); each optional
-plumbing = []                 # workflows or jobs (globs) that only run CI itself: folded away
+plumbing = []                 # workflows or jobs (globs) that only run CI itself: folded away, a whole workflow by its name
 [[ci.stages]]                 # in order; each claims jobs by name (globs); the rest are named after what they hold
 name = "Tests"
 jobs = ["*Tests"]
