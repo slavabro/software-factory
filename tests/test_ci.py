@@ -479,6 +479,16 @@ class ControlTest(unittest.TestCase):
         control.tick(Path("."), q, NOW)
         self.assertEqual(q.reran, [])
 
+    def test_a_snapshot_marks_rescued_only_what_the_next_tick_re_runs(self):
+        refused = job("Tests", State.FAILED, labels=("ubuntu-latest",), refused="spending limit")
+        young, spent = pipe("1", State.FAILED, [refused]), pipe("2", State.FAILED, [refused], branch="b", attempt=3)
+        live = {"order": "", "target": "pool", "light": "", "heavy": ""}
+        snap = control.snapshot(Path("."), FakeProvider(settings(), {"pool": True, "hosted": False}, [young, spent],
+                                                         live), NOW)
+        self.assertEqual({s.pipeline.id: s.rescue for s in snap.stuck}, {"1": True, "2": False})
+        data = control.summary(snap, NOW)["stuck"][0]
+        self.assertEqual((data["commit"], data["refused"]), ("abc", "spending limit"))
+
     def test_a_snapshot_has_health_stuck_and_moves(self):
         queued = job("Tests", State.QUEUED, created=NOW - 900, started=None, finished=None, labels=POOL)
         p = FakeProvider(settings(), {"pool": False, "hosted": True}, [pipe("9", State.QUEUED, [queued])],
