@@ -37,6 +37,7 @@ from .settings import CiSettings
 GH_TIMEOUT = 20
 VAR_TARGET, VAR_LIGHT, VAR_HEAVY, VAR_ORDER = "FACTORY_CI_TARGET", "FACTORY_CI_LIGHT", "FACTORY_CI_HEAVY", "FACTORY_CI_ORDER"
 ROUTER_PATH = ".github/workflows/factory-ci-router.yml"
+ROUTER_JOB = "Pick runner"  # the router's job name: the check name deployers and gates already know
 WORKFLOWS = ".github/workflows/"
 STATUS_URL = "https://www.githubstatus.com/api/v2/components.json"
 STATUS_FRESH = 60.0  # seconds GitHub's status is kept
@@ -279,6 +280,9 @@ class GitHubActions(Provider):
                 self._sleep(3)
         self.gh(f"{base}/rerun", method="POST")
 
+    def plumbing(self) -> tuple[str, ...]:
+        return (ROUTER_JOB, f"* / {ROUTER_JOB}")  # called as a reusable workflow, GitHub prefixes the caller's job
+
     # ---- the project's files -----------------------------------------------------------------------------------
 
     def router_files(self) -> dict[str, str]:
@@ -346,7 +350,7 @@ permissions: {{}}
 
 jobs:
   pick:
-    name: Pick runner
+    name: {ROUTER_JOB}
     runs-on: ${{{{ fromJSON(({is_fork}) && '{fork_light}' || vars.{VAR_LIGHT} || '{light}') }}}}
     timeout-minutes: 5
     outputs:

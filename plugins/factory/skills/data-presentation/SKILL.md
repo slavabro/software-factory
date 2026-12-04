@@ -11,7 +11,9 @@ metadata:
 Tufte is the design authority for every display of data; the reader is the principal, who reads to decide. Each
 page should let them see the truth of the data at a glance, then reward a closer look. Principles and the questions
 they answer: [references/principles.md](references/principles.md). A project's own tokens, components and
-formatters (its design system) are where the rules become code: read them first and extend them, never bypass them.
+formatters (its design system) are where the rules become code: read them first and extend them, never bypass them;
+a colour, a font, a table or a number format written outside them is a bug (the factory's own: `sfactory/ui`, held
+by `tests/test_design_system.py`).
 
 Input: `$ARGUMENTS`, a design file or a page or component to review; empty means the work in hand. For a design file,
 edit it as its author; for code, make the changes (or list `file:line — rule — fix` when asked only to review).
@@ -36,6 +38,11 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
 5. **Plain words.** Name things as the reader does; explain a term once, where it appears; no internal jargon (refs,
    ids, flags) as the main label.
 6. **The way back is at the top:** breadcrumbs above the title.
+7. **Meaning before mechanics.** Three layers, in order: the decision (the finding), the meaning (named steps, each
+   with what it is for and how it compares), the mechanics (IDs, hosts, paths, attempts, runners) folded away behind
+   one "Technical details". Machinery that only runs the system (a router, a retry) is never shown as a step.
+8. **Repeats fold.** The same thing run several ways (a test matrix, several runs of a step) is one row with its
+   variants, not a card each.
 
 ## Layout and interaction
 
@@ -45,6 +52,8 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
 - **A panel leads with one sentence** saying what the item is and does, then parts that each show their one key fact
   closed and open on demand. The part a person acts on comes first and opens by default; long text (a document, a
   list of dozens) is a count first, the rest one click away or on its own page.
+- **One primary action per section;** the rest are quiet (outlined or a link). An action repeated on every row is
+  quiet, never a row of primary buttons.
 - **Controls go where the thing is shown**, with the current value, where it comes from, and a one-line hint; no
   separate settings page for something a panel already shows.
 - **Edits to something structured gather in a draft** shown applied (each changed item marked new, moved or
@@ -55,7 +64,8 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
 
 - Precision matches the decision: whole dollars above $10, cents below; counts in K, M, B to three figures.
 - Right-aligned tabular figures; units in the header, not repeated in cells; thousands separators.
-- Every figure answers "compared to what?": a share of the total, a prior period, a target or a limit.
+- Every figure answers "compared to what?": a share of the total, a prior period, a target or a limit. A duration
+  says its usual (the median of earlier runs) and calls out, with a sign and a word, one notably slower.
 - Missing is a dash, never zero; zero is zero. A value that doesn't apply is a dash too.
 - The most important number is the heaviest ink on the page; structure is muted.
 
@@ -76,5 +86,6 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
 - [ ] Every status and direction survives greyscale (word, sign or shape)
 - [ ] Numbers at decision precision, aligned, with units; missing shown as a dash
 - [ ] Hairlines and space, not boxes; at most three type sizes per display; the serif for titles and figures
-- [ ] Plain words; breadcrumbs at the top
+- [ ] Plain words; breadcrumbs at the top; mechanics folded, plumbing not a step, repeats folded
+- [ ] Built from the design system: no colour, font, table or number format of its own
 - [ ] No sideways page scroll at 390 px; tap targets 44 px; both themes checked by rendering the page

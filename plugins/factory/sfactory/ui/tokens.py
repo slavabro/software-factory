@@ -1,0 +1,46 @@
+"""The factory's design tokens: the one place a colour, a typeface, a type size or a space is defined. Every page the
+factory renders (the Factory Desk, the costs page) and every component (sfactory/ui/html.py) takes them from here as CSS
+custom properties; no other module writes a colour or a font (a test greps for it).
+
+Colours are red-green safe (CLAUDE.md rule 6): the two tones that carry meaning, attention and negative, are amber and
+crimson, which stay apart for a red-green colour-deficient reader, and each always comes with a shape and a word
+(sfactory/status.py). Ink (blue) is for links and what is in use; neutral ink for everything else.
+"""
+
+from __future__ import annotations
+
+# name → (light, dark)
+COLOURS: dict[str, tuple[str, str]] = {
+    "bg": ("hsl(0 0% 100%)", "hsl(0 0% 9%)"),  # the page
+    "card": ("hsl(0 0% 99%)", "hsl(0 0% 12%)"),  # a raised surface: panels, menus, sticky bars
+    "fg": ("hsl(0 0% 11%)", "hsl(0 0% 98%)"),  # text and the heaviest ink: the figure that matters
+    "muted": ("hsl(0 0% 36%)", "hsl(0 0% 68%)"),  # labels, notes, structure
+    "border": ("hsl(0 0% 90%)", "hsl(0 0% 20%)"),  # hairlines
+    "track": ("hsl(0 0% 93%)", "hsl(0 0% 18%)"),  # the empty part of a bar or a meter
+    "ok": ("hsl(0 0% 11% / .55)", "hsl(0 0% 98% / .55)"),  # fine: deliberately quiet
+    "warn": ("hsl(36 92% 40%)", "hsl(38 92% 55%)"),  # attention (amber)
+    "danger": ("hsl(345 70% 46%)", "hsl(345 72% 63%)"),  # negative (crimson)
+    "ink": ("hsl(213 53% 45%)", "hsl(213 60% 62%)"),  # links, in use, the gate
+    "scrim": ("rgb(0 0 0 / .28)", "rgb(0 0 0 / .5)"),  # behind a panel that slides over the page
+    "shadow": ("rgb(0 0 0 / .12)", "rgb(0 0 0 / .4)"),  # under what floats: a panel, a menu
+}
+FONTS = {
+    "serif": '"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif',  # titles, findings, figures
+    "sans": 'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif',  # everything read
+    "mono": "ui-monospace,SFMono-Regular,Menlo,monospace",  # what is typed: commands, paths, IDs
+}
+# At most three sizes in one display (the data-presentation rule): body, note, and the serif's two roles.
+SIZES = {"title": "26px", "finding": "19px", "figure": "26px", "body": "15px", "note": "13px", "label": "12px"}
+SPACE = {"xs": "4px", "s": "8px", "m": "14px", "l": "22px", "xl": "32px"}
+RADIUS = "10px"
+TAP = "44px"  # the smallest target a finger hits
+
+
+def css_vars() -> str:
+    """The tokens as CSS custom properties, light by default and dark under the reader's preference."""
+    light = ";".join(f"--{k}:{v[0]}" for k, v in COLOURS.items())
+    dark = ";".join(f"--{k}:{v[1]}" for k, v in COLOURS.items())
+    rest = ";".join([*(f"--{k}:{v}" for k, v in FONTS.items()), *(f"--size-{k}:{v}" for k, v in SIZES.items()),
+                     *(f"--space-{k}:{v}" for k, v in SPACE.items()), f"--radius:{RADIUS}", f"--tap:{TAP}"])
+    return (f":root{{{light};{rest};color-scheme:light dark}}\n"
+            f"@media (prefers-color-scheme:dark){{:root{{{dark}}}}}\n")

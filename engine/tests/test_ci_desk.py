@@ -10,7 +10,7 @@ from unittest import mock
 from engine import ops
 from engine.desk import ci_pages
 from engine.desk.kept import Read
-from engine.factory import ci_model, ci_settings
+from engine.factory import ci_model, ci_settings, ci_view
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -36,6 +36,8 @@ def pipeline(pid="1", state=M.State.PASSED, jobs=None, branch="main", title="Mer
 
 
 def snap(**kw) -> M.Snapshot:
+    pipes = kw.get("pipelines", (pipeline(),))
+    kw.setdefault("views", {p.id: ci_view.build(p, SETTINGS, ("Pick runner",)) for p in pipes})
     base = dict(project="demo", provider="github-actions", order=("pool", "hosted"), order_source="file",
                 current="pool", routable=True, steered=True, problems=(), targets=dict(SETTINGS.targets),
                 health={"pool": M.Health("pool", True, "3 runners online, 0 busy", 3),
@@ -56,7 +58,7 @@ class CiRenderTest(unittest.TestCase):
                                 NOW)
         self.assertIn("Healthy", html)
         self.assertIn("pool → hosted", html)
-        self.assertIn('aria-label="3 stages: passed, passed, gate passed"', html)
+        self.assertIn('aria-label="Tests: passed, gate: passed"', html)  # the router is plumbing, not a stage
         self.assertIn("gh failed", html)  # a project that can't be read says why; the others still show
 
     def test_the_order_is_offered_only_where_it_can_move_ci(self):
@@ -88,10 +90,13 @@ class CiRenderTest(unittest.TestCase):
         slow = job("Frontend", created=NOW - 650, started=NOW - 300, finished=NOW - 200)
         p = pipeline(jobs=(job("Pick runner", created=NOW - 700), job("Tests", created=NOW - 650), slow,
                            job("CI OK", created=NOW - 150, started=NOW - 140, finished=NOW - 130)))
-        html = ci_pages.ci_pipeline_page(self.settings, "demo", SETTINGS.targets, "CI OK", p, NOW)
-        self.assertEqual(html.count('class="pstage'), 3)
-        self.assertIn('class="pstage pgate"', html)
-        self.assertIn("Frontend waited 5 m 50 s for a runner", html)
+        html = ci_pages.ci_pipeline_page(self.settings, "demo", "CI OK", ci_view.build(p, SETTINGS, ("Pick runner",)),
+                                         NOW)
+        self.assertIn("<h2>◆ Gate</h2>", html)
+        self.assertIn("CI OK passed: all 2 checks passed in", html)  # the decision first
+        self.assertIn("waited</span></span> 5 min 50 s for a runner", html)  # a long wait is marked on its row
+        self.assertIn("Jobs waited up to 5 min 50 s for a runner.", html)  # and said once in the finding
+        self.assertIn("Pick runner", html.split("Technical details")[1])  # the router: mechanics, not a stage
         self.assertIn('class="wait"', html)
         self.assertNotIn("style=", html)
 

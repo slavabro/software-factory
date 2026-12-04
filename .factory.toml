@@ -14,3 +14,12 @@ order = ["hosted"]         # pool or engine can never hold up the factory's own 
 kind = "hosted"
 light = "ubuntu-slim"
 heavy = "ubuntu-latest"
+
+[[ci.stages]]              # what a CI run means, in this repo's words (docs/factory-ci.md#what-a-run-means)
+name = "Checks"
+jobs = ["Tests + self-check*", "Runtime*", "Engine*"]
+
+[ci.checks]
+"Tests + self-check*" = "the tools, skills and hooks pass their tests, and skillcheck and the CI router check pass"
+"Runtime*" = "the shared runtime type-checks and passes its tests as an installed package"
+"Engine*" = "the engine's workflows and the Desk type-check and pass their tests"

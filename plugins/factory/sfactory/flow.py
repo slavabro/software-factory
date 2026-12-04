@@ -700,8 +700,10 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
 
 
 def usd(amount: float) -> str:
-    """Dollars to the cent, or to four places below ten cents so a small step's cost doesn't read as nothing."""
-    return f"${amount:.2f}" if amount >= 0.1 or amount == 0 else f"${amount:.4f}"
+    """A step's cost as a ledger reads it (sfactory/ui/fmt.py owns the format)."""
+    from .ui import fmt as ui_fmt
+
+    return ui_fmt.usd_exact(amount)
 
 
 def since_window(value: str) -> dt.datetime:

@@ -21,6 +21,8 @@ from .cost import (
     APPROACHING, LANDED, NEAR, OVER, WITHIN, LandedRow, Meter, Period, Settings, Totals, agent_words, cost_per_landed_task,
     days_in_month, fmt_tokens, fmt_usd, group, local_midnight, month_start, total,
 )
+from . import status
+from .ui import html as ui
 from .usage import UsageRecord
 
 ROW_LIMIT = 6  # more rows fold into one "Other" row, so the breakdown tables stay short
@@ -185,19 +187,9 @@ class Model:
 
 # ── Marks ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-_ICONS = {
-    WITHIN: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
-    APPROACHING: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>'
-                 '<path d="M12 9v4"/><path d="M12 17h.01"/>',
-    OVER: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
-}
-_ICONS[NEAR] = _ICONS[APPROACHING]
-_TONE = {WITHIN: "neutral", APPROACHING: "attention", NEAR: "negative", OVER: "negative"}
-
-
 def status_mark(state: str, word: str) -> str:
-    return (f'<span class="mark {_TONE[state]}" data-state="{state}"><svg viewBox="0 0 24 24" aria-hidden="true">'
-            f"{_ICONS[state]}</svg><span>{esc(word)}</span></span>")
+    """A budget's state as its shape and word (sfactory/status.py owns the shapes: F-33's keys)."""
+    return status.mark(state, word)
 
 
 def meter(m: Meter) -> str:
@@ -345,7 +337,7 @@ def budgets_section(m: Model) -> str:
         body = "".join(rows)
         ticks = " · ".join(f"{w:g}% and {d:g}%" for w, d in sorted({(x.warn, x.danger) for x in m.meters}))
     return f"""
-<section class="card">
+<section class="part">
   <h2>Spending budgets</h2>
   <p class="caption">Ticks mark {ticks} · the figure is not clamped, so over the limit reads as over · department
   budgets steer (alert only); project, factory-run and runtime budgets are hard caps unless set otherwise</p>
@@ -359,20 +351,16 @@ def table(noun: str, rows: list[dict], dp: int, extra: str = "", calls: str = "T
     for r in rows:
         name = f'{esc(r["name"])} ({r["other"]})' if r["other"] else esc(r["name"])
         bar = r["t"].cost / max_cost * 100 if max_cost else 0
-        body.append(f"""<tr><td class="{"muted" if r["other"] else ""} name">{name}</td>
-<td class="num muted">{r["t"].calls:,}</td><td class="num muted">{fmt_tokens(r["t"].tokens)}</td>
-<td class="num">{fmt_usd(r["t"].cost, dp)}</td>
-<td class="share">{mini_bar(bar)}<span class="caption num">{r["pct"]:.0f}%</span></td></tr>""")
-    foot = ""
+        body.append([f'<span class="{"muted" if r["other"] else ""} name">{name}</span>', f'{r["t"].calls:,}',
+                     fmt_tokens(r["t"].tokens), fmt_usd(r["t"].cost, dp),
+                     f'{mini_bar(bar)}<span class="caption num">{r["pct"]:.0f}%</span>'])
+    foot = None
     if len(rows) > 1:
-        cost = sum(r["t"].cost for r in rows)
-        n = sum(r["t"].calls for r in rows)
-        tok = sum(r["t"].tokens for r in rows)
-        foot = (f'<tfoot><tr><td>Total</td><td class="num">{n:,}</td><td class="num">{fmt_tokens(tok)}'
-                f'</td><td class="num">{fmt_usd(cost, dp)}</td><td></td></tr></tfoot>')
-    return f"""<div class="scroll"><table>
-<thead><tr><th>{esc(noun)}</th><th class="num">{calls}</th><th class="num">Tokens</th><th class="num">Cost ($)</th>
-<th class="share-h">Share</th></tr></thead><tbody>{"".join(body)}</tbody>{foot}</table></div>{extra}"""
+        foot = ["Total", f'{sum(r["t"].calls for r in rows):,}', fmt_tokens(sum(r["t"].tokens for r in rows)),
+                fmt_usd(sum(r["t"].cost for r in rows), dp), ""]
+    cols = [ui.Col(noun, phone=False), ui.Col(calls, num=True), ui.Col("Tokens", num=True), ui.Col("Cost ($)", num=True),
+            ui.Col("Share")]
+    return ui.table(cols, body, foot=foot) + extra
 
 
 def grid_section(m: Model) -> str:
@@ -385,27 +373,22 @@ def grid_section(m: Model) -> str:
     top_project = max(g["totals"].items(), key=lambda kv: kv[1]) if g["totals"] else ("—", 0)
     title = (f"{esc(m.dept(top[0]))} took {top[2] / total_cost * 100:.0f}% of spend; "
              f"{esc(top_project[0])} {top_project[1] / total_cost * 100:.0f}%") if total_cost else "Department × project"
-    head = "".join(f'<th class="num">{esc(c)}</th>' for c in g["projects"])
     body = []
     for dept, cells, row_total in g["rows"]:
-        tds = "".join(f'<td class="num{" muted" if not cells.get(c) else ""}">'
-                      f'{fmt_usd(cells[c], dp) if cells.get(c) else "—"}</td>' for c in g["projects"])
         share = row_total / total_cost * 100 if total_cost else 0
         inferred = ' <span class="caption">inferred</span>' if dept == m.direct else ""
-        body.append(f'<tr><td class="name">{esc(m.dept(dept))}{inferred}</td>{tds}'
-                    f'<td class="num">{fmt_usd(row_total, dp)}</td>'
-                    f'<td class="share">{mini_bar(share)}<span class="caption num">{share:.0f}%</span></td></tr>')
-    foot = "".join(f'<td class="num">{fmt_usd(g["totals"][c], dp)}</td>' for c in g["projects"])
+        body.append([f"{esc(m.dept(dept))}{inferred}", *(fmt_usd(cells[c], dp) if cells.get(c) else "—"
+                                                          for c in g["projects"]),
+                     fmt_usd(row_total, dp), f'{mini_bar(share)}<span class="caption num">{share:.0f}%</span>'])
+    cols = [ui.Col("Department", phone=False), *(ui.Col(c, num=True) for c in g["projects"]),
+            ui.Col("Total", num=True), ui.Col("Share")]
+    foot = ["Total", *(fmt_usd(g["totals"][c], dp) for c in g["projects"]), fmt_usd(total_cost, dp), ""]
     return f"""
-<section class="card">
+<section class="part">
   <h2>{title}</h2>
   <p class="caption">Departments are functions, projects are repos: each cell is one department's spend in one
   project · {esc(m.dept(m.direct))} is the principal's own sessions outside any pipeline skill (the only inferred row)</p>
-  <div class="scroll"><table>
-  <thead><tr><th>Department</th>{head}<th class="num">Total</th><th class="share-h">Share</th></tr></thead>
-  <tbody>{"".join(body)}</tbody>
-  <tfoot><tr><td>Total</td>{foot}<td class="num">{fmt_usd(total_cost, dp)}</td><td></td></tr></tfoot>
-  </table></div>
+  {ui.table(cols, body, foot=foot)}
 </section>"""
 
 
@@ -421,25 +404,21 @@ def landed_section(m: Model) -> str:
              if n else "No task has landed in this period")
     body = []
     for r in rows:
-        unchecked = (f'<td class="num">{r.unchecked}</td><td class="num muted">{fmt_usd(r.unchecked_cost, dp)}</td>'
-                     if any_unchecked else "")
-        body.append(f"""<tr><td class="name">{esc(m.dept(r.department))}</td>
-<td class="num">{r.landed}</td><td class="num">{fmt_usd(r.landed_cost, dp)}</td>
-<td class="num">{fmt_usd(r.per_landed) if r.per_landed is not None else "—"}</td>
-<td class="num">{r.open}</td><td class="num muted">{fmt_usd(r.open_cost, dp)}</td>{unchecked}
-<td class="num muted">{fmt_usd(r.no_task_cost, dp)}</td></tr>""")
-    unchecked_head = '<th class="num">Not checked</th><th class="num">Their spend</th>' if any_unchecked else ""
+        unchecked = [str(r.unchecked), fmt_usd(r.unchecked_cost, dp)] if any_unchecked else []
+        body.append([esc(m.dept(r.department)), str(r.landed), fmt_usd(r.landed_cost, dp),
+                     fmt_usd(r.per_landed) if r.per_landed is not None else "—", str(r.open),
+                     fmt_usd(r.open_cost, dp), *unchecked, fmt_usd(r.no_task_cost, dp)])
+    cols = [ui.Col("Department", phone=False), ui.Col("Landed tasks", num=True), ui.Col("Their spend", num=True),
+            ui.Col("Per landed task", num=True), ui.Col("Not landed", num=True), ui.Col("Their spend", num=True),
+            *([ui.Col("Not checked", num=True), ui.Col("Their spend", num=True)] if any_unchecked else []),
+            ui.Col("No task", num=True)]
     return f"""
-<section class="card">
+<section class="part">
   <h2>{title}</h2>
   <p class="caption">A task has landed when a branch it ran on merged as a pull request (asked of GitHub with
   <code>gh</code>) · a task is counted in every department that spent on it · {fmt_usd(landed_all)} went to landed
   tasks{" · not checked: the repo has no main checkout here or gh could not answer" if any_unchecked else ""}</p>
-  <div class="scroll"><table>
-  <thead><tr><th>Department</th><th class="num">Landed tasks</th><th class="num">Their spend</th>
-  <th class="num">Per landed task</th><th class="num">Not landed</th><th class="num">Their spend</th>{unchecked_head}
-  <th class="num">No task</th></tr></thead>
-  <tbody>{"".join(body)}</tbody></table></div>
+  {ui.table(cols, body)}
 </section>"""
 
 
@@ -456,7 +435,7 @@ def breakdowns(m: Model) -> str:
                      "$0 — add them under <code>[cost.prices]</code></p>")
         cells.append(f'<section><h3 class="label">{esc(share_title(rows, fallback))}</h3>{table(noun, rows, dp, extra)}</section>')
     return f"""
-<section class="card">
+<section class="part">
   <h2>Where the spend went</h2>
   <p class="caption">Four more cuts of the same total · each sorted by cost · share is of the total · a process is the
   skill, subagent type or factory capability a turn ran in (— = none)</p>
@@ -472,22 +451,18 @@ def sessions_section(m: Model) -> str:
     for s in m.sessions:
         t = s["t"]
         when = t.first.astimezone(m.now.tzinfo).strftime("%-d %b %H:%M") if t.first else "—"
-        rows.append(f"""<tr><td class="mono">{esc(s["id"][:8])}</td><td>{esc(s["project"])}</td>
-<td class="name">{esc(s["branch"] or "—")}</td><td>{esc(m.dept(s["department"]))}</td>
-<td>{esc(agent_words(s["agent"]))}</td><td>{esc(s["task"])}</td>
-<td class="num muted">{esc(when)}</td><td class="num muted">{t.calls:,}</td><td class="num muted">{fmt_tokens(t.tokens)}</td>
-<td class="num muted">{s["sub_pct"]:.0f}%</td><td class="num">{fmt_usd(t.cost, dp)}</td></tr>""")
+        rows.append([f'<span class="mono">{esc(s["id"][:8])}</span>', esc(s["project"]), esc(s["branch"] or "—"),
+                     esc(m.dept(s["department"])), esc(agent_words(s["agent"])), esc(s["task"]), esc(when),
+                     f"{t.calls:,}", fmt_tokens(t.tokens), f'{s["sub_pct"]:.0f}%', fmt_usd(t.cost, dp)])
     share = sum(s["t"].cost for s in m.sessions) / m.spend.cost * 100 if m.spend.cost else 0
     return f"""
-<section class="card">
+<section class="part">
   <h2>The {len(m.sessions)} costliest sessions took {share:.0f}% of spend</h2>
   <p class="caption">A session with its subagents · department: where most of its spend went · ids are Claude Code
   session ids (the transcript's file name)</p>
-  <div class="scroll"><table>
-  <thead><tr><th>Session</th><th>Project</th><th>Branch</th><th>Department</th><th>Agent</th><th>Task</th>
-  <th class="num">Started</th><th class="num">Turns</th><th class="num">Tokens</th><th class="num">Subagents</th>
-  <th class="num">Cost ($)</th></tr></thead>
-  <tbody>{"".join(rows)}</tbody></table></div>
+  {ui.table([ui.Col("Session", phone=False), ui.Col("Project"), ui.Col("Branch"), ui.Col("Department"),
+             ui.Col("Agent"), ui.Col("Task"), ui.Col("Started", num=True), ui.Col("Turns", num=True),
+             ui.Col("Tokens", num=True), ui.Col("Subagents", num=True), ui.Col("Cost ($)", num=True)], rows)}
 </section>"""
 
 
@@ -508,7 +483,7 @@ def runtime_section(m: Model) -> str:
                 f'{table("Project", rt["projects"], dp_p, calls="Calls")}</section></div>')
         title = f"Run: the products spent {fmt_usd(t.cost)} on their own model calls"
     return f"""
-<section class="card">
+<section class="part">
   <h2>{title}</h2>
   <p class="caption">Runtime usage the product reports itself (<code>[efficiency] runtime_usage</code>), grouped by
   the product's own departments · separate from agent spend above, never added to it · from
@@ -524,7 +499,7 @@ def cache_section(m: Model) -> str:
         return ""
     hit = t.cache_read / prompt * 100
     return f"""
-<section class="card">
+<section class="part">
   <h2>The cache served {hit:.0f}% of every prompt</h2>
   <p class="caption">Share of prompt tokens read from the cache instead of sent fresh · savings at list rates</p>
   <div class="strip divided">
@@ -540,14 +515,7 @@ def cache_section(m: Model) -> str:
 </section>"""
 
 
-CSS = """
-:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);
---track:hsl(0 0% 93%);--ok:hsl(0 0% 11% / .55);--warn:hsl(36 92% 40%);--danger:hsl(345 70% 46%);--ink:hsl(213 53% 45%);
---serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
---sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);
---muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--track:hsl(0 0% 18%);--ok:hsl(0 0% 98% / .55);--warn:hsl(38 92% 55%);
---danger:hsl(345 72% 63%);--ink:hsl(213 60% 62%)}}
+CSS = ui.CSS + """
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans)}
 main{max-width:1120px;margin:0 auto;padding:24px 16px 48px}
@@ -579,9 +547,6 @@ border:1px solid var(--border);border-radius:12px;overflow:hidden}
 .meter .tick{position:absolute;top:-4px;bottom:-4px;width:1px;background:var(--fg);opacity:.7}
 .figure{font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .pct{width:48px;text-align:right;font-weight:500;font-variant-numeric:tabular-nums}
-.mark{display:inline-flex;align-items:center;gap:4px;font-size:12px}
-.mark svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.mark.neutral{color:var(--muted)}.mark.attention{color:var(--warn)}.mark.negative{color:var(--danger);font-weight:600}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{font-size:11px;font-weight:500;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);text-align:left;
@@ -593,7 +558,7 @@ tfoot td{border-top:1px solid var(--border);font-weight:500}
 th.num{text-align:right}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .name{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.mono{font-family:var(--mono);font-size:12px}
 .share{width:120px}.share-h{width:120px}
 .share{white-space:nowrap}.share .caption{display:inline-block;width:36px;text-align:right}
 .minibar{display:inline-block;width:72px;height:6px;background:var(--track);vertical-align:middle}
@@ -604,7 +569,7 @@ th.num{text-align:right}
 .chart .pace{stroke:var(--muted);stroke-width:1;stroke-dasharray:5 4}
 .empty{height:160px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}
 .note{font-size:12px;margin:10px 0 0}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+code{font-family:var(--mono);font-size:12px}
 @media (max-width:900px){.strip{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}}
 @media (max-width:560px){.strip{grid-template-columns:1fr}.card{padding:16px}.share,.share-h{display:none}
 .budget-row{flex-wrap:wrap}.budget-row .meter{flex-basis:100%}.caption,.provenance{overflow-wrap:anywhere}}
@@ -626,7 +591,7 @@ def render(m: Model) -> str:
 <p class="provenance">USD at API list rates · from Claude Code session transcripts on this machine · interactive
 sessions, subagents and factory runs{plan} · another period: <code>factory cost page --since 7d</code></p>
 {budgets_section(m)}
-<section class="card"><h2>{esc(spend_trend_title(m))}</h2>
+<section class="part"><h2>{esc(spend_trend_title(m))}</h2>
 <p class="caption">Daily agent spend, USD{" · dashed rule is the daily pace the monthly budget allows" if m.budget_pace else ""}</p>
 {daily_chart(m)}</section>
 {grid_section(m)}

@@ -483,11 +483,10 @@ class Desk:
             note = ci_pages.ci_notice(args.get("done", ""), read.value)
             return Response(200, ci_pages.ci_project_page(settings, name, read, form, note, now))
         try:
-            ci_settings, found = ops.ci_pipeline(settings, name, args.get("id", ""))
+            ci_settings, view = ops.ci_pipeline(settings, name, args.get("id", ""))
         except ops.OpError as e:
             return Response(404, pages.error_page(settings, "Pipeline", str(e), ci_pages.project_url(name)))
-        return Response(200, ci_pages.ci_pipeline_page(settings, name, ci_settings.targets, ci_settings.gate, found,
-                                                       now))
+        return Response(200, ci_pages.ci_pipeline_page(settings, name, ci_settings.gate, view, now))
 
     # ---- changes ------------------------------------------------------------------------------------------------
 

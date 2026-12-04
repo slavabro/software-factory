@@ -9,20 +9,19 @@ the form token (`form`); the notice after a change is built from what the engine
 
 from __future__ import annotations
 
-import html
 import re
 import time
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from engine import ops, schedules
 from engine.desk.repos import CI, PR, Read, RepoGitHub
-from engine.factory import install, outputs, runlog, status
+from engine.factory import install, outputs, runlog, status, ui, ui_fmt
 from engine.settings import NAMESPACE, EngineSettings
 
 RECENT = 5  # flow runs on the overview
@@ -45,14 +44,50 @@ class Live:
     pollers_error: str = ""
 
 
+# The design system (sfactory/ui) owns escaping, marks, the page parts and how figures read; the desk's pages build
+# on them and add only what is the desk's own (forms, drawers, the flow designer).
+Col = ui.Col
+
+
 def e(value: object) -> str:
-    """Escape for HTML text and quoted attributes."""
-    return html.escape(str(value), quote=True)
+    return str(ui.e(value))
 
 
 def mark(key: str, word: str | None = None) -> str:
-    """A state as icon and word (status.mark, the one owner of states' shapes)."""
-    return str(status.mark(key, word))
+    return str(ui.mark(key, word))
+
+
+def facts(rows: Iterable[tuple[str, str]]) -> str:
+    return str(ui.facts(rows))
+
+
+def lede(sentence: str) -> str:
+    return str(ui.lede(sentence))
+
+
+def strip(items: Iterable[tuple[str, str, str]]) -> str:
+    return str(ui.strip(items))
+
+
+def table(cols: list[Any], rows: Iterable[list[str]], cls: str = "", empty_text: str = "") -> str:
+    return str(ui.table(cols, rows, cls, empty_text))
+
+
+def part(title: str, body: str, info_html: str = "", anchor: str = "") -> str:
+    """A group on the page (ui.section): space and a hairline, never a box."""
+    return str(ui.section(title, body, info_html, anchor))
+
+
+def details(summary: str, body: str, fact: str = "", open_: bool = False) -> str:
+    return str(ui.details(summary, body, fact, open_))
+
+
+def mechanics(rows: Iterable[tuple[str, str]], summary: str = "Technical details", fact: str = "") -> str:
+    return str(ui.mechanics(rows, summary, fact))
+
+
+def empty(text: str, how: str = "") -> str:
+    return str(ui.empty(text, how))
 
 
 # ---- small pieces -------------------------------------------------------------------------------------------------
@@ -73,15 +108,7 @@ def when(dt: datetime | None, settings: EngineSettings) -> str:
 
 
 def ago(seconds: float | None) -> str:
-    if seconds is None:
-        return "never"
-    minutes = int(seconds // 60)
-    if minutes < 1:
-        return "just now"
-    if minutes < 60:
-        return f"{minutes} min ago"
-    hours = minutes // 60
-    return f"{hours} h ago" if hours < 48 else f"{hours // 24} days ago"
+    return str(ui_fmt.ago(seconds))
 
 
 def cron_words(cron: str) -> str:
@@ -113,11 +140,6 @@ def link(href: str, text: str, external: bool = False) -> str:
 
 def short(commit: str | None) -> str:
     return commit[:12] if commit else "unknown"
-
-
-def facts(rows: Iterable[tuple[str, str]]) -> str:
-    """A definition list; the values are HTML already escaped by the caller."""
-    return '<dl class="facts">' + "".join(f"<dt>{e(k)}</dt><dd>{v}</dd>" for k, v in rows) + "</dl>"
 
 
 def health(live: Live) -> tuple[str, str, str]:
@@ -249,9 +271,7 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
     top = ""
     if live is not None:
         key, word, why = health(live)
-        build = live.snap.current_build if live.snap else install.current_build()
-        top = (f'<div class="health">{mark(key, word)}'
-               f'<span>build {e(build or "none")}</span>{link(ui_url(settings), "Temporal UI", external=True)}</div>')
+        top = f'<div class="health"><a href="/engine">{mark(key, word)}</a></div>'
         if why:
             body = f'<p class="alert">{mark(key, word)} {e(why)}</p>' + body
     return (
@@ -267,9 +287,9 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
 def unreachable(live: Live) -> str:
     """What a page shows instead of schedules when there is no snapshot (the header says why)."""
     if not live.reachable:
-        return ('<p class="card">Schedules show once the server answers again; '
+        return ('<p class="empty">Schedules show once the server answers again; '
                 '<code>factory engine start</code> starts it.</p>')
-    return '<p class="card">Schedules show once the engine\'s state can be read again.</p>'
+    return '<p class="empty">Schedules show once the engine\'s state can be read again.</p>'
 
 
 def spend_card(settings: EngineSettings, form: str = "") -> str:
@@ -283,8 +303,7 @@ def spend_card(settings: EngineSettings, form: str = "") -> str:
         button = confirm_button("spend-on", {}, "Turn on…")
     why = info("The spend switch. Turning it off stops runs that have not started their session yet; a session "
                "already running finishes. Also <code>factory engine spend on|off</code>.")
-    return (f'<section class="card"><h2>Unattended agent runs {state} {why}</h2><p>{say}</p>'
-            f'{actions(button) if form else ""}</section>')
+    return part("Unattended agent runs", f"<p>{state} {say}</p>{actions(button) if form else ''}", why)
 
 
 def problem_html(problem: schedules.Problem) -> str:
@@ -303,13 +322,13 @@ def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
             new = fs.schedule.note == schedules.NEW_FLOW_NOTE
             title = "is paused until its first run by hand" if new else "has its schedule paused"
             buttons = actions(confirm_button("flow-run", {"repo": repo.name, "process": fs.process}, "Run once now…"),
-                              post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form)
-                              ) if form else ""
+                              post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form,
+                                        css="secondary")) if form else ""
             items.append(f'<li>{mark("paused")} <strong>{link(flow_url(repo.name, fs.process), f"{repo.name} · {fs.process}")}'
                          f'</strong> {e(title)}<div class="note">Its note: {e(fs.schedule.note or "none")}</div>'
                          f'{buttons}</li>')
-    body = f'<ul class="plain needs">{"".join(items)}</ul>' if items else '<p class="note">Nothing needs you right now.</p>'
-    return f'<section><h2>Needs you</h2>{body}</section>'
+    body = f'<ul class="plain needs">{"".join(items)}</ul>' if items else empty("Nothing needs you right now.")
+    return part("Needs you", body)
 
 
 def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
@@ -359,27 +378,24 @@ TEMPLATE_SOURCE = {"factory": "Factory", "overridden": "Overridden here", "proje
 
 def templates_page(settings: EngineSettings, repo_name: str, found: list[Any], form: str, note: str = "") -> str:
     """Every document template the repo's flows can use, whose file is used, and Preview and Override."""
-    rows = ""
+    rows = []
     for t in found:
         whose = TEMPLATE_SOURCE.get(t.source, t.source)
         if t.factory_changed:
             whose += f' {mark("degraded", "factory’s changed since copied")}'
-        act = (post_form("template-override", {"repo": repo_name, "name": t.name}, "Override for this project", form,
-                         css="secondary") if form and t.source == "factory" else "")
+        act = (post_form("template-override", {"repo": repo_name, "name": t.name}, "Override…", form, css="quiet")
+               if form and t.source == "factory" else "")
         problems = (f'<p class="note">{mark("failed", "Broken")} {e("; ".join(t.problems))}</p>' if t.problems else "")
-        rows += (f'<tr><td><strong>{link(template_url(repo_name, t.name), t.name)}</strong></td>'
-                 f'<td>{e(t.purpose)}{problems}</td><td class="num">{len(t.sections)}</td><td>{whose}</td>'
-                 f'<td>{act}</td></tr>')
-    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("Template", ""), ("For", ""),
-                                                               ("Sections", ' class="num"'), ("Whose", ""), ("", "")))
+        rows.append([f"<strong>{link(template_url(repo_name, t.name), t.name)}</strong>", e(t.purpose) + problems,
+                     str(len(t.sections)), whose, act])
     own = sum(t.source != "factory" for t in found)
-    lede = (f"{len(found)} templates; {own} of them this project’s own file." if own else
-            f"{len(found)} templates, all the factory’s.")
+    finding = (f"{plural(len(found), 'template')}; {own} of them this project’s own file." if own else
+               f"{plural(len(found), 'template')}, all the factory’s.")
     explain = info("A template says what a document must contain; where the document goes is a step’s business. "
                    "A project overrides one by keeping a file of the same name in its templates folder "
                    "(<code>.factory/templates/</code>), or adds its own there. Override opens that copy as a PR.")
-    body = (note + f'<p class="lede">{e(lede)} {explain}</p><div class="scroll"><table class="flowt plain-table">'
-            f'<thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>')
+    body = note + lede(f"{e(finding)} {explain}") + table(
+        [Col("Template", phone=False), Col("For"), Col("Sections", num=True), Col("Whose"), Col("", phone=False)], rows)
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(repo_name), repo_name)} › Templates</p>')
     return layout("Templates", "/projects", settings, None, body, crumbs)
@@ -395,7 +411,7 @@ def template_page(settings: EngineSettings, repo_name: str, t: Any) -> str:
                        f'<br><span class="note">{e(x.guidance)}</span></li>' for x in t.sections)
     boxes = ("<h2>Boxes for the person who decides</h2><ul class=\"plain\">" + "".join(
         f"<li>☐ {e(b)}</li>" for b in t.boxes) + "</ul>") if t.boxes else ""
-    body = (f'<p class="lede">{e(t.purpose)}</p>' + facts([("Whose", e(TEMPLATE_SOURCE.get(t.source, t.source))),
+    body = (lede(e(t.purpose)) + facts([("Whose", e(TEMPLATE_SOURCE.get(t.source, t.source))),
                                                           ("Name in a step", f'<code>{{"template": "{e(t.name)}"}}</code>')])
             + f'<h2>Sections</h2><ol>{sections}</ol>{boxes}<h2>The file</h2><pre class="text">{e(t.text)}</pre>')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(repo_name), repo_name)}'
@@ -425,10 +441,45 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
     rows.append(("Schedules", schedules_html(repo, settings)))
     more = ""
     if full and form:
-        more = actions(confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…", quiet=True))
-    plumbing = info(f"Factory pin: {pins_html(pins)}<br>Checkout: <code>{e(repo.entry)}</code>")
-    return (f'<section class="card" id="{e(anchor(repo.name))}"><h2>{e(repo.name)} {plumbing}</h2>{facts(rows)}{more}'
-            '</section>')
+        more = actions("", confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…", quiet=True))
+    plumbing = mechanics([("Factory pin", pins_html(pins)), ("Checkout", f"<code>{e(repo.entry)}</code>")])
+    return part(repo.name, facts(rows) + plumbing + more, anchor=anchor(repo.name))
+
+
+def projects_table(snap: ops.EngineSnapshot, github: dict[str, RepoGitHub], settings: EngineSettings) -> str:
+    """Every project in one row each: what the principal checks across them at a glance."""
+    rows = []
+    for r in snap.repos:
+        gh = github.get(r.root)
+        name = link("/projects#" + anchor(r.name), r.name)
+        if r.problem is not None:
+            rows.append([name, problem_html(r.problem), "", "", ""])
+            continue
+        rows.append([name, processes_html(r), ci_mark(gh.ci) if gh else "—", prs_html(gh.prs) if gh else "—",
+                     schedules_html(r, settings)])
+    return table([Col("Project", phone=False), Col("Flows"), Col("Main branch CI"), Col("Factory PRs"),
+                  Col("Schedules")], rows, empty_text="No repos yet.")
+
+
+def overview_finding(snap: ops.EngineSnapshot | None, github: dict[str, RepoGitHub], waiting: list[dict[str, Any]],
+                     settings: EngineSettings) -> str:
+    """The overview's first sentence: what needs the principal, then whether the projects are healthy."""
+    said = [f"{plural(len(waiting), 'decision')} {'waits' if len(waiting) == 1 else 'wait'} for you." if waiting
+            else "Nothing waits for you."]
+    if snap is not None:
+        broken = [r.name for r in snap.repos if r.problem is not None]
+        paused = sum(1 for r in snap.repos for f in r.flows if f.schedule.paused)
+        failing = [r.name for r in snap.repos if (gh := github.get(r.root)) and gh.ci.value
+                   and gh.ci.value.state == "failing"]
+        if broken:
+            said.append(f"{e(', '.join(broken))} can't be read.")
+        if paused:
+            said.append(f"{plural(paused, 'schedule')} {'is' if paused == 1 else 'are'} paused.")
+        said.append(f"CI fails on {e(', '.join(failing))}." if failing else
+                    f"CI passes on {'both projects' if len(snap.repos) == 2 else plural(len(snap.repos), 'project')}."
+                    if snap.repos else "")
+    said.append("Unattended runs are on." if settings.unattended else "Unattended runs are off.")
+    return " ".join(x for x in said if x)
 
 
 OUTCOME_LABELS = {"approved": "Approve", "changes": "Ask for changes", "rejected": "Reject", "timeout": "Let it lapse"}
@@ -438,7 +489,7 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
     """Waiting for you: every decision a flow run waits for, oldest first, each with what it takes to decide and its
     answers as buttons (one click; the run goes on at once). A run in a developer's session is answered there."""
     if not items:
-        return ('<section class="inbox"><h2>Waiting for you</h2><p class="calm">Nothing waits for you.</p></section>')
+        return ""  # the page's finding says nothing waits
     rows = ""
     for i in items:
         since = since_words(i.get("since"))
@@ -500,7 +551,7 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
             body = _brief_text(v["text"]) + ("<p>" + " · ".join(
                 link(kept_url(b["run"], i["seq"], i["name"]), f'{i["name"]} from {i["from"]}') for i in v["items"])
                 + "</p>" if v.get("items") else "")
-        parts.append(f'<section class="card view"><h3>{e(v["name"])}</h3>{body}</section>')
+        parts.append(f'<section class="part view"><h3>{e(v["name"])}</h3>{body}</section>')
     for f in b["files"]:
         if f["missing"]:
             body = '<p class="note">Not kept in this run.</p>'
@@ -508,13 +559,13 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
             body = _brief_text(f["text"])
         else:
             body = f'<p>{link(kept_url(b["run"], f["seq"], f["name"]), "Open " + f["name"])}</p>'
-        parts.append(f'<section class="card view"><h3>📄 {e(f["name"])} <span class="note">from {e(f["from"])}</span>'
+        parts.append(f'<section class="part view"><h3>📄 {e(f["name"])} <span class="note">from {e(f["from"])}</span>'
                      f'</h3>{body}</section>')
     boxes = ""
     if b["form"]:
         answers = "".join(f'<h3>{e(s["title"])}</h3>' + (_brief_text(s["answer"]) or '<p class="note">Not answered.</p>')
                           for s in b["form"]["sections"])
-        parts.append(f'<section class="card view"><h2>Form: {e(b["form"]["template"])}</h2>{answers}</section>')
+        parts.append(f'<section class="part view"><h2>Form: {e(b["form"]["template"])}</h2>{answers}</section>')
         boxes = "".join(f'<label class="check"><input type="checkbox" name="box-{i}"> {e(x)}</label>'
                         for i, x in enumerate(b["form"]["boxes"]))
     if not waiting:
@@ -533,10 +584,10 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
                f'<div class="actions">{buttons}</div></form>')
     else:
         act = ""
-    lede = (f'{e(b["set_name"])} · {e(b["detail"])}' + (f' · {e(b["shows"])}' if b["shows"] else "")
+    head_line = (f'{e(b["set_name"])} · {e(b["detail"])}' + (f' · {e(b["shows"])}' if b["shows"] else "")
             + (f' · <span class="note">written views: {e(b["written"])}</span>' if b["written"] else ""))
     crumbs = (f'<p class="crumbs">{link("/", "Overview")} › {e(b["name"])} · {e(b["task"] or b["run"])}</p>')
-    body = f'<p class="lede">{lede}</p>{"".join(parts)}<section class="card confirm">{act}</section>'
+    body = f'{lede(head_line)}{"".join(parts)}<section class="card confirm">{act}</section>'
     return layout(f'{b["step_name"]} · {b["name"]}', "", settings, None, body, crumbs)
 
 
@@ -560,16 +611,14 @@ def answer_notice(args: dict[str, str]) -> str:
 def overview(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
              pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
              waiting: list[dict[str, Any]] | None = None, runs: list[Any] | None = None) -> str:
-    body = notice + inbox_html(waiting or [], settings, form) + spend_card(settings, form)
     snap = live.snap
+    body = notice + lede(overview_finding(snap, github, waiting or [], settings))
+    body += inbox_html(waiting or [], settings, form)
     if snap is None:
-        return layout("Overview", "/", settings, live, body + unreachable(live))
-    body += needs_you(snap, form)
-    cards = "".join(project_card(r, github.get(r.root), pins.get(r.root), full=False, settings=settings)
-                    for r in snap.repos)
-    body += f'<section><h2>Projects</h2><div class="grid">{cards or "<p class=note>No repos yet.</p>"}</div></section>'
-    body += (f'<section><h2>Recent runs</h2>{flow_runs_html(runs or [], settings)}'
-             f'<p>{link("/runs", "All recent runs")}</p></section>')
+        return layout("Overview", "/", settings, live, body + spend_card(settings, form) + unreachable(live))
+    body += needs_you(snap, form) + spend_card(settings, form)
+    body += part("Projects", projects_table(snap, github, settings))
+    body += part("Recent runs", flow_runs_html(runs or [], settings) + f'<p>{link("/runs", "All recent runs")}</p>')
     return layout("Overview", "/", settings, live, body)
 
 
@@ -581,9 +630,8 @@ def unread(reason: str) -> str:
 def add_repo_form(form: str) -> str:
     field = ('<label class="field">Path of its checkout on this machine'
              '<input type="text" name="path" required placeholder="~/Dev/project" autocomplete="off"></label>')
-    return (f'<section class="card"><h2>Add a repo</h2><p class="note">Its default branch must have a .factory.toml. '
-            'Its flows\' schedules start paused until each has run once by hand.</p>'
-            f'{post_form("add-repo", {}, "Add the repo", form, field)}</section>')
+    return part("Add a repo", '<p class="note">Its default branch must have a .factory.toml. Its flows\' schedules '
+                'start paused until each has run once by hand.</p>' + post_form("add-repo", {}, "Add the repo", form, field))
 
 
 def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
@@ -595,8 +643,13 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
         body = (notice + unreachable(live) + f'<section><h2>Repos in engine.toml</h2><ul class="plain">{rows}</ul>'
                 f'</section>')
         return layout("Projects", "/projects", settings, live, body)
-    body = notice + (f'<p class="note">Schedules are in the engine\'s time zone, {e(settings.time_zone)}; each flow '
-                     'sets its own in <code>.factory/processes</code>.</p>')
+    unreadable = [r.name for r in snap.repos if r.problem is not None]
+    paused = sum(1 for r in snap.repos for f in r.flows if f.schedule.paused)
+    finding = (f"{plural(len(snap.repos), 'project')} on this engine"
+               + (f"; {e(', '.join(unreadable))} can't be read" if unreadable else "")
+               + (f"; {plural(paused, 'schedule')} paused" if paused else "") + ".")
+    body = notice + lede(finding) + (f'<p class="note">Schedules are in the engine\'s time zone, '
+                                     f'{e(settings.time_zone)}; each flow sets its own in <code>.factory/processes</code>.</p>')
     for repo in snap.repos:
         body += project_card(repo, github.get(repo.root), pins.get(repo.root), full=True, settings=settings, form=form)
     if not snap.repos:
@@ -609,27 +662,30 @@ def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
     if not runs:
         return ('<p class="note">No flow has run yet. Start one with <code>/factory:run</code> in a session, or '
                 '<code>factory engine flow run</code>.</p>')
-    rows = ""
+    rows = []
     for r in runs:
         url = "/run?" + urlencode({"repo": r.project, "process": r.process, "id": r.id})
         took_s = ((datetime.fromisoformat(r.ended) - datetime.fromisoformat(r.started)).total_seconds()
                   if r.ended else None)
         state = result_mark(r.result) if r.ended else (
             mark("paused", "Waiting") if r.open_step is None else mark("running", "Running"))
-        rows += (f'<tr><td>{link(url, r.task or r.id)}</td><td>{e(r.project)} · {e(r.process)}</td>'
-                 f'<td>{when(datetime.fromisoformat(r.started), settings)} <span class="note">{since_words(r.started)}'
-                 f'</span></td><td>{state}</td><td>{e("engine" if r.executor == "engine" else "session")}'
-                 f'{" · " + e(r.event) if r.event else ""}</td><td class="num">{took(took_s) if took_s else "—"}</td></tr>')
-    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (
-        ("Task", ""), ("Flow", ""), ("Started", ""), ("Result", ""), ("Ran in", ""), ("Took", ' class="num"')))
-    return (f'<div class="scroll"><table class="flowt plain-table"><thead><tr>{head}</tr></thead>'
-            f'<tbody>{rows}</tbody></table></div>')
+        rows.append([link(url, r.task or r.id), f"{e(r.project)} · {e(r.process)}",
+                     f'{when(datetime.fromisoformat(r.started), settings)} <span class="note">{since_words(r.started)}</span>',
+                     state, e("engine" if r.executor == "engine" else "session") + (f" · {e(r.event)}" if r.event else ""),
+                     took(took_s) if took_s else "—"])
+    return table([Col("Task", phone=False), Col("Flow"), Col("Started"), Col("Result"), Col("Ran in"),
+                  Col("Took", num=True)], rows)
 
 
 def runs_page(settings: EngineSettings, flow_runs: list[Any]) -> str:
     """Every project's latest flow runs, from the run log."""
     older = info(f"The latest {RECENT_RUNS}, newest first. Each run's steps, spend and log are on its page.")
-    body = f'<section><h2>Flow runs {older}</h2>{flow_runs_html(flow_runs, settings)}</section>'
+    failed = sum(1 for r in flow_runs if r.ended and r.result not in ("ok", "approved"))
+    open_ = sum(1 for r in flow_runs if not r.ended)
+    finding = (f"{plural(len(flow_runs), 'recent run')}: " + ", ".join(x for x in (
+        f"{failed} did not finish well" if failed else "", f"{open_} still open" if open_ else "") if x)
+        or f"{plural(len(flow_runs), 'recent run')}, all finished well") if flow_runs else ""
+    body = (lede(e(finding.rstrip(": ")) + ".") if finding else "") + part("Flow runs", flow_runs_html(flow_runs, settings), older)
     return layout("Runs", "/runs", settings, None, body)
 
 
@@ -698,23 +754,33 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
                 form: str = "") -> str:
     reachable = (mark("running", "Reachable") if live.reachable
                  else mark("stopped", "Not answering") + f' <span class="note">{e(live.error)}</span>')
-    temporal = facts([
-        ("Server", f"{reachable} <code>{e(settings.server_host)}:{settings.server_port}</code>"),
-        ("Namespace", f"<code>{e(NAMESPACE)}</code>"),
-        ("Dashboard", link(ui_url(settings), f"localhost:{settings.ui_port}", external=True)),
-    ])
-    src = source_section(plan, deploys, form)
-    config = facts([
-        ("Time zone", e(settings.time_zone)),
+    key, word, why = health(live)
+    build = live.snap.current_build if live.snap else install.current_build()
+    if plan is not None and plan.busy:
+        deploy = f"{e(plan.busy)} is running"
+    elif plan is not None and plan.head is not None and plan.head == plan.commit:
+        deploy = "nothing new to deploy"
+    elif plan is not None and not plan.refusal:
+        deploy = "the source checkout has newer code to deploy"
+    else:
+        deploy = ""
+    finding = (f"{e(word)}" + (f": {e(why)}" if why else f" on build <code>{e(build or 'none')}</code>")
+               + (f"; {deploy}" if deploy else "") + ".")
+    settings_facts = facts([
         ("Spend switch", mark("active", "On") if settings.unattended else mark("paused", "Off")),
+        ("Time zone", e(settings.time_zone)),
+        ("Projects", e(plural(len(settings.repos), "repo"))),
+    ])
+    plumbing = mechanics([
+        ("Temporal server", f"{reachable} <code>{e(settings.server_host)}:{settings.server_port}</code>"),
+        ("Namespace", f"<code>{e(NAMESPACE)}</code>"),
+        ("Temporal UI", link(ui_url(settings), f"localhost:{settings.ui_port}", external=True)),
         ("Repos", "".join(f"<div><code>{e(r)}</code></div>" for r in settings.repos) or "none"),
         ("Desk", f"127.0.0.1:{settings.desk_port}"),
-        ("Kept in", f"<code>{e(install.home_form(install.SETTINGS))}</code>"),
+        ("Settings file", f"<code>{e(install.home_form(install.SETTINGS))}</code>"),
     ])
-    body = (f'<section class="card"><h2>Temporal</h2>{temporal}</section>'
-            f'<section class="card"><h2>Builds</h2>{build_rows(live)}</section>'
-            f'<section class="card"><h2>Source</h2>{src}</section>'
-            f'<section class="card"><h2>Settings</h2>{config}</section>')
+    body = (lede(finding) + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+            + part("Settings", settings_facts + plumbing))
     return layout("Engine", "/engine", settings, live, body)
 
 
@@ -750,30 +816,19 @@ def since_words(iso: str | None) -> str:
 
 
 def took(seconds: float | None) -> str:
-    if seconds is None:
-        return "—"
-    if seconds < 1:
-        return "&lt;1 s"
-    return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
+    """A duration as HTML (sfactory/ui/fmt.py owns how it reads)."""
+    return e(ui_fmt.duration(seconds))
 OUTCOME_WORDS = {"approved": "Approve", "changes": "Changes", "rejected": "Reject", "timeout": "No answer"}
 
 
 def usd(amount: float) -> str:
-    """Dollars at the precision a decision needs: cents under $10, whole dollars above."""
-    if amount == 0:
-        return "$0"
-    if amount < 0.01:
-        return "&lt;$0.01"
-    return f"${amount:,.2f}" if amount < 10 else f"${amount:,.0f}"
+    """An amount as HTML at the precision a decision needs (sfactory/ui/fmt.py)."""
+    return e(ui_fmt.usd(amount))
 
 
 def count(n: int) -> str:
-    """A token count in K, M or B, so columns of very different sizes stay readable."""
-    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if n >= size:
-            v = n / size
-            return (f"{v:.2f}" if v < 10 else f"{v:.1f}" if v < 100 else f"{v:.0f}").rstrip("0").rstrip(".") + suffix
-    return str(n)
+    """A token count in K, M or B (sfactory/ui/fmt.py)."""
+    return e(ui_fmt.tokens(n))
 
 
 def model_word(model: str) -> str:
@@ -794,8 +849,8 @@ def estimate_words(est: dict[str, Any] | None) -> str:
             " · ".join(f'{e(model_word(m))} {usd(v)}' for m, v in est["per_model"].items()))
 
 
-def plural(n: int, word: str) -> str:
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+def plural(n: int, word: str, many: str | None = None) -> str:
+    return str(ui_fmt.plural(n, word, many))
 
 
 def info(text: str) -> str:
@@ -866,9 +921,8 @@ def access_html(view: ops.FlowView, entry: dict[str, Any]) -> tuple[str, str]:
 
 
 def section(title: str, fact: str, body: str, opened: bool = False) -> str:
-    """One part of a panel: its title and the one fact worth seeing closed; the rest opens on demand."""
-    return (f'<details class="sub"{" open" if opened else ""}><summary><span class="sub-title">{e(title)}</span>'
-            f'<span class="sub-fact">{fact}</span></summary><div class="sub-body">{body}</div></details>')
+    """One part of a panel: its title and the one fact worth seeing closed; the rest opens on demand (ui.details)."""
+    return details(title, body, fact, opened)
 
 
 def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, str]) -> str:
@@ -1047,17 +1101,12 @@ def step_runs_html(view: ops.FlowView, entry: dict[str, Any], settings: EngineSe
         return "none yet", '<p class="note">This step hasn’t run through <code>/factory:run</code> or the engine yet.</p>'
     last = found[0][1]
     fact = f'{plural(len({r["id"] for r, _ in found}), "run")} · last {RESULT_MARKS.get(last["result"] or "", ("", "running"))[1].lower()}'
-    rows = "".join(
-        f'<tr><td>{link(run_url(view, r["id"]), r["task"] or r["id"])}</td>'
-        f'<td>{when(datetime.fromisoformat(s["begun"]), settings)}</td><td>{result_mark(s["result"])}</td>'
-        f'<td class="num">{took(s["seconds"])}</td><td>{e(model_word(s["model"])) if s["model"] else "—"}</td>'
-        f'<td class="num">{usd(s["cost"])}</td></tr>' for r, s in found[:5])
-    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("Task", ""), ("Started", ""), ("Result", ""),
-                                                               ("Took", ' class="num"'), ("Model", ""),
-                                                               ("Cost", ' class="num"')))
+    rows = [[link(run_url(view, r["id"]), r["task"] or r["id"]), when(datetime.fromisoformat(s["begun"]), settings),
+             result_mark(s["result"]), took(s["seconds"]), e(model_word(s["model"])) if s["model"] else "—",
+             usd(s["cost"])] for r, s in found[:5]]
     more = f'<p class="note">The latest 5 of {len(found)}.</p>' if len(found) > 5 else ""
-    return fact, (f'<div class="scroll"><table class="flowt plain-table"><thead><tr>{head}</tr></thead><tbody>{rows}'
-                  f'</tbody></table></div>{more}')
+    return fact, table([Col("Task", phone=False), Col("Started"), Col("Result"), Col("Took", num=True), Col("Model"),
+                        Col("Cost", num=True)], rows) + more
 
 
 KIND_WORDS = {"code": "Code", "tests": "Tests", "docs": "Docs", "config": "Config", "schema": "Stored data"}
@@ -1335,21 +1384,16 @@ def run_state(view: ops.FlowView, run: dict[str, Any]) -> str:
 
 def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSettings) -> str:
     if not runs:
-        return ('<section><h2>Runs</h2><p class="note">No run yet. A run through <code>/factory:run '
-                f'{e(view.process)} --task ID</code> records each step exactly: its time, model, tokens and cost.</p>'
-                '</section>')
+        return part("Runs", empty(f"No run yet. A run through <code>/factory:run {e(view.process)} --task ID</code> "
+                                  "records each step exactly: its time, model, tokens and cost."))
     total_steps = len(view.plan)
-    rows = "".join(
-        f'<tr><td>{link(run_url(view, r["id"]), r["task"] or r["id"])}</td>'
-        f'<td>{when(datetime.fromisoformat(r["started"]), settings)} <span class="note">{since_words(r["started"])}</span></td>'
-        f'<td>{run_state(view, r)}</td><td class="num">{len({s["step"] for s in r["steps"]})} of {total_steps}</td>'
-        f'<td class="num">{took((datetime.fromisoformat(r["ended"]) - datetime.fromisoformat(r["started"])).total_seconds()) if r["ended"] else "—"}</td>'
-        f'<td class="num">{count(r["tokens"])}</td><td class="num">{usd(r["cost"])}</td></tr>' for r in runs[:10])
-    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("Task", ""), ("Started", ""), ("Result", ""),
-                                                               ("Steps", ' class="num"'), ("Took", ' class="num"'),
-                                                               ("Tokens", ' class="num"'), ("Cost", ' class="num"')))
-    return (f'<section><h2>Runs</h2><div class="scroll"><table class="flowt plain-table"><thead><tr>{head}</tr></thead>'
-            f'<tbody>{rows}</tbody></table></div></section>')
+    rows = [[link(run_url(view, r["id"]), r["task"] or r["id"]),
+             f'{when(datetime.fromisoformat(r["started"]), settings)} <span class="note">{since_words(r["started"])}</span>',
+             run_state(view, r), f'{len({s["step"] for s in r["steps"]})} of {total_steps}',
+             took((datetime.fromisoformat(r["ended"]) - datetime.fromisoformat(r["started"])).total_seconds())
+             if r["ended"] else "—", count(r["tokens"]), usd(r["cost"])] for r in runs[:10]]
+    return part("Runs", table([Col("Task", phone=False), Col("Started"), Col("Result"), Col("Steps", num=True),
+                               Col("Took", num=True), Col("Tokens", num=True), Col("Cost", num=True)], rows))
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]]) -> str:
@@ -1357,34 +1401,29 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
         acts.setdefault(int(a["seq"]), []).append(a)
-    rows = ""
+    rows: list[Any] = []
     for s in run["steps"]:
         entry = by_id.get(s["step"], {"id": s["step"], "name": s["step"], "kind": "agent"})
         did = "".join(f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
                       for a in acts.get(int(s["seq"]), []))
         attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
-        rows += (f'<tr><td class="num n">{s["seq"]}</td><td><strong>{e(entry["name"])}</strong>'
-                 f'{attempt}{did_html}</td><td>{face(entry)}</td>'
-                 f'<td>{when(datetime.fromisoformat(s["begun"]), settings)}</td><td class="num">{took(s["seconds"])}</td>'
-                 f'<td>{e(model_word(s["model"])) if s["model"] else "—"}</td>'
-                 f'<td class="num">{count(s["tokens"])}</td><td class="num">{usd(s["cost"])}</td>'
-                 f'<td>{result_mark(s["result"])}</td></tr>')
+        rows.append([str(s["seq"]), f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
+                     when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
+                     e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
+                     result_mark(s["result"])])
         if s.get("outputs"):
-            rows += f'<tr class="out-row"><td></td><td colspan="8">{output_html(run["id"], s)}</td></tr>'
-    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in (("#", ' class="num"'), ("Step", ""), ("Kind", ""),
-                                                               ("Started", ""), ("Took", ' class="num"'), ("Model", ""),
-                                                               ("Tokens", ' class="num"'), ("Cost", ' class="num"'),
-                                                               ("Result", "")))
+            rows.append(ui.Wide(output_html(run["id"], s)))
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
               if run["ended"] else "still running")
-    lede = (f'{e(view.name)} for <strong>{e(run["task"] or "no task")}</strong>: {result_mark(run["result"])} '
+    head_line = (f'{e(view.name)} for <strong>{e(run["task"] or "no task")}</strong>: {result_mark(run["result"])} '
             f'{"in " + length if run["ended"] else length} · {usd(run["cost"])} '
             f'<span class="note">({e(run["billing"])})</span> · {count(run["tokens"])} tokens.')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.repo_name), view.repo_name)}'
               f' › {link(flow_url(view.repo_name, view.process), view.name)} › {e(run["task"] or run["id"])}</p>')
-    body = (f'<div class="lede">{lede}</div><section><div class="scroll"><table class="flowt"><thead><tr>{head}</tr></thead>'
-            f'<tbody>{rows}</tbody></table></div></section>')
+    body = lede(head_line) + part("Steps", table([Col("#", num=True, phone=False), Col("Step", phone=False),
+                                                   Col("Kind"), Col("Started"), Col("Took", num=True), Col("Model"),
+                                                   Col("Tokens", num=True), Col("Cost", num=True), Col("Result")], rows))
     explain = info(f"Run <code>{e(run['id'])}</code>. A step's tokens and cost are its session's turns while the step "
                    "was open. An action's output stays with whoever ran the step; the run keeps its exit code and time. "
                    "Under each step, what it left: its commit (one per step, its files sorted by kind) and the files "
@@ -1551,12 +1590,16 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
         return float(spends[i]["cost"]["plan"] + spends[i]["cost"]["billed"])
 
     costly = max(view.plan, key=lambda x: cost_of(x["id"]))
-    if whole:
-        finding = (f"{len(view.plan)} steps, from {e(view.plan[0]['name'])} to {e(view.plan[-1]['name'])}; "
-                   f"<strong>{e(costly['name'])}</strong> takes the most, {100 * cost_of(costly['id']) / whole:.0f}% "
-                   f"of {usd(whole)} in 30 days.")
+    first, last_step = view.plan[0]["name"], view.plan[-1]["name"]
+    shape = (f"One step, {e(first)}" if len(view.plan) == 1 else
+             f"{plural(len(view.plan), 'step')}, from {e(first)} to {e(last_step)}")
+    if whole and len(view.plan) > 1:
+        finding = (f"{shape}; <strong>{e(costly['name'])}</strong> takes the most, "
+                   f"{e(ui_fmt.share(cost_of(costly['id']), whole))} of {usd(whole)} in 30 days.")
+    elif whole:
+        finding = f"{shape}: {usd(whole)} in 30 days."
     else:
-        finding = f"{len(view.plan)} steps, from {e(view.plan[0]['name'])} to {e(view.plan[-1]['name'])}."
+        finding = f"{shape}."
     last = f"last run {since_words(runs[0]['started'])}" if runs else "no run yet"
     billed = f" · {usd(total['cost']['billed'])} billed" if total["cost"]["billed"] else ""
     explain = (f"<p><strong>Cost</strong> is what the sessions would cost at API list rates: on your subscription it "
@@ -1566,7 +1609,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                "step (before a step's skill started, or after /clear).</p><p>Read from "
                f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(view.repo_name)}; it applies once "
                "you merge it.</p>")
-    meta = (f'<div class="meta">{trigger_words(view)} · {count(total["tokens"])} tokens · {total["sessions"]} sessions'
+    meta = (f'<div class="meta">{trigger_words(view)} · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}'
             f'{billed} · {last} {info(explain)}</div>')
     blocks = drawers = ""
     stage_number = {(name, ids): g for g, (name, ids) in enumerate(view.stages)}
@@ -1605,7 +1648,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
         blocks += f'<section class="stage">{head}<div class="blocks">{cards}{add}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
-    body = (notice + f'<p class="lede">{finding}</p>{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
+    body = (notice + lede(finding) + f'{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
             + f'<p class="note hint">Open a block for how it runs, what it costs and what you can change.</p>{blocks}'
             + (f'<p><a class="add-stage" href="{e(add_url(view, "new"))}">+ Add a step in a new stage</a></p>'
                if form else "")
@@ -1622,12 +1665,12 @@ def setup_page(settings: EngineSettings, repo_name: str, skills: dict[str, str],
                values: dict[str, str] | None = None) -> str:
     """Set up a flow from the repo's own skills: pick the order; the next page shows what it makes."""
     v = {"process": "feature-delivery", "name": "Feature delivery", "steps": "", **(values or {})}
-    rows = "".join(f'<tr><td class="nowrap"><code>{e(name)}</code></td><td>{e(does)}</td></tr>'
-                   for name, does in skills.items())
-    rows += ('<tr><td><code>approve</code></td><td>You decide: approve, ask for changes (back to the first step) or '
-             'reject.</td></tr><tr><td><code>verify</code></td><td>The repo’s own checks ([verify] in .factory.toml); '
-             'a failure goes back to the agent step before it.</td></tr><tr><td><code>open-pr</code></td><td>Pushes the '
-             'run’s branch and opens its PR; added at the end when the list leaves it out.</td></tr>')
+    rows = [[f"<code>{e(name)}</code>", e(does)] for name, does in skills.items()]
+    rows += [["<code>approve</code>", "You decide: approve, ask for changes (back to the first step) or reject."],
+             ["<code>verify</code>", "The repo’s own checks ([verify] in .factory.toml); a failure goes back to the "
+                                      "agent step before it."],
+             ["<code>open-pr</code>", "Pushes the run’s branch and opens its PR; added at the end when the list leaves "
+                                       "it out."]]
     fields = (f'<label class="field">Flow id<input type="text" name="process" value="{e(v["process"])}" required '
               f'pattern="[a-z][a-z0-9-]*"></label>'
               f'<label class="field">Name<input type="text" name="name" value="{e(v["name"])}" required></label>'
@@ -1636,18 +1679,16 @@ def setup_page(settings: EngineSettings, repo_name: str, skills: dict[str, str],
               f'value="{e(v["steps"])}" placeholder="{e(STEPS_EXAMPLE)}" required></label>')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(repo_name), repo_name)} › Add a flow</p>')
-    body = (f'<p class="lede">A flow is the order {e(repo_name)}’s work goes through, from its own skills. You choose '
-            'the steps; the next page shows what it makes, and confirming opens a PR in the repo.</p>'
-            f'<section class="card">{post_form("sdlc-init", {"repo": repo_name}, "Preview…", form, fields)}</section>'
-            f'<section><h2>What it can use</h2><div class="scroll"><table class="flowt plain-table"><thead><tr>'
-            f'<th scope="col">Step</th><th scope="col">What it does</th></tr></thead><tbody>{rows}</tbody></table>'
-            '</div></section>')
+    body = (lede(f"A flow is the order {e(repo_name)}’s work goes through, from its own skills. You choose the steps; "
+                 "the next page shows what it makes, and confirming opens a PR in the repo.")
+            + part("Your flow", post_form("sdlc-init", {"repo": repo_name}, "Preview…", form, fields))
+            + part("What it can use", table([Col("Step", phone=False), Col("What it does")], rows)))
     return layout("Add a flow", "/projects", settings, None, body, crumbs)
 
 
 def confirm_setup(settings: EngineSettings, repo_name: str, values: dict[str, str], process: dict[str, Any],
                   form: str) -> str:
-    rows = ""
+    rows = []
     for i, step in enumerate(process["steps"], 1):
         if step["block"].startswith("skill:"):
             how = (f'Agent, on its own context · {e(model_word(step["model"]))}' if step.get("model")
@@ -1656,10 +1697,11 @@ def confirm_setup(settings: EngineSettings, repo_name: str, values: dict[str, st
             how = "You decide"
         else:
             how = "Check: the repo’s [verify] commands"
-        rows += f'<tr><td class="num n">{i}</td><td><strong>{e(step["id"])}</strong></td><td>{how}</td></tr>'
+        rows.append([str(i), f'<strong>{e(step["id"])}</strong>', how])
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
-            f'<strong>{e(repo_name)}</strong>:</p><div class="scroll"><table class="flowt plain-table"><tbody>{rows}'
-            f'</tbody></table></div><p class="note">This opens a PR in {e(repo_name)} with the flow, '
+            f'<strong>{e(repo_name)}</strong>:</p>'
+            + table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("How it runs")], rows)
+            + f'<p class="note">This opens a PR in {e(repo_name)} with the flow, '
             f'<code>.factory/processes/{e(values["process"])}.json</code>; its steps are the skills as they are. '
             'You merge it.</p>')
     return confirm_page(settings, "Open a PR for this flow?", body, "sdlc-init", {"repo": repo_name, **values},
@@ -1682,10 +1724,9 @@ def flow_notice(made_url: str, step: str, prs: Read[tuple[PR, ...]] | None, proc
 def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str, shown: ops.ChangePreview,
                         fields: dict[str, str], form: str, action: str = "flow-change") -> str:
     """Before and after, what it costs where a model changes, and how the project lands it; then one PR."""
-    rows = "".join(f'<tr><th scope="row">{e(what)}</th><td>{e(now)}</td><td><strong>{e(after)}</strong></td></tr>'
-                   for what, now, after in shown.rows)
-    table = (f'<div class="scroll"><table class="flowt plain-table"><thead><tr><th scope="col"></th>'
-             f'<th scope="col">Now</th><th scope="col">After</th></tr></thead><tbody>{rows}</tbody></table></div>')
+    changes = table([Col("", phone=False), Col("Now"), Col("After")],
+                    [[f"<strong>{e(what)}</strong>", e(now), f"<strong>{e(after)}</strong>"]
+                     for what, now, after in shown.rows])
     compare = ""
     est = next((x.get("estimate") for x in view.spend["steps"] if x["id"] == step), None)
     model = next((c for c in shown.changes if getattr(c, "key", "") == "model" and c.value), None)
@@ -1702,7 +1743,7 @@ def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str,
     lands = (f'<p>{mark("done", "Settings only")} The project’s SDLC check is enough to land it.</p>' if shown.light
              else f'<p>{mark("paused", "Changes what runs")} {e(view.repo_name)} reviews it as code before it '
                   'lands.</p>')
-    body = (f'<p><strong>{e(view.repo_name)} · {e(view.name)}</strong></p>{table}{compare}{trust}{lands}'
+    body = (f'<p><strong>{e(view.repo_name)} · {e(view.name)}</strong></p>{changes}{compare}{trust}{lands}'
             f'<p class="note">This opens one PR that changes only <code>.factory/processes/{e(view.process)}.json'
             '</code>. Runs read the default branch, so the next run uses it once you merge it.</p>')
     back = flow_url(view.repo_name, view.process) + (f"#step-{step}" if step else "")
@@ -1796,13 +1837,10 @@ def day_chart(by_day: list[tuple[str, float]]) -> str:
 def costs_table(title: str, rows: list[tuple[str, dict[str, Any]]], whole: float, label: str) -> str:
     if not rows:
         return ""
-    body = "".join(
-        f'<tr><td>{e(name)}</td><td class="num">{usd(t["cost"])}</td><td>{_bar(t["cost"], whole)}</td>'
-        f'<td class="num">{count(t["tokens"])}</td><td class="num">{t["sessions"]}</td></tr>' for name, t in rows)
-    head = "".join(f'<th scope="col"{c}>{h}</th>' for h, c in ((label, ""), ("Cost", ' class="num"'), ("Share", ""),
-                                                               ("Tokens", ' class="num"'), ("Sessions", ' class="num"')))
-    return (f'<section><h2>{e(title)}</h2><div class="scroll"><table class="flowt plain-table"><thead><tr>{head}</tr>'
-            f'</thead><tbody>{body}</tbody></table></div></section>')
+    return part(title, table([Col(label, phone=False), Col("Cost", num=True), Col("Share"), Col("Tokens", num=True),
+                              Col("Sessions", num=True)],
+                             [[e(name), usd(t["cost"]), _bar(t["cost"], whole), count(t["tokens"]), f'{t["sessions"]:,}']
+                              for name, t in rows]))
 
 
 def costs_page(settings: EngineSettings, view: ops.CostsView) -> str:
@@ -1811,39 +1849,36 @@ def costs_page(settings: EngineSettings, view: ops.CostsView) -> str:
     top = view.by_department[0] if view.by_department else None
     if whole and top:
         finding = (f"Over the last {view.days} days agents used <strong>{usd(whole)}</strong> across "
-                   f"{total['sessions']} sessions; <strong>{e(top[0])}</strong> took the most, "
-                   f"{100 * float(top[1]['cost']) / whole:.0f}%.")
+                   f"{e(plural(total['sessions'], 'session'))}; <strong>{e(top[0])}</strong> took the most, "
+                   f"{e(ui_fmt.share(float(top[1]['cost']), whole))}.")
     else:
         finding = f"No agent spend in the last {view.days} days."
     models = view.by_model[0][0] if view.by_model else "—"
-    stats = "".join(f'<div class="stat"><div class="label">{label}</div><div class="value">{value}</div>'
-                    f'<div class="note">{sub}</div></div>' for label, value, sub in (
+    stat_items = (
         (f"Last {view.days} days", usd(whole), "at API list rates"),
-        ("Today", usd(view.today), ""),
+        ("Today", usd(view.today), e(ui_fmt.share(view.today, whole)) + " of the period" if whole else ""),
         ("Tokens", count(int(total["tokens"])), f'cache read {100 * float(total["cache_hit"] or 0):.0f}% of the prompt'),
         ("Most used model", e(model_word(models)), ""),
-    ))
+    )
     meters = ""
     if view.meters:
         rows = "".join(
             f'<li>{mark(METER_KEYS.get(m["state"], "unknown"), m["word"])} <strong>{e(m["label"])}</strong> '
             f'<span class="note">{e(m["window"])}: {e(m["used"])} of {e(m["limit"])}'
             f'{" · stops runs" if m["hard"] else ""}</span>{_bar(min(m["pct"], 100), 100)}</li>' for m in view.meters)
-        meters = f'<section><h2>Budgets</h2><ul class="plain meters">{rows}</ul></section>'
+        meters = part("Budgets", f'<ul class="plain meters">{rows}</ul>')
     else:
-        meters = ('<section><h2>Budgets</h2><p class="note">No budgets set. They live in <code>[[budgets]]</code> '
-                  'of a repo\'s .factory.toml or the user file (factory cost budgets).</p></section>')
-    body = (f'<div class="lede">{finding}</div><div class="stats">{stats}</div>'
-            f'<section><h2>Per day</h2>{day_chart(view.by_day)}</section>' + meters
+        meters = part("Budgets", empty("No budgets set. They live in <code>[[budgets]]</code> of a repo's "
+                                       ".factory.toml or the user file (factory cost budgets)."))
+    explain = info("Every agent session on this machine, priced at API list rates (on a subscription that is plan "
+                   "usage, not a bill), attributed to departments by the org model. The same numbers as "
+                   "<code>factory cost</code>.")
+    body = (lede(f"{finding} {explain}") + strip(stat_items) + part("Per day", day_chart(view.by_day)) + meters
             + costs_table("By department", view.by_department, whole, "Department")
             + costs_table("By project", view.by_project, whole, "Project")
             + costs_table("By model", [(model_word(n), t) for n, t in view.by_model], whole, "Model")
             + costs_table("Top tasks", view.by_task, whole, "Task")
             )
-    explain = info("Every agent session on this machine, priced at API list rates (on a subscription that is plan "
-                   "usage, not a bill), attributed to departments by the org model. The same numbers as "
-                   "<code>factory cost</code>.")
-    body = body.replace('</div><div class="stats">', f' {explain}</div><div class="stats">', 1)
     return layout("Costs", "/costs", settings, None, body)
 
 
@@ -1961,16 +1996,12 @@ def deploy_page(settings: EngineSettings, run: ops.DeployRun) -> str:
         note = '<p class="note">The upgrade is gone without its exit status: it was stopped. Its log is below.</p>'
     text = run.log[-TEXT_CHARS:]
     cut = f'<p class="note">The last {TEXT_CHARS // 1024} K characters.</p>' if len(run.log) > TEXT_CHARS else ""
-    body = (f'<section class="card">{facts(rows)}{note}</section>{cut}<pre class="text">{e(text)}</pre>'
+    body = (f'{facts(rows)}{note}{cut}<pre class="text">{e(text)}</pre>'
             f'<p>{link("/engine", "Back to the engine")}</p>')
     return layout(f"Deploy {run.deploy_id}", "", settings, None, body)
 
 
-STYLE: str = status.CSS + """
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--sans)}
-a{color:var(--ink)}
-code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+STYLE: str = ui.CSS + """
 .wrap{max-width:1100px;margin:0 auto;padding:12px 16px}
 header.top{border-bottom:1px solid var(--border);background:var(--card)}
 header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
@@ -1980,30 +2011,20 @@ header.top nav a{display:inline-flex;align-items:center;min-height:44px;padding:
 text-decoration:none}
 header.top nav a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:600}
 .health{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-left:auto;font-size:14px;color:var(--muted)}
-h1{font-family:var(--serif);font-size:26px;font-weight:600;margin:20px 0 8px}
-h2{font-size:17px;margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 section{margin:22px 0}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
 .alert{border:1px solid var(--border);border-radius:12px;padding:10px 14px;background:var(--card)}
-.note{color:var(--muted);font-size:13px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
 .grid .card{margin:0}
-dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
-dl.facts dt{color:var(--muted);font-size:13px;padding-top:2px}
-dl.facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
 ul.plain{list-style:none;padding:0;margin:4px 0}
 ul.plain li{padding:4px 0}
 ul.needs li{padding:10px 0;border-bottom:1px solid var(--border)}
+ul.needs li:last-child{border-bottom:0}
 ul.runs{list-style:none;padding:0;margin:0}
 ul.runs li{display:grid;gap:3px;padding:10px 0;border-bottom:1px solid var(--border)}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
 .links{display:flex;flex-wrap:wrap;gap:14px;font-size:13px}
 .summary{white-space:pre-wrap;overflow-wrap:anywhere}
-.scroll{overflow-x:auto;margin-top:12px}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--border);padding:6px 8px}
-td{border-bottom:1px solid var(--border);padding:8px;vertical-align:top}
-h3{font-size:14px;margin:14px 0 4px}
 .notice{border:1px solid var(--border);border-left:4px solid var(--ink);border-radius:12px;padding:10px 14px;
 background:var(--card)}
 .actions{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
@@ -2048,10 +2069,10 @@ a.block.kind-production{border-color:var(--danger)}
 a.block .top{display:flex;align-items:center;gap:8px}
 .drawer{position:fixed;inset:0;z-index:50;visibility:hidden;pointer-events:none}
 .drawer:target{visibility:visible;pointer-events:auto}
-.drawer .scrim{position:absolute;inset:0;background:rgb(0 0 0 / .28);opacity:0;transition:opacity .18s}
+.drawer .scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;transition:opacity .18s}
 .drawer:target .scrim{opacity:1}
 .drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(640px,100vw);box-sizing:border-box;overflow:auto;
-background:var(--bg);border-left:1px solid var(--border);box-shadow:-12px 0 32px rgb(0 0 0 / .14);
+background:var(--bg);border-left:1px solid var(--border);box-shadow:-12px 0 32px var(--shadow);
 padding:0 22px 28px;transform:translateX(100%);transition:transform .2s ease-out}
 .drawer:target .drawer-panel{transform:none}
 .drawer-head{position:sticky;top:0;z-index:1;background:var(--bg);padding:16px 0 10px;border-bottom:1px solid var(--border);
@@ -2154,7 +2175,7 @@ min-width:28px;min-height:28px;border-radius:14px;color:var(--ink)}
 details.info>summary::-webkit-details-marker{display:none}
 details.info[open]>.info-body{position:absolute;z-index:5;left:0;top:30px;width:min(520px,80vw);background:var(--card);
 border:1px solid var(--border);border-radius:10px;padding:10px 14px;font-size:13px;color:var(--fg);
-box-shadow:0 6px 24px rgb(0 0 0 / .12)}
+box-shadow:0 6px 24px var(--shadow)}
 .inbox h2 .count{font-size:13px;font-weight:600;border:1px solid var(--border);border-radius:10px;padding:0 8px}
 .inbox .calm{color:var(--muted)}
 .inbox li{display:grid;gap:4px}
@@ -2199,7 +2220,7 @@ font-weight:500}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;
 min-height:44px;padding:0 10px}
-pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
+pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 var(--mono);
 background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px}
 pre.text.brief{max-height:60vh;overflow:auto}
 section.view h3{margin:0 0 6px}
