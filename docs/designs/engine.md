@@ -152,6 +152,14 @@ and their data: [factory-sdlc.md](../factory-sdlc.md).
 order of targets and re-runs what is stuck ([factory-ci.md](../factory-ci.md)). It starts no agent session, so the
 spend switch doesn't hold it.
 
+**Leftover test servers** are stopped by the schedule `upkeep/test-servers`, running `TestServerSweep` every 10
+minutes (always there). A Temporal test server whose test run was killed midway can't be stopped by that run, and
+macOS never stops a child when its parent dies; every repo's tests start their servers through
+`factory_runtime.testing`, which stops a server the moment its run is gone and sweeps when the next run starts, so
+this sweep is the layer for a machine where no test runs for a while. It stops only an SDK-downloaded test server of
+this user whose test run is gone (`factory_runtime/testing/servers.py` has the rule); what it stopped, or could not,
+goes to the action log (who `engine`), and `factory engine status` and the Desk's Engine page say it for a day.
+
 ## 6. Deploying new engine code: Worker Versioning
 
 Every workflow type (`FlowWorkflow`, `EventPoll`, `CiControl`) is **Pinned**: a run finishes on the code it started with, so

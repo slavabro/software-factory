@@ -16,9 +16,9 @@ from unittest import mock
 
 from temporalio.client import Client
 from temporalio.service import RPCError
-from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
+from factory_runtime.testing import local_env
 from engine import cli, ops, schedules, settings as settings_mod
 from engine.desk import pages
 from engine.factory import install, runlog
@@ -47,7 +47,7 @@ class Isolated:
 
 class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
     async def asyncSetUp(self):
-        self.env = await WorkflowEnvironment.start_local(
+        self.env = await local_env(
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client

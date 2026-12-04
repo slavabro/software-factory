@@ -27,9 +27,9 @@ from urllib.parse import urlencode
 
 from temporalio.client import Client
 from temporalio.service import RPCError
-from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal import data_converter
+from factory_runtime.testing import local_env
 from engine import ops, schedules, settings as settings_mod
 from engine.desk import pages, repos
 from engine import cli
@@ -669,7 +669,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     """The pages against a real local Temporal server (the SDK's dev server, as test_ops uses)."""
 
     async def asyncSetUp(self):
-        self.env = await WorkflowEnvironment.start_local(
+        self.env = await local_env(
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client

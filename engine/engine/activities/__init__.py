@@ -10,6 +10,7 @@ from engine.activities.agent import run_agent_session
 from engine.activities.ci import CiActivities
 from engine.activities.flows import FlowActivities
 from engine.activities.repo import deliver_report, prepare_worktree, remove_worktree
+from engine.activities.upkeep import sweep_test_servers
 from engine.settings import EngineSettings
 
 
@@ -31,4 +32,5 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         flows.emit_event,
         flows.poll_events,
         CiActivities().ci_control,
+        sweep_test_servers,
     ]

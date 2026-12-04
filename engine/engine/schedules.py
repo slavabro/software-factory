@@ -265,6 +265,25 @@ async def ensure_ci_control(client: Client, wanted: bool | None) -> str:
     return f"created {CI_SCHEDULE} (CI control every minute)"
 
 
+SWEEP_SCHEDULE = "upkeep/test-servers"
+SWEEP_EVERY = timedelta(minutes=10)
+
+
+async def ensure_test_server_sweep(client: Client) -> str:
+    """The schedule that stops leftover Temporal test servers on this machine every 10 minutes
+    (engine/workflows/upkeep.py); always there. It starts no agent session, so the spend switch doesn't hold it."""
+    try:
+        await client.get_schedule_handle(SWEEP_SCHEDULE).describe()
+        return ""
+    except RPCError:
+        pass
+    await client.create_schedule(SWEEP_SCHEDULE, Schedule(
+        action=ScheduleActionStartWorkflow("TestServerSweep", id="upkeep/test-servers-run", task_queue=TASK_QUEUE),
+        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=SWEEP_EVERY)]),
+        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=SWEEP_EVERY)))
+    return f"created {SWEEP_SCHEDULE} (leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min)"
+
+
 async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     want = await asyncio.to_thread(desired, settings)  # git fetches: off the event loop (the desk shares it)
     have = {s.id async for s in await client.list_schedules() if s.id.startswith(PREFIX)}
@@ -300,5 +319,7 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     if made := await ensure_event_poll(client, want.github):
         report.append(made)
     if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False):
+        report.append(made)
+    if made := await ensure_test_server_sweep(client):
         report.append(made)
     return report

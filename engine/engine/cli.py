@@ -66,6 +66,8 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     for repo in snap.repos:  # what needs the principal first: a repo the engine can't read, and the fix
         if repo.problem is not None:
             print(f"{repo.name}: {status.text('failed', 'Can’t be read')} — {repo.problem}")
+    for line in sweep_lines(ops.test_server_sweeps(settings)):
+        print(line)
     for s in snap.schedules:
         print(schedule_line(s))
     for run in runlog.recent(a.recent):
@@ -74,6 +76,18 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
         print(f"spend switch: {status.text('paused', 'Off')} — no flow starts an agent session (factory engine spend on)")
     print(desk_line(settings))
     return 0
+
+
+def sweep_lines(sweeps: ops.TestServerSweeps) -> list[str]:
+    """The engine's sweeps of leftover test servers in the last day; nothing when there was nothing to stop."""
+    out = []
+    if sweeps.stopped:
+        last = datetime.fromisoformat(sweeps.last) if sweeps.last else None
+        out.append(f"test servers: stopped {sweeps.stopped} left behind by test runs that ended, in the last day"
+                   f" (latest {_minutes(last)})")
+    for why in sweeps.failed:
+        out.append(f"test servers: {status.text('failed', 'Could not stop')} {why}")
+    return out
 
 
 def desk_line(settings: EngineSettings) -> str:

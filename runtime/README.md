@@ -23,7 +23,15 @@ login, so it installs in slim Docker images too.
 | `signal_with_start(client, …)` | start a workflow or join its run, delivering a signal atomically |
 
 `factory_runtime.testing`: `make_worker` (the production runner with the strict import policy), `time_skipping_env`,
-`query_eventually`. `factory_runtime.testing.golden`: the process engine's golden runs (below).
+`local_env`, `query_eventually`. `factory_runtime.testing.golden`: the process engine's golden runs (below).
+
+**Test servers never outlive their test run.** Start every Temporal test server through `local_env(**kwargs)`
+(`WorkflowEnvironment.start_local`) or `time_skipping_env()`, never the SDK directly: a run killed midway (a timeout,
+a closed agent session, `kill -9`) can't stop its server, and macOS never stops a child when its parent dies, so it
+would run for weeks. Through the kit, a watcher stops the server the moment its run is gone, each server is recorded
+with its run, and the first server a run starts sweeps leftovers from earlier runs first.
+`factory_runtime.testing.servers.sweep()` is the same sweep for a long-running host to call on a timer (the factory
+engine does, every 10 minutes). Only an SDK-downloaded test server of this user whose run is gone is ever stopped.
 
 The package never reads a product's config: everything comes in as arguments. `TemporalSettings` covers a local
 server and Temporal Cloud (`tls`, `api_key`); anything else `Client.connect` takes goes through `get_client`.
