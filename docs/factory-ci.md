@@ -21,6 +21,35 @@ Code: `plugins/factory/sfactory/ci/` (standard library), `engine/engine/workflow
 | **Gate** | The job merge and deploy wait for (`[ci] gate`, e.g. FamilyOffice's `CI OK`): drawn as ◆ |
 | **Stuck** | A job queued past `stall_minutes` that nothing will take, or a run the CI system refused |
 
+## What a run means
+
+A run is read the same way for every project, and the project's own words make it plainer (`.factory.toml`):
+
+```toml
+[ci]
+plumbing = ["CI retry", "skills / runner"]   # workflows or jobs that only run CI itself: folded away, never a stage
+
+[[ci.stages]]                                # in order; each claims jobs by name (globs)
+name = "Checks"
+jobs = ["SDLC", "Reuse PR proof", "skills / Skills"]
+
+[[ci.stages]]
+name = "Tests"
+jobs = ["Python Lint*", "Temporal Tests", "Database Tests", "Frontend Tests"]
+
+[ci.checks]                                  # what a job proves, by name (glob): shown beside it
+"Python Lint*" = "lint, then every standalone test"
+```
+
+- The provider's own router (`Pick runner`) is always plumbing.
+- A job none of the stages claims goes into a stage of the jobs that became ready with it, named after what it holds.
+  The gate (`[ci] gate`) always stands last, as ◆.
+- A job run across a matrix (`Engine (3.11)`, `Engine (3.13)`) is one check with its variants.
+- **Usual** is the median of the same check in the last 10 passing runs of the same workflow on the default branch
+  (none from fewer than three); a check at 1.5 times its usual and a minute more is marked ▲ slower than usual.
+- The run's first sentence is the decision: `CI OK passed: all 9 checks passed in 2 min 01 s (usual 3 min 42 s)`, or
+  `Failed: Engine (3.13); 5 other checks passed`.
+
 ## How CI control decides
 
 Every minute (the engine's `ci/control` schedule, which exists while some project declares `[ci]`), for each

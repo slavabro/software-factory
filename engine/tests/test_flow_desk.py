@@ -309,7 +309,8 @@ class InboxRenderTest(unittest.TestCase):
         self.assertEqual(html.count('action="/act/answer"'), 3)  # approve, changes, reject: the engine run only
         self.assertIn("answer it there", html)
         self.assertIn('name="outcome" value="changes"', html)
-        self.assertIn("Nothing waits for you", pages.inbox_html([], settings))
+        self.assertEqual(pages.inbox_html([], settings), "")  # nothing waits: the overview's finding says so
+        self.assertIn("Nothing waits for you.", pages.overview_finding(None, {}, [], settings))
         self.assertIn("by hand", pages.trigger_words(view()))
         trusted = dict(item, asks="until-trusted", streak=10, trust_after=10)
         html = pages.inbox_html([trusted], settings, form="tok")
@@ -543,8 +544,8 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         # two settings at once: before and after, and how it lands; nothing changes yet
         status, page = confirm(step="build", **{"f.model": "haiku", "f.instructions": "Keep it small."})
         self.assertEqual(status, 200, page)
-        self.assertIn("<td>Sonnet</td><td><strong>Haiku</strong>", page)
-        self.assertIn("<td>none</td><td><strong>Keep it small.</strong>", page)
+        self.assertIn('<td data-label="Now">Sonnet</td><td data-label="After"><strong>Haiku</strong>', page)
+        self.assertIn('<td data-label="Now">none</td><td data-label="After"><strong>Keep it small.</strong>', page)
         self.assertIn("Changes what runs", page)  # instructions change what runs: reviewed as code
         self.assertNotIn('"create"', self.gh_log.read_text())
         light = confirm(step="build", **{"f.model": "haiku"})[1]
@@ -569,9 +570,9 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         status, page = confirm(step="build", op="add-action", phase="before", name="tests pass", how="run",
                                command="make test", blocking="yes", timeout="600")
         self.assertEqual(status, 200, page)
-        self.assertIn("<td>none</td><td><strong>tests pass</strong>", page)
+        self.assertIn('<td data-label="Now">none</td><td data-label="After"><strong>tests pass</strong>', page)
         status, page = confirm(step="build", op="remove-action", phase="after", index="0")
-        self.assertIn("<td>skills check</td><td><strong>none</strong>", page)
+        self.assertIn('<td data-label="Now">skills check</td><td data-label="After"><strong>none</strong>', page)
         self.assertEqual(confirm(step="build", op="remove-action", phase="after", index="5")[0], 409)
         # merged, the page reads the new model from the default branch
         git("fetch", "-q", "origin", cwd=self.repo)
@@ -670,7 +671,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         git("push", "-q", "origin", "main", cwd=self.repo)
         status, _, body = self.get("/setup?repo=demo")
         self.assertEqual(status, 200, body)
-        self.assertIn("<code>write-plan</code></td><td>Does write-plan.</td>", body)
+        self.assertIn('<code>write-plan</code></td><td data-label="What it does">Does write-plan.</td>', body)
         self.assertIn("<code>approve</code>", body)
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):

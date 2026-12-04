@@ -18,6 +18,11 @@ class Kind(StrEnum):
     HOSTED = "hosted"  # the CI system's own runners (cost minutes; no machine of ours)
     POOL = "pool"  # runners on the project's own machines, found by a label
 
+    @property
+    def words(self) -> str:
+        """The kind as a person names it."""
+        return {"hosted": "the CI system's runners", "pool": "your own runners"}[self.value]
+
 
 class State(StrEnum):
     """A job's or a pipeline's state, normalised across CI systems."""
@@ -150,3 +155,4 @@ class Snapshot:
     gate: str = ""
     moves: tuple[dict, ...] = ()  # the controller's last decisions, newest first
     error: str = ""
+    views: dict = field(default_factory=dict)  # pipeline id → its meaning (sfactory/ci/view.py View), for those read

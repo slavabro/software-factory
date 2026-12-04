@@ -1545,7 +1545,8 @@ def ci_use(settings: EngineSettings, repo_name: str, order: list[str] | None, wh
 
 
 def ci_pipeline(settings: EngineSettings, repo_name: str, pipeline_id: str) -> tuple[Any, Any]:
-    """(the project's CI settings, one pipeline with its jobs); OpError when it isn't among the newest 100."""
+    """(the project's CI settings, one pipeline's meaning: its stages, checks and usual times); OpError when it isn't
+    among the newest 100."""
     try:
         ci_settings, found = factory_ci.pipeline(ci_root(settings, repo_name), pipeline_id)
     except factory_ci_providers.ProviderError as e:

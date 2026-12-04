@@ -66,6 +66,10 @@ class Provider(ABC):
     def rerun(self, pipeline: Pipeline) -> None:
         """Cancel the pipeline if it still runs, then run it again (a new attempt is placed again)."""
 
+    @abstractmethod
+    def plumbing(self) -> tuple[str, ...]:
+        """Names (globs) of the jobs this provider adds to run CI itself (its router): folded away, never a stage."""
+
     # ---- the project's files -----------------------------------------------------------------------------------
 
     @abstractmethod

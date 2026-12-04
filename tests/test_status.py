@@ -44,8 +44,11 @@ class StatusTest(unittest.TestCase):
 
     def test_the_stylesheet_styles_every_tone_in_light_and_dark(self):
         for tone in (status.NEUTRAL, status.INFO, status.ATTENTION, status.NEGATIVE):
-            self.assertIn(f".mark.{tone}", status.CSS)
-        self.assertIn("prefers-color-scheme:dark", status.CSS)
+            self.assertIn(f".mark.{tone}", status.MARK_CSS)
+        from sfactory.ui import html as ui
+
+        self.assertIn(status.MARK_CSS, ui.CSS)  # every page takes the marks with the tokens
+        self.assertIn("prefers-color-scheme:dark", ui.CSS)
 
 
 if __name__ == "__main__":

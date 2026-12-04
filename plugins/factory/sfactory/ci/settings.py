@@ -16,6 +16,14 @@
     light = "ubuntu-slim"           # short, single-threaded jobs
     heavy = "ubuntu-latest"         # test tiers and multi-threaded jobs
 
+    # What a run means, in the project's words (sfactory/ci/view.py); all optional, with names inferred without them.
+    plumbing = ["CI retry"]         # workflows or jobs (globs) that only run CI itself: folded away, never a stage
+    [[ci.stages]]                   # stages in order, each claiming jobs by name (globs); the rest are inferred
+    name = "Checks"
+    jobs = ["SDLC", "skills / *"]
+    [ci.checks]                     # what a job proves, by name (glob): shown beside it
+    "Python Lint*" = "lint, then the standalone tests"
+
 Without `[ci]` a project has one target, `hosted`, with the labels above. The live order (set from the Desk or
 `factory ci use`) overrides `order` until it is reset; reference: docs/factory-toml.md#ci.
 """
@@ -30,7 +38,7 @@ from .model import Kind, Target
 
 PROVIDER = "github-actions"
 HOSTED_LIGHT, HOSTED_HEAVY = "ubuntu-slim", "ubuntu-latest"
-KEYS = {"provider", "order", "gate", "fail_over_minutes", "stall_minutes", "targets"}
+KEYS = {"provider", "order", "gate", "fail_over_minutes", "stall_minutes", "targets", "stages", "checks", "plumbing"}
 TARGET_KEYS = {Kind.HOSTED: {"kind", "light", "heavy"}, Kind.POOL: {"kind", "label"}}
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 LABEL = re.compile(r"^[A-Za-z0-9._-]{1,41}$")
@@ -58,6 +66,9 @@ class CiSettings:
     fail_over_minutes: int = 10
     stall_minutes: int = 10
     targets: dict[str, Target] = field(default_factory=lambda: {"hosted": hosted()})
+    stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (name, job globs), in order
+    checks: tuple[tuple[str, str], ...] = ()  # (job glob, what it proves), first match wins
+    plumbing: tuple[str, ...] = ()  # workflow or job globs that only run CI itself
     declared: bool = False  # the project has a [ci] table
 
     def target(self, name: str) -> Target:
@@ -120,7 +131,40 @@ def parse(raw: object, path: Path | str, repo_name: str) -> CiSettings:
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise CiSettingsError(f"{path}: ci.{key} must be a whole number of minutes from {low} to {high}")
         minutes[key] = value
-    return CiSettings(provider=provider, order=order, gate=gate.strip(), targets=targets, declared=True, **minutes)
+    return CiSettings(provider=provider, order=order, gate=gate.strip(), targets=targets, declared=True,
+                      stages=_stages(raw.get("stages", []), path), checks=_checks(raw.get("checks", {}), path),
+                      plumbing=_globs(raw.get("plumbing", []), f"{path}: ci.plumbing"), **minutes)
+
+
+def _globs(value: object, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise CiSettingsError(f"{where} must be a list of names or globs")
+    return tuple(v.strip() for v in value)
+
+
+def _stages(raw: object, path: Path | str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    if not isinstance(raw, list):
+        raise CiSettingsError(f"{path}: ci.stages must be [[ci.stages]] tables")
+    out, names = [], set()
+    for i, stage in enumerate(raw, 1):
+        where = f"{path}: ci.stages[{i}]"
+        if not isinstance(stage, dict) or set(stage) - {"name", "jobs"}:
+            raise CiSettingsError(f"{where} has a name and jobs, nothing else")
+        name = stage.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise CiSettingsError(f"{where}.name is required")
+        if name in names:
+            raise CiSettingsError(f"{where}.name {name!r} names another stage too")
+        names.add(name)
+        out.append((name.strip(), _globs(stage.get("jobs", []), f"{where}.jobs")))
+    return tuple(out)
+
+
+def _checks(raw: object, path: Path | str) -> tuple[tuple[str, str], ...]:
+    if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
+                                            for k, v in raw.items()):
+        raise CiSettingsError(f"{path}: ci.checks maps a job name (or glob) to what it proves, in words")
+    return tuple((k, v.strip()) for k, v in raw.items())
 
 
 def _targets(raw: object, path: Path | str, repo_name: str) -> dict[str, Target]:

@@ -24,7 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config as config_mod
-from . import graph, policy
+from . import policy
+from . import view as view_mod
 from .model import Health, Pipeline, Snapshot, State
 from .providers import Provider, ProviderError, for_project
 from .settings import CiSettings, CiSettingsError
@@ -178,9 +179,11 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
                         gate=s.gate, moves=moves(proj.name), error=str(e))
     found = will_rescue(policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now,
                                      s.stall_minutes * 60), r.pipelines)
+    plumbing = provider.plumbing()
     return Snapshot(proj.name, s.provider, r.order, r.order_source, r.live.get("target", ""), ok, s.declared,
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
-                    s.gate, moves(proj.name), error=r.note)
+                    s.gate, moves(proj.name), error=r.note,
+                    views={p.id: view_mod.build(p, s, plumbing) for p in r.pipelines if p.jobs is not None})
 
 
 def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
@@ -192,12 +195,25 @@ def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
     return [replace(x, rescue=x.pipeline.id in chosen) for x in found]
 
 
-def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None) -> tuple[CiSettings, Pipeline | None]:
-    """One pipeline with its jobs, among the newest 100 (None when it isn't there)."""
+HISTORY = 10  # earlier passing runs a pipeline's usual times are read from
+
+
+def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None) -> tuple[CiSettings, view_mod.View | None]:
+    """One pipeline's meaning (view.py), with its usual times from earlier passing runs of the same workflow on the
+    default branch; None when it isn't among the newest 100."""
     proj = project(root)
     provider = provider or for_project(proj.root, proj.settings)
-    found = next((p for p in provider.pipelines(100) if p.id == pipeline_id), None)
-    return proj.settings, (_with_jobs(provider, found) if found is not None else None)
+    listed = provider.pipelines(100)
+    found = next((p for p in listed if p.id == pipeline_id), None)
+    if found is None:
+        return proj.settings, None
+    earlier = [p for p in listed if p.workflow == found.workflow and p.branch == proj.default_branch
+               and p.state is State.PASSED and p.id != found.id and (p.created or 0) < (found.created or 0)][:HISTORY]
+    history = [_with_jobs(provider, p) for p in earlier]
+    return proj.settings, view_mod.build(_with_jobs(provider, found), proj.settings, provider.plumbing(), history)
+
+
+
 
 
 # ---- changes -------------------------------------------------------------------------------------------------------
@@ -266,11 +282,27 @@ def use(root: Path, order: list[str] | None, who: str, provider: Provider | None
     return [said, *tick(root, provider, now, who)]
 
 
+def check_summary(c: view_mod.Check, now: float) -> dict:
+    return {"name": c.name, "proves": c.proves, "state": c.state.value, "took": c.took(now), "usual": c.usual,
+            "variants": [{"label": v.label, "state": v.job.state.value, "runner": v.job.runner,
+                          "labels": list(v.job.labels), "waited": v.job.waited(now), "took": v.job.took(now),
+                          "refused": v.job.refused} for v in c.variants]}
+
+
+def view_summary(v: view_mod.View, gate: str, now: float) -> dict:
+    """One pipeline's meaning as plain data (`factory ci pipeline --json`)."""
+    p = v.pipeline
+    return {"id": p.id, "workflow": p.workflow, "state": p.state.value, "branch": p.branch, "commit": p.commit,
+            "verdict": view_mod.verdict(v, gate, now), "took": p.took(), "usual": v.usual, "url": p.url,
+            "stages": [{"name": st.name, "gate": st.gate, "state": st.state.value,
+                        "checks": [check_summary(c, now) for c in st.checks]} for st in v.stages],
+            "skipped": [c.name for c in v.skipped], "plumbing": [j.name for j in v.plumbing]}
+
+
 def summary(snap: Snapshot, now: float) -> dict:
     """The snapshot as plain data (`factory ci status --json`, and the Desk's tests)."""
-    def job(j):
-        return {"name": j.name, "state": j.state.value, "runner": j.runner, "labels": list(j.labels),
-                "waited": j.waited(now), "took": j.took(now), "refused": j.refused}
+    def check(c):
+        return check_summary(c, now)
 
     return {
         "project": snap.project, "provider": snap.provider, "order": list(snap.order), "order_source": snap.order_source,
@@ -280,8 +312,9 @@ def summary(snap: Snapshot, now: float) -> dict:
         "runners": [{"name": r.name, "online": r.online, "busy": r.busy, "labels": list(r.labels)} for r in snap.runners],
         "pipelines": [{"id": p.id, "workflow": p.workflow, "state": p.state.value, "branch": p.branch,
                        "commit": p.commit[:12], "event": p.event, "title": p.title, "url": p.url, "took": p.took(),
-                       "stages": [[job(j) for j in st.jobs] for st in graph.stages(p.jobs, snap.gate)]
-                       if p.jobs is not None else None} for p in snap.pipelines],
+                       "stages": [{"name": st.name, "gate": st.gate, "state": st.state.value,
+                                   "checks": [check(c) for c in st.checks]} for st in snap.views[p.id].stages]
+                       if p.id in snap.views else None} for p in snap.pipelines],
         "stuck": [{"pipeline": s.pipeline.id, "commit": s.pipeline.commit, "workflow": s.pipeline.workflow,
                    "job": s.job.name, "refused": s.job.refused, "why": s.why, "fix": s.fix, "rescue": s.rescue}
                   for s in snap.stuck],
