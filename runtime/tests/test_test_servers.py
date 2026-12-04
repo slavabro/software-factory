@@ -72,7 +72,7 @@ OWNER = textwrap.dedent("""
     from pathlib import Path
     from factory_runtime.testing import servers
     fake, where, watch = sys.argv[1], Path(sys.argv[2]), sys.argv[3] == "watch"
-    child = subprocess.Popen([fake, "300"])
+    child = subprocess.Popen([fake, "-c", "import time; time.sleep(300)"])
     for _ in range(100):
         procs = servers.processes()
         if child.pid in procs:
@@ -92,8 +92,9 @@ class KilledTestRunTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.where = Path(tmp.name) / "records"
-        self.fake = Path(tmp.name) / "temporal-sdk-python-0.0.1"  # a stand-in server: `sleep` under the SDK's name
-        self.fake.symlink_to(Path("/bin/sleep"))
+        # A stand-in server: Python under the SDK's name (not `sleep`: a multi-call coreutils refuses another name)
+        self.fake = Path(tmp.name) / "temporal-sdk-python-0.0.1"
+        self.fake.symlink_to(Path(sys.executable))
 
     def start_owner(self, watch: bool) -> tuple[subprocess.Popen[str], int]:
         owner = subprocess.Popen([sys.executable, "-c", OWNER, str(self.fake), str(self.where),
