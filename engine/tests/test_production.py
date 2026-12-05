@@ -54,7 +54,7 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200)
         self.assertIn("Production runs 2222222 on Home MacBook Pro, its health isn&#x27;t checked.", page)
         self.assertIn("Replaced since", page)  # the older build, superseded
-        self.assertIn("shares its machine with the factory", page)  # what the model says about it
+        self.assertNotIn("shares its machine with the factory", page)  # the engine IS the control plane's
         self.assertEqual(self.get("/production/project?project=nobody/else")[0], 404)
 
     def test_the_api_reads_production_with_each_readings_age(self):

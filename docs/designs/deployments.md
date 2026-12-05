@@ -97,7 +97,8 @@ timeout_seconds = 5             # probed by the control plane (from another mach
 
 A second instance is one more table, and an instance may override its environment's settings (one enforces the
 replay check while another reports). A validator checks every name: `order` against the environment tables, wave members
-against instances, places' machines against the registry, and health parts against the declared services.
+against instances, places' machines against the registry. Health parts are the product's own checks, shown as it names
+them; services name what is deployed and what holds data.
 
 ## 4. How the factory acts without reaching in
 

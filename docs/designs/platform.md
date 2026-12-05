@@ -193,7 +193,13 @@ Each step is one or more PRs, each landing with its own review and green CI.
    - health probes;
    - the Production page;
    - `ui.progress` for every kind of run.
-6. **Production actions:**
+6. **Production actions**, built 2026-12-05 (the factory side): `Record.request`, `paused` and `set_paused`
+   (GitHub Deployments: a deployment per request, the paused state an environment variable the deployer reads
+   before every rollout); actions production-deploy (a `RolloutWorkflow`: waves, each after the last stayed healthy
+   for its soak), production-rollback, production-pause and production-resume, each previewed; the Desk's buttons
+   in each instance's row. Deploys and rollbacks are refused, with why, for a deployer that polls main. Still the
+   principal's to decide: D-21 (FamilyOffice's deployer acting on requests instead of main) and the GitHub App
+   that keeps the gate to the factory's own requests. Was planned as:
    - the GitHub App;
    - deploy, roll back, pause and resume;
    - waves as an engine workflow;

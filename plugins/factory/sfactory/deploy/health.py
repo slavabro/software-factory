@@ -17,7 +17,7 @@ from .settings import HealthProbe
 
 GOOD = {"healthy", "ok", "up", "pass", "passing", "connected", "ready", "true"}
 SOSO = {"degraded", "warn", "warning", "partial", "slow"}
-BAD = {"unhealthy", "down", "fail", "failing", "disconnected", "error", "false"}
+BAD = {"unhealthy", "down", "fail", "failing", "disconnected", "unavailable", "error", "false"}
 LIMIT = 512 * 1024  # bytes of an answer read
 
 

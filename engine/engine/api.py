@@ -277,6 +277,19 @@ def _fleet_remove(ctx: Ctx, f: dict[str, str]) -> Any:
     return ops.log_action(ctx.settings, ctx.who, "fleet-remove", machine, gone.label, None)
 
 
+def _prod(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """A production call whose refusal (ProductionError) is said in the reader's words."""
+    def run(ctx: Ctx, f: dict[str, str]) -> Any:
+        try:
+            return fn(ctx, f)
+        except production.ProductionError as e:
+            raise Refused(str(e), 409, "refused") from e
+    return run
+
+
+INSTANCE = Field("instance", "the instance, environment/instance, e.g. production/default")
+
+
 def _fleet_set(ctx: Ctx, f: dict[str, str]) -> Any:
     [machine] = _need(f, "machine")
     if f.get("roles-given"):  # the Desk's boxes: each role ticked or not; the control plane keeps its own role
@@ -383,6 +396,30 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            preview=lambda ctx, f: {"copies": f.get("name", ""), "into": _project(ctx, f)}),
     Action("deploy", "/engine/deploy", "deploy the source checkout's HEAD to the engine",
            lambda ctx, f: ops.start_deploy(ctx.settings, who=ctx.who), preview=_deploy_preview),
+    Action("production-deploy", "/projects/{project}/production/deploy",
+           "roll a release out through an environment, wave by wave (its deployer acts on requests)",
+           _prod(lambda ctx, f: ctx.on_engine(lambda c: production.deploy(
+               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], _need(f, "version")[0], ctx.who))),
+           (P, Field("environment", "e.g. production"), Field("version", "the commit or tag to deploy")),
+           preview=_prod(lambda ctx, f: production.deploy_preview(ctx.settings, ctx.readings, _project(ctx, f),
+                                                                  _need(f, "environment")[0], _need(f, "version")[0]))),
+    Action("production-rollback", "/projects/{project}/production/rollback",
+           "ask an instance's deployer to go back to the release it ran before",
+           _prod(lambda ctx, f: production.rollback(ctx.settings, ctx.readings, _project(ctx, f),
+                                                    _need(f, "instance")[0], ctx.who)), (P, INSTANCE),
+           preview=_prod(lambda ctx, f: production.rollback_preview(ctx.settings, ctx.readings, _project(ctx, f),
+                                                                    _need(f, "instance")[0]))),
+    Action("production-pause", "/projects/{project}/production/pause",
+           "pause an instance: its deployer starts no rollout until it is resumed",
+           _prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0],
+                                                 _need(f, "reason")[0], ctx.who)),
+           (P, INSTANCE, Field("reason", "why, for whoever resumes it")),
+           preview=lambda ctx, f: {"instance": f.get("instance", ""), "paused": f.get("reason", ""),
+                                   "until": "someone resumes it"}),
+    Action("production-resume", "/projects/{project}/production/resume", "resume a paused instance",
+           _prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0], None,
+                                                 ctx.who)), (P, INSTANCE),
+           preview=lambda ctx, f: {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"}),
     Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged",
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))}),
     Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,

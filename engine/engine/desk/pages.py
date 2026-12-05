@@ -219,12 +219,13 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
     return out + (' <span class="note">(its pins differ)</span>' if len(pins) > 1 else "")
 
 
-ACTIONS = ("fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
+ACTIONS = ("production-deploy", "production-rollback", "production-pause", "production-resume",
+           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings",
            "task-act", "task-sync", "tasks-settings")
-CONFIRM = ("fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
+CONFIRM = ("production-deploy", "production-rollback", "production-resume", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
            "draft-publish", "template-override", "ci-use", "ci-settings", "task-act", "tasks-settings")
 
 
@@ -263,10 +264,11 @@ def confirm_url(action: str, fields: dict[str, str]) -> str:
     return "/confirm?" + urlencode({"action": action, **fields})
 
 
-def confirm_button(action: str, fields: dict[str, str], label: str, quiet: bool = False) -> str:
+def confirm_button(action: str, fields: dict[str, str], label: str, quiet: bool = False, inputs: str = "") -> str:
     """A button that opens the action's confirm page (nothing changes yet); `quiet` for one that isn't the page's
-    main action (removing something must never be the most prominent thing on a page)."""
-    return (f'<form method="get" action="/confirm" class="act">{hidden({"action": action, **fields})}'
+    main action (removing something must never be the most prominent thing on a page); `inputs`: fields the person
+    fills first (HTML)."""
+    return (f'<form method="get" action="/confirm" class="act">{hidden({"action": action, **fields})}{inputs}'
             f'<button type="submit"{" class=quiet" if quiet else ""}>{e(label)}</button></form>')
 
 
@@ -2536,7 +2538,8 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
     return layout("Production", "/production", settings, None, body)
 
 
-def product_production_page(settings: EngineSettings, p: Any, machines: dict[str, str], control_plane: str) -> str:
+def product_production_page(settings: EngineSettings, p: Any, machines: dict[str, str], control_plane: str,
+                            form: str = "", notice_html: str = "") -> str:
     """One product's production in three layers: the decision, the meaning (each environment's instances, the last
     rollout's steps, the rollouts, what the model says about it), and the mechanics folded."""
     crumbs = f'<p class="crumbs">{link("/production", "Production")} ›</p>'
@@ -2562,7 +2565,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
             healthy = sum(1 for v in views if v.health and v.health.value and v.health.value.state == "healthy")
             finding += (f"{e(env.name.capitalize())}: {on_newest} of {len(views)} instances on "
                         f"{e(newest.release if newest else 'no release')}; {healthy} of {len(views)} healthy. ")
-    body = live_region("product-now", readings.every(*reads), lede(finding) + as_of(*reads))
+    body = notice_html + live_region("product-now", readings.every(*reads), lede(finding) + as_of(*reads))
     for env in p.deploy.environments:
         rows = []
         for v in p.environment(env.name):
@@ -2573,11 +2576,17 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                     f"{e(k)} {e(HEALTH_MARK.get(s, HEALTH_MARK['unknown'])[1].lower())}"
                     for k, s in v.health.value.parts.items()) + "</div>"
             rows.append([e(v.instance.name), place_words(v.instance, machines), addr, release_html(v),
-                         health_html(v, quiet=False) + parts])
+                         health_html(v, quiet=False) + parts, instance_actions(p.project, v, p.deploy.deployer, form)])
         gate = "every release that passes CI" if env.gate == "auto" else "asks you before each release"
+        release = ""
+        if form and p.deploy.deployer == "requests":
+            field = ('<label class="field">Release<input type="text" name="version" required '
+                     'placeholder="a commit or a tag"></label>')
+            release = actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name},
+                                             "Release…", inputs=field))
         body += part(f"{env.name.capitalize()}", f'<p class="note">Gate: {e(gate)} · replay check: '
                      f'{e(env.replay_check)}</p>' + table([Col("Instance", phone=False), Col("Runs on"), Col("Address"),
-                                                           Col("Release"), Col("Health")], rows))
+                                                           Col("Release"), Col("Health"), Col("")], rows) + release)
     history = []
     for v in p.instances:
         for r in (v.rollouts.value or []):
@@ -2600,7 +2609,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
             findings.append(f"{v.instance.key}'s health answers only on its own machine "
                             f"({v.instance.health.url}): give it an address the control plane can reach from "
                             "anywhere.")
-        if any(pl.machine == control_plane for pl in v.instance.places):
+        if p.deploy.record != "factory-engine" and any(pl.machine == control_plane for pl in v.instance.places):
             findings.append(f"{v.instance.key} shares its machine with the factory's control plane and its agent "
                             "sessions: a heavy session load can slow or fail a deploy there (Fleet shows the load).")
     if findings:
@@ -2611,3 +2620,43 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                        ("Health checks", ", ".join(f"<code>{e(v.instance.health.url)}</code>" for v in p.instances
                                                     if v.instance.health) or "none")])
     return layout(f"{p.label} · Production", "/production", settings, None, body, crumbs)
+
+
+def preview_rows(preview: dict[str, Any]) -> str:
+    """Any action's preview (api.py), as rows a person reads before it is made: each name in words, each value as
+    text (a list joined, a mapping as its pairs)."""
+    def words(v: Any) -> str:
+        if isinstance(v, dict):
+            return "; ".join(f"{k}: {words(x)}" for k, x in v.items()) or "—"
+        if isinstance(v, (list, tuple)):
+            return " → ".join(words(x) for x in v) or "—"
+        return str(v) if v not in (None, "") else "—"
+    return facts([(e(k.replace("_", " ").capitalize()), e(words(v))) for k, v in preview.items()])
+
+
+def confirm_preview(settings: EngineSettings, says: str, action: str, preview: dict[str, Any], fields: dict[str, str],
+                    form: str, back: str) -> str:
+    """A change shown before it is made, from its own preview: what it does, then what it would change."""
+    body = f"<p>{e(says.capitalize())}.</p>" + preview_rows(preview)
+    return confirm_page(settings, says.capitalize() + "?", body, action, fields, "Yes, do it", form, back)
+
+
+def instance_actions(project: str, v: Any, deployer: str, form: str) -> str:
+    """What a person may do to an instance from its row: pause (with why) or resume; roll back to the release before."""
+    if not form or v.paused is None:
+        return ""
+    out = []
+    reason = v.paused.value
+    if reason:
+        out.append(f'<div>{mark("paused", "Paused")} <span class="note">{e(reason)}</span></div>')
+        out.append(confirm_button("production-resume", {"project": project, "instance": v.instance.key}, "Resume…",
+                                  quiet=True))
+    elif v.paused.value is not None:
+        field = ('<label class="field">Why<input type="text" name="reason" required maxlength="200" '
+                 'placeholder="e.g. a migration is being checked"></label>')
+        out.append(details("Pause…", post_form("production-pause", {"project": project, "instance": v.instance.key},
+                                                "Pause it", form, field, css="secondary")))
+    if deployer == "requests" and v.previous is not None:
+        out.append(confirm_button("production-rollback", {"project": project, "instance": v.instance.key},
+                                  f"Roll back to {v.previous.release}…", quiet=True))
+    return "".join(out)

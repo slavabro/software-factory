@@ -88,18 +88,68 @@ def github_deployments(root: Path, record_name: str, limit: int = 8) -> list[Rol
         return list(pool.map(one, deployments))
 
 
+PAUSED = "FACTORY_DEPLOY_PAUSED"  # an environment variable in the record: set (to the reason) while it is paused
+
+
 class Record(Protocol):
-    """Where a product's rollouts are kept: read now; requests (deploy, roll back, pause) are the next step's."""
+    """Where a product's rollouts are kept and asked for (docs/designs/deployments.md §4). A record that takes no
+    requests (`takes_requests` False) is read only: its product deploys some other way."""
+
+    takes_requests: bool
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]: ...
+
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> str: ...
+
+    def paused(self, root: Path, record_name: str) -> str | None: ...
+
+    def set_paused(self, root: Path, record_name: str, reason: str | None) -> None: ...
 
 
 @dataclass(frozen=True)
 class GitHubDeployments:
+    """GitHub Deployments: a request is a deployment the product's deployer acts on (one that takes requests); its
+    paused state is a variable on the record's environment, which a deployer reads before every rollout."""
+
     name: str = "github-deployments"
+    takes_requests: bool = True
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]:
         return github_deployments(root, record_name, limit)
+
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> str:
+        """Ask for `version` on the environment: a deployment of that commit or tag, with who asked and whether it
+        rolls back. The deployer does the rest and reports in its statuses; this returns the deployment's URL."""
+        made = gh.api(root, "repos/{owner}/{repo}/deployments", method="POST", body={
+            "ref": version, "environment": record_name, "task": "deploy", "auto_merge": False,
+            "required_contexts": [], "payload": {"requested_by": by, "rollback": rollback},
+            "description": ("roll back" if rollback else "deploy") + f", asked by {by} through the factory"})
+        return str((made or {}).get("url", ""))
+
+    def paused(self, root: Path, record_name: str) -> str | None:
+        env = urllib.parse.quote(record_name, safe="")
+        try:
+            got = gh.api(root, f"repos/{{owner}}/{{repo}}/environments/{env}/variables/{PAUSED}")
+        except gh.GhError as e:
+            if gh.missing(e):
+                return None
+            raise
+        return str((got or {}).get("value") or "") or None
+
+    def set_paused(self, root: Path, record_name: str, reason: str | None) -> None:
+        env = urllib.parse.quote(record_name, safe="")
+        base = f"repos/{{owner}}/{{repo}}/environments/{env}/variables"
+        if reason is None:
+            try:
+                gh.api(root, f"{base}/{PAUSED}", method="DELETE")
+            except gh.GhError as e:
+                if not gh.missing(e):
+                    raise
+            return
+        if self.paused(root, record_name) is None:
+            gh.api(root, base, method="POST", body={"name": PAUSED, "value": reason})
+        else:
+            gh.api(root, f"{base}/{PAUSED}", method="PATCH", body={"name": PAUSED, "value": reason})
 
 
 RECORDS: dict[str, Record] = {"github-deployments": GitHubDeployments()}  # the engine adds its own (production.py)

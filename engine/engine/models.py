@@ -146,3 +146,33 @@ class SweepResult(BaseModel):
 
     stopped: list[str] = Field(default_factory=list)
     failed: list[str] = Field(default_factory=list)
+
+
+class RolloutInput(BaseModel):
+    """A release to roll out through one environment of a project, wave by wave (workflows/rollout.py)."""
+
+    project: str
+    environment: str
+    version: str  # a commit or a tag the record's deployer can check out
+    by: str  # who asked: the action log's principal
+
+
+class RolloutWave(BaseModel):
+    instances: list[str]  # each instance's key, environment/instance
+    record_names: list[str]
+
+
+class RolloutPlan(BaseModel):
+    waves: list[RolloutWave]
+    soak_minutes: int
+
+
+class RolloutCheck(BaseModel):
+    outcome: str  # the version's newest rollout on the instance: deployed | running | failed | superseded | none
+    health: str  # healthy | degraded | down | unknown | unchecked
+
+
+class RolloutResult(BaseModel):
+    outcome: str  # done | failed | stopped
+    says: str
+    reached: list[str] = Field(default_factory=list)  # instances that run the release, healthy
