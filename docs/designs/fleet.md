@@ -69,6 +69,9 @@ not a file anyone edits:
 - **Choosing:** the Fleet page, or `factory fleet set minipc --label "Home mini PC" --roles ci`, through the
   confirm page and the action log like every other action.
 - **Leaving:** `factory fleet remove minipc` revokes its token. Its history keeps its id and label.
+- **Projects in the registry:** a repository the forge can name. A `local/<folder>` id (a checkout without a remote)
+  names spend and sessions on its own machine only and is never registered. A project is registered with the forge's
+  own spelling of its id (GitHub's `nameWithOwner`), so two clones that spell the remote differently are one project.
 - **Rules the registry enforces:** ids are unique and stable, lowercase letters, digits and hyphens; there is exactly one control plane; a machine's token
   can report only as that machine.
 - **Backup and move:** `factory fleet export` prints the registry as TOML, without tokens, and `import` restores it on

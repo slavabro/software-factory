@@ -466,7 +466,7 @@ def run_blockers(root: Path, capability: str) -> list[str]:
         settings = load(root)
     except (config_mod.ConfigError, costconfig.CostConfigError, org_mod.OrgError) as exc:
         return [f"the budget config can't be read, so the run is held: {exc}"]
-    project = config_mod.load(root).name if (root / config_mod.CONFIG_NAME).is_file() else usage.resolve_repo(str(root)).repo
+    project = config_mod.load(root).project if (root / config_mod.CONFIG_NAME).is_file() else usage.resolve_repo(str(root)).repo
     probe = run_probe(settings, project, capability)
     _, found = evaluate(settings)
     return [f"{m.sentence()} — hard limit; set in {m.source}" for m in blockers(found, probe)]

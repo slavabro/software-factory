@@ -276,6 +276,13 @@ class RunTests(Base):
             self.assertEqual(flow.plan(p, "feature")[2]["model"], "sonnet")
             self.assertEqual(p.cfg.project, identity.of(self.repo))  # the extracted tree keeps its repository's id
 
+    def test_settings_read_at_a_commit_belong_to_its_repository(self):
+        repo = make_project(self.base / "own", toml='[[budgets]]\nproject = "local/shop"\nmonthly_spend_usd = 5\n'
+                                                     '[ci]\norder = ["pool"]\n[ci.targets.pool]\nkind = "pool"\n')
+        with flow.at_ref(repo, "origin/main") as p:
+            self.assertEqual([b.project for b in p.cfg.cost.budgets], [SHOP])  # not the extracted folder's
+            self.assertEqual(p.cfg.ci.targets["pool"].label, "shop-ci")
+
     def test_the_cli_drives_a_run_with_json_and_exit_codes(self):
         cfg = config.load(self.repo)
 

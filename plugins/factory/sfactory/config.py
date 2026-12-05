@@ -280,9 +280,10 @@ def _inside(rel: str) -> bool:
     return bool(rel.strip()) and not folder.is_absolute() and ".." not in folder.parts and folder != Path(".")
 
 
-def load(root: Path) -> Config:
+def load(root: Path, project: str | None = None) -> Config:
+    """The checkout's config. `project`: its repository's id when `root` is not a checkout of it (an extracted tree)."""
     path = root.resolve() / CONFIG_NAME
-    return parse(root, path.read_text() if path.is_file() else None, path)
+    return parse(root, path.read_text() if path.is_file() else None, path, project)
 
 
 def load_ref(root: Path, ref: str) -> Config:
@@ -298,8 +299,6 @@ def _lenient_repo_key(root: Path, key: str) -> str:
     except (OSError, tomllib.TOMLDecodeError, AttributeError):
         return ""
     return value if isinstance(value, str) else ""
-
-
 
 
 def default_branch(root: Path) -> str:
@@ -323,9 +322,10 @@ def committed(root: Path, ref: str) -> bool:
     return subprocess.run(["git", "cat-file", "-e", f"{ref}:{CONFIG_NAME}"], cwd=root, capture_output=True).returncode == 0
 
 
-def parse(root: Path, text: str | None, path: Path) -> Config:
+def parse(root: Path, text: str | None, path: Path, project: str | None = None) -> Config:
+    """`project` is the repository's id, read from `root`'s origin when not given."""
     root = root.resolve()
-    cfg = Config(root=root, project=identity.of(root))
+    cfg = Config(root=root, project=project or identity.of(root))
     if text is None:
         return cfg
     raw = tomllib.loads(text)

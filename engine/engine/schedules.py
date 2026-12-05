@@ -62,7 +62,8 @@ class Desired:
 @dataclass
 class Wanted:
     schedules: dict[str, Desired] = field(default_factory=dict)
-    unreadable: dict[str, Problem] = field(default_factory=dict)  # project id → why its schedules were left alone
+    unreadable: dict[str, tuple[str, Problem]] = field(default_factory=dict)  # checkout → (how it is named, why its
+    # schedules were left alone): a checkout that is gone has no id to read, and its schedules name it
     github: bool = False  # some flow listens for a GitHub event: the event reader runs
     ci: bool = False  # some project declares [ci]: CI control runs
 
@@ -103,7 +104,7 @@ def read_committed(root: Path) -> Committed:
     status or the Desk, stays local and quick) and never raises: one repo's problem never hides another repo."""
     root = root.expanduser().resolve()
     if not root.is_dir():
-        return Committed(root, identity.of(root) if root.parent.is_dir() else root.name, "", problem=Problem(
+        return Committed(root, "", "", problem=Problem(
             "checkout", "its checkout is gone", f"{root} is not a folder",
             "Clone it there again, or remove the repo from the engine. Until then its schedules stay as they are."))
     name, ref = identity.of(root), f"origin/{config.default_branch(root)}"
@@ -145,7 +146,7 @@ def desired(settings: EngineSettings) -> Wanted:
         repo = read_committed(root)
         if repo.problem is not None:
             if repo.problem.kind != "not opted in":  # a repo that opted out has no schedules
-                out.unreadable[repo.project] = repo.problem  # one repo's problem never touches the others' schedules
+                out.unreadable[str(root)] = (repo.project or root.name, repo.problem)  # never touches the others'
             continue
         out.github |= bool(flow.events_listened(repo.processes) & set(events.GITHUB_EVENTS))
         out.ci |= bool(repo.cfg.ci.declared)
@@ -284,10 +285,25 @@ async def ensure_test_server_sweep(client: Client) -> str:
     return f"created {SWEEP_SCHEDULE} (leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min)"
 
 
+async def checkout_of(client: Client, sid: str) -> str | None:
+    """The checkout a flow schedule starts its runs in, as the schedule itself holds it (its FlowInput); None when it
+    can't be told (not one of ours, or made by a build with another input)."""
+    try:
+        action = (await client.get_schedule_handle(sid).describe()).schedule.action
+        if not isinstance(action, ScheduleActionStartWorkflow) or not action.args:
+            return None
+        raw = action.args[0]
+        got = (client.data_converter.payload_converter.from_payloads([raw], [FlowInput])[0]
+               if isinstance(raw, Payload) else raw)
+        return got.ref.repo if isinstance(got, FlowInput) else None
+    except Exception:  # noqa: BLE001 — unreadable: treat as not one of a broken repo's
+        return None
+
+
 async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     want = await asyncio.to_thread(desired, settings)  # git fetches: off the event loop (the desk shares it)
     have = {s.id async for s in await client.list_schedules() if s.id.startswith(PREFIX)}
-    report = [f"needs you: {name} — {why}" for name, why in sorted(want.unreadable.items())]
+    report = [f"needs you: {name} — {why}" for name, why in sorted(want.unreadable.values(), key=lambda x: x[0])]
     for sid, w in sorted(want.schedules.items()):
         try:
             if sid not in have:
@@ -311,11 +327,11 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
                 report.append(f"updated {sid} ({w.cron})")
         except RPCError as e:  # e.g. a cron the server refuses: report it, carry on with the rest
             report.append(f"could not set {sid} ({w.cron}): {e.message}")
-    kept = tuple(f"{PREFIX}{name}/" for name in want.unreadable)
     for sid in sorted(have - set(want.schedules)):
-        if not sid.startswith(kept):
-            await client.get_schedule_handle(sid).delete()
-            report.append(f"deleted {sid} (no longer in config)")
+        if await checkout_of(client, sid) in want.unreadable:
+            continue  # its repo can't be read now: its schedules stay as they are until it can
+        await client.get_schedule_handle(sid).delete()
+        report.append(f"deleted {sid} (no longer in config)")
     if made := await ensure_event_poll(client, want.github):
         report.append(made)
     if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False):

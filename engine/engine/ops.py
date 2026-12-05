@@ -47,6 +47,7 @@ from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_providers as factory_ci_providers
 from engine.factory import ci_settings as factory_ci_settings
 from engine.factory import cost as factory_cost
+from engine.factory import identity as factory_identity
 from engine.factory import usage as factory_usage
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
@@ -92,10 +93,20 @@ class FlowSchedule:
 class RepoView:
     entry: str  # as engine.toml has it
     root: str
-    project: str  # its repository id
+    project: str  # its repository id; "" while its checkout is gone (nothing left to read it from)
     problem: schedules.Problem | None = None  # why it can't be read, and what puts it right
     flows: tuple[FlowSchedule, ...] = ()  # its flows' schedules, as the engine has them (kept while it is broken)
     processes: dict[str, str] = field(default_factory=dict)  # flow id → its name, as merged
+
+    @property
+    def label(self) -> str:
+        """How a page names it: its repository's own name, or its folder's while its checkout is gone."""
+        return str(factory_identity.label(self.project)) if self.project else Path(self.root).name
+
+    @property
+    def key(self) -> str:
+        """What links and anchors carry: its id, or its engine.toml entry while its checkout is gone."""
+        return self.project or self.entry
 
 
 def flow_schedules(name: str, scheduled: dict[str, ScheduleView]) -> tuple[FlowSchedule, ...]:
@@ -1065,8 +1076,11 @@ DRAFTS = "drafts"
 def _draft_path(settings: EngineSettings, project_id: str, process: str) -> Path:
     if not factory_sdlc.ID.fullmatch(process):
         raise OpError(f"{process}: not a flow id")
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", project_id) or "_"
-    return settings.state / DRAFTS / safe / f"{process}.json"
+    try:
+        folder = str(factory_identity.slug(project_id))
+    except factory_identity.IdentityError as e:
+        raise OpError(str(e)) from e
+    return settings.state / DRAFTS / folder / f"{process}.json"
 
 
 def draft_ops(settings: EngineSettings, project_id: str, process: str) -> list[Any]:

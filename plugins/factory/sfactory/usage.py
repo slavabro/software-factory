@@ -254,8 +254,6 @@ def _git_root(path: Path) -> Path | None:
     return common.parent if common.name == ".git" else None
 
 
-
-
 def resolve_repo(cwd: str) -> Where:
     """A factory run's worktree gives project and capability from its path; anything else resolves through git (a
     worktree counts for its main checkout); a cwd that is gone resolves from its nearest existing ancestor."""

@@ -10,13 +10,13 @@ so the slug reads back), so every segment is checked: letters, digits, `.`, `_` 
 
 from __future__ import annotations
 
-import functools
 import re
 import subprocess
 from pathlib import Path
 
 LOCAL = "local"
 GITHUB = "github.com"
+GITHUB_HOSTS = {GITHUB, "www.github.com", "ssh.github.com"}  # GitHub's other names for itself (ssh over 443)
 _SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 _SCP = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>.+)$")  # git@github.com:owner/repo.git
 _URL = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^@/]+@)?(?P<host>[^/:]+)(?::\d+)?/(?P<path>.+)$")
@@ -42,15 +42,20 @@ def from_remote(url: str) -> str | None:
         return None
     path = m["path"].strip("/").removesuffix(".git").strip("/")
     host = m["host"].lower()
-    project = path if host == GITHUB else f"{host}/{path}"
+    project = path if host in GITHUB_HOSTS else f"{host}/{path}"
     try:
         return check(project)
     except IdentityError:
         return None
 
 
-@functools.lru_cache(maxsize=256)
-def _of(root: Path) -> str:
+def of(root: Path) -> str:
+    """The project id of the checkout at `root` (a worktree's id is its repository's). Read each time (one quick git
+    call): a remote that changes, or a folder cloned again, is never seen as it was. IdentityError when `root` is not
+    there: a checkout that is gone has no id to read, so whoever keeps it must know its id another way."""
+    root = root.expanduser().resolve()
+    if not root.is_dir():
+        raise IdentityError(f"{root} is not a folder, so its repository can't be read")
     got = subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True, text=True)
     if got.returncode == 0 and (project := from_remote(got.stdout)):
         return project
@@ -61,13 +66,9 @@ def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "-", name).strip(".") or "repo"
 
 
-def of(root: Path) -> str:
-    """The project id of the checkout at `root` (a worktree's id is its repository's)."""
-    return _of(root.expanduser().resolve())
-
-
 def label(project: str) -> str:
-    """How a page names the project in running text: its repository's own name (`FamilyOffice`)."""
+    """How a page names the project in running text: its repository's own name (`FamilyOffice`); anything that is not
+    an id ("home", a folder) as it is."""
     return project.rsplit("/", 1)[-1]
 
 

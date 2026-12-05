@@ -35,7 +35,7 @@ from engine.desk import pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, make_server
-from engine.factory import identity, install, runlog
+from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
@@ -810,11 +810,9 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
     async def test_a_project_on_another_forge_is_found_by_its_id_and_shown_by_its_name(self):
         git("remote", "set-url", "origin", "git@git.example.com:team/sub/app.git", cwd=self.repo)
-        identity._of.cache_clear()  # a checkout's id is read once per process
-        self.addCleanup(identity._of.cache_clear)
         flow = await self.page(pages.flow_url("git.example.com/team/sub/app", "qa"))
         self.assertIn("app", flow)
-        self.assertIn("/projects#repo-git-example-com-team-sub-app", flow)
+        self.assertIn("/projects#repo-git.example.com~team~sub~app", flow)
 
 
 class DeskRestartTest(unittest.TestCase, Served):

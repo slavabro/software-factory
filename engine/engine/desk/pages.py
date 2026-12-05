@@ -313,7 +313,7 @@ def problem_html(problem: schedules.Problem) -> str:
 
 
 def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
-    items = [f'<li><strong>{link("/projects#" + anchor(r.project), project_label(r.project))}</strong> {problem_html(r.problem)}</li>'
+    items = [f'<li><strong>{link("/projects#" + anchor(r.key), r.label)}</strong> {problem_html(r.problem)}</li>'
              for r in snap.repos if r.problem is not None]  # a repo the engine can't read: nothing of it runs right
     for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
         for fs in repo.flows:
@@ -324,7 +324,7 @@ def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
             buttons = actions(confirm_button("flow-run", {"repo": repo.project, "process": fs.process}, "Run once now…"),
                               post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form,
                                         css="secondary")) if form else ""
-            items.append(f'<li>{mark("paused")} <strong>{link(flow_url(repo.project, fs.process), f"{project_label(repo.project)} · {fs.process}")}'
+            items.append(f'<li>{mark("paused")} <strong>{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
                          f'</strong> {e(title)}<div class="note">Its note: {e(fs.schedule.note or "none")}</div>'
                          f'{buttons}</li>')
     body = f'<ul class="plain needs">{"".join(items)}</ul>' if items else empty("Nothing needs you right now.")
@@ -354,8 +354,9 @@ def project_label(project: str) -> str:
     return str(identity.label(project))
 
 
-def anchor(name: str) -> str:
-    return "repo-" + re.sub(r"[^A-Za-z0-9_-]", "-", name)
+def anchor(key: str) -> str:
+    """A project's anchor on the Projects page: its id with `/` as `~` (as its slug), anything else made safe."""
+    return "repo-" + re.sub(r"[^A-Za-z0-9_.~-]", "-", key.replace("/", "~"))
 
 
 def flow_url(project_id: str, process: str) -> str:
@@ -402,7 +403,7 @@ def templates_page(settings: EngineSettings, project_id: str, found: list[Any], 
     body = note + lede(f"{e(finding)} {explain}") + table(
         [Col("Template", phone=False), Col("For"), Col("Sections", num=True), Col("Whose"), Col("", phone=False)], rows)
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              f'{link("/projects#" + anchor(project_id), project_id)} › Templates</p>')
+              f'{link("/projects#" + anchor(project_id), project_label(project_id))} › Templates</p>')
     return layout("Templates", "/projects", settings, None, body, crumbs)
 
 
@@ -419,7 +420,7 @@ def template_page(settings: EngineSettings, project_id: str, t: Any) -> str:
     body = (lede(e(t.purpose)) + facts([("Whose", e(TEMPLATE_SOURCE.get(t.source, t.source))),
                                                           ("Name in a step", f'<code>{{"template": "{e(t.name)}"}}</code>')])
             + f'<h2>Sections</h2><ol>{sections}</ol>{boxes}<h2>The file</h2><pre class="text">{e(t.text)}</pre>')
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(project_id), project_id)}'
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(project_id), project_label(project_id))}'
               f' › {link(templates_url(project_id), "Templates")} › {e(t.name)}</p>')
     return layout(f"Template · {t.name}", "/projects", settings, None, body, crumbs)
 
@@ -448,7 +449,7 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
     if full and form:
         more = actions("", confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…", quiet=True))
     plumbing = mechanics([("Factory pin", pins_html(pins)), ("Checkout", f"<code>{e(repo.entry)}</code>")])
-    return part(project_label(repo.project), facts(rows) + plumbing + more, anchor=anchor(repo.project))
+    return part(repo.label, facts(rows) + plumbing + more, anchor=anchor(repo.key))
 
 
 def projects_table(snap: ops.EngineSnapshot, github: dict[str, RepoGitHub], settings: EngineSettings) -> str:
@@ -456,7 +457,7 @@ def projects_table(snap: ops.EngineSnapshot, github: dict[str, RepoGitHub], sett
     rows = []
     for r in snap.repos:
         gh = github.get(r.root)
-        name = link("/projects#" + anchor(r.project), project_label(r.project))
+        name = link("/projects#" + anchor(r.key), r.label)
         if r.problem is not None:
             rows.append([name, problem_html(r.problem), "", "", ""])
             continue
@@ -472,9 +473,9 @@ def overview_finding(snap: ops.EngineSnapshot | None, github: dict[str, RepoGitH
     said = [f"{plural(len(waiting), 'decision')} {'waits' if len(waiting) == 1 else 'wait'} for you." if waiting
             else "Nothing waits for you."]
     if snap is not None:
-        broken = [project_label(r.project) for r in snap.repos if r.problem is not None]
+        broken = [r.label for r in snap.repos if r.problem is not None]
         paused = sum(1 for r in snap.repos for f in r.flows if f.schedule.paused)
-        failing = [project_label(r.project) for r in snap.repos if (gh := github.get(r.root)) and gh.ci.value
+        failing = [r.label for r in snap.repos if (gh := github.get(r.root)) and gh.ci.value
                    and gh.ci.value.state == "failing"]
         if broken:
             said.append(f"{e(', '.join(broken))} can't be read.")
@@ -648,7 +649,7 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
         body = (notice + unreachable(live) + f'<section><h2>Repos in engine.toml</h2><ul class="plain">{rows}</ul>'
                 f'</section>')
         return layout("Projects", "/projects", settings, live, body)
-    unreadable = [project_label(r.project) for r in snap.repos if r.problem is not None]
+    unreadable = [r.label for r in snap.repos if r.problem is not None]
     paused = sum(1 for r in snap.repos for f in r.flows if f.schedule.paused)
     finding = (f"{plural(len(snap.repos), 'project')} on this engine"
                + (f"; {e(', '.join(unreadable))} can't be read" if unreadable else "")
@@ -1698,7 +1699,7 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
               f'run it on its own context with that model</span><input type="text" name="steps" '
               f'value="{e(v["steps"])}" placeholder="{e(STEPS_EXAMPLE)}" required></label>')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              f'{link("/projects#" + anchor(project_id), project_id)} › Add a flow</p>')
+              f'{link("/projects#" + anchor(project_id), project_label(project_id))} › Add a flow</p>')
     body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills. You choose the steps; "
                  "the next page shows what it makes, and confirming opens a PR in the repo.")
             + part("Your flow", post_form("sdlc-init", {"repo": project_id}, "Preview…", form, fields))
@@ -1934,7 +1935,7 @@ def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live:
         repo = next((r for r in snap.repos if r.project == args.get("repo")), None) if snap else None
         if repo is None:
             return notice("unknown", "Unknown", "The repo could not be read back from the engine.")
-        return notice("done", "Added", f"{project_label(repo.project)} is one of the engine's repos; its flows' new schedules are "
+        return notice("done", "Added", f"{repo.label} is one of the engine's repos; its flows' new schedules are "
                                        "paused until each flow has run once by hand.")
     entry = args.get("entry", "")
     if any(install.same_repo(entry, r) for r in settings.repos):
@@ -1980,7 +1981,7 @@ def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: 
         return layout(f"Remove {entry}?", "", settings, live, body + f'<p>{link("/projects", "Back")}</p>')
     repo = next((r for r in snap.repos if r.entry == entry), None)
     project = repo.project if repo else ""
-    name = project_label(project) if repo else Path(entry).name
+    name = repo.label if repo else Path(entry).name
     gone = [s for s in snap.schedules if s.project_id == project]
     open_ = [r for r in runlog.open_runs() if r.project == project]
     scheds = "".join(f"<li><code>{e(s.schedule_id)}</code></li>" for s in gone) or "<li>none</li>"

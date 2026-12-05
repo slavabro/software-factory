@@ -61,6 +61,18 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
     def actions(self) -> list[ops.Change]:
         return ops.read_actions(self.settings)
 
+    async def test_a_checkout_that_is_gone_keeps_its_schedules_and_needs_you(self):
+        await ops.reconcile(self.client, self.settings)
+        moved = self.repo.with_name("moved-away")
+        self.repo.rename(moved)
+        self.addCleanup(moved.rename, self.repo)
+        report = await ops.reconcile(self.client, self.settings)  # never raises: the repo can't be read
+        self.assertTrue(any(line.startswith("needs you: demo — its checkout is gone") for line in report), report)
+        self.assertFalse(any(line.startswith("deleted") for line in report), report)
+        await self.client.get_schedule_handle(SID).describe()  # still there, named by the checkout it runs in
+        snap = await ops.snapshot(self.client, self.settings)
+        self.assertEqual([(r.project, r.label, r.key) for r in snap.repos], [("", "demo", str(self.repo))])
+
     async def test_a_snapshot_shows_the_repos_their_flows_schedules_and_the_builds(self):
         await ops.reconcile(self.client, self.settings)
         build = install.BUILDS / "abc123"
@@ -188,7 +200,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertIn("`factory config` in its checkout shows the same", first)
 
         needs = pages.needs_you(snap, "f")
-        self.assertIn('href="/projects#repo-local-demo">demo</a></strong> <span class="mark', needs)
+        self.assertIn('href="/projects#repo-local~demo">demo</a></strong> <span class="mark', needs)
         self.assertIn('data-state="failed"', needs)
         self.assertIn("<span>Its settings are refused</span>", needs)  # a shape and a word, never colour alone
         self.assertIn("<strong>What to do:</strong> Fix .factory.toml", needs)

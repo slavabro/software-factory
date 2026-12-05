@@ -1269,8 +1269,7 @@ def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
         if tree is not made:
             made.folder.cleanup()
     try:
-        cfg = config_mod.load(Path(tree.folder.name))
-        cfg.project = tree.project
+        cfg = config_mod.load(Path(tree.folder.name), tree.project)
         yield sdlc.load(cfg)
     finally:
         with _TREES_LOCK:

@@ -388,6 +388,13 @@ class GateTests(Sandbox):
         self.assertFalse((self.base / "h" / "runs").exists())  # nothing was created
         self.assertEqual(cost.run_blockers(repo, "efficiency"), [])  # another capability: not covered
 
+    def test_a_repo_with_its_own_settings_is_held_by_its_budget(self):
+        repo = self.git_repo("shop", '[verify]\ncommands = ["true"]\n')  # its .factory.toml names nothing: its id is read
+        now = dt.datetime.now(UTC).isoformat()
+        self.session([turn("m1", now, usage.RUNS / "local~shop" / "upgrade-20261117-0600", inp=1_000_000, out=0)])
+        self.user('[[budgets]]\nproject = "local/shop"\nmonthly_spend_usd = 1\n')
+        self.assertIn("project local/shop", cost.run_blockers(repo, "upgrade")[0])
+
     def test_department_budgets_steer_and_unrelated_ones_let_it_run(self):
         repo = self.seed()
         self.user('[[budgets]]\ndepartment = "upkeep"\nmonthly_spend_usd = 1\n'
