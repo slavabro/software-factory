@@ -52,6 +52,7 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Home MacBook Pro", page)  # the fleet's name for the machine, never its id or "this machine"
         self.assertIn("2222222", page)
         self.assertIn("no health check in [deploy]", page)
+        self.assertIn("1 product: demo&#x27;s health isn&#x27;t checked.", page)  # not "unknown": none is declared
         self.assertIn('data-live', page)
         status, _, page = self.get("/production/project?project=local/demo")
         self.assertEqual(status, 200)
