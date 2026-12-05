@@ -18,7 +18,7 @@ from engine.readings import Reading
 from engine.desk.pages import shown as with_age
 from engine.desk.pages import (Col, actions, ago, as_of, live_region, project_label, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
-from engine.factory import ci_model, ci_view, ci_words, ui_fmt
+from engine.factory import ci_model, ci_view, ci_words, ui, ui_fmt
 from engine.settings import EngineSettings
 
 State = ci_model.State
@@ -60,14 +60,8 @@ def progress(view: View | None) -> str:
         return '<span class="note">—</span>'
     if not view.stages:
         return '<span class="note">nothing ran</span>'
-    steps = []
-    for st in view.stages:
-        key = STATE_KEY[st.state]
-        name = ((st.checks[0].name if len(st.checks) == 1 else st.name) + " ◆") if st.gate else st.name
-        word = "" if st.state is State.PASSED else f" {ci_words.words.status(key).word.lower()}"
-        steps.append(f'<span class="step{" gate" if st.gate else ""}" data-state="{e(key)}">{mark(key, name + word)}'
-                     "</span>")
-    return '<span class="progress">' + '<span class="arrow" aria-hidden="true">→</span>'.join(steps) + "</span>"
+    return str(ui.progress([((st.checks[0].name if len(st.checks) == 1 else st.name) if st.gate else st.name,
+                             STATE_KEY[st.state], st.gate) for st in view.stages]))
 
 
 def target_word(snap: Snapshot, name: str) -> str:

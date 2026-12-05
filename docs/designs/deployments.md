@@ -92,8 +92,7 @@ url = "https://familyoffice.example"   # as users reach it
 url = "https://familyoffice.example/health"
 expect = 200
 parts = "services"              # where in the JSON each service's state is; absent: the status alone
-timeout_seconds = 5
-from = "home-mbp"               # optional: the machine that probes it, when only it can reach the URL; default the control plane
+timeout_seconds = 5             # probed by the control plane (from another machine: when a product first needs it)
 ```
 
 A second instance is one more table, and an instance may override its environment's settings (one enforces the
@@ -165,8 +164,8 @@ Read against the principles, the model shows these as findings, not as settings:
   under load. The fix, in FamilyOffice: CI builds and pushes images by digest, and the deployer pulls them.
 - **Its deployer polls main** instead of acting on requests, so neither a gate nor waves can hold it (D-21).
 - **It shares its machine** with the factory's control plane and every agent session.
-- **Its health answers only on its own machine** (`localhost:8000`). The probe's `from = "home-mbp"` works today;
-  the instance needs a URL that its users and the control plane can reach.
+- **Its health answers only on its own machine** (`localhost:8000`). It works today because the
+  control plane is the same machine; the instance needs a URL its users and the control plane can reach anywhere.
 
 ## 7. Build order
 

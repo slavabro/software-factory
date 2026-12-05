@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Iterable
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from engine import ops, registry, schedules
@@ -30,7 +30,7 @@ RECENT = 5  # flow runs on the overview
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
 NAV = (("/", "Overview"), ("/projects", "Projects"), ("/backlog", "Backlog"), ("/runs", "Runs"), ("/ci", "CI"),
-       ("/fleet", "Fleet"), ("/costs", "Costs"), ("/engine", "Engine"))
+       ("/production", "Production"), ("/fleet", "Fleet"), ("/costs", "Costs"), ("/engine", "Engine"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
 
@@ -2416,7 +2416,8 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
         rows.append([f"<strong>{e(m.label)}</strong>{here}<div class=\"note\"><code>{e(m.id)}</code>"
                      f"{' · ' + e(report['system']) if report.get('system') else ''}</div>",
                      roles, machine_load(report),
-                     f"<code>{e(report.get('factory') or '—')}</code>", reported, remove])
+                     f"<code>{e(ui_fmt.commit(report.get('factory')) if report.get('factory') else '—')}</code>",
+                     reported, remove])
     n = len(machines)
     finding = (f"{plural(n, 'machine')}, all reporting." if not silent else
                f"{plural(n, 'machine')}; {len(silent)} silent: " + ", ".join(m.label for m in silent) + ".")
@@ -2438,3 +2439,175 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
     body += mechanics([("Registry", f"<code>{e(install.home_form(settings.state / 'registry.db'))}</code>"),
                        ("Machines report", f"every minute; silent after {ui_fmt.duration(readings.READERS['machine.report'].stale)}")])
     return layout("Fleet", "/fleet", settings, None, body)
+
+
+# ---- production: every product's environments, instances, releases and health (docs/designs/deployments.md) -------
+
+ROLLOUT_MARK = {"deployed": ("done", "Deployed"), "running": ("running", "Deploying"), "failed": ("failed", "Failed"),
+                "superseded": ("drained", "Replaced since"), "rolled-back": ("drained", "Rolled back")}
+HEALTH_MARK = {"healthy": ("done", "Healthy"), "degraded": ("degraded", "Degraded"), "down": ("stopped", "Down"),
+               "unknown": ("unknown", "Unknown")}
+
+
+def production_url(project: str) -> str:
+    return "/production/project?" + urlencode({"project": project})
+
+
+def place_words(inst: Any, machines: dict[str, str]) -> str:
+    """Where an instance runs, by the fleet's names: "Home MacBook Pro", or a cluster or cloud service in words."""
+    out = []
+    for p in inst.places:
+        name = machines.get(p.machine, p.machine) if p.kind == "machine" else p.words()
+        unknown = p.kind == "machine" and p.machine not in machines
+        out.append(e(name) + (f' {mark("unknown", "not in the fleet")}' if unknown else "")
+                   + ("" if p.serving else ' <span class="note">(warming, not serving)</span>'))
+    return "<br>".join(out)
+
+
+def health_html(view: Any, quiet: bool = True) -> str:
+    if view.health is None:
+        return '<span class="note">no health check in [deploy]</span>'
+    h = view.health.value
+    if h is None:
+        return shown(view.health, "")
+    key, word = HEALTH_MARK.get(h.state, HEALTH_MARK["unknown"])
+    said = mark(key, word) + (f' <span class="note">{e(h.says)}</span>' if h.says else "")
+    return shown(view.health, said, quiet)
+
+
+def release_html(view: Any) -> str:
+    """What an instance runs: its release (the PR, else the commit) once, since when, and the PR's title."""
+    if view.rollouts.value is None:
+        return shown(view.rollouts, "")  # the record can't be read: said, never "nothing deployed"
+    r = view.running
+    if r is None:
+        return '<span class="note">nothing deployed yet</span>'
+    code = f" <code>{e(r.version[:7])}</code>" if r.pr else ""
+    title = f'<div class="note">{e(r.title[:70])}</div>' if r.title else ""
+    since = (f' <span class="note">since {e(ui_fmt.ago(time.time() - datetime.fromisoformat(r.ended).timestamp()))}'
+             '</span>' if r.ended else "")
+    return f"<strong>{e(r.release)}</strong>{code}{since}{title}"
+
+
+def rollout_progress(r: Any) -> str:
+    """A rollout's outcome first, then its steps as the deployer reported them, else its own last words."""
+    key, word = ROLLOUT_MARK.get(r.outcome, ("unknown", r.outcome))
+    if r.steps:
+        return mark(key, word) + "<div>" + str(ui.progress([(s.name, s.state if s.state in ("passed", "running",
+                                                                                               "failed") else "unknown",
+                                                              False) for s in r.steps])) + "</div>"
+    return mark(key, word) + (f' <span class="note">{e(r.says)}</span>' if r.says else "")
+
+
+def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str]) -> str:
+    """Every product's production in one table: where each instance runs, what it runs, and whether it is healthy."""
+    rows: list[Any] = []
+    reads: list[Any] = []
+    down: list[str] = []
+    unknown: list[str] = []
+    for p in prod.products:
+        name = link(production_url(p.project), p.label)
+        if p.problem:
+            rows.append([name, "—", "—", f'{mark("unknown", "Can’t be read")} <span class="note">{e(p.problem)}</span>',
+                         "", ""])
+            continue
+        for v in p.instances:
+            reads += [v.rollouts] + ([v.health] if v.health else [])
+            state = v.health.value.state if v.health and v.health.value else "unknown"
+            (down if state == "down" else unknown if state == "unknown" else []).append(p.label)
+            env = v.instance.environment + ("" if len(p.environment(v.instance.environment)) == 1
+                                            else f" · {v.instance.name}")
+            rows.append([name, e(env), place_words(v.instance, machines), release_html(v),
+                         health_html(v), shown(v.rollouts, rollout_progress(v.rollouts.value[0])
+                                               if v.rollouts.value else '<span class="note">none recorded</span>',
+                                               quiet=True)])
+    n, broken = len(prod.products), [p.label for p in prod.products if p.problem]
+    said = ([f"{x} is down" for x in down] + [f"{x}'s health is unknown" for x in unknown]
+            + [f"{x}'s settings can't be read" for x in broken])
+    finding = ("No product declares its production yet." if not n else
+               f"{plural(n, 'product')}: " + ("all healthy." if not said else "; ".join(said) + "."))
+    tbl = table([Col("Product", phone=False), Col("Environment"), Col("Runs on"), Col("Release"), Col("Health"),
+                 Col("Last rollout")], rows, empty_text="No product declares [deploy] yet.")
+    body = live_region("production", readings.every(*reads), lede(e(finding)) + (as_of(*reads) if reads else "") + tbl)
+    if prod.undeclared:
+        body += part("Not declared yet", empty(", ".join(e(identity.label(x)) for x in prod.undeclared)
+                                           + " have no <code>[deploy]</code> in .factory.toml, so their production "
+                                             "isn't shown.", "docs/factory-toml.md (Production) has the shape."))
+    return layout("Production", "/production", settings, None, body)
+
+
+def product_production_page(settings: EngineSettings, p: Any, machines: dict[str, str], control_plane: str) -> str:
+    """One product's production in three layers: the decision, the meaning (each environment's instances, the last
+    rollout's steps, the rollouts, what the model says about it), and the mechanics folded."""
+    crumbs = f'<p class="crumbs">{link("/production", "Production")} ›</p>'
+    reads = [x for v in p.instances for x in ([v.rollouts] + ([v.health] if v.health else []))]
+    first = p.instances[0] if p.instances else None
+    if first is None:
+        return layout(f"{p.label} · Production", "/production", settings, None, empty(e(p.problem or "nothing declared")),
+                      crumbs)
+    finding = ""
+    for env in p.deploy.environments:
+        views = p.environment(env.name)
+        if len(views) == 1:
+            v = views[0]
+            where = place_words(v.instance, machines).replace("<br>", " and ")
+            rel = ("— its record can't be read" if v.rollouts.value is None else
+                   v.running.release if v.running else "nothing yet")
+            h = (" its health isn't checked" if v.health is None else
+                 f" {HEALTH_MARK.get(v.health.value.state if v.health.value else 'unknown', HEALTH_MARK['unknown'])[1].lower()}")
+            finding += f"{e(env.name.capitalize())} runs {e(rel)} on {where},{e(h)}. "
+        else:
+            newest = max((v.running for v in views if v.running), key=lambda r: r.started, default=None)
+            on_newest = sum(1 for v in views if newest and v.running and v.running.version == newest.version)
+            healthy = sum(1 for v in views if v.health and v.health.value and v.health.value.state == "healthy")
+            finding += (f"{e(env.name.capitalize())}: {on_newest} of {len(views)} instances on "
+                        f"{e(newest.release if newest else 'no release')}; {healthy} of {len(views)} healthy. ")
+    body = live_region("product-now", readings.every(*reads), lede(finding) + as_of(*reads))
+    for env in p.deploy.environments:
+        rows = []
+        for v in p.environment(env.name):
+            addr = link(v.instance.url, v.instance.url, external=True) if v.instance.url else "—"
+            parts = ""
+            if v.health and v.health.value and v.health.value.parts:
+                parts = '<div class="note">' + " · ".join(
+                    f"{e(k)} {e(HEALTH_MARK.get(s, HEALTH_MARK['unknown'])[1].lower())}"
+                    for k, s in v.health.value.parts.items()) + "</div>"
+            rows.append([e(v.instance.name), place_words(v.instance, machines), addr, release_html(v),
+                         health_html(v, quiet=False) + parts])
+        gate = "every release that passes CI" if env.gate == "auto" else "asks you before each release"
+        body += part(f"{env.name.capitalize()}", f'<p class="note">Gate: {e(gate)} · replay check: '
+                     f'{e(env.replay_check)}</p>' + table([Col("Instance", phone=False), Col("Runs on"), Col("Address"),
+                                                           Col("Release"), Col("Health")], rows))
+    history = []
+    for v in p.instances:
+        for r in (v.rollouts.value or []):
+            history.append([when(datetime.fromisoformat(r.started), settings), f"<strong>{e(r.release)}</strong>"
+                            + (f'<div class="note">{e(r.title[:70])}</div>' if r.title else ""),
+                            e(v.instance.key) if len(p.instances) > 1 else "", rollout_progress(r), took(r.took())])
+    cols = [Col("Started"), Col("Release", phone=False)] + ([Col("Instance")] if len(p.instances) > 1 else []) + \
+        [Col("Outcome"), Col("Took", num=True)]
+    if len(p.instances) == 1:
+        history = [[c for i, c in enumerate(row) if i != 2] for row in history]
+    body += part("Rollouts", live_region("rollouts", readings.every(*reads),
+                                         table(cols, history, empty_text="The record has no rollout yet.")))
+    findings = []
+    if p.deploy.deployer == "polls" and p.deploy.record != "factory-engine":
+        findings.append("Its deployer ships every merge that passes CI by itself, so the factory can't hold a "
+                        "release for your yes or roll it out in waves: that needs a deployer that acts on requests "
+                        "(deployer = \"requests\").")
+    for v in p.instances:
+        if v.instance.health and urlsplit(v.instance.health.url).hostname in ("localhost", "127.0.0.1"):
+            findings.append(f"{v.instance.key}'s health answers only on its own machine "
+                            f"({v.instance.health.url}): give it an address the control plane can reach from "
+                            "anywhere.")
+        if any(pl.machine == control_plane for pl in v.instance.places):
+            findings.append(f"{v.instance.key} shares its machine with the factory's control plane and its agent "
+                            "sessions: a heavy session load can slow or fail a deploy there (Fleet shows the load).")
+    if findings:
+        body += part("Findings", '<ul class="plain">' + "".join(f'<li>{mark("degraded", "Note")} {e(f)}</li>'
+                                                                 for f in findings) + "</ul>")
+    body += mechanics([("Record", e(p.deploy.record)), ("Deployer", e(p.deploy.deployer)),
+                       ("Record names", ", ".join(f"<code>{e(v.instance.record_name)}</code>" for v in p.instances)),
+                       ("Health checks", ", ".join(f"<code>{e(v.instance.health.url)}</code>" for v in p.instances
+                                                    if v.instance.health) or "none")])
+    return layout(f"{p.label} · Production", "/production", settings, None, body, crumbs)

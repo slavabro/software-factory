@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from engine.factory import config
+from engine.factory import gh as factory_gh
 
 from engine.readings import Reading, Readings
 
-GH_TIMEOUT = 15  # seconds a `gh` call may take
 GIT_TIMEOUT = 10
 FACTORY_BRANCH = "factory/"  # the branches factory runs push (sfactory/guard.py holds runs to them)
 PIN_ERE = r"software-factory(\.git)?(@|/archive/)[0-9a-f]{7,40}"  # for git grep -E
@@ -61,24 +61,11 @@ class RepoGitHub:
 
 
 def run_gh(root: Path, *args: str) -> Any:
-    """`gh <args>` in the repo (gh finds the GitHub repo from its remote), parsed JSON; GhError with the reason."""
-    env = dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1")
+    """`gh <args>` in the repo, parsed JSON (sfactory/gh.py, the one GitHub runner); GhError with the reason."""
     try:
-        out = subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True, timeout=GH_TIMEOUT,
-                             stdin=subprocess.DEVNULL, env=env)
-    except FileNotFoundError:
-        raise GhError("gh is not installed or not on the desk's PATH") from None
-    except subprocess.TimeoutExpired:
-        raise GhError(f"gh took longer than {GH_TIMEOUT} s") from None
-    except OSError as e:
-        raise GhError(f"gh could not run: {e}") from None
-    if out.returncode:
-        lines = (out.stderr or out.stdout).strip().splitlines()
-        raise GhError(f"gh failed: {lines[-1][:200] if lines else f'exit {out.returncode}'}")
-    try:
-        return json.loads(out.stdout)
-    except ValueError:
-        raise GhError("gh returned something that isn't JSON") from None
+        return factory_gh.run(root, *args)
+    except factory_gh.GhError as e:
+        raise GhError(str(e)) from None
 
 
 def default_branch(root: Path) -> str:

@@ -153,6 +153,22 @@ def as_of(age: float | None, source: str, error: str = "", stale: bool = False) 
     return f'<p class="as-of note">Read from {e(source)} {e(when)}.</p>'
 
 
+def progress(steps: Sequence[tuple[str, str, bool]]) -> str:
+    """Anything that runs in steps, the one way (a CI run, a rollout, a flow run): each step by its name with its
+    state's shape, `Build ✓ → Replay check ▶ running → Smoke test ◆`. `steps`: (name, status key, is it the gate).
+    A step that passed shows its shape; any other says its state in a word too; the gate stands last, its diamond
+    after its name so the state's shape stands alone."""
+    if not steps:
+        return '<span class="note">no steps reported</span>'
+    out = []
+    for name, key, gate in steps:
+        said = name + (" ◆" if gate else "")
+        if key not in ("passed", "done"):
+            said += f" {status.status(key).word.lower()}"
+        out.append(f'<span class="step{" gate" if gate else ""}" data-state="{e(key)}">{mark(key, said)}</span>')
+    return '<span class="progress">' + '<span class="arrow" aria-hidden="true">→</span>'.join(out) + "</span>"
+
+
 def live(region: str, every: float, body: str) -> str:
     """A part of a page kept current while it is open: desk.js reads the page again every `every` seconds (while the
     tab is visible) and puts this region's new HTML in place. Read-only parts only: never a form being filled."""

@@ -30,11 +30,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .. import gh as gh_mod
 from .model import Health, Job, Kind, Pipeline, Runner, State, Target
 from .providers import Provider, ProviderError
 from .settings import CiSettings
 
-GH_TIMEOUT = 20
 VAR_TARGET, VAR_LIGHT, VAR_HEAVY, VAR_ORDER = "FACTORY_CI_TARGET", "FACTORY_CI_LIGHT", "FACTORY_CI_HEAVY", "FACTORY_CI_ORDER"
 ROUTER_PATH = ".github/workflows/factory-ci-router.yml"
 ROUTER_JOB = "Pick runner"  # the router's job name: the check name deployers and gates already know
@@ -118,28 +118,11 @@ class GitHubActions(Provider):
     # ---- gh ----------------------------------------------------------------------------------------------------
 
     def gh(self, *args: str, method: str = "GET", fields: dict[str, str] | None = None) -> Any:
-        """`gh api` in the checkout ({owner}/{repo} filled in by gh from its remote); parsed JSON, None for none."""
-        cmd = ["gh", "api", "-X", method, *args]
-        for key, value in (fields or {}).items():
-            cmd += ["-f", f"{key}={value}"]
-        env = dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1")
+        """`gh api` in the checkout (sfactory/gh.py), its refusal as a ProviderError."""
         try:
-            out = self._run(cmd, cwd=self.root, capture_output=True, text=True, timeout=GH_TIMEOUT,
-                            stdin=subprocess.DEVNULL, env=env)
-        except FileNotFoundError:
-            raise ProviderError("gh is not installed or not on PATH") from None
-        except subprocess.TimeoutExpired:
-            raise ProviderError(f"GitHub took longer than {GH_TIMEOUT} s") from None
-        if out.returncode:
-            lines = (out.stderr or out.stdout or "").strip().splitlines()
-            raise ProviderError(f"GitHub said: {lines[-1][:200] if lines else f'exit {out.returncode}'}")
-        text = (out.stdout or "").strip()
-        if not text:
-            return None
-        try:
-            return json.loads(text)
-        except ValueError:
-            raise ProviderError("GitHub returned something that isn't JSON") from None
+            return gh_mod.api(self.root, *args, method=method, fields=fields, run_=self._run)
+        except gh_mod.GhError as e:
+            raise ProviderError(str(e)) from None
 
     # ---- reads -------------------------------------------------------------------------------------------------
 

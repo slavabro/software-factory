@@ -22,3 +22,13 @@ jobs = ["Tests + self-check*", "Runtime*", "Engine*"]
 "Tests + self-check*" = "the tools, skills and hooks pass their tests, and skillcheck and the CI router check pass"
 "Runtime*" = "the shared runtime type-checks and passes its tests as an installed package"
 "Engine*" = "the engine's workflows and the Desk type-check and pass their tests"
+
+# Production (docs/designs/deployments.md): the factory's release is the engine build the control plane runs (D-4),
+# read from the engine's own builds; nothing else deploys it.
+[deploy]
+record = "factory-engine"
+order = ["production"]
+
+[deploy.environments.production.instances.default]
+places = [{ kind = "machine", machine = "home-mbp" }]
+record_name = "engine"

@@ -49,7 +49,7 @@ from urllib.parse import unquote, parse_qs, urlencode, urlsplit
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import api, backlog, ops, registry, schedules, tokens
+from engine import api, backlog, ops, production, registry, schedules, tokens
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import backlog_pages, ci_pages, pages, repos
@@ -476,6 +476,16 @@ class Desk:
             read = self.readings.of("flow.usage").peek((view.project_id, view.process))
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read))
+        if path in ("/production", "/production/project"):
+            prod = production.read(settings, self.readings)
+            machines = {m.id: m.label for m in ops.fleet(settings)}
+            if path == "/production":
+                return Response(200, pages.production_page(settings, prod, machines))
+            chosen = next((p for p in prod.products if p.project == args.get("project", "")), None)
+            if chosen is None:
+                return Response(404, pages.message_page(settings, "Not found", "No such product declares [deploy]."))
+            control = next((m.id for m in ops.fleet(settings) if m.control_plane), settings.machine)
+            return Response(200, pages.product_production_page(settings, chosen, machines, control))
         if path == "/fleet":
             done = args.get("done", "")
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
@@ -801,6 +811,10 @@ class Desk:
                                                           "method-not-allowed")), {"Allow": "GET, POST"})
         auth = (req.authorization or "").strip()
         who = tokens.check(settings, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+        if who is None and auth:
+            return answer(401, api.error_json(api.Refused("this token is not taken: revoked, or not this control "
+                                                          "plane's (factory engine token list)", 401, "unauthorized")),
+                          {"WWW-Authenticate": "Bearer"})
         if who is None:
             return answer(401, api.error_json(api.Refused("a token is needed: Authorization: Bearer <token> "
                                                           "(factory engine token new NAME)", 401, "unauthorized")),
@@ -839,7 +853,7 @@ class Desk:
                 return refused_json(api.Refused(str(e), 409, "conflict"))
             if before is not None:
                 return answer(before[0], before[1], {"Idempotent-Replay": "true"})
-        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent)
+        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
         except api.Refused as e:

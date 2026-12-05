@@ -13,15 +13,16 @@ import dataclasses
 import json
 import re
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from temporalio.client import Client
 
-from engine import backlog, ops, registry, tokens
+from engine import backlog, ops, production, registry, tokens
 from engine.factory import board as factory_board
+from engine.readings import Readings
 from engine.factory import identity as factory_identity
 from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
@@ -70,6 +71,7 @@ class Ctx:
     who: str
     on_engine: Callable[[Callable[[Client], Coroutine[Any, Any, Any]]], Any]
     sent: dict[str, Any] | None = None  # the request's JSON as sent (a machine's report keeps its numbers)
+    readings: Readings = field(default_factory=Readings)  # kept reads: the Desk's own (shared with its pages)
 
 
 class Refused(Exception):
@@ -476,6 +478,10 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),
+    Read("production", "/production", "every product's production: instances, releases, health, rollouts",
+         lambda ctx, p: production.read(ctx.settings, ctx.readings)),
+    Read("product-production", "/projects/{project}/production", "one product's production",
+         lambda ctx, p: production.product(ctx.settings, ctx.readings, _project(ctx, p))),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
     Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
          lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),
