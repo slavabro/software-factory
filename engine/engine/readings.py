@@ -39,6 +39,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("costs", "the session transcripts", fresh=120, stale=900),  # the costs page
     Reader("engine.state", "the engine", fresh=60, stale=300),  # its builds, schedules and what waits for you
     Reader("deploy.record", "the deploy record", fresh=120, stale=900, retry=60),  # an instance's rollouts
+    Reader("rollout.run", "the engine", fresh=15, stale=120, retry=15),  # an environment's rollout, as it goes
     Reader("deploy.paused", "the deploy record", fresh=60, stale=900, retry=60),  # an instance paused, and why
     Reader("instance.health", "its health check", fresh=30, stale=180, retry=30),  # an instance's health, from outside
     Reader("machine.report", "each machine's own report", fresh=30, stale=300),  # silent past `stale`: said so

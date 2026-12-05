@@ -477,7 +477,8 @@ class Desk:
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read))
         if path in ("/production", "/production/project"):
-            prod = production.read(settings, self.readings)
+            prod = production.read(settings, self.readings, lambda project, env: self.on_engine(
+                settings, lambda c: production.rollout_run(c, project, env)))
             machines = {m.id: m.label for m in ops.fleet(settings)}
             if path == "/production":
                 return Response(200, pages.production_page(settings, prod, machines))
@@ -486,6 +487,7 @@ class Desk:
                 return Response(404, pages.message_page(settings, "Not found", "No such product declares [deploy]."))
             control = next((m.id for m in ops.fleet(settings) if m.control_plane), settings.machine)
             said = {"production-deploy": "The rollout started; it goes wave by wave.",
+                    "production-approve": "Yes given: the wave's instances are being asked for the release.",
                     "production-rollback": "Asked its deployer to roll back.",
                     "production-pause": "Paused: its deployer starts no rollout until it is resumed.",
                     "production-resume": "Resumed."}.get(args.get("done", ""), "")
@@ -798,7 +800,7 @@ class Desk:
             return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
                                                                            "pr": result.get("url", "")})
         if action.startswith("production-"):
-            for kind in ("deploy.record", "deploy.paused"):
+            for kind in ("deploy.record", "deploy.paused", "rollout.run"):
                 for key in [k for k in self.readings.of(kind).keys() if isinstance(k, tuple) and k[0] == project]:
                     self.readings.of(kind).forget(key)  # read again: the next page shows what it did
             return pages.production_url(project) + "&" + urlencode({"done": action})

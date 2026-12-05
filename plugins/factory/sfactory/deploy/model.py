@@ -24,7 +24,7 @@ class Step:
 class Rollout:
     """One attempt to put a release on an instance, as its deployer reported it."""
 
-    version: str  # the commit, short
+    version: str  # the commit
     started: str  # ISO time
     outcome: str  # deployed | running | failed | superseded
     ended: str | None = None
@@ -33,6 +33,7 @@ class Rollout:
     title: str = ""
     steps: tuple[Step, ...] = ()
     url: str = ""  # where to read more (the deployment's log, the PR)
+    id: str = ""  # the record's own id for this attempt (what a request returns, so its progress can be read)
 
     def took(self) -> float | None:
         if not self.ended or self.ended == self.started:  # a record that keeps one time keeps no duration

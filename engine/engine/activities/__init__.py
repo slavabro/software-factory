@@ -40,5 +40,6 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         prod.plan,
         prod.request,
         prod.check,
+        prod.done,
         sweep_test_servers,
     ]

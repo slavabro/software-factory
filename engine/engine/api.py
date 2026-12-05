@@ -22,6 +22,7 @@ from temporalio.client import Client
 
 from engine import backlog, ops, production, registry, tokens
 from engine.factory import board as factory_board
+from engine.factory import gh as factory_gh
 from engine.readings import Readings
 from engine.factory import identity as factory_identity
 from engine.factory import runlog as factory_runlog
@@ -278,13 +279,21 @@ def _fleet_remove(ctx: Ctx, f: dict[str, str]) -> Any:
 
 
 def _prod(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """A production call whose refusal (ProductionError) is said in the reader's words."""
+    """A production call whose refusal (ProductionError) is said in the reader's words, and GitHub's own refusal
+    or absence (the record) as GitHub said it."""
     def run(ctx: Ctx, f: dict[str, str]) -> Any:
         try:
             return fn(ctx, f)
         except production.ProductionError as e:
             raise Refused(str(e), 409, "refused") from e
+        except factory_gh.GhError as e:
+            raise Refused(f"the record (GitHub) didn't take it: {e}", 502, "record") from e
     return run
+
+
+def _runs(ctx: Ctx) -> Callable[[str, str], Any]:
+    """An environment's rollout run, read on the engine (production.rollout_run)."""
+    return lambda project, env: ctx.on_engine(lambda c: production.rollout_run(c, project, env))
 
 
 INSTANCE = Field("instance", "the instance, environment/instance, e.g. production/default")
@@ -403,6 +412,13 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (P, Field("environment", "e.g. production"), Field("version", "the commit or tag to deploy")),
            preview=_prod(lambda ctx, f: production.deploy_preview(ctx.settings, ctx.readings, _project(ctx, f),
                                                                   _need(f, "environment")[0], _need(f, "version")[0]))),
+    Action("production-approve", "/projects/{project}/production/approve",
+           "say yes to the wave a rollout waits at (an instance whose gate asks)",
+           _prod(lambda ctx, f: ctx.on_engine(lambda c: production.approve(
+               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], int(_need(f, "wave")[0]), ctx.who))),
+           (P, Field("environment", "e.g. production"), Field("wave", "the wave it waits at, from 1")),
+           preview=lambda ctx, f: {"environment": f.get("environment", ""), "wave": f.get("wave", ""),
+                                   "then": "its instances are asked for the release, then soak"}),
     Action("production-rollback", "/projects/{project}/production/rollback",
            "ask an instance's deployer to go back to the release it ran before",
            _prod(lambda ctx, f: production.rollback(ctx.settings, ctx.readings, _project(ctx, f),
@@ -516,9 +532,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),
     Read("production", "/production", "every product's production: instances, releases, health, rollouts",
-         lambda ctx, p: production.read(ctx.settings, ctx.readings)),
+         lambda ctx, p: production.read(ctx.settings, ctx.readings, _runs(ctx))),
     Read("product-production", "/projects/{project}/production", "one product's production",
-         lambda ctx, p: production.product(ctx.settings, ctx.readings, _project(ctx, p))),
+         lambda ctx, p: production.product(ctx.settings, ctx.readings, _project(ctx, p), _runs(ctx))),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
     Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
          lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),

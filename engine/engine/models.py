@@ -159,7 +159,7 @@ class RolloutInput(BaseModel):
 
 class RolloutWave(BaseModel):
     instances: list[str]  # each instance's key, environment/instance
-    record_names: list[str]
+    asks: bool = False  # an instance in it has a gate that asks: a later wave waits for a person's yes
 
 
 class RolloutPlan(BaseModel):
@@ -168,11 +168,21 @@ class RolloutPlan(BaseModel):
 
 
 class RolloutCheck(BaseModel):
-    outcome: str  # the version's newest rollout on the instance: deployed | running | failed | superseded | none
+    outcome: str  # the requested rollout on the instance: deployed | running | failed | superseded | none
     health: str  # healthy | degraded | down | unknown | unchecked
+    paused: str = ""  # why the instance is paused on its record; "" when it isn't
 
 
-class RolloutResult(BaseModel):
-    outcome: str  # done | failed | stopped
-    says: str
-    reached: list[str] = Field(default_factory=list)  # instances that run the release, healthy
+class RolloutProgress(BaseModel):
+    """A rollout as a page shows it: while it runs (the workflow's `progress` query) and once it ended (its result)."""
+
+    version: str
+    by: str
+    outcome: str = "running"  # running | done | failed | stopped
+    doing: str = "planning"  # planning | asking | deploying | soaking | waiting (for a person's yes) | ended
+    since: str = ""  # ISO time `doing` began
+    wave: int = 0  # the wave it is on, from 1
+    waves: int = 0
+    soak_minutes: int = 0
+    says: str = ""  # why it ended, or what it waits for
+    reached: list[str] = Field(default_factory=list)  # instances that run the release and stayed healthy

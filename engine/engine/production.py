@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from engine import ops, schedules
@@ -28,7 +29,7 @@ class EngineBuilds:
     name: str = "factory-engine"
     takes_requests: bool = False  # the factory deploys itself from the Engine page (`factory engine upgrade`)
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> str:
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
         raise NotImplementedError("the engine deploys from its Engine page")
 
     def paused(self, root: Path, record_name: str) -> str | None:
@@ -47,8 +48,8 @@ class EngineBuilds:
             when = datetime.fromtimestamp(at, timezone.utc).isoformat()
             outcome = ("deployed" if build == current else
                        "rolled-back" if current in made and at > made[current] else "superseded")
-            out.append(deploy_model.Rollout(version=commit[:12], started=when, ended=when, outcome=outcome,
-                                            says=f"engine build {build}"))
+            out.append(deploy_model.Rollout(version=commit, started=when, ended=when, outcome=outcome,
+                                            says=f"engine build {build}", id=build))
         return out[:limit]
 
 
@@ -64,10 +65,14 @@ class InstanceView:
 
     @property
     def previous(self) -> Any:
-        """The release it ran before the current one: what a rollback goes back to."""
-        done = [r for r in (self.rollouts.value or []) if r.outcome in ("deployed", "superseded")]
-        current = self.running
-        return next((r for r in done if current is None or r.version != current.version), None)
+        """The release it ran before the current one came: what a rollback goes back to. Found before the current
+        release's first rollout, so a second rollback goes further back, never forward to what was rolled back."""
+        rollouts, current = self.rollouts.value or [], self.running
+        if current is None:
+            return None
+        first = max(i for i, r in enumerate(rollouts) if r.version == current.version)
+        return next((r for r in rollouts[first + 1:] if r.outcome in ("deployed", "superseded")
+                     and r.version != current.version), None)
 
     @property
     def running(self) -> Any:
@@ -81,6 +86,7 @@ class ProductView:
     deploy: Any  # deploy_settings.DeploySettings
     instances: tuple[InstanceView, ...] = ()
     problem: str = ""  # why its [deploy] can't be read
+    rollouts: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → its rollout run (models.RolloutProgress), or None
 
     def environment(self, name: str) -> list[InstanceView]:
         return [i for i in self.instances if i.instance.environment == name]
@@ -92,8 +98,10 @@ class Production:
     undeclared: tuple[str, ...] = field(default_factory=tuple)  # projects with no [deploy]: nothing to show yet
 
 
-def read(settings: EngineSettings, readings: Readings) -> Production:
-    """Every project's production, as its default branch declares it; each read kept and refreshed (readings)."""
+def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str], Any] | None = None) -> Production:
+    """Every project's production, as its default branch declares it; each read kept and refreshed (readings).
+    `runs(project, environment)`: an environment's rollout run (rollout_run, on the engine), for a record that takes
+    requests."""
     products, undeclared = [], []
     for root, project in ops.ci_projects(settings):
         repo = schedules.read_committed(root)
@@ -116,12 +124,15 @@ def read(settings: EngineSettings, readings: Readings) -> Production:
                                    partial(lambda r, n: record.paused(r, n) or "", root, inst.record_name))
                       if record.takes_requests else None)
             views.append(InstanceView(inst, rollouts, health, paused))
-        products.append(ProductView(project, identity.label(project), deploy, tuple(views)))
+        runs_of = ({env.name: readings.get("rollout.run", (project, env.name), partial(runs, project, env.name))
+                    for env in deploy.environments} if runs and record.takes_requests else {})
+        products.append(ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of))
     return Production(tuple(products), tuple(undeclared))
 
 
-def product(settings: EngineSettings, readings: Readings, project: str) -> ProductView | None:
-    return next((p for p in read(settings, readings).products if p.project == project), None)
+def product(settings: EngineSettings, readings: Readings, project: str,
+            runs: Callable[[str, str], Any] | None = None) -> ProductView | None:
+    return next((p for p in read(settings, readings, runs).products if p.project == project), None)
 
 
 # ---- asking: deploy, roll back, pause, resume (the factory asks; the product's deployer acts and reports) ----------
@@ -139,14 +150,15 @@ def setup(settings: EngineSettings, project: str) -> tuple[Path, Any, Any]:
     return root, repo.cfg.deploy, RECORDS[repo.cfg.deploy.record]
 
 
-def _instance(deploy: Any, key: str) -> Any:
+def instance(deploy: Any, key: str) -> Any:
     found = next((i for i in deploy.instances() if i.key == key), None)
     if found is None:
         raise ProductionError(f"no instance {key!r} (environment/instance, as the Production page names it)")
     return found
 
 
-def _asks(record: Any, deploy: Any, what: str) -> None:
+def asks(record: Any, deploy: Any, what: str) -> None:
+    """Refused (ProductionError) unless the record and its deployer take this ask."""
     if not record.takes_requests:
         raise ProductionError(f"its record ({deploy.record}) takes no requests: it deploys another way")
     if what != "pause" and deploy.deployer != "requests":
@@ -157,15 +169,21 @@ def _asks(record: Any, deploy: Any, what: str) -> None:
 def deploy_preview(settings: EngineSettings, readings: Readings, project: str, environment: str,
                    version: str) -> dict[str, Any]:
     _, deploy, record = setup(settings, project)
-    _asks(record, deploy, "deploy")
+    asks(record, deploy, "deploy")
     env = next((e for e in deploy.environments if e.name == environment), None)
     if env is None:
         raise ProductionError(f"no environment {environment!r}")
     view = product(settings, readings, project)
-    now = {v.instance.key: (v.running.release if v.running else "nothing") for v in (view.instances if view else ())
-           if v.instance.environment == environment}
-    return {"environment": environment, "release": version, "now": now, "gate": env.gate,
-            "waves": [list(w) for w in env.waves], "soak_minutes": env.soak_minutes}
+    views = [v for v in (view.instances if view else ()) if v.instance.environment == environment]
+    paused = {v.instance.key: v.paused.value for v in views if v.paused is not None and v.paused.value}
+    if paused:
+        raise ProductionError("paused, so its deployer would act on nothing: "
+                              + "; ".join(f"{k} ({why})" for k, why in paused.items()) + ". Resume it first.")
+    asking = [i.name for i in env.instances if i.gate == "ask"]
+    return {"environment": environment, "release": version,
+            "now": {v.instance.key: (v.running.release if v.running else "nothing") for v in views},
+            "waves": [list(w) for w in env.waves], "soak_minutes": env.soak_minutes,
+            "asks_again": [n for n in asking if not any(n in w for w in env.waves[:1])]}
 
 
 async def deploy(client: Any, settings: EngineSettings, project: str, environment: str, version: str,
@@ -174,29 +192,36 @@ async def deploy(client: Any, settings: EngineSettings, project: str, environmen
     from engine.models import RolloutInput
     from engine.settings import TASK_QUEUE
     _, deploy_set, record = setup(settings, project)
-    _asks(record, deploy_set, "deploy")
-    wid = f"rollout/{project}/{environment}/{version}"
-    await client.start_workflow("RolloutWorkflow", RolloutInput(project=project, environment=environment,
-                                                                 version=version, by=who),
-                                id=wid, task_queue=TASK_QUEUE)
+    asks(record, deploy_set, "deploy")
+    from temporalio.exceptions import WorkflowAlreadyStartedError
+
+    from engine.workflows.rollout import rollout_id
+    wid = rollout_id(project, environment)
+    try:
+        await client.start_workflow("RolloutWorkflow", RolloutInput(project=project, environment=environment,
+                                                                     version=version, by=who),
+                                    id=wid, task_queue=TASK_QUEUE)
+    except WorkflowAlreadyStartedError:
+        raise ProductionError(f"a rollout is already going through {environment}: one at a time "
+                              "(the Production page shows where it is)") from None
     ops.log_action(settings, who, "production-deploy", f"{project}/{environment}", None, version)
     return {"rollout": wid}
 
 
 def rollback_preview(settings: EngineSettings, readings: Readings, project: str, key: str) -> dict[str, Any]:
     _, deploy, record = setup(settings, project)
-    _asks(record, deploy, "rollback")
+    asks(record, deploy, "rollback")
     view = product(settings, readings, project)
     v = next((x for x in (view.instances if view else ()) if x.instance.key == key), None)
     if v is None or v.running is None or v.previous is None:
         raise ProductionError(f"{key} has no earlier release to go back to")
-    return {"instance": key, "now": v.running.release, "back_to": v.previous.release, "version": v.previous.version}
+    return {"instance": key, "now": v.running.release, "back_to": v.previous.release, "commit": v.previous.version}
 
 
 def rollback(settings: EngineSettings, readings: Readings, project: str, key: str, who: str) -> dict[str, Any]:
     plan = rollback_preview(settings, readings, project, key)
     root, deploy, record = setup(settings, project)
-    url = record.request(root, _instance(deploy, key).record_name, plan["version"], True, who)
+    url = record.request(root, instance(deploy, key).record_name, plan["commit"], True, who)["url"]
     ops.log_action(settings, who, "production-rollback", f"{project}/{key}", plan["now"], plan["back_to"])
     return {"requested": url, **plan}
 
@@ -205,10 +230,45 @@ def pause(settings: EngineSettings, project: str, key: str, reason: str | None, 
     """Pause (a reason) or resume (None) an instance: its record keeps the state, which its deployer reads before
     every rollout; logged."""
     root, deploy, record = setup(settings, project)
-    _asks(record, deploy, "pause")
-    inst = _instance(deploy, key)
+    asks(record, deploy, "pause")
+    inst = instance(deploy, key)
     before = record.paused(root, inst.record_name)
     record.set_paused(root, inst.record_name, reason)
     ops.log_action(settings, who, "production-pause" if reason else "production-resume", f"{project}/{key}",
                    before, reason)
     return {"instance": key, "paused": reason or ""}
+
+
+async def rollout_run(client: Any, project: str, environment: str) -> Any:
+    """The environment's rollout run as a page shows it (models.RolloutProgress): where a running one is, how the
+    last one ended; None when it never had one."""
+    from temporalio.client import WorkflowExecutionStatus
+    from temporalio.service import RPCError, RPCStatusCode
+
+    from engine.models import RolloutProgress
+    from engine.workflows.rollout import rollout_id
+    handle = client.get_workflow_handle(rollout_id(project, environment))
+    try:
+        desc = await handle.describe()
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            return None
+        raise
+    if desc.status == WorkflowExecutionStatus.RUNNING:
+        return await handle.query("progress", result_type=RolloutProgress)
+    if desc.status == WorkflowExecutionStatus.COMPLETED:
+        return await handle.result(result_type=RolloutProgress)
+    ended = (desc.status.name if desc.status else "ended").lower().replace("_", " ")
+    return RolloutProgress(version="", by="", outcome="stopped", doing="ended", says=f"the run was {ended}")
+
+
+async def approve(client: Any, settings: EngineSettings, project: str, environment: str, wave: int,
+                  who: str) -> dict[str, Any]:
+    """A person's yes to the wave a rollout waits at; logged."""
+    from engine.workflows.rollout import rollout_id
+    run = await rollout_run(client, project, environment)
+    if run is None or run.outcome != "running" or run.doing != "waiting" or run.wave != wave:
+        raise ProductionError(f"no rollout through {environment} waits for a yes to wave {wave}")
+    await client.get_workflow_handle(rollout_id(project, environment)).signal("approve", wave)
+    ops.log_action(settings, who, "production-approve", f"{project}/{environment}", run.version, f"wave {wave}")
+    return {"environment": environment, "wave": wave, "release": run.version}

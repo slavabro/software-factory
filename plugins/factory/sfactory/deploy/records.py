@@ -49,10 +49,10 @@ def rollout_of(deployment: dict[str, Any], statuses: list[dict[str, Any]], pr: t
     if outcome == "superseded":  # when it stopped serving is not when it was deployed: the success before says that
         done = next((s for s in statuses if s.get("state") == "success"), None)
         ended = _iso(done["created_at"]) if done else None
-    return Rollout(version=str(deployment.get("sha", ""))[:12], started=_iso(deployment["created_at"]),
+    return Rollout(version=str(deployment.get("sha", "")), started=_iso(deployment["created_at"]),
                    outcome=outcome, ended=ended, says=str(last.get("description") or ""),
                    pr=pr[0] if pr else None, title=pr[1] if pr else "", steps=tuple(steps),
-                   url=str(last.get("log_url") or ""))
+                   url=str(last.get("log_url") or ""), id=str(deployment.get("id", "")))
 
 
 _PRS: dict[tuple[str, str], tuple[int, str]] = {}  # (checkout, commit) → its merged PR: a merged commit never changes
@@ -99,7 +99,7 @@ class Record(Protocol):
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]: ...
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> str: ...
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]: ...
 
     def paused(self, root: Path, record_name: str) -> str | None: ...
 
@@ -117,14 +117,16 @@ class GitHubDeployments:
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]:
         return github_deployments(root, record_name, limit)
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> str:
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
         """Ask for `version` on the environment: a deployment of that commit or tag, with who asked and whether it
-        rolls back. The deployer does the rest and reports in its statuses; this returns the deployment's URL."""
+        rolls back. The deployer does the rest and reports in its statuses. Returns the deployment's id (its rollout's
+        `id`, which its progress is read by), its commit and its URL."""
         made = gh.api(root, "repos/{owner}/{repo}/deployments", method="POST", body={
             "ref": version, "environment": record_name, "task": "deploy", "auto_merge": False,
             "required_contexts": [], "payload": {"requested_by": by, "rollback": rollback},
             "description": ("roll back" if rollback else "deploy") + f", asked by {by} through the factory"})
-        return str((made or {}).get("url", ""))
+        made = made or {}
+        return {"id": str(made.get("id", "")), "commit": str(made.get("sha", "")), "url": str(made.get("url", ""))}
 
     def paused(self, root: Path, record_name: str) -> str | None:
         env = urllib.parse.quote(record_name, safe="")

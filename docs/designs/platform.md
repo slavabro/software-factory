@@ -194,12 +194,16 @@ Each step is one or more PRs, each landing with its own review and green CI.
    - the Production page;
    - `ui.progress` for every kind of run.
 6. **Production actions**, built 2026-12-05 (the factory side): `Record.request`, `paused` and `set_paused`
-   (GitHub Deployments: a deployment per request, the paused state an environment variable the deployer reads
-   before every rollout); actions production-deploy (a `RolloutWorkflow`: waves, each after the last stayed healthy
-   for its soak), production-rollback, production-pause and production-resume, each previewed; the Desk's buttons
-   in each instance's row. Deploys and rollbacks are refused, with why, for a deployer that polls main. Still the
-   principal's to decide: D-21 (FamilyOffice's deployer acting on requests instead of main) and the GitHub App
-   that keeps the gate to the factory's own requests. Was planned as:
+   (GitHub Deployments: a deployment per request, followed by its id; the paused state the environment's variable
+   `FACTORY_DEPLOY_PAUSED`, which the deployer reads before every rollout and sets for its own pauses); actions
+   production-deploy (a `RolloutWorkflow` per environment: waves, each after the last stayed healthy for its soak; it
+   stops, saying why, on a failure, a pause or a rollback by hand), production-approve (a later wave whose instance
+   asks), production-rollback, production-pause and production-resume, each previewed; the Desk's buttons in each
+   instance's row, and each environment's rollout as it goes. Deploys and rollbacks are refused, with why, for a
+   deployer that polls main. FamilyOffice's deployer reports each step and owns its pause on the record. Still the
+   principal's to decide: D-21 (FamilyOffice's deployer acting on requests instead of main) and the GitHub App that
+   keeps the gate to the factory's own requests (until then the gate holds on the factory's side only). Was planned
+   as:
    - the GitHub App;
    - deploy, roll back, pause and resume;
    - waves as an engine workflow;

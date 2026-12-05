@@ -219,13 +219,14 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
     return out + (' <span class="note">(its pins differ)</span>' if len(pins) > 1 else "")
 
 
-ACTIONS = ("production-deploy", "production-rollback", "production-pause", "production-resume",
+ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings",
            "task-act", "task-sync", "tasks-settings")
-CONFIRM = ("production-deploy", "production-rollback", "production-resume", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
+CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-resume",
+           "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
            "draft-publish", "template-override", "ci-use", "ci-settings", "task-act", "tasks-settings")
 
 
@@ -2579,7 +2580,14 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                          health_html(v, quiet=False) + parts, instance_actions(p.project, v, p.deploy.deployer, form)])
         gate = "every release that passes CI" if env.gate == "auto" else "asks you before each release"
         release = ""
-        if form and p.deploy.deployer == "requests":
+        run = p.rollouts.get(env.name)
+        if run is not None:
+            release += live_region(f"rollout-{env.name}", readings.every(run), rollout_run_html(run, settings))
+            r = run.value
+            if form and r is not None and r.outcome == "running" and r.doing == "waiting":
+                release += actions(confirm_button("production-approve", {"project": p.project, "environment": env.name,
+                                                                         "wave": str(r.wave)}, f"Yes to wave {r.wave}…"))
+        if form and p.deploy.deployer == "requests" and not (run and run.value and run.value.outcome == "running"):
             field = ('<label class="field">Release<input type="text" name="version" required '
                      'placeholder="a commit or a tag"></label>')
             release = actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name},
@@ -2622,16 +2630,28 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     return layout(f"{p.label} · Production", "/production", settings, None, body, crumbs)
 
 
+PREVIEW_WORDS = {"now": "Runs now", "back_to": "Goes back to", "release": "Release", "environment": "Environment",
+                 "instance": "Instance", "waves": "Waves, in order", "soak_minutes": "Each wave stays healthy for",
+                 "asks_again": "Asks you again before", "paused": "Paused because", "until": "Until",
+                 "resumes": "Then", "then": "Then", "wave": "Wave"}
+PREVIEW_UNITS = {"soak_minutes": " min"}
+PREVIEW_HIDDEN = {"commit"}  # mechanics the API answers with; the page names the release instead
+
+
 def preview_rows(preview: dict[str, Any]) -> str:
-    """Any action's preview (api.py), as rows a person reads before it is made: each name in words, each value as
-    text (a list joined, a mapping as its pairs)."""
+    """Any action's preview (api.py), as rows a person reads before it is made: each name in words (PREVIEW_WORDS,
+    else the key made readable), each value as text: a mapping as its pairs, a list of lists numbered (waves), a
+    list joined; nothing is a dash."""
     def words(v: Any) -> str:
         if isinstance(v, dict):
             return "; ".join(f"{k}: {words(x)}" for k, x in v.items()) or "—"
+        if isinstance(v, (list, tuple)) and v and all(isinstance(x, (list, tuple)) for x in v):
+            return " · ".join(f"{i}: {words(x)}" for i, x in enumerate(v, 1))
         if isinstance(v, (list, tuple)):
-            return " → ".join(words(x) for x in v) or "—"
+            return ", ".join(words(x) for x in v) or "—"
         return str(v) if v not in (None, "") else "—"
-    return facts([(e(k.replace("_", " ").capitalize()), e(words(v))) for k, v in preview.items()])
+    return facts([(e(PREVIEW_WORDS.get(k, k.replace("_", " ").capitalize())), e(words(v) + PREVIEW_UNITS.get(k, "")))
+                  for k, v in preview.items() if k not in PREVIEW_HIDDEN])
 
 
 def confirm_preview(settings: EngineSettings, says: str, action: str, preview: dict[str, Any], fields: dict[str, str],
@@ -2639,6 +2659,33 @@ def confirm_preview(settings: EngineSettings, says: str, action: str, preview: d
     """A change shown before it is made, from its own preview: what it does, then what it would change."""
     body = f"<p>{e(says.capitalize())}.</p>" + preview_rows(preview)
     return confirm_page(settings, says.capitalize() + "?", body, action, fields, "Yes, do it", form, back)
+
+
+ROLLOUT_RUN_MARK = {"running": ("running", "Rolling out"), "done": ("done", "Rolled out"),
+                    "failed": ("failed", "Failed"), "stopped": ("stopped", "Stopped")}
+
+
+def rollout_run_html(run: Any, settings: EngineSettings) -> str:
+    """An environment's rollout as a line: where a running one is (its wave, what it does, since when), or how the
+    last one ended. A reading; "" when it never had one."""
+    if run.error and run.value is None:
+        return f'<p class="note">{mark("unknown", "Unknown")} its rollout can\'t be read: {e(run.error)}</p>'
+    r = run.value
+    if r is None:
+        return ""
+    icon, word = ROLLOUT_RUN_MARK.get(r.outcome, ROLLOUT_RUN_MARK["stopped"])
+    release = f"<strong>{e(r.version[:7])}</strong>" if r.version else ""
+    if r.outcome == "running":
+        wave = f"wave {r.wave} of {r.waves}" if r.waves else ""
+        doing = {"planning": "planning its waves", "asking": "asking its instances",
+                 "deploying": "its instances are deploying",
+                 "soaking": f"each instance must stay healthy for {r.soak_minutes} min",
+                 "waiting": "waits for your yes"}.get(r.doing, r.doing)
+        since = f", since {ago(time.time() - datetime.fromisoformat(r.since).timestamp())}" if r.since else ""
+        line = f"{mark(icon, word)} {release} — {e(', '.join(x for x in (wave, doing) if x))}{e(since)}"
+    else:
+        line = f"Last rollout: {mark(icon, word)} {release} — {e(r.says)}"
+    return f"<p>{line}</p>"
 
 
 def instance_actions(project: str, v: Any, deployer: str, form: str) -> str:

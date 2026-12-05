@@ -145,6 +145,7 @@ places = [{ kind = "machine", machine = "home-mbp" }]   # a fleet machine; or ku
                                                          # while it warms up during a move
 record_name = "production"      # its environment's name in the record; default "<environment>/<instance>"
 url = "https://app.example"
+gate = "ask"                    # its own gate (default: its environment's): a later wave holding it waits for a yes
 
 [deploy.environments.production.instances.default.health]
 url = "https://app.example/health"   # read from outside, by the control plane
@@ -152,6 +153,10 @@ expect = 200
 parts = "services"              # where in its JSON each service's state is
 timeout_seconds = 5
 ```
+
+A deployer that takes requests acts on the factory's deployments and reports each step as a status; every deployer
+honours a pause by reading its environment's variable `FACTORY_DEPLOY_PAUSED` before a rollout, and sets it for its
+own pauses (docs/designs/deployments.md §4).
 
 ## Capability specs (`[specs]`)
 
