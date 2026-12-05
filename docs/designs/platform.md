@@ -182,7 +182,11 @@ Each step is one or more PRs, each landing with its own review and green CI.
      every minute, as itself only; the registry keeps it with its time, and past the reader's `stale` it is silent;
    - `factory fleet login|get|do`: the CLI on any joined machine, through the API, with a person's token;
    - the Fleet page: every machine, its roles (changed in its row), load, factory version and last report.
-5. **Production, read-only** (deployments.md):
+5. **Production, read-only** (deployments.md), built 2026-12-05: `sfactory/deploy` (settings, model, records:
+   `github-deployments` and `factory-engine`, health probes), `engine/production.py` on readings (`deploy.record`,
+   `instance.health`), the Production pages, `ui.progress` shared by CI and rollouts, reads `/production` and
+   `/projects/{project}/production`. Health is probed from the control plane; probing from another machine waits for
+   its first need.
    - the model with environments, instances, places, services and waves;
    - `[deploy]` and its validator;
    - the GitHub Deployments record;

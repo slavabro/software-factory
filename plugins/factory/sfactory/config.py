@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import costconfig, identity
 from .ci import settings as ci_settings
+from .deploy import settings as deploy_settings
 
 CONFIG_NAME = ".factory.toml"
 
@@ -184,6 +185,7 @@ class Config:
     efficiency: Efficiency = field(default_factory=Efficiency)
     cost: costconfig.CostConfig = field(default_factory=costconfig.CostConfig)  # [cost] [departments.*] [[budgets]]
     ci: ci_settings.CiSettings = field(default_factory=ci_settings.CiSettings)  # [ci]: sfactory/ci/settings.py
+    deploy: deploy_settings.DeploySettings = field(default_factory=deploy_settings.DeploySettings)  # [deploy]
 
 
 class ConfigError(ValueError):
@@ -210,10 +212,10 @@ COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfa
 
 def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
-        if section in COST_SECTIONS or section == "ci":
+        if section in COST_SECTIONS or section in ("ci", "deploy"):
             continue  # parse() checks them through costconfig and ci.settings
         if section not in SECTIONS:
-            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci"})
+            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci", "deploy"})
             raise ConfigError(f"{path}: unknown section [{section}] (known: {', '.join(known)})")
         if not isinstance(body, dict):
             raise ConfigError(f"{path}: [{section}] must be a table")
@@ -372,5 +374,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     try:
         cfg.ci = ci_settings.parse(raw.get("ci"), path, cfg.project)
     except ci_settings.CiSettingsError as exc:
+        raise ConfigError(str(exc)) from None
+    try:
+        cfg.deploy = deploy_settings.parse(raw.get("deploy"), path)
+    except deploy_settings.DeploySettingsError as exc:
         raise ConfigError(str(exc)) from None
     return cfg

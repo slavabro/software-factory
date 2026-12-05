@@ -10,7 +10,7 @@ PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "factory"
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
-from sfactory import agent, brief, config, cost, events, flow, identity, outputs, runlog, runner, sdlc, sdlcdiff, sources, templates, usage  # noqa: E402,E501
+from sfactory import agent, brief, config, gh, cost, events, flow, identity, outputs, runlog, runner, sdlc, sdlcdiff, sources, templates, usage  # noqa: E402,E501
 from sfactory import engine as install  # noqa: E402
 from sfactory import board, status  # noqa: E402
 from sfactory.tasks import model as tasks_model, port as tasks_port, settings as tasks_settings  # noqa: E402
@@ -18,6 +18,8 @@ from sfactory.tasks import store as tasks_store  # noqa: E402
 from sfactory.ci import cli as ci_words, control as ci, graph as ci_graph, model as ci_model  # noqa: E402
 from sfactory.ci import providers as ci_providers, settings as ci_settings, view as ci_view, write as ci_write  # noqa: E402
 from sfactory.ui import fmt as ui_fmt, html as ui, tokens as ui_tokens  # noqa: E402
+from sfactory.deploy import health as deploy_health, model as deploy_model, records as deploy_records  # noqa: E402
+from sfactory.deploy import settings as deploy_settings  # noqa: E402
 
-__all__ = ["agent", "board", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_fmt", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "config", "cost", "events", "flow", "identity", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status",
+__all__ = ["agent", "board", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_settings", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_fmt", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "config", "cost", "events", "flow", "identity", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status",
            "templates", "usage"]

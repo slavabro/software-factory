@@ -118,6 +118,41 @@ jobs = ["*Tests"]
 What runs unattended, and when, is not here: it is the repo's flows (`.factory/processes/*.json`, with `schedule:` and
 `event:` triggers; [factory-sdlc.md](factory-sdlc.md)).
 
+## Production (`[deploy]`)
+
+What should run where, as the product promises it; the factory reads what does from a record and health probes and
+never deploys (docs/designs/deployments.md). The Desk's Production page and `factory engine get /production` show it.
+
+```toml
+[deploy]
+record = "github-deployments"   # where rollouts are read from: github-deployments | factory-engine
+deployer = "polls"              # requests | polls: polls = it ships every merge that passes CI by itself
+order = ["production"]          # the promotion order; each name has its table below
+
+[deploy.services]               # an instance's parts; data = true for the ones that hold data
+api = {}
+db = { data = true }
+
+[deploy.environments.production]
+gate = "auto"                   # auto | ask (ask, and more than one instance, need deployer = "requests")
+replay_check = "report"         # report | enforce
+waves = [["default"]]           # instances in order; "*" is every instance not named before
+soak_minutes = 30
+
+[deploy.environments.production.instances.default]
+places = [{ kind = "machine", machine = "home-mbp" }]   # a fleet machine; or kubernetes (cluster, namespace),
+                                                         # or cloud (provider, service, region); serving = false
+                                                         # while it warms up during a move
+record_name = "production"      # its environment's name in the record; default "<environment>/<instance>"
+url = "https://app.example"
+
+[deploy.environments.production.instances.default.health]
+url = "https://app.example/health"   # read from outside, by the control plane
+expect = 200
+parts = "services"              # where in its JSON each service's state is
+timeout_seconds = 5
+```
+
 ## Capability specs (`[specs]`)
 
 One file per capability, `<dir>/<capability>.md` (`CLAUDE.md` and `README.md` there are the folder's own notes):
