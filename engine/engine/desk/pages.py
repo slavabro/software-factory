@@ -2507,8 +2507,7 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
     """Every product's production in one table: where each instance runs, what it runs, and whether it is healthy."""
     rows: list[Any] = []
     reads: list[Any] = []
-    down: list[str] = []
-    unknown: list[str] = []
+    seen: dict[str, list[str]] = {"down": [], "unknown": [], "healthy": [], "unchecked": []}  # each product's states
     for p in prod.products:
         name = link(production_url(p.project), p.label)
         if p.problem:
@@ -2517,8 +2516,9 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
             continue
         for v in p.instances:
             reads += [v.rollouts] + ([v.health] if v.health else [])
-            state = v.health.value.state if v.health and v.health.value else "unknown"
-            (down if state == "down" else unknown if state == "unknown" else []).append(p.label)
+            state = ("unchecked" if v.health is None else v.health.value.state if v.health.value else "unknown")
+            seen["down" if state == "down" else "unknown" if state == "unknown" else
+                 "unchecked" if state == "unchecked" else "healthy"].append(p.label)
             env = v.instance.environment + ("" if len(p.environment(v.instance.environment)) == 1
                                             else f" · {v.instance.name}")
             rows.append([name, e(env), place_words(v.instance, machines), release_html(v),
@@ -2526,10 +2526,19 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
                                                if v.rollouts.value else '<span class="note">none recorded</span>',
                                                quiet=True)])
     n, broken = len(prod.products), [p.label for p in prod.products if p.problem]
-    said = ([f"{x} is down" for x in down] + [f"{x}'s health is unknown" for x in unknown]
-            + [f"{x}'s settings can't be read" for x in broken])
+    def each(state: str) -> list[str]:
+        """The products in this state and no worse one (a product with a down instance is down), once each."""
+        worse = {"down": [], "unknown": ["down"], "healthy": ["down", "unknown"],
+                 "unchecked": ["down", "unknown", "healthy"]}[state]
+        return list(dict.fromkeys(x for x in seen[state] if not any(x in seen[w] for w in worse)))
+    healthy, unchecked = each("healthy"), each("unchecked")
+    said = ([f"{x} is down" for x in each("down")] + [f"{x}'s health can't be read" for x in each("unknown")]
+            + [f"{x}'s settings can't be read" for x in broken]
+            + ([f"{', '.join(healthy)} healthy"] if healthy else [])
+            + [f"{x}'s health isn't checked" for x in unchecked])
     finding = ("No product declares its production yet." if not n else
-               f"{plural(n, 'product')}: " + ("all healthy." if not said else "; ".join(said) + "."))
+               f"{plural(n, 'product')}: " + ("all healthy." if healthy and len(said) == 1 and not unchecked
+                                              and len(healthy) == n else "; ".join(said) + "."))
     tbl = table([Col("Product", phone=False), Col("Environment"), Col("Runs on"), Col("Release"), Col("Health"),
                  Col("Last rollout")], rows, empty_text="No product declares [deploy] yet.")
     body = live_region("production", readings.every(*reads), lede(e(finding)) + (as_of(*reads) if reads else "") + tbl)
