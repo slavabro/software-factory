@@ -546,6 +546,57 @@ def _systemd_unit(description: str, spec: dict, policy: str) -> str:
     )
 
 
+AGENT_LABEL = f"{LABEL}.agent"  # a joined machine's factory agent (sfactory/agent.py): reports every minute
+
+
+def agent_service() -> dict:
+    """The factory agent on a joined machine: `factory fleet agent` from this checkout, restarted when it stops."""
+    log = state_dir() / "agent.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    return {"Label": AGENT_LABEL, "ProgramArguments": [str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"],
+            "WorkingDirectory": str(FACTORY), "EnvironmentVariables": service_env(), "RunAtLoad": True,
+            "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "ProcessType": "Background",
+            "StandardOutPath": str(log), "StandardErrorPath": str(log)}
+
+
+def start_agent() -> str:
+    """Install and start the factory agent's service (launchd or systemd --user); what it is, in words."""
+    spec = agent_service()
+    if sys.platform == "darwin":
+        path = _plist_for(AGENT_LABEL)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(plistlib.dumps(spec))
+        error = _launchd_reload(AGENT_LABEL, path, 10)
+        if error:
+            raise SystemExit(f"factory fleet: the agent did not start: {error}")
+        return f"launchd {AGENT_LABEL}"
+    if shutil.which("systemctl"):
+        unit = _unit_for(AGENT_LABEL)
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text(_systemd_unit("software factory agent", spec, "Restart=on-failure\nRestartSec=30\n"))
+        for step in (["daemon-reload"], ["enable", unit.name], ["restart", unit.name]):
+            proc = _run(["systemctl", "--user", *step], capture_output=True)
+            if proc.returncode:
+                why = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-300:]
+                return f"its service did not start (systemctl {step[0]}: {why}); run `factory fleet agent` yourself"
+        _linger()
+        return f"systemd {unit.name}"
+    return "no launchd or systemd here: run `factory fleet agent` yourself"
+
+
+def stop_agent() -> str:
+    """Stop and remove the factory agent's service; what was done, in words."""
+    if sys.platform == "darwin":
+        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{AGENT_LABEL}"], capture_output=True)
+        _plist_for(AGENT_LABEL).unlink(missing_ok=True)
+        return f"stopped launchd {AGENT_LABEL}"
+    if shutil.which("systemctl"):
+        _run(["systemctl", "--user", "disable", "--now", f"{AGENT_LABEL}.service"], capture_output=True)
+        _unit_for(AGENT_LABEL).unlink(missing_ok=True)
+        return f"stopped systemd {AGENT_LABEL}.service"
+    return "no agent service here"
+
+
 def _linger() -> None:
     # Without lingering, user services stop at logout; enabling it may need the admin's consent.
     if _run(["loginctl", "enable-linger"], capture_output=True).returncode:

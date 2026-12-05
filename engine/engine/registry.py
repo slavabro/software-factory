@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from engine.settings import EngineSettings
+from engine.settings import MACHINE_ID, EngineSettings
 
 CONTROL_PLANE = "control-plane"
 ROLES = {  # role → what it means, in the reader's words
@@ -154,3 +154,67 @@ def set_machine(settings: EngineSettings, machine_id: str, label: str | None = N
     return before, after
 
 
+
+
+def join(settings: EngineSettings, machine_id: str, label: str) -> Machine:
+    """A machine joins the fleet (its join code already checked): no role until one is chosen for it."""
+    if not MACHINE_ID.fullmatch(machine_id):
+        raise RegistryError(f"{machine_id!r} is not a fleet id: lowercase letters, digits and hyphens")
+    label = "".join(c for c in (label or "") if c.isprintable()).strip()[:60] or machine_id
+    with _db(settings) as con:
+        if con.execute("SELECT 1 FROM machines WHERE id = ?", (machine_id,)).fetchone():
+            raise RegistryError(f"{machine_id} is in the fleet already: remove it first to join it again")
+        con.execute("INSERT INTO machines (id, label, roles, joined_at) VALUES (?, ?, '[]', ?)",
+                    (machine_id, label, _now()))
+    found = get(settings, machine_id)
+    assert found is not None
+    return found
+
+
+REPORT: dict[str, tuple[type | tuple[type, ...], float, float]] = {  # what a machine says about itself: type, bounds
+    "system": (str, 0, 100),  # text: its length
+    "cores": (int, 1, 4096),
+    "memory_bytes": (int, 0, 2**60),
+    "load": ((int, float), 0, 1e6),  # the last minute's average of runnable work
+    "factory": (str, 0, 40),
+}
+
+
+def check_report(sent: dict[str, Any]) -> dict[str, Any]:
+    """A machine's report as the registry keeps it: only what REPORT names, each of its type and within bounds;
+    RegistryError says what is wrong (a page never meets a value it can't show)."""
+    out: dict[str, Any] = {}
+    for key, value in sent.items():
+        if key not in REPORT:
+            raise RegistryError(f"{key}: not part of a report (it has {', '.join(REPORT)})")
+        kind, low, high = REPORT[key]
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, kind):
+            raise RegistryError(f"{key}: not a {'text' if kind is str else 'number'}")
+        size = float(len(value)) if isinstance(value, str) else float(value) if isinstance(value, (int, float)) else -1.0
+        if not low <= size <= high:
+            raise RegistryError(f"{key}: out of bounds")
+        out[key] = value.strip() if isinstance(value, str) else value
+    return out
+
+
+def report(settings: EngineSettings, machine_id: str, observed: dict[str, Any]) -> None:
+    """What a machine observes about itself, as it last said it, with when (its silence is read from that)."""
+    kept = check_report(observed)
+    with _db(settings) as con:
+        if con.execute("UPDATE machines SET reported_at = ?, report = ? WHERE id = ?",
+                       (_now(), json.dumps(kept), machine_id)).rowcount == 0:
+            raise RegistryError(f"no machine {machine_id!r} in the fleet")
+
+
+def remove(settings: EngineSettings, machine_id: str) -> Machine:
+    """A machine leaves the fleet; the control plane can't (it holds the registry)."""
+    before = get(settings, machine_id)
+    if before is None:
+        raise RegistryError(f"no machine {machine_id!r} in the fleet")
+    if before.control_plane:
+        raise RegistryError(f"{machine_id} is the control plane: it holds the registry and can't leave it")
+    with _db(settings) as con:
+        con.execute("DELETE FROM machines WHERE id = ?", (machine_id,))
+    return before

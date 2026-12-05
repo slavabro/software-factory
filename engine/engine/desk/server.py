@@ -49,12 +49,13 @@ from urllib.parse import unquote, parse_qs, urlencode, urlsplit
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import api, backlog, ops, schedules, tokens
+from engine import api, backlog, ops, registry, schedules, tokens
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import backlog_pages, ci_pages, pages, repos
 from engine.factory import board as factory_board
 from engine.readings import Readings
+from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
 from engine.factory import install, outputs, runlog
 from engine.models import FlowRef
@@ -199,11 +200,13 @@ class Desk:
         self.github = github or repos.GitHub(self.readings)
         self._flows_lock = threading.Lock()
         self._refused: dict[tuple[str, str, str], str] = {}  # a draft change refused: shown once, in its panel
+        self._closing = threading.Event()
         self.loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self.loop.run_forever, name="desk-temporal", daemon=True)
         self._thread.start()
 
     def close(self) -> None:
+        self._closing.set()
         self.loop.call_soon_threadsafe(self.loop.stop)
         self._thread.join(timeout=5)
         if not self._thread.is_alive():
@@ -287,6 +290,20 @@ class Desk:
             return []
         with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
             return list(zip(names, pool.map(lambda n: self.ci(settings, n), names)))
+
+    def report_self(self) -> None:
+        """The control plane reports on itself, as every joined machine does (sfactory/agent.py), every minute: the
+        Desk's process is its agent, so a machine that runs the Desk needs no other service."""
+        def loop() -> None:
+            while not self._closing.is_set():
+                try:
+                    settings = self.load_settings()
+                    registry.machines(settings)  # registers itself the first time
+                    registry.report(settings, settings.machine, factory_agent.observe())
+                except Exception:  # noqa: BLE001 — a failed report shows as silence, never a dead Desk
+                    pass
+                self._closing.wait(factory_agent.EVERY)
+        threading.Thread(target=loop, name="desk-report", daemon=True).start()
 
     def warm(self) -> None:
         """Every slow read made once, behind the pages, as the desk starts: its first pages don't wait either."""
@@ -459,6 +476,12 @@ class Desk:
             read = self.readings.of("flow.usage").peek((view.project_id, view.process))
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read))
+        if path == "/fleet":
+            done = args.get("done", "")
+            said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
+                    "no longer works."}.get(done, "")
+            return Response(200, pages.fleet_page(settings, ops.fleet(settings), form, time.time(), None,
+                                                  pages.notice("done", "Done", said) if said else ""))
         if path == "/costs":
             try:
                 spend = self.costs(settings)
@@ -622,6 +645,15 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Tasks settings", str(e),
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, fields, form))
+        if action == "fleet-remove":
+            machine = registry.get(settings, args.get("machine", ""))
+            if machine is None or machine.control_plane:
+                return Response(404, pages.message_page(settings, "Not found", "No such machine to remove."))
+            body = (f"<p><strong>{pages.e(machine.label)}</strong> (<code>{pages.e(machine.id)}</code>) leaves the "
+                    "fleet: its token stops working at once, and its reports stop being shown. It can join again "
+                    "with a new code.</p>")
+            return Response(200, pages.confirm_page(settings, f"Remove {machine.label}?", body, "fleet-remove",
+                                                    {"machine": machine.id}, "Remove the machine", form, "/fleet"))
         if action == "deploy":
             plan = ops.deploy_plan(settings)
             reason = ("no deploy has recorded the source checkout yet" if plan is None else plan.refusal)
@@ -639,6 +671,14 @@ class Desk:
         fields = {k: v for k, v in form.items() if k not in ("form", "confirmed")}
         if action in pages.CONFIRM and form.get("confirmed") != "yes":
             return Response(303, "", headers={"Location": pages.confirm_url(action, fields)})
+        if action == "fleet-code":  # the code is shown once, on this page: never in a URL or the browser's history
+            try:
+                code = api.perform(api.ACTIONS["fleet-code"], api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op)),
+                                                     fields)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "Fleet", str(e), "/fleet"))
+            return Response(200, pages.fleet_page(settings, ops.fleet(settings), form.get("form", ""), time.time(), code),
+                            headers={"Cache-Control": "no-store"})
         try:
             location = self.act(action, fields, settings)
         except ops.OpError as e:
@@ -718,8 +758,6 @@ class Desk:
             self.github.forget(ops.repo_root(settings, project))
             done = {"done": "flow-change", "pr": result["url"]} | ({"step": step} if action == "flow-change" else {})
             return back + "&" + urlencode(done)
-        if action == "fleet-set":
-            return "/engine?" + urlencode({"done": "fleet-set"})
         if action == "task-act":
             task = f.get("task", "")
             back = f.get("back", "")
@@ -734,6 +772,8 @@ class Desk:
             self.github.forget(ops.repo_root(settings, project))
             return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
                                                                            "pr": result.get("url", "")})
+        if action in ("fleet-set", "fleet-remove"):
+            return "/fleet?" + urlencode({"done": action})
         return back
 
     def api(self, req: Request, settings: EngineSettings) -> Response:
@@ -744,6 +784,18 @@ class Desk:
         def refused_json(e: api.Refused) -> Response:
             return answer(e.status, api.error_json(e))
 
+        parts = urlsplit(req.target)
+        if req.method == "POST" and parts.path.rstrip("/") == f"{API_ROOT}/machines/join":  # the code is its proof
+            try:
+                asked = json.loads(req.body or b"{}")
+                if not isinstance(asked, dict):
+                    raise ValueError
+            except ValueError:
+                return refused_json(api.Refused("the body must be a JSON object"))
+            try:
+                return answer(200, api.body_json(api.join(settings, asked)))
+            except api.Refused as e:
+                return refused_json(e)
         if req.method not in ("GET", "POST"):
             return answer(405, api.error_json(api.Refused("only GET (a read) and POST (an action)", 405,
                                                           "method-not-allowed")), {"Allow": "GET, POST"})
@@ -763,6 +815,7 @@ class Desk:
         if not api.allowed(who.scope, needs):  # type: ignore[arg-type]
             return refused_json(api.Refused(f"this token may {who.scope}; this needs {needs}", 403, "forbidden"))
         fields = {k: v[-1] for k, v in parse_qs(parts.query).items()} | values
+        sent: dict[str, Any] = {}
         if req.method == "POST" and req.body:
             try:
                 sent = json.loads(req.body)
@@ -775,7 +828,7 @@ class Desk:
             except api.Refused as e:
                 return refused_json(e)
         key = (req.idempotency_key or "").strip()[:200]
-        acting = isinstance(entry, api.Action) and not preview
+        acting = isinstance(entry, api.Action) and not preview and entry.keeps_answer
         if acting and key:
             asked = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
             try:
@@ -786,7 +839,7 @@ class Desk:
                 return refused_json(api.Refused(str(e), 409, "conflict"))
             if before is not None:
                 return answer(before[0], before[1], {"Idempotent-Replay": "true"})
-        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op))
+        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
         except api.Refused as e:

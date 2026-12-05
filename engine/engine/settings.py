@@ -59,7 +59,7 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts", "feeds",
+    "network_encrypts", "feeds", "control_plane_url",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -99,6 +99,7 @@ class EngineSettings:
     public_url: str = ""
     network_encrypts: bool = False
     feeds: dict[str, dict[str, int]] = field(default_factory=dict)  # project id -> its feed's intervals
+    control_plane_url: str = ""  # a joined machine: where the control plane's API is (fleet.md §4); "" on it
     state: Path = field(default_factory=default_state)
     feed_pull_seconds: int = 60  # a feed's defaults (not keys of the file)
     feed_reconcile_seconds: int = 3600

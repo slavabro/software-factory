@@ -309,7 +309,19 @@ def cmd_token(settings: EngineSettings, a: argparse.Namespace) -> int:
 
 
 def cmd_fleet(settings: EngineSettings, a: argparse.Namespace) -> int:
-    """Every machine, the control plane first: label, id, roles and what each role means; `set` changes one."""
+    """Every machine, the control plane first: label, id, roles and what each role means, and when it last reported;
+    `code` makes a join code, `remove` takes a machine out, `set` changes one."""
+    ctx = api.Ctx(settings, "cli", lambda op: None)
+    if a.fleet_action in ("code", "remove"):
+        try:
+            got = api.run(api.ACTIONS[f"fleet-{a.fleet_action}"], ctx, {"machine": getattr(a, "machine", "")})
+        except api.Refused as e:
+            raise SystemExit(f"factory engine: {e}") from None
+        if a.fleet_action == "code":
+            print(f"on the new machine, within {got['valid_minutes']} minutes:\n  {got['command']}")
+        else:
+            print(f"{a.machine} left the fleet; its token no longer works")
+        return 0
     if a.fleet_action == "set":
         roles = [r.strip() for r in a.roles.split(",") if r.strip()] if a.roles is not None else None
         change = ops.fleet_set(settings, a.machine, a.label, roles)
@@ -323,6 +335,7 @@ def cmd_fleet(settings: EngineSettings, a: argparse.Namespace) -> int:
         print(f"{m.label}  [{m.id}]{here}")
         for role in m.roles:
             print(f"    {role}: {registry.ROLES[role]}")
+        print(f"    reported {m.reported_at or 'never'}")
         if not m.roles:
             print("    no role")
     return 0
@@ -382,6 +395,9 @@ def parser() -> argparse.ArgumentParser:
     sy.add_argument("--full", action="store_true", help="read everything, not only what changed")
     ft = sub.add_parser("fleet", help="the machines the factory runs on, and their roles")
     fs2 = ft.add_subparsers(dest="fleet_action")
+    fs2.add_parser("code", help="a one-time code a new machine joins with (factory fleet join on it)")
+    frm = fs2.add_parser("remove", help="a machine leaves the fleet; its token stops working")
+    frm.add_argument("machine")
     fset = fs2.add_parser("set", help="a machine's label or roles (the only facts about it that are chosen)")
     fset.add_argument("machine")
     fset.add_argument("--label")

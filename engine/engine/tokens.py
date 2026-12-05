@@ -11,6 +11,7 @@ import hashlib
 import re
 import secrets
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,11 +21,12 @@ from engine.settings import EngineSettings
 
 SCOPES = {"read": "reads everything", "act": "reads and acts, as a person at the Desk would",
           "machine": "a joined machine: its own reports and work only"}
-NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,38}")
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 PREFIX = "sft_"  # recognisable in a leak scan, never a secret by itself
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
                                    made_at TEXT NOT NULL, used_at TEXT);
+CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS done (token TEXT NOT NULL, key TEXT NOT NULL, action TEXT NOT NULL, asked TEXT NOT NULL,
                                  status INTEGER, body TEXT, at TEXT NOT NULL, PRIMARY KEY (token, key));
 """
@@ -76,6 +78,8 @@ def make(settings: EngineSettings, name: str, scope: str) -> str:
         raise TokenError(f"{name!r}: a token's name is lowercase letters, digits and hyphens")
     if scope not in SCOPES:
         raise TokenError(f"unknown scope {scope!r} (known: {', '.join(SCOPES)})")
+    if (scope == "machine") != name.startswith("machine-"):  # a machine's name is reserved for its own token
+        raise TokenError("machine-<id> names a joined machine's own token, and only that")
     token = PREFIX + secrets.token_urlsafe(32)
     with _db(settings) as con:
         if con.execute("SELECT 1 FROM tokens WHERE name = ?", (name,)).fetchone():
@@ -135,3 +139,28 @@ def settle(settings: EngineSettings, token: str, key: str, status: int, body: st
             con.execute("DELETE FROM done WHERE token = ? AND key = ?", (token, key))
         else:
             con.execute("UPDATE done SET status = ?, body = ? WHERE token = ? AND key = ?", (status, body, token, key))
+
+
+JOIN_MINUTES = 15  # a join code works this long, once
+
+
+def join_code(settings: EngineSettings) -> str:
+    """A one-time code a new machine joins the fleet with (factory fleet join … --code), valid JOIN_MINUTES."""
+    code = "-".join(secrets.token_hex(3) for _ in range(3))
+    with _db(settings) as con:
+        con.execute("DELETE FROM codes WHERE expires < ?", (time.time(),))
+        con.execute("INSERT INTO codes VALUES (?, ?)", (_hash(code), time.time() + JOIN_MINUTES * 60))
+    return code
+
+
+def redeem(settings: EngineSettings, code: str) -> bool:
+    """Whether `code` is a live join code; it is used up either way."""
+    with _db(settings) as con:
+        gone = con.execute("DELETE FROM codes WHERE hash = ? AND expires >= ?", (_hash(code.strip()), time.time()))
+        return gone.rowcount == 1
+
+
+def machine_token(settings: EngineSettings, machine_id: str) -> str:
+    """The token a joined machine reports with: scope machine, named after it."""
+    revoke(settings, f"machine-{machine_id}")
+    return make(settings, f"machine-{machine_id}", "machine")

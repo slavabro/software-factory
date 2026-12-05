@@ -20,11 +20,12 @@ from typing import Any, Literal, TypeVar
 
 from temporalio.client import Client
 
-from engine import backlog, ops, registry
+from engine import backlog, ops, registry, tokens
 from engine.factory import board as factory_board
 from engine.factory import identity as factory_identity
 from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
+from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
 
 T = TypeVar("T")
@@ -68,6 +69,7 @@ class Ctx:
     settings: EngineSettings
     who: str
     on_engine: Callable[[Callable[[Client], Coroutine[Any, Any, Any]]], Any]
+    sent: dict[str, Any] | None = None  # the request's JSON as sent (a machine's report keeps its numbers)
 
 
 class Refused(Exception):
@@ -94,6 +96,7 @@ class Action:
     fields: tuple[Field, ...] = ()
     preview: Callable[[Ctx, dict[str, str]], Any] | None = None  # what it would change; None: it says itself
     scope: Scope = "act"
+    keeps_answer: bool = True  # False: its answer is a secret shown once (a join code), never kept for a retry
 
 
 @dataclass(frozen=True)
@@ -226,10 +229,61 @@ def _emit(ctx: Ctx, f: dict[str, str]) -> Any:
                                                   who=ctx.who))
 
 
+def _fleet_code(ctx: Ctx, f: dict[str, str]) -> Any:
+    code = tokens.join_code(ctx.settings)
+    ops.log_action(ctx.settings, ctx.who, "fleet-code", "a join code", None, f"valid {tokens.JOIN_MINUTES} min")
+    return {"code": code, "valid_minutes": tokens.JOIN_MINUTES,
+            "command": f"factory fleet join {ctx.settings.desk_url} --as <its id> --code {code}"}
+
+
+def join(settings: EngineSettings, sent: dict[str, Any]) -> Any:
+    """A machine joins with a one-time code (no token yet: the code is its proof); it gets its own token."""
+    machine, code, label = (str(sent.get(k) or "").strip() for k in ("machine", "code", "label"))
+    if not machine or not code:
+        raise Refused("give the machine and the code")
+    if not MACHINE_ID.fullmatch(machine):  # before the code is used up: a typo costs no code
+        raise Refused(f"{machine!r} is not a fleet id: lowercase letters, digits and hyphens")
+    if not tokens.redeem(settings, code):
+        raise Refused("that join code is not valid: it is used once and lasts "
+                      f"{tokens.JOIN_MINUTES} minutes (factory engine fleet code makes a new one)", 403, "forbidden")
+    try:
+        joined = registry.join(settings, machine, label)
+    except registry.RegistryError as e:
+        raise Refused(str(e), 409, "conflict") from e
+    ops.log_action(settings, f"machine:{machine}", "fleet-join", machine, None, joined.label)
+    return {"machine": encode(joined), "token": tokens.machine_token(settings, machine)}
+
+
+def _report(ctx: Ctx, f: dict[str, str]) -> Any:
+    [machine] = _need(f, "machine")
+    if ctx.who != f"token:machine-{machine}":
+        raise Refused(f"only {machine} reports for itself", 403, "forbidden")
+    try:
+        registry.report(ctx.settings, machine, ctx.sent or {})
+    except registry.RegistryError as e:
+        raise Refused(str(e), 404 if "no machine" in str(e) else 400) from e
+    return {"reported": machine}
+
+
+def _fleet_remove(ctx: Ctx, f: dict[str, str]) -> Any:
+    [machine] = _need(f, "machine")
+    try:
+        gone = registry.remove(ctx.settings, machine)
+    except registry.RegistryError as e:
+        raise Refused(str(e), 409, "conflict") from e
+    tokens.revoke(ctx.settings, f"machine-{machine}")
+    return ops.log_action(ctx.settings, ctx.who, "fleet-remove", machine, gone.label, None)
+
+
 def _fleet_set(ctx: Ctx, f: dict[str, str]) -> Any:
     [machine] = _need(f, "machine")
-    roles = [r.strip() for r in f["roles"].split(",") if r.strip()] if f.get("roles", "").strip() else None
-    return ops.fleet_set(ctx.settings, machine, f.get("label") or None, roles, who=ctx.who)
+    if f.get("roles-given"):  # the Desk's boxes: each role ticked or not; the control plane keeps its own role
+        held = registry.get(ctx.settings, machine)
+        roles: list[str] | None = [r for r in registry.ROLES if f.get(f"role-{r}") or (
+            r == registry.CONTROL_PLANE and held and held.control_plane)]
+    else:
+        roles = [r.strip() for r in f["roles"].split(",") if r.strip()] if f.get("roles", "").strip() else None
+    return ops.fleet_set(ctx.settings, machine, f.get("label", "").strip() or None, roles, who=ctx.who)
 
 
 
@@ -351,6 +405,13 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: backlog.settings_save(ctx.settings, _project(ctx, f), _settings_form(f), who=ctx.who),
            (P,), preview=lambda ctx, f: dict(zip(("now", "after"), backlog.settings_preview(
                ctx.settings, _project(ctx, f), _settings_form(f))))),
+    Action("fleet-code", "/machines/code", f"a one-time code a new machine joins with ({tokens.JOIN_MINUTES} min)",
+           _fleet_code, keeps_answer=False),
+    Action("fleet-remove", "/machines/remove", "a machine leaves the fleet; its token stops working", _fleet_remove,
+           (Field("machine", "the machine's fleet id"),),
+           preview=lambda ctx, f: {"removes": f.get("machine", ""), "revokes": f"machine-{f.get('machine', '')}"}),
+    Action("machine-report", "/machines/{machine}/report", "a machine's report about itself (its own token only)",
+           _report, (Field("machine", "the machine's fleet id"),), scope="machine"),
 )}
 
 

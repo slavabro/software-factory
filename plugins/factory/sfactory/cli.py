@@ -268,6 +268,10 @@ def main(argv: list[str] | None = None) -> int:
         return show_rules(argv[1] if len(argv) > 1 else "")
     if argv[:1] == ["engine"]:  # machine-wide, not per repo: it takes its own --repo options
         return engine.main(argv[1:])
+    if argv[:1] == ["fleet"]:  # this machine in the fleet: join, report (sfactory/agent.py)
+        from . import agent
+
+        return agent.main(argv[1:])
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend
         from . import cost
 
@@ -319,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     eh.add_argument("--json", action="store_true")
     sub.add_parser("task", help="the task system: factory task --help")  # parsed by task() above
     sub.add_parser("sdlc", help="the repo's SDLC: factory sdlc --help")  # parsed by sdlc.main above
+    sub.add_parser("fleet", help="this machine in the factory's fleet: join, report: factory fleet --help")
     sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
     rn = sub.add_parser("run")
     rn.add_argument("capability")
