@@ -164,9 +164,22 @@ class Request:
     body: bytes = b""  # a POST's form, or the API's JSON
     authorization: str | None = None  # the API's bearer token
     idempotency_key: str | None = None  # the API: a retried action answers what it answered
+    referer: str | None = None  # the Desk page a change was sent from (sent same-origin only: Referrer-Policy)
 
 
 API_ROOT = "/api/v1"
+
+
+def came_from(referer: str | None, scheme: str, host: str | None) -> str:
+    """The Desk page a change was sent from (path and query), for the way back from a refusal: only the Desk's own
+    origin, never a change's own address; the Overview when it can't be told."""
+    if not referer:
+        return "/"
+    parts = urlsplit(referer)
+    if f"{parts.scheme}://{parts.netloc}" != f"{scheme}://{host}" or not parts.path.startswith("/") \
+            or parts.path.startswith("/act/"):
+        return "/"
+    return parts.path + (f"?{parts.query}" if parts.query else "")
 
 
 class EngineDown(Exception):
@@ -376,7 +389,7 @@ class Desk:
                 return refused(403, "Factory Desk: this form's token is missing or out of date; reload the page and "
                                     "try again.\n")
         if method == "POST":
-            return self.post(parts.path, form, settings)
+            return self.post(parts.path, form, settings, came_from(req.referer, scheme, host))
         args = {k: v[-1] for k, v in query.items()}
         return self.page(parts.path, args, settings, form_token(token))
 
@@ -389,9 +402,11 @@ class Desk:
         if path == "/":
             live = self.live(settings)
             notice = pages.spend_notice(settings) if done == "spend" else ""
-            notice = pages.answer_notice(args) if done == "answer" else notice
             return Response(200, pages.overview(settings, live, *self.repo_reads(live), form, notice,
                                                 self.waiting(), runlog.recent(pages.RECENT)))
+        if path == pages.INBOX:
+            notice = pages.answer_notice(args) if done == "answer" else ""
+            return Response(200, pages.inbox_page(settings, self.waiting(), ops.answered(settings), form, notice))
         if path == "/projects":
             live = self.live(settings)
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
@@ -402,7 +417,7 @@ class Desk:
             try:
                 decision = ops.decision_brief(settings, run_id, step)
             except ops.OpError as e:
-                return Response(404, pages.error_page(settings, "Decision", str(e), "/"))
+                return Response(404, pages.error_page(settings, "Decision", str(e), pages.INBOX))
             waiting = any(i["run"] == run_id and i["step"] == step for i in self.waiting())
             return Response(200, pages.decide_page(settings, decision, form, waiting))
         if path in ("/templates", "/template"):
@@ -540,6 +555,8 @@ class Desk:
                 settings, [(p, backlog.has_tracker(settings, p)) for p in known]))
         if project_id not in known:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+        if path == "/backlog" and not backlog.has_tracker(settings, project_id):
+            return Response(200, backlog_pages.no_tracker_page(settings, project_id))
         try:
             if path == "/backlog/settings":
                 view = backlog.settings_view(settings, project_id)
@@ -691,9 +708,10 @@ class Desk:
             return Response(200, pages.confirm_deploy(settings, plan, form))
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such change."))
 
-    def post(self, path: str, form: dict[str, str], settings: EngineSettings) -> Response:
+    def post(self, path: str, form: dict[str, str], settings: EngineSettings, back: str = "/") -> Response:
         """A change, then a redirect to the page that reads it back (post-redirect-get). A refusal or an engine that
-        can't be reached is a page with the reason, never a traceback."""
+        can't be reached is a page with the reason and a way back to the page it was sent from, never a
+        traceback."""
         action = path.removeprefix("/act/") if path.startswith("/act/") else ""
         if action not in pages.ACTIONS:
             return Response(404, pages.message_page(settings, "Not found", "The desk has no such change."))
@@ -720,14 +738,14 @@ class Desk:
                 return Response(303, "", headers={"Location": pages.flow_url(fields["project"], fields["process"]) + "&"
                                                   + urlencode({"done": "refused", "step": step})
                                                   + (f"#step-{step}" if step else "")})
-            return Response(409, pages.error_page(settings, "Not done", str(e)))
+            return Response(409, pages.error_page(settings, "Not done", str(e), back))
         except EngineDown as e:
-            return Response(503, pages.error_page(settings, "Not done", str(e)))
+            return Response(503, pages.error_page(settings, "Not done", str(e), back))
         except TimeoutError as e:
             return Response(504, pages.error_page(settings, "Not done", f"{_short(e)}; it may still finish — reload "
-                                                                        "the page to see"))
+                                                                        "the page to see", back))
         except Exception as e:  # noqa: BLE001 — a bug or a broken file: the reason, never a traceback
-            return Response(500, pages.error_page(settings, "Not done", _short(e)))
+            return Response(500, pages.error_page(settings, "Not done", _short(e), back))
         return Response(303, "", headers={"Location": location})
 
     def act(self, action: str, fields: dict[str, str], settings: EngineSettings) -> str:
@@ -768,7 +786,7 @@ class Desk:
         if action == "deploy":
             return pages.deploy_url(result.deploy_id)
         if action == "answer":
-            return "/?" + urlencode({"done": "answer", "step": step, "outcome": f.get("outcome", "")})
+            return pages.INBOX + "?" + urlencode({"done": "answer", "step": step, "outcome": f.get("outcome", "")})
         if action == "sdlc-init":
             self.github.forget(ops.repo_root(settings, project))
             return "/projects?" + urlencode({"done": "sdlc-init", "project": project, "process": process.strip(),
@@ -952,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length) if length else b""
             req = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
                           self.headers.get("Origin"), body, self.headers.get("Authorization"),
-                          self.headers.get("Idempotency-Key"))
+                          self.headers.get("Idempotency-Key"), self.headers.get("Referer"))
             try:
                 resp = self.desk.handle(req)
             except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server

@@ -82,6 +82,38 @@ class RenderTest(unittest.TestCase):
             self.assertIn("<svg", html, word)
             self.assertIn(f"<span>{word}</span>", html)
 
+    def test_the_inbox_lists_what_waits_and_what_was_answered_here(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = EngineSettings(time_zone="UTC", state=Path(tmp))
+            ops.log_action(settings, "desk", "flow-answer", "owner/demo/qa/qa-1.approve", None, "approved")
+            ops.log_action(settings, "cli", "pause", "schedule/owner/demo/flow-qa-0", False, True)  # not an answer
+            [answer] = ops.answered(settings)
+            self.assertEqual((answer["project"], answer["process"], answer["run"], answer["step"], answer["outcome"],
+                              answer["who"]), ("owner/demo", "qa", "qa-1", "approve", "approved", "desk"))
+            item = {"run": "qa-2", "project": "owner/demo", "process": "qa", "name": "QA", "task": "T-2",
+                    "step": "approve", "step_name": "Approve", "outcomes": ["approved", "rejected"],
+                    "since": NOW.isoformat(), "executor": "engine"}
+            page = pages.inbox_page(settings, [item], ops.answered(settings), form="tok")
+        self.assertIn("<title>Inbox · Factory Desk</title>", page)
+        self.assertIn('<a href="/inbox" aria-current="page">Inbox</a>', page)
+        self.assertIn("1 decision waits for you", page)
+        self.assertIn('action="/act/answer"', page)  # answered with one click
+        self.assertIn("/run?project=owner%2Fdemo&amp;process=qa&amp;id=qa-1", page)  # what was answered, and its run
+        empty = pages.inbox_page(self.settings, [], [])
+        self.assertIn("Nothing waits for you.", empty)
+        self.assertIn("Nothing answered here in the last 7 days.", empty)
+
+    def test_a_refused_change_goes_back_to_the_page_it_came_from(self):
+        came = desk_server.came_from
+        self.assertEqual(came("http://localhost:8245/flow?project=a%2Fb&process=qa", "http", "localhost:8245"),
+                         "/flow?project=a%2Fb&process=qa")
+        self.assertEqual(came("http://evil.test/flow", "http", "localhost:8245"), "/")  # another site
+        self.assertEqual(came("http://localhost:9999/flow", "http", "localhost:8245"), "/")  # another port
+        self.assertEqual(came("http://localhost:8245/act/pause", "http", "localhost:8245"), "/")  # never a change
+        self.assertEqual(came(None, "http", "localhost:8245"), "/")
+        page = pages.error_page(self.settings, "Not done", "refused", "/ci?x=1")
+        self.assertIn('<a href="/ci?x=1">Back</a>', page)
+
     def test_engine_health_is_a_word_and_a_shape(self):
         snap = snapshot()
         cases = [
@@ -352,6 +384,16 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')  # nothing listens
         self.settings = settings_mod.load()
         self.serve(self)
+
+    def test_a_refused_change_offers_the_way_back_to_its_page(self):
+        install.desk_token()
+        self.sign_in()
+        here = f"http://localhost:{self.port}"
+        body = urlencode({"form": self.form(), "path": "/no/such/checkout"}).encode()
+        status, _, page = self.get("/act/add-repo", method="POST", origin=here, body=body,
+                                   headers={"Referer": f"{here}/projects"})
+        self.assertEqual(status, 503)  # the engine is down here; a refusal (409) goes back the same way
+        self.assertIn('<a href="/projects">Back</a>', page)
 
     def test_a_request_never_makes_the_token(self):
         status, _, body = self.get("/?token=anything")

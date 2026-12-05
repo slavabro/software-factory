@@ -29,7 +29,7 @@ from engine.settings import NAMESPACE, EngineSettings
 RECENT = 5  # flow runs on the overview
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
-NAV = (("/", "Overview"), ("/projects", "Projects"), ("/backlog", "Backlog"), ("/runs", "Runs"), ("/ci", "CI"),
+NAV = (("/", "Overview"), ("/inbox", "Inbox"), ("/projects", "Projects"), ("/backlog", "Backlog"), ("/runs", "Runs"), ("/ci", "CI"),
        ("/production", "Production"), ("/fleet", "Fleet"), ("/costs", "Costs"), ("/engine", "Engine"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
@@ -515,7 +515,7 @@ def overview_finding(snap: ops.EngineSnapshot | None, github: dict[str, RepoGitH
 OUTCOME_LABELS = {"approved": "Approve", "changes": "Ask for changes", "rejected": "Reject", "timeout": "Let it lapse"}
 
 
-def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str = "") -> str:
+def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str = "", linked: bool = True) -> str:
     """Waiting for you: every decision a flow run waits for, oldest first, each with what it takes to decide and its
     answers as buttons (one click; the run goes on at once). A run in a developer's session is answered there."""
     if not items:
@@ -552,8 +552,36 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
                 trust += f" (it offers to stop asking after {after})"
             trust += "</p>"
         rows += f'<li>{head}{shows}{act}{trust}<p class="note">{link_html}</p></li>'
-    return (f'<section class="inbox"><h2>Waiting for you <span class="count">{len(items)}</span></h2>'
+    title = link(INBOX, "Waiting for you") if linked else "Waiting for you"  # elsewhere than the Inbox: its link
+    return (f'<section class="inbox"><h2>{title} <span class="count">{len(items)}</span></h2>'
             f'<ul class="plain needs">{rows}</ul></section>')
+
+
+INBOX = "/inbox"
+
+
+def answered_html(answered: list[dict[str, Any]], settings: EngineSettings) -> str:
+    """The decisions answered from the Desk, the CLI or the API lately, newest first: when, which, the answer, who."""
+    rows = [[when(datetime.fromisoformat(a["time"]), settings),
+             f'{link(run_url_of(a["project"], a["process"], a["run"]), a["process"] + " · " + a["step"])}'
+             f'<div class="note">{e(project_label(a["project"]))}</div>',
+             e(OUTCOME_LABELS.get(a["outcome"], a["outcome"])), e(a["who"])] for a in answered]
+    return table([Col("When", phone=False), Col("Decision"), Col("Answer"), Col("From")], rows,
+                 empty_text=f"Nothing answered here in the last {ops.ANSWERED_DAYS} days.")
+
+
+def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: list[dict[str, Any]], form: str = "",
+               notice_html: str = "") -> str:
+    """Every decision a flow run waits for, oldest first, each answered with one click; then what was answered here
+    lately (end-to-end.md §2: the Desk's window on the inbox)."""
+    oldest = since_words(items[0].get("since")) if items else ""
+    finding = ("Nothing waits for you." if not items else f"1 decision waits for you, asked {e(oldest)}."
+               if len(items) == 1 else f"{len(items)} decisions wait for you; the oldest was asked {e(oldest)}.")
+    explain = info("A flow run that reaches a “You decide” step saves its place and waits here; one click answers it "
+                   "and the run goes on. A run in a developer’s session is answered in that session.")
+    body = (notice_html + lede(f"{finding} {explain}") + inbox_html(items, settings, form, linked=False)
+            + part("Answered lately", answered_html(answered, settings)))
+    return layout("Inbox", INBOX, settings, None, body)
 
 
 def decide_url(run_id: str, step: str) -> str:
@@ -616,9 +644,9 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         act = ""
     head_line = (f'{e(b["set_name"])} · {e(b["detail"])}' + (f' · {e(b["shows"])}' if b["shows"] else "")
             + (f' · <span class="note">written views: {e(b["written"])}</span>' if b["written"] else ""))
-    crumbs = (f'<p class="crumbs">{link("/", "Overview")} › {e(b["name"])} · {e(b["task"] or b["run"])}</p>')
+    crumbs = (f'<p class="crumbs">{link(INBOX, "Inbox")} › {e(b["name"])} · {e(b["task"] or b["run"])}</p>')
     body = f'{lede(head_line)}{"".join(parts)}<section class="card confirm">{act}</section>'
-    return layout(f'{b["step_name"]} · {b["name"]}', "", settings, None, body, crumbs)
+    return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, crumbs)
 
 
 def untrust_notice(step: str) -> str:

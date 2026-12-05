@@ -390,7 +390,7 @@ def finding(b: Board, project_id: str) -> str:
         return lede(f"No tasks in {e(b.source)} yet. Add the first one.")
     parts = [f"{n['open']} open"]
     if n["waits"]:
-        parts.append(f'<a href="/#inbox">{n["waits"]} {"waits" if n["waits"] == 1 else "wait"} for you</a>')
+        parts.append(f'<a href="/inbox">{n["waits"]} {"waits" if n["waits"] == 1 else "wait"} for you</a>')
     if n["in_flow"] - n["waits"] > 0:
         parts.append(f"{n['in_flow'] - n['waits']} in a flow")
     if n["by_hand"]:
@@ -478,7 +478,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
     if c.run:
         run_note = (f'<p class="runnow">{mark("waiting" if c.waits else "running", "Waits for you" if c.waits else "Running")} '
                     f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>. '
-                    + (link("/#inbox", "Answer it in the inbox") if c.waits else link(
+                    + (link("/inbox", "Answer it in the inbox") if c.waits else link(
                         run_url(project_id, c.run.flow, c.run.run), "Follow the run")) + "</p>")
     head = (f'<p class="where">On the board: <strong>{e(where)}</strong></p>{run_note}'
             f'{actions(start, others, *quiet)}')
@@ -549,6 +549,16 @@ def backlog_index(settings: EngineSettings, projects: list[tuple[str, bool]]) ->
     return layout("Backlog", "/backlog", settings, None,
                   lede(e(text)) + table([Col("Project", phone=False), Col("Backlog"), Col("Settings")], rows,
                                         empty_text="The engine serves no project yet."))
+
+
+def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
+    """A project that keeps no tasks in a tracker yet: what that means and where to choose one (never an error)."""
+    name = project_label(project_id)
+    crumbs = f'<p class="crumbs">{link("/backlog", "Backlog")} › {e(name)}</p>'
+    body = lede(f"{e(name)} keeps no tasks in a tracker yet, so it has no backlog to show.") + empty(
+        "Its Tasks settings choose a tracker; the choice opens as a PR.", link(settings_url(project_id),
+                                                                               "Open its Tasks settings"))
+    return layout(f"{name} backlog", "/backlog", settings, None, body, crumbs)
 
 
 # ---- actions: the confirm page and the new task form -----------------------------------------------------------
