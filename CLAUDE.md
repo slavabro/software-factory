@@ -8,7 +8,10 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 
 1. **Foundation first, no technical debt.** Build the right base before what stands on it, the way it is meant
    to end up: no stopgap that is planned to be replaced, no "for now" version. If the base a task needs is
-   missing, building that base is the task. The same rule holds for every product the factory builds.
+   missing, building that base is the task. A capability starts as its generic base: the interface and its contract
+   tests, then one first implementation on it (a tracker port, then GitHub); each layer keeps its duty (model: rules,
+   no I/O; store: the only SQL; provider: the only outside calls; service: the only place that acts; faces:
+   translate). The same rule holds for every product the factory builds.
 2. **Portable.** Python 3.11+ standard library only (`runtime/` and `engine/` are the exceptions: Temporal code with its own dependencies and CI job); POSIX `sh` for scripts; no absolute home paths (use `~` or
    resolve from the script). Everything must run on a fresh laptop after `install.sh` and in GitHub Actions.
 3. **Generic.** A project-specific rule belongs in that project's `.skillcheck.toml` or skills, not in a check here.
