@@ -1,0 +1,53 @@
+# Where this project's tasks live and how they map (docs/designs/backlog.md §5). Changed on the Desk
+# (Backlog → Tasks settings) or by hand; `factory task check` checks it.
+
+[tracker]
+kind = "github"
+
+[buckets]
+# the plan, in order: the board now, milestone M1, then the roadmap's layers (docs/VISION.md); Later is parked
+order = ["Now · Backlog board", "M1 · Idea to production", "L1 · Engine runs flows", "L2 · Gates and events",
+         "L3 · Waiting for you", "L4 · Idea to feature", "L5 · Shipping", "L6 · Spend control", "L7 · Upkeep",
+         "L8 · Support", "L9 · Downstream departments", "L10 · Command center"]
+parked = ["Later"]
+
+# a task's kind names the department that runs its flows (sfactory/org.toml)
+[[kinds]]
+id = "feature"
+department = "engineering"
+name = "Feature"
+
+[[kinds]]
+id = "decision"
+department = "cos"
+name = "Decision"
+
+[[kinds]]
+id = "operations"
+department = "cos"
+name = "Operations"
+
+[[kinds]]
+id = "product"
+department = "product"
+name = "Product"
+
+[[kinds]]
+id = "design"
+department = "design"
+name = "Design"
+
+[[kinds]]
+id = "quality"
+department = "quality"
+name = "Quality"
+
+[[kinds]]
+id = "release"
+department = "release"
+name = "Release"
+
+[[kinds]]
+id = "upkeep"
+department = "upkeep"
+name = "Upkeep"

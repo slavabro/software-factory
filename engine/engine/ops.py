@@ -383,8 +383,11 @@ async def resume(client: Client, settings: EngineSettings, schedule_id: str, not
 
 
 async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") -> list[str]:
+    from engine import backlog  # it builds on this module
+
     report = await schedules.reconcile(client, settings)
-    changed = [line for line in report if line.startswith(("created ", "updated ", "deleted "))]  # unchanged: not listed
+    report += await backlog.ensure_feeds(client, settings)  # a feed for every project with a tracker, like schedules
+    changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed "))]
     if changed:
         log_action(settings, who, "reconcile", "schedules", None, changed)
     return report

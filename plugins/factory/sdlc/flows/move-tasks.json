@@ -1,0 +1,12 @@
+{
+  "name": "Move tasks",
+  "description": "The move job (D-41): a project's open work from a file into its tracker. It checks what it would make, waits for your review, then moves; a rerun skips what is already there.",
+  "runs_in": ["engine", "session"],
+  "triggers": [{"manual": true}],
+  "steps": [
+    {"id": "check", "block": "factory:task-move-check", "stage": "Move", "description": "Say what the move would make"},
+    {"id": "review", "block": "factory:approve", "description": "Review the move",
+     "exits": {"changes": "end", "rejected": "end", "timeout": "end"}},
+    {"id": "move", "block": "factory:task-move", "description": "Move the tasks"}
+  ]
+}

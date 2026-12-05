@@ -110,8 +110,9 @@ factory task run 12 --flow review                                           # ru
 ```
 
 **Through the API:** `GET /api/v1/projects/slavabro/software-factory/backlog?bucket=M1&blocked=1` returns what
-`factory task board --json` prints; each action is a `POST` with preview and an idempotency key (F-74,
-platform.md §3).
+`factory task board --json` prints (`…/tasks/<key>` one task); `POST …/tasks/actions/<action>` with `task`, `flow` and
+`in.<input>` fields runs one, and `…/preview` returns its plan, the confirm page's content. The routes are entries in
+the API's route table (F-74, platform.md §3) over the same service (`engine/backlog.py`) the Desk and the CLI call.
 
 ## 2. The task model and where a card sits
 
@@ -187,12 +188,16 @@ The factory has one task model, the same for every tracker:
 
 ```python
 class Tracker(Protocol):
+    kind: str                     # its adapter: github, jira, commands, memory
     can: frozenset[str]           # "create", "update", "rank", "parent", "blocked_by", "changes", "closes_on_merge"
-    def check(self, mapping: Mapping) -> list[str]: ...           # the adapter validates the project's mapping
-    def setup(self, settings: TaskSettings) -> list[str]: ...     # make what the mapping needs (labels, milestones); idempotent
+    def where(self) -> str: ...                                   # the tracker in words, e.g. "GitHub Issues: owner/repo"
+    def link(self) -> str: ...                                    # its own page of tasks
+    def check(self) -> list[str]: ...                             # the adapter validates the project's mapping
+    def setup(self) -> list[str]: ...                             # make what the mapping needs (labels, milestones); idempotent
     def tasks(self) -> list[Task]: ...                            # every task (a reconcile)
+    def buckets(self) -> list[Bucket]: ...                        # milestones, versions: name, due date, state
     def get(self, key: str) -> Task: ...
-    def create(self, draft: TaskDraft) -> Task: ...
+    def create(self, draft: Draft) -> Task: ...
     def update(self, key: str, change: Change) -> Task: ...       # status, fields, links: one change
     def changes(self, since: str) -> tuple[list[Task], str]: ...  # tasks changed since an opaque cursor, and the next one
     def reference(self, key: str, closing: bool) -> str: ...      # how a PR names it ("Closes #12")
@@ -204,8 +209,11 @@ class Tracker(Protocol):
   `label:<prefix>`, `milestone`.
 - **Conformance.** One suite in `tests/` runs the port's contract against every adapter: the in-memory one, GitHub
   through a stand-in `gh`, Jira through a stand-in HTTP server. An adapter that passes it plugs in.
-- **Adding a tracker:** `sfactory/tasks/providers/<kind>.py`, registered by name, passing the suite. The `commands`
-  adapter plugs in any tracker with none: each operation is a command of the project's that prints JSON.
+- **Adding a tracker:** `sfactory/tasks/providers/<kind>.py`, registered with its description (`port.Adapter`: its
+  name, its options, its default mapping and the mapping's vocabulary in words, which the Tasks settings page builds
+  its form from), passing the suite. Built: `memory`, `github`, `jira` (REST v3, credentials from environment
+  variables the settings name) and `commands`, which plugs in any tracker with none: each operation is a command of
+  the project's that reads JSON on stdin and prints JSON.
 
 **GitHub Issues, the first adapter** (both projects; checked: sub-issues, blocked-by, closed as completed or not
 planned, milestones; issue types need an organization, so a personal account's kinds are labels):
@@ -218,7 +226,7 @@ planned, milestones; issue types need an organization, so a personal account's k
 | kind, priority, size | labels `kind:feature`, `priority:P1`, `size:M` |
 | bucket | the milestone; none = the inbox |
 | parent, blocked_by | sub-issues; blocked-by links |
-| changes | issues updated since the cursor, one REST page with a conditional request (unchanged costs no rate limit) |
+| changes | issues updated since the cursor: one GraphQL query ordered by update, with parent, blocked-by and the PRs that close it (reads); writes are REST through `gh` |
 | closes on merge | yes: "Closes #12" in the PR body |
 
 ## 5. The project's settings
@@ -270,12 +278,16 @@ full read on a slower one), each change applied once.
 
 A feed runs as a **FeedWorkflow** in Temporal, one per project and source (an entity workflow, id
 `feed/<project>/<source>`): it waits for the earlier of a push (a signal from the webhook route) or its pull timer,
-runs the `feed_pull` activity (read changes, write the projection and the cursor in one transaction, fire
-`task.created`, `task.moved`, `task.done`, `task.dropped` for flows to follow), runs `feed_reconcile` on its slower
-timer, and continues as new every few hundred turns so its history stays small. The engine keeps one running per
-project that declares a tracker, as it keeps flows' schedules. Settings (intervals, push on or off) come from the
-control plane's settings with the provider's defaults (GitHub: pull every 60 s, reconcile hourly) and reach a running
-feed as a signal. The Desk shows each feed's mode, last change and lag.
+runs the `feed_read` activity (read the changes, or everything when a reconcile is due; write the projection and the
+cursor in one transaction; announce `task.created`, `task.started`, `task.done`, `task.dropped`, `task.reopened` or
+`task.changed` for flows to follow, at most 50 a read and none on a project's first read), and continues as new every
+few hundred turns so its history stays small. A task step that writes the tracker refreshes the projection itself and
+leaves the same event in its result, so a change is announced once, by whichever sees it first. The engine keeps one running per
+project that declares a tracker, as it keeps flows' schedules (`backlog.ensure_feeds`, on every deploy). Intervals
+come from `engine.toml` (`[feeds."owner/repo"] pull_seconds, reconcile_seconds`; 60 s and an hour by default) and reach
+a running feed as a signal; `factory task sync` and the Desk's Read now are a poke. The Desk's Tasks settings page
+shows its mode, last read, last change and last failure. **Push** waits for the API (F-74): its webhook route signals
+the same poke once the control plane has a public address.
 
 ## 7. Many people, many agents, many PRs
 
@@ -290,9 +302,12 @@ feed as a signal. The Desk shows each feed's mode, last change and lag.
 
 ## 8. Leaving the old task files: the move job (F-77)
 
-One flow template ("Move tasks to the tracker") over `factory task migrate --from A --to B`, so it is visible,
-resumable and reviewed like any change. `files` is a read-only adapter that exists only for it, and the same job moves
-a project between any two trackers later.
+One factory flow, **Move tasks** (`move-tasks`, started by the project action `task.move` with its file): it checks
+what it would make, waits for your review with the list kept on the run, then moves; a rerun skips what is already
+there. Its input is a JSON file of tasks (`{"tasks": [{marker, title, body, kind, bucket, priority, size, status,
+parent, blocked_by}]}`): turning a project's old record into it is judgment (which row is finished, which department,
+which milestone), so an agent writes it and the review shows it; `factory task migrate --from FILE [--dry-run]` is
+the same step by hand. Moving between two trackers later reads the first tracker into the same file.
 
 1. **Import.** Every task becomes a task in the tracker: title, its spec as the body, kind, priority, size, bucket,
    then parents and blocked-by once all exist. Each carries a hidden marker with its old ID, so a rerun skips it; the
@@ -320,6 +335,7 @@ and its default flow. The first ones:
 | `task.update` | a task | the fields to change | `task-apply` |
 | `task.start` | a task | — | `review`: Start the task → **Review** (a human step: approved → done, changes → back to open, rejected → dropped) |
 | `task.drop` | a task | a reason | `task-apply` |
+| `task.move` | a project | the file to move from | `move-tasks`: check → **Review** → move (§8) |
 
 **A project binds actions to its flows per kind** in `.factory/actions.toml`; a kind belongs to a department, so each
 department's tasks run that department's flows: its agents, its scripts, its human decisions, its templates. **Run ▸**
@@ -327,9 +343,9 @@ on a card lists the bound flow first, then every other flow whose trigger takes 
 (`{"manual": true, "tasks": {"kinds": ["feature"]}}`), grouped by department and read when the page loads, so a new
 flow shows without code.
 
-**Every action is the same call:** `ops.act(project, action, target, inputs)` checks the inputs against the catalog,
+**Every action is the same call:** `backlog.act(project, action, task, flow, inputs)` (`engine/backlog.py`, after `backlog.plan`) checks the inputs against the catalog,
 previews, and starts the bound flow with the inputs as the run's data (`FACTORY_DATA_<NAME>` in its steps' commands);
-it returns the run. The Desk, `factory task …` and `POST /api/v1/projects/<owner>/<repo>/tasks/<key>/actions/<id>` are
+it returns the run. The Desk, `factory task …` and `POST /api/v1/projects/<owner>/<repo>/tasks/actions/<id>` are
 its faces. A task's flow runs under the id `flow/<project>/<process>/task-<key>`, so it can't run twice at once.
 
 **Light flows.** A flow none of whose steps needs a checkout (no agent step, and only blocks marked
@@ -368,7 +384,7 @@ same actions as the buttons. Dragging between stages is refused with why: only a
 |---|---|---|---|
 | 1 | The base: the task model, the tracker port, the in-memory adapter, the conformance suite, the projection store; `.factory/tasks.toml` and `actions.toml` with `check`; the catalog's actions; `factory task` over the port | F-75 | — |
 | 2 | The first provider: GitHub Issues, `setup`; then the `commands` adapter and Jira on the same suite | F-76, F-80 | 1 |
-| 3 | Actions as flows in the engine: `ops.act`, light flows, the task blocks, the `review` and `task-apply` flows, `department` on flows | F-79 | 1 |
+| 3 | Actions as flows in the engine: `backlog.act`, light flows, the task blocks, the `review` and `task-apply` flows, `department` on flows | F-79 | 1 |
 | 4 | Feeds: FeedWorkflow, pull and reconcile, the webhook route for push, settings and their view | F-81 | 2 |
 | 5 | The move job; this repo's backlog moved and tagged; FamilyOffice moved | F-77 | 2, 3 |
 | 6 | The board: Board, List, Plan, filters, the detail drawer, Run ▸, the Tasks settings page; Desk, CLI and API | F-78 | 3, 4, 5, F-74 (readings, API) |

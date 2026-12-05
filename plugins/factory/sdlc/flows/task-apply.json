@@ -1,0 +1,9 @@
+{
+  "name": "Apply a task change",
+  "description": "The factory's default for a plain change to a task (create, change, drop): one step that applies it to the tracker. A department that wants triage or a review first binds a flow of its own.",
+  "runs_in": ["engine", "session"],
+  "triggers": [{"manual": true}],
+  "steps": [
+    {"id": "apply", "block": "factory:task-apply", "stage": "Apply", "description": "Apply the change to the tracker"}
+  ]
+}

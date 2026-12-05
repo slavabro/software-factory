@@ -1,0 +1,383 @@
+"""Tasks in a tracker, above the port (docs/designs/backlog.md): the model's rules, the project's settings and their
+check, the projection store, the board's read model, the task steps a flow runs, the move job, and the SDLC parts
+they stand on (catalog actions, the factory's action flows, light flows, step events). Trackers here are the
+in-memory adapter; every repo is local.
+Run: python3 -m unittest discover -s tests"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from sfactory import board, config, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory.tasks import migrate, settings as ts, steps  # noqa: E402
+from sfactory.tasks.model import Change, Draft, Task, applied, change_problems, draft_problems  # noqa: E402
+from sfactory.tasks.port import Bucket, open_tracker  # noqa: E402
+from sfactory.tasks.providers import memory  # noqa: E402
+from sfactory.tasks.store import TaskStore  # noqa: E402
+from test_flow import git, make_project  # noqa: E402
+
+TASKS_TOML = """
+[tracker]
+kind = "memory"
+board = "shop"
+
+[buckets]
+order = ["Now", "M1"]
+parked = ["Icebox"]
+
+[[kinds]]
+id = "feature"
+department = "engineering"
+
+[[kinds]]
+id = "bug"
+department = "quality"
+"""
+SETTINGS = ts.parse(TASKS_TOML, "tasks.toml")
+
+
+def task(key: str, **values: object) -> Task:
+    return Task(key=key, title=values.pop("title", f"Task {key}"), updated="2026-12-01T00:00:00Z", **values)  # type: ignore[arg-type]
+
+
+class Model(unittest.TestCase):
+    def test_a_draft_and_a_change_are_checked_against_the_rules(self):
+        self.assertEqual(draft_problems(Draft(title="x", kind="feature"), ["feature"]), [])
+        self.assertEqual(len(draft_problems(Draft(title=" ", priority="P7", size="XXL", kind="z"), ["feature"])), 4)
+        self.assertIn("`url` can't be changed", change_problems(Change({"url": "x"}))[0])
+        self.assertIn("at least one", change_problems(Change({}))[0])
+        self.assertIn("is not a task key", change_problems(Change({"blocked_by": ("a b",)}))[0])
+
+    def test_closing_stamps_closed_and_reopening_clears_it(self):
+        done = applied(task("1"), Change({"status": "done"}), "2026-12-02T00:00:00Z")
+        self.assertEqual((done.status, done.closed), ("done", "2026-12-02T00:00:00Z"))
+        self.assertEqual(applied(done, Change({"status": "open"}), "x").closed, "")
+
+    def test_a_task_round_trips_through_its_dict_with_extra_and_prs(self):
+        t = task("7", blocked_by=("3",), extra={"assignees": ["a"]},
+                 prs=({"number": 4, "url": "u", "state": "open", "title": "t"},))
+        self.assertEqual(Task.from_dict(json.loads(json.dumps(t.to_dict()))), t)
+
+
+class Settings(unittest.TestCase):
+    def test_the_file_reads_with_its_kinds_buckets_and_tracker_options(self):
+        self.assertEqual((SETTINGS.tracker_kind, dict(SETTINGS.tracker), SETTINGS.order, SETTINGS.parked),
+                         ("memory", {"board": "shop"}, ("Now", "M1"), ("Icebox",)))
+        self.assertEqual([(k.id, k.department) for k in SETTINGS.kinds], [("feature", "engineering"), ("bug", "quality")])
+
+    def test_a_malformed_file_names_every_problem(self):
+        with self.assertRaises(ts.SettingsError) as e:
+            ts.parse('surprise = 1\n[tracker]\n[[kinds]]\nid = "x"\n', "t.toml")
+        self.assertIn("unknown key `surprise`", str(e.exception))
+        self.assertIn("names its `kind`", str(e.exception))
+        self.assertIn("its `department`", str(e.exception))
+
+    def test_bindings_pick_a_kinds_flow_then_every_kind_then_the_default(self):
+        b = ts.parse_bindings('[task.start]\nfeature = "build"\n"*" = "triage"\n', "actions.toml")
+        self.assertEqual((b.flow("task.start", "feature", "review"), b.flow("task.start", "bug", "review"),
+                          b.flow("task.drop", "bug", "task-apply")), ("build", "triage", "task-apply"))
+
+    def test_a_flow_takes_a_task_by_its_manual_trigger(self):
+        self.assertTrue(ts.takes_task({"triggers": [{"manual": True, "tasks": {}}]}, "bug"))
+        self.assertFalse(ts.takes_task({"triggers": [{"manual": True, "tasks": {"kinds": ["feature"]}}]}, "bug"))
+        self.assertFalse(ts.takes_task({"triggers": [{"manual": True}]}, "bug"))
+
+
+class Store(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = TaskStore(Path(tmp.name) / "tasks.db")
+
+    def test_a_read_says_what_moved_and_a_full_read_drops_what_is_gone(self):
+        moved = self.store.apply("p", "Mem", [task("1"), task("2")], "c1", full=True, buckets=[Bucket("Now")])
+        self.assertEqual([m.event for m in moved], ["task.created", "task.created"])
+        self.assertEqual(self.store.apply("p", "Mem", [task("1")], "c2"), [])  # unchanged: nothing moved
+        moved = self.store.apply("p", "Mem", [task("1", status="done")], "c3")
+        self.assertEqual([m.event for m in moved], ["task.done"])
+        self.store.apply("p", "Mem", [task("1", status="done")], "c4", full=True)
+        self.assertEqual([t.key for t in self.store.tasks("p")], ["1"])
+        feed = self.store.feed("p")
+        self.assertEqual((feed.cursor, feed.source, feed.error), ("c4", "Mem", ""))
+        self.assertEqual([b.name for b in self.store.buckets("p")], ["Now"])
+
+    def test_a_failed_read_keeps_the_copy_and_says_why(self):
+        self.store.apply("p", "Mem", [task("1")], "c1")
+        self.store.failed("p", "Mem", "rate limited")
+        self.assertEqual((self.store.feed("p").error, len(self.store.tasks("p"))), ("rate limited", 1))
+        self.store.apply("p", "Mem", [], "c2")
+        self.assertEqual(self.store.feed("p").error, "")
+
+    def test_another_schema_is_rebuilt_not_migrated(self):
+        self.store.apply("p", "Mem", [task("1")], "c1")
+        import sqlite3
+        con = sqlite3.connect(self.store.path)
+        con.execute("PRAGMA user_version=99")
+        con.close()
+        self.assertEqual(self.store.tasks("p"), [])
+
+
+@contextlib.contextmanager
+def runs_db():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": f"{tmp}/runs.db"}):
+        yield
+
+
+class Board(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 5, tzinfo=dt.timezone.utc)
+
+    def flows(self) -> dict[str, board.FlowInfo]:
+        project = sdlc.load(config.load(ROOT))
+        return board.flows_of(project)
+
+    def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
+             bindings: ts.Bindings | None = None) -> board.Board:
+        return board.build("o/r", SETTINGS, tasks, [Bucket("M1", due="2027-01-31")], None, list(runs), self.flows(),
+                           bindings or ts.Bindings(), "review", filters or board.Filters(),
+                           {"engineering": "Engineering", "quality": "Quality"}, now=self.NOW)
+
+    def test_columns_are_open_the_bound_flows_stages_done_and_dropped(self):
+        b = self.make([task("1"), task("2", status="done", closed="2026-12-04T00:00:00Z")])
+        self.assertEqual([(c.id, c.name, c.group) for c in b.columns],
+                         [("open", "Open", ""), ("flow:review:0", "Review", "Review"), ("done", "Done", ""),
+                          ("dropped", "Dropped", "")])
+        self.assertEqual(b.card("2").column, "done")
+
+    def test_a_run_in_flight_puts_its_card_in_its_stage_and_a_human_step_waits(self):
+        with runs_db():
+            r = runlog.start("o/r", "/x", "review", task="1", executor="engine")
+            runlog.begin(r.id, "start")
+            runlog.end(r.id, "ok")
+            runlog.begin(r.id, "review")
+            b = self.make([task("1", status="in_progress")], [runlog.get(r.id)])
+        c = b.card("1")
+        self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:review:0", True, "Review"))
+        self.assertEqual(b.counts["in_flow"], 1)
+
+    def test_in_progress_by_hand_gets_its_own_column_only_when_there_is_one(self):
+        b = self.make([task("1", status="in_progress")])
+        self.assertEqual(b.card("1").column, "progress")
+        self.assertIn("progress", [c.id for c in b.columns])
+
+    def test_a_failed_run_marks_an_open_task_stopped(self):
+        with runs_db():
+            r = runlog.start("o/r", "/x", "review", task="1", executor="engine")
+            runlog.finish(r.id, "failed")
+            b = self.make([task("1")], [runlog.get(r.id)])
+        self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("open", "failed"))
+
+    def test_blocked_names_where_the_dependency_sits_and_unmapped_has_a_column(self):
+        b = self.make([task("1", blocked_by=("2",)), task("2", status="in_progress"), task("3", kind="epic")])
+        self.assertEqual(b.card("1").blocked, (("2", "Task 2", "In progress, no flow"),))
+        self.assertEqual(b.card("3").column, "unmapped")
+        self.assertEqual(b.counts["blocked"], 1)
+
+    def test_done_outside_the_window_is_counted_but_not_shown(self):
+        b = self.make([task("1", status="done", closed="2026-10-01T00:00:00Z"),
+                       task("2", status="done", closed="2026-12-04T00:00:00Z")])
+        done = b.column("done")
+        self.assertEqual((done.count, done.total), (1, 2))
+        self.assertIsNone(b.card("1"))
+
+    def test_filters_narrow_and_lanes_follow_the_plan(self):
+        tasks = [task("1", bucket="M1", kind="feature", title="Feeds"), task("2", bucket="Now", kind="bug"),
+                 task("3"), task("4", bucket="Icebox")]
+        b = self.make(tasks)
+        self.assertEqual([lane.name for lane in b.lanes], ["Now", "M1", "No bucket", "Icebox"])
+        self.assertEqual([lane.note for lane in b.lanes], ["", "due 2027-01-31", "", "parked"])
+        self.assertEqual([c.task.key for c in self.make(tasks, filters=board.Filters(q="feeds")).cards], ["1"])
+        self.assertEqual([c.task.key for c in self.make(tasks, filters=board.Filters(department="quality")).cards], ["2"])
+        self.assertEqual([c.task.key for c in self.make(tasks, filters=board.Filters(bucket="-")).cards], ["3"])
+        lanes = self.make(tasks, filters=board.Filters(lanes="department")).lanes
+        self.assertEqual([lane.name for lane in lanes], ["Engineering", "Quality", "No department"])
+
+    def test_filters_round_trip_through_their_query(self):
+        f = board.Filters(view="list", kind="bug", blocked=True, fold=("M1",))
+        self.assertEqual(f.query(), {"view": "list", "kind": "bug", "blocked": "1", "fold": "M1"})
+        self.assertEqual(board.Filters.parse(f.query()), f)
+        self.assertEqual(board.Filters.parse({"view": "nope", "days": "-3"}), board.Filters())
+
+    def test_run_menu_lists_the_kinds_flow_first(self):
+        flows = self.flows()
+        out = board.runnable(SETTINGS, ts.Bindings(), flows, "feature", "review")
+        self.assertEqual((out[0][0].id, out[0][1]), ("review", True))
+
+    def test_as_json_it_carries_every_field_and_where_each_card_sits(self):
+        data = board.board_json(self.make([task("1", extra={"assignees": ["a"]})]))
+        self.assertEqual(data["tasks"][0]["column"], "open")
+        self.assertEqual(data["tasks"][0]["extra"], {"assignees": ["a"]})
+        self.assertEqual([(lane["name"], lane["cards"]) for lane in data["lanes"]],
+                         [("Now", {}), ("M1", {}), ("No bucket", {"open": ["1"]})])  # the plan's buckets, even empty
+
+
+class Steps(unittest.TestCase):
+    """The task blocks inside a run: they change the task in the tracker, refresh the projection and leave the event."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        patch = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db"),
+                                             "FACTORY_TASKS_DB": str(self.base / "tasks.db")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        memory.BOARDS.clear()
+        self.repo = make_project(self.base)
+        (self.repo / ".factory/tasks.toml").write_text(TASKS_TOML)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "tasks", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        self.project = config.load(self.repo).project
+        self.tracker = open_tracker(SETTINGS, self.repo)
+
+    def env(self, run: runlog.Run, **data: str) -> dict[str, str]:
+        result = self.base / f"{run.id}.json"
+        return {"FACTORY_RUN": run.id, "FACTORY_RESULT": str(result),
+                **{f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}}
+
+    def test_apply_creates_the_task_names_it_on_the_run_and_leaves_its_event(self):
+        run = runlog.start(self.project, str(self.repo), "task-apply")
+        env = self.env(run, action="task.create", title="Feeds", kind="feature", bucket="M1", blocked_by="")
+        self.assertIn("Feeds: open", steps.apply(env, self.repo))
+        key = runlog.get(run.id).task
+        self.assertEqual(self.tracker.get(key).bucket, "M1")
+        self.assertEqual(TaskStore().get(self.project, key).title, "Feeds")
+        self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"],
+                         [{"event": "task.created", "data": {"task": key}}])
+
+    def test_start_then_settle_by_the_decision(self):
+        key = self.tracker.create(Draft(title="Review me", kind="bug")).key
+        run = runlog.start(self.project, str(self.repo), "review", task=key)
+        steps.start(self.env(run), self.repo)
+        self.assertEqual(self.tracker.get(key).status, "in_progress")
+        runlog.begin(run.id, "review")
+        runlog.end(run.id, "rejected")
+        steps.settle(self.env(run), self.repo)
+        self.assertEqual(self.tracker.get(key).status, "dropped")
+
+    def test_change_leaves_blank_fields_and_clears_a_dash(self):
+        key = self.tracker.create(Draft(title="x", bucket="Now", priority="P2")).key
+        run = runlog.start(self.project, str(self.repo), "task-apply", task=key)
+        steps.apply(self.env(run, action="task.update", title="", bucket="-", priority="P0"), self.repo)
+        got = self.tracker.get(key)
+        self.assertEqual((got.title, got.bucket, got.priority), ("x", "", "P0"))
+
+    def test_the_cli_shows_the_board_a_task_and_checks_the_settings(self):
+        from sfactory.tasks import cli as tasks_cli
+        run = runlog.start(self.project, str(self.repo), "task-apply")
+        steps.apply(self.env(run, action="task.create", title="Feeds", kind="feature", bucket="M1"), self.repo)
+        key = runlog.get(run.id).task
+        runlog.finish(run.id, "ok")  # while it runs, the card sits in its stage
+        cfg = config.load(self.repo)
+
+        def said(*argv: str) -> tuple[int, str]:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = tasks_cli.main(list(argv), cfg)
+            return code, out.getvalue()
+
+        code, text = said("board", "--json")
+        data = json.loads(text)
+        self.assertEqual((code, [t["key"] for t in data["tasks"]], data["tasks"][0]["column"]), (0, [key], "open"))
+        code, text = said("board", "--view", "plan")
+        self.assertEqual(code, 0)
+        self.assertIn("M1", text)
+        code, text = said("show", key)
+        self.assertEqual(code, 0, text)
+        self.assertIn("Feeds", text)
+        self.assertEqual(said("show", "nope")[0], 1)
+        code, text = said("check")
+        self.assertEqual(code, 0, text)
+
+    def test_the_move_job_checks_then_moves_and_a_rerun_skips(self):
+        source = self.base / "move.json"
+        source.write_text(json.dumps({"tasks": [{"marker": "F-1", "title": "One", "kind": "feature"},
+                                                {"marker": "F-2", "title": "Two", "blocked_by": ["F-1"]}]}))
+        run = runlog.start(self.project, str(self.repo), "move-tasks")
+        env = self.env(run, **{"from": str(source)}) | {"FACTORY_OUT": str(self.base / "out")}
+        self.assertEqual(steps.move_check(env, self.repo).split(",")[0], "would make 2")
+        self.assertEqual(self.tracker.tasks(), [])
+        with mock.patch.object(steps, "MOVE_PACE", 0):
+            self.assertTrue(steps.move(env, self.repo).startswith("made 2, linked 1"))
+            self.assertIn("skipped 2", steps.move(env, self.repo))
+        by = {t.marker: t for t in TaskStore().tasks(self.project)}
+        self.assertEqual(by["F-2"].blocked_by, (by["F-1"].key,))
+        self.assertIn("F-1", (self.base / "out" / "moved.txt").read_text())
+
+    def test_outside_a_run_it_refuses(self):
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.assertEqual(steps.main("apply", env={}, cwd=self.repo), 1)
+        self.assertIn("inside a flow run", out.getvalue())
+
+
+class Migrate(unittest.TestCase):
+    def setUp(self):
+        memory.BOARDS.clear()
+        self.tracker = open_tracker(SETTINGS, Path("."))
+
+    def test_tasks_come_in_then_their_links_and_a_rerun_skips_them(self):
+        entries = [{"marker": "F-1", "title": "Parent", "kind": "feature", "bucket": "M1"},
+                   {"marker": "F-2", "title": "Child", "parent": "F-1", "blocked_by": ["F-3"], "status": "in_progress"},
+                   {"marker": "F-3", "title": "Decided", "kind": "bug", "status": "done"}]
+        said: list[str] = []
+        done = migrate.run(self.tracker, entries, pace=0, say=said.append)
+        self.assertEqual(done, {"made": 3, "skipped": 0, "linked": 1})
+        by = {t.marker: t for t in self.tracker.tasks()}
+        self.assertEqual((by["F-2"].parent, by["F-2"].blocked_by, by["F-3"].status),
+                         (by["F-1"].key, (by["F-3"].key,), "done"))
+        self.assertEqual(migrate.run(self.tracker, entries, pace=0, say=said.append)["skipped"], 3)
+
+    def test_a_file_with_a_dangling_link_is_refused(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"tasks": [{"marker": "A", "title": "a", "parent": "B"}]}, f)
+        self.addCleanup(os.unlink, f.name)
+        with self.assertRaises(ValueError) as e:
+            migrate.read(Path(f.name))
+        self.assertIn("no task B", str(e.exception))
+
+
+class SdlcParts(unittest.TestCase):
+    def test_the_catalogs_actions_and_their_default_flows_are_every_projects(self):
+        project = sdlc.load(config.load(ROOT))
+        self.assertEqual(sorted(project.catalog.actions), ["task.create", "task.drop", "task.move", "task.start", "task.update"])
+        self.assertLessEqual({"review", "task-apply", "move-tasks"}, project.factory_flows)
+        self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
+
+    def test_task_flows_are_light_and_spend_nothing(self):
+        project = sdlc.load(config.load(ROOT))
+        for pid in ("review", "task-apply", "move-tasks"):
+            self.assertFalse(flow.needs_checkout(project, pid), pid)
+            self.assertFalse(flow.has_agents(project, pid), pid)
+
+    def test_a_malformed_action_and_an_unknown_department_are_named(self):
+        self.assertTrue(sdlc.action_problems({"name": "x", "does": "y", "on": "nowhere", "flow": "f",
+                                              "inputs": [{"name": "k", "label": "K", "type": "choice"}]}))
+        project = sdlc.load(config.load(ROOT))
+        found = sdlc.process_problems({**project.processes["review"], "department": "nope"}, project,
+                                      set(project.catalog.events))
+        self.assertTrue(any("department" in p for p in found))
+
+    def test_a_steps_events_are_read_from_its_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "step-1"
+            outputs.result_path(out).write_text(json.dumps({"summary": "s", "events": [
+                {"event": "task.done", "data": {"task": "4"}}, {"event": "Bad Name"}]}))
+            self.assertEqual(outputs.read_events(out), [{"event": "task.done", "data": {"task": "4"}}])
+
+
+if __name__ == "__main__":
+    unittest.main()

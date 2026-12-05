@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import cli, config, frontmatter  # noqa: E402
-from sfactory import tasks as tk  # noqa: E402
+from sfactory import taskfiles as tk  # noqa: E402
 
 BACKLOG = """# Backlog
 

@@ -1,0 +1,6 @@
+kind = "script"
+name = "Apply"
+does = "Applies the run's action to the tracker: creates the task, changes it or drops it, from what the action was given."
+run = ["factory task step apply"]
+runs_in = ["session", "engine"]
+checkout = false

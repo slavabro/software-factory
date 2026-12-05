@@ -1,0 +1,6 @@
+kind = "script"
+name = "Settle"
+does = "Moves the run's task by the run's last decision: approved → done, changes → open, rejected → dropped, no answer → open."
+run = ["factory task step settle"]
+runs_in = ["session", "engine"]
+checkout = false

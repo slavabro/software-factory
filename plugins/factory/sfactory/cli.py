@@ -7,9 +7,11 @@
                                            wasted tokens and repeated work in agent sessions, factory runs and the
                                            app's own model calls ([efficiency] in .factory.toml)
     factory efficiency show SESSION [--json]  one session's tool calls: names, paths, sizes, costs (no content)
-    factory task ...                       the task system (`factory task --help`); with [tasks] system = "commands"
-                                           only `new --title T --body-file F [--priority P]` and `exists QUERY`,
-                                           which run the repo's [tasks] new / exists with every value quoted
+    factory task ...                       the project's tasks (`factory task --help`): in its tracker when it has
+                                           .factory/tasks.toml (board, show, new, run, change, drop, sync, check,
+                                           setup, migrate, step); else its task files, or with [tasks] system =
+                                           "commands" only `new --title T --body-file F [--priority P]` and
+                                           `exists QUERY`, which run the repo's [tasks] new / exists
     factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory step open-pr [--branch B] [--title T] [--body-file F] [--draft]
@@ -47,7 +49,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import config as config_mod
-from . import deprecations, efficiency, engine, runner, sdlc, specs, tasks, upgrade
+from . import deprecations, efficiency, engine, runner, sdlc, specs, taskfiles, upgrade
 
 
 def _root(path: Path | None) -> Path:
@@ -62,8 +64,12 @@ def task(argv: list[str], repo: Path | None) -> int:
         i = argv.index("--repo")
         repo, argv = Path(argv[i + 1]), argv[:i] + argv[i + 2:]
     cfg = config_mod.load(_root(repo))
-    if cfg.tasks_system == "factory":
-        return tasks.main(argv, cfg.root)
+    from .tasks import cli as tasks_cli
+
+    if argv[:1] == ["step"] or tasks_cli.uses_tracker(cfg):  # the tracker (docs/designs/backlog.md)
+        return tasks_cli.main(argv, cfg)
+    if cfg.tasks_system == "factory":  # the task files, until the project moves to a tracker (F-77)
+        return taskfiles.main(argv, cfg.root)
     ap = argparse.ArgumentParser(prog="factory task", description="file or find a task with the repo's [tasks] commands")
     sub = ap.add_subparsers(dest="action", required=True)
     tn = sub.add_parser("new")

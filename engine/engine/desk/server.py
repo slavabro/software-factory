@@ -47,11 +47,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import ops, schedules
+from engine import backlog, ops, schedules
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.desk import ci_pages, pages, repos
+from engine.desk import backlog_pages, ci_pages, pages, repos
 from engine.desk.kept import Kept
+from engine.factory import board as factory_board
 from engine.factory import flow as factory_flow
 from engine.factory import install, outputs, runlog
 from engine.models import FlowRef
@@ -350,9 +351,9 @@ class Desk:
     def page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
         done = args.get("done", "")
         if path == "/desk.js":
-            return Response(200, pages.SCRIPT, "text/javascript; charset=utf-8")
+            return Response(200, pages.SCRIPT + backlog_pages.SCRIPT, "text/javascript; charset=utf-8")
         if path == "/desk.css":
-            return Response(200, pages.STYLE, "text/css; charset=utf-8")
+            return Response(200, pages.STYLE + backlog_pages.STYLE, "text/css; charset=utf-8")
         if path == "/":
             live = self.live(settings)
             notice = pages.spend_notice(settings) if done == "spend" else ""
@@ -452,6 +453,8 @@ class Desk:
             return Response(200, pages.costs_page(settings, spend))
         if path in ("/ci", "/ci/project", "/ci/pipeline"):
             return self.ci_page(path, args, settings, form)
+        if path.startswith("/backlog"):
+            return self.backlog_page(path, args, settings, form)
         if path == "/runs":
             return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS)))
         if path == "/engine":
@@ -469,6 +472,34 @@ class Desk:
             return self.log(args.get("run", ""), settings)
         if path == "/kept":
             return self.kept(args, settings)
+        return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
+
+    def backlog_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
+        """A project's backlog (board, list, plan, a task's details), its new-task form, its Tasks settings; with no
+        project, every project and whether it has a backlog."""
+        project_id = args.get("repo", "")
+        known = [name for _, name in flow_acts.repo_refs(settings)]
+        if path == "/backlog" and not project_id:
+            return Response(200, backlog_pages.backlog_index(
+                settings, [(p, backlog.has_tracker(settings, p)) for p in known]))
+        if project_id not in known:
+            return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+        try:
+            if path == "/backlog/settings":
+                view = backlog.settings_view(settings, project_id)
+                board = None
+                if view.settings is not None and not view.problems:
+                    board = backlog.board(settings, project_id, factory_board.Filters())
+                return Response(200, backlog_pages.settings_page(settings, view, board, form, args))
+            if path == "/backlog/new":
+                made = backlog.plan(settings, project_id, "task.create", given={
+                    k[3:]: v for k, v in args.items() if k.startswith("in.")})
+                return Response(200, backlog_pages.new_task_page(settings, made, form))
+            if path == "/backlog":
+                shown = backlog.board(settings, project_id, factory_board.Filters.parse(args))
+                return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form))
+        except ops.OpError as e:
+            return Response(409, pages.error_page(settings, "Backlog", str(e), backlog_pages.settings_url(project_id)))
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
 
     def ci_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
@@ -557,6 +588,26 @@ class Desk:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             return Response(200, ci_pages.confirm_ci_use(settings, name, self._ci.peek(name).value,
                                                          args.get("order", ""), form))
+        if action == "task-act":
+            project_id = args.get("repo", "")
+            task, act = args.get("task", ""), args.get("act", "")
+            back = args.get("back", "") if args.get("back", "").startswith("/backlog?") else backlog_pages.backlog_url(
+                project_id, {"task": task} if task else {})
+            try:
+                made = backlog.plan(settings, project_id, act, task, args.get("flow", ""),
+                                    {k[3:]: v for k, v in args.items() if k.startswith("in.")})
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Not possible", str(e), back))
+            return Response(200, backlog_pages.confirm_act(settings, made, form, back))
+        if action == "tasks-settings":
+            project_id = args.get("repo", "")
+            fields = {k: v for k, v in args.items() if k not in ("action", "repo", "form", "confirmed")}
+            try:
+                before, after = backlog.settings_preview(settings, project_id, fields)
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Tasks settings", str(e),
+                                                      backlog_pages.settings_url(project_id)))
+            return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, fields, form))
         if action == "deploy":
             plan = ops.deploy_plan(settings)
             reason = ("no deploy has recorded the source checkout yet" if plan is None else plan.refusal)
@@ -644,6 +695,29 @@ class Desk:
             return ci_pages.project_url(name) + "&" + urlencode({"done": action})
         if action == "deploy":
             return pages.deploy_url(ops.start_deploy(settings, who="desk").deploy_id)
+        if action == "task-act":
+            project_id, task = fields.get("repo", ""), fields.get("task", "")
+            given = {k[3:]: v for k, v in fields.items() if k.startswith("in.")}
+            acted = self.on_engine(settings, lambda c: backlog.act(c, settings, project_id, fields.get("act", ""), task,
+                                                                   fields.get("flow", ""), given, who="desk"))
+            back = fields.get("back", "")
+            back = back if back.startswith("/backlog?") else backlog_pages.backlog_url(project_id)
+            what = f"{acted.plan.action_name}" + (f" {backlog_pages.key_text(task)}" if task else "")
+            return back.split("#")[0] + "&" + urlencode({"done": "task-act", "flow_name": acted.plan.flow_name,
+                                                         "what": what})
+        if action == "task-sync":
+            project_id = fields.get("repo", "")
+            self.on_engine(settings, lambda c: backlog.poke(c, settings, project_id, fields.get("full") == "1",
+                                                            who="desk"))
+            back = backlog_pages.settings_url(project_id) if fields.get("full") else backlog_pages.backlog_url(project_id)
+            return back + "&" + urlencode({"done": "task-sync"})
+        if action == "tasks-settings":
+            project_id = fields.get("repo", "")
+            made = backlog.settings_save(settings, project_id, {k: v for k, v in fields.items() if k != "repo"},
+                                         who="desk")
+            self.github.forget(ops.repo_root(settings, project_id))
+            return backlog_pages.settings_url(project_id) + "&" + urlencode({"done": "tasks-settings",
+                                                                              "pr": made.get("url", "")})
         if action == "answer":
             run_id, step, outcome = fields.get("run", ""), fields.get("step", ""), fields.get("outcome", "")
             ticked = {int(k[4:]) for k, v in fields.items() if k.startswith("box-") and k[4:].isdigit() and v}

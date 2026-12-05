@@ -1,0 +1,12 @@
+{
+  "name": "Review",
+  "description": "The factory's default for starting a task, until its department binds a flow of its own: the task goes in progress and waits for your review; approve and it is done, ask for changes and it goes back to open, reject and it is dropped.",
+  "runs_in": ["engine", "session"],
+  "triggers": [{"manual": true, "tasks": {}}],
+  "steps": [
+    {"id": "start", "block": "factory:task-start", "stage": "Review", "description": "Put the task in progress"},
+    {"id": "review", "block": "factory:approve", "description": "Review the task",
+     "exits": {"approved": "settle", "changes": "settle", "rejected": "settle", "timeout": "settle"}},
+    {"id": "settle", "block": "factory:task-settle", "description": "Move the task by the decision"}
+  ]
+}

@@ -62,6 +62,7 @@ class FlowStart(BaseModel):
     reason: str = ""  # why it didn't start
     run_id: str = ""
     paths: RunPaths | None = None
+    checkout: bool = True  # False: a light flow (no step needs the code), run with no worktree
 
 
 class FlowNext(BaseModel):
@@ -101,6 +102,31 @@ class EmitInput(BaseModel):
     repo: str = ""  # a repo's path: only its flows; "" = every repo the engine serves
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0
+
+
+class FeedRef(BaseModel):
+    """A project's feed: the FeedWorkflow that keeps its tasks' projection current (docs/designs/backlog.md §6)."""
+    repo: str  # absolute path of the repo's main checkout
+    project_id: str
+    pull_seconds: int = 60
+    reconcile_seconds: int = 3600
+
+    @property
+    def workflow_id(self) -> str:
+        return f"feed/{self.project_id}/tasks"
+
+
+class FeedState(BaseModel):
+    """What a feed carries over when it continues as new."""
+    ref: FeedRef
+    reconciled_at: float = 0.0  # workflow time of the last full read
+
+
+class FeedResult(BaseModel):
+    ok: bool
+    changed: int = 0
+    events: list[str] = Field(default_factory=list)
+    message: str = ""
 
 
 class EmitResult(BaseModel):

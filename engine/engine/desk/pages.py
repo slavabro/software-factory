@@ -27,7 +27,7 @@ from engine.settings import NAMESPACE, EngineSettings
 RECENT = 5  # flow runs on the overview
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
-NAV = (("/", "Overview"), ("/projects", "Projects"), ("/runs", "Runs"), ("/ci", "CI"), ("/costs", "Costs"),
+NAV = (("/", "Overview"), ("/projects", "Projects"), ("/backlog", "Backlog"), ("/runs", "Runs"), ("/ci", "CI"), ("/costs", "Costs"),
        ("/engine", "Engine"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
@@ -207,9 +207,10 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 
 ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings")
+           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings",
+           "task-act", "task-sync", "tasks-settings")
 CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "draft-publish",
-           "template-override", "ci-use", "ci-settings")
+           "template-override", "ci-use", "ci-settings", "task-act", "tasks-settings")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -368,11 +369,12 @@ def processes_html(repo: ops.RepoView) -> str:
     if repo.problem is not None:
         return f'<span class="note">not read while {e(repo.problem.what)} (above)</span>'
     add = link("/setup?" + urlencode({"repo": repo.project}), "Add a flow…")
+    tasks = link("/backlog?" + urlencode({"repo": repo.project}), "Backlog")
     kept = link(templates_url(repo.project), "Templates")
     if not repo.processes:
-        return f'<span class="note">none yet</span> · {add} · {kept}'
+        return f'<span class="note">none yet</span> · {add} · {kept} · {tasks}'
     return (", ".join(link(flow_url(repo.project, pid), name) for pid, name in repo.processes.items())
-            + f" · {add} · {kept}")
+            + f" · {add} · {kept} · {tasks}")
 
 
 def templates_url(project_id: str) -> str:

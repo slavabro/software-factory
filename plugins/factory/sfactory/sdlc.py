@@ -6,6 +6,8 @@ Every layer is data, and none names a project (reference: docs/factory-sdlc.md; 
   resources, events) and the defaults per block kind;
 - factory blocks, `plugins/factory/sdlc/blocks/<id>.toml`, referenced as `factory:<id>`;
 - factory starters, `plugins/factory/sdlc/processes/<id>.json`, ready-made flows a project starts from;
+- the factory's action flows, `plugins/factory/sdlc/flows/<id>.json`: the default flow of each catalog action
+  (`[actions.*]`), part of every project unless it has a flow of the same id (which replaces it);
 - document templates, `plugins/factory/templates/<name>.md`, overridden by name in `<dir>/templates/` (templates.py);
 - the project, configured by `.factory.toml` [sdlc]: in its folder (default `.factory/`) its own blocks
   (`blocks/<id>.toml`, referenced as `repo:<id>`) and its processes (`processes/<id>.json`);
@@ -53,10 +55,14 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
 COMMON_KEYS = frozenset({"id", "block", "stage", "description"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "touches", "takes",
-                        "defaults"})
+                        "defaults", "checkout"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 INPUT_KINDS = ("from", "template", "source", "path")  # besides plain text
-PROCESS_KEYS = frozenset({"name", "description", "runs_in", "triggers", "limits", "steps"})
+PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps"})
+ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs"})
+ACTION_TARGETS = ("project", "task")  # what an action acts on
+ACTION_INPUT_TYPES = ("text", "long", "choice")
+ACTION_CHOICES = ("kinds", "buckets", "priorities", "sizes")  # where a choice's options come from
 LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd"})
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 # A deterministic action an agent step runs before or after its agent: a shell command (`run`) or a repo script.
@@ -82,6 +88,7 @@ class Catalog:
     defaults: dict[str, dict[str, Any]]
     views: dict[str, dict[str, str]] = field(default_factory=dict)  # id -> group, name, made, does (in order)
     review_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, views, detail
+    actions: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, does, on, flow, needs, inputs
 
 
 @dataclass
@@ -99,6 +106,7 @@ class Block:
     touches: str = ""  # a resource its steps touch, shown with them (e.g. deploy)
     takes: list[str] = field(default_factory=list)  # inputs every step of it must be given (e.g. template)
     defaults: dict[str, Any] = field(default_factory=dict)
+    checkout: bool = True  # its step needs the repo's code checked out (False: a light step, e.g. a task block)
 
 
 @dataclass
@@ -119,6 +127,7 @@ class Project:
     processes: dict[str, dict[str, Any]]  # id -> definition
     paths: dict[str, Path]  # process id -> its file
     report: Report  # problems found while loading
+    factory_flows: frozenset[str] = frozenset()  # the factory's action flows the project hasn't replaced
 
     @property
     def dir(self) -> Path:
@@ -145,7 +154,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     lists = ("models", "asks", "executors", "human_outcomes")
     tables = ("resources", "events")
     ints = ("trust_after", "max_retries", "chain_depth")
-    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets"}
+    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
     for key in lists:
@@ -173,10 +182,14 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         if not (isinstance(rset, dict) and set(rset) == {"name", "views", "detail"} and isinstance(rset["name"], str)
                 and _strs(rset["views"]) and set(rset["views"]) <= set(views) and rset["detail"] in DETAIL):
             problems.append(f"[review_sets.{sid}]: name, views (known views) and detail ({', '.join(DETAIL)})")
+    actions = raw.get("actions", {})
+    for aid, action in actions.items():
+        problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
         models=raw["models"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"],
         trust_after=raw["trust_after"], max_retries=raw["max_retries"], chain_depth=raw["chain_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
+        actions=actions,
     )
     for kind, values in defaults.items():
         problems += [f"[defaults.{kind}] {key}: not a {kind} setting" for key in values if key not in KIND_SETTINGS[kind]]
@@ -185,6 +198,34 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     if problems:
         raise SdlcError(f"{path}: " + "; ".join(problems))
     return catalog
+
+
+def action_problems(action: Any) -> list[str]:
+    """What is wrong with one catalog action: what it acts on, its default flow, and the inputs it asks for."""
+    if not isinstance(action, dict):
+        return ["a table: name, does, on, flow, inputs"]
+    found = [f"unknown key `{k}`" for k in sorted(set(action) - ACTION_KEYS)]
+    for key in ("name", "does", "flow"):
+        if not isinstance(action.get(key), str) or not action[key].strip():
+            found.append(f"`{key}` is text")
+    if "needs" in action and not (isinstance(action["needs"], str) and action["needs"]):
+        found.append("`needs`: the tracker capability it needs (create, update, …)")
+    if action.get("on") not in ACTION_TARGETS:
+        found.append(f"`on` is one of {', '.join(ACTION_TARGETS)}")
+    names = []
+    for n, item in enumerate(action.get("inputs", []) if isinstance(action.get("inputs", []), list) else [None], 1):
+        ok = (isinstance(item, dict) and set(item) <= {"name", "label", "type", "of", "required", "help"}
+              and isinstance(item.get("name"), str) and INPUT.fullmatch(item["name"])
+              and isinstance(item.get("label"), str) and item.get("type") in ACTION_INPUT_TYPES
+              and (item.get("of") in ACTION_CHOICES if item.get("type") == "choice" else "of" not in item)
+              and isinstance(item.get("required", False), bool))
+        if not ok:
+            found.append(f"inputs[{n}]: name, label, type ({', '.join(ACTION_INPUT_TYPES)}), and for a choice `of` "
+                         f"({', '.join(ACTION_CHOICES)}); optional required, help")
+            continue
+        names.append(item["name"])
+    found += [f"input `{x}` is named twice" for x in sorted({x for x in names if names.count(x) > 1})]
+    return found
 
 
 def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, list[str]]:
@@ -212,6 +253,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         problems.append("an agent names the `skill` it runs")
     if kind != "agent" and raw.get("skill"):
         problems.append("only an agent has a `skill`")
+    if "checkout" in raw and (not isinstance(raw["checkout"], bool) or (kind == "agent" and not raw["checkout"])):
+        problems.append("`checkout` is true or false (false: its step needs no checkout; never an agent)")
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
         problems.append("`defaults` must be a table")
@@ -225,7 +268,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         ref=ref, kind=kind, name=str(raw.get("name", "")), does=str(raw.get("does", "")), path=path,
         skill=str(raw.get("skill", "")), run=list(raw.get("run", [])), run_from=str(raw.get("run_from", "")),
         runs_in=list(raw.get("runs_in", [])), needs=list(raw.get("needs", [])), touches=str(raw.get("touches", "")),
-        takes=list(raw.get("takes", [])), defaults=dict(defaults),
+        takes=list(raw.get("takes", [])), defaults=dict(defaults), checkout=raw.get("checkout", True) is not False,
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -279,6 +322,14 @@ def factory_blocks(catalog: Catalog | None = None) -> dict[str, Block]:
     return blocks
 
 
+ACTION_FLOWS = FACTORY_DIR / "flows"
+
+
+def action_flows() -> dict[str, Path]:
+    """The factory's default flow for each catalog action, by id: part of every project that has none of that id."""
+    return {p.stem: p for p in sorted(ACTION_FLOWS.glob("*.json"))}
+
+
 def starters() -> dict[str, Path]:
     """The factory's ready-made flows, by id: what `factory sdlc new ID --from STARTER` copies."""
     return {p.stem: p for p in sorted((FACTORY_DIR / "processes").glob("*.json"))}
@@ -314,7 +365,15 @@ def load(cfg: Config) -> Project:
         report.errors += problems
         if data is not None:
             processes[path.stem], paths[path.stem] = data, path
-    return Project(cfg=cfg, catalog=catalog, blocks=blocks, processes=processes, paths=paths, report=report)
+    own_ids = set(processes)
+    for pid, path in action_flows().items():
+        if pid not in own_ids:
+            data, problems = _json(path)
+            if problems:
+                raise SdlcError("; ".join(problems))  # the factory's own file: the factory is broken
+            processes[pid], paths[pid] = data, path
+    return Project(cfg=cfg, catalog=catalog, blocks=blocks, processes=processes, paths=paths, report=report,
+                   factory_flows=frozenset(set(processes) - own_ids))
 
 
 # ------------------------------------------------------------------------------------------------------- validation
@@ -582,6 +641,12 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
                  for k in ("stages",) if k in process]
     if not isinstance(process.get("name"), str) or not process["name"].strip():
         problems.append("`name` is required")
+    if "department" in process:
+        from . import org as org_mod
+
+        known = [d.id for d in org_mod.load().departments]
+        if process["department"] not in known:
+            problems.append(f"department: one of the org's ({', '.join(known)})")
     runs_in = process.get("runs_in")
     if not _strs(runs_in) or not runs_in:
         problems.append(f"`runs_in` lists where it may run ({', '.join(cat.executors)})")
@@ -624,7 +689,11 @@ def _trigger_problems(triggers: Any, known_events: set[str]) -> list[str]:
         if len(kinds) != 1:
             found.append(f"{where}: exactly one of event, schedule, manual")
             continue
-        extra = set(trigger) - kinds
+        extra = set(trigger) - kinds - ({"tasks"} if "manual" in kinds else set())
+        if "tasks" in trigger:
+            tasks = trigger["tasks"]
+            if not (isinstance(tasks, dict) and set(tasks) <= {"kinds"} and _strs(tasks.get("kinds", ["x"]))):
+                found.append(f'{where}: tasks: the tasks it runs on, {{}} for any or {{"kinds": [...]}}')
         found += [f"{where}: unknown key `{k}`" for k in sorted(extra)]
         if "event" in trigger:
             event = trigger["event"]

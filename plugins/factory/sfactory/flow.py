@@ -239,8 +239,27 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
     out = outputs.folder(run.id, step, attempt)
     return dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step,
                 FACTORY_PHASE=phase, FACTORY_TASK=run.task, FACTORY_ATTEMPT=str(attempt),
-                FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)),
+                FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)), FACTORY_PROJECT=run.project,
+                **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in run.data.items() if INPUT_NAME.fullmatch(k)},
                 **{f"FACTORY_IN_{k.upper()}": v for k, v in (given or {}).items()})
+
+
+INPUT_NAME = sdlc.INPUT  # what the run was given (an action's inputs, an event's data): $FACTORY_DATA_<NAME>
+
+
+def needs_checkout(project: sdlc.Project, pid: str) -> bool:
+    """Whether a run of the flow needs the repo's code checked out: any agent step, or a step whose block needs one.
+    A flow that needs none (a light flow: task blocks and decisions) starts at once, with no worktree."""
+    for entry in plan(project, pid):
+        block = project.blocks.get(entry.get("block", ""))
+        if entry["kind"] == "agent" or (block is not None and block.kind == "script" and block.checkout):
+            return True
+    return False
+
+
+def has_agents(project: sdlc.Project, pid: str) -> bool:
+    """Whether a run of the flow can spend: only agent steps run a model (the spend switch holds only these, D-22)."""
+    return any(entry["kind"] == "agent" for entry in plan(project, pid))
 
 
 def inputs_folder(run_id: str, step: str, attempt: int) -> Path:
@@ -464,7 +483,8 @@ def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
     ok, found = _close_outputs(project, run, row, entry, ok, problem)
     runlog.end(run_id, "ok" if ok else "failed")
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
-            "announce": entry.get("announce", "") if ok else ""}
+            "announce": entry.get("announce", "") if ok else "",
+            "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)) if ok else []}
 
 
 def outputs_text(run: runlog.Run) -> str:

@@ -8,6 +8,10 @@ ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)
 time_zone = "Asia/Jerusalem"  # flows' cron schedules are in this zone; default: this machine's
 desk_port = 8245          # the Factory Desk's port on 127.0.0.1 (docs/designs/desk.md)
+
+[feeds."owner/repo"]      # a project's task feed (docs/designs/backlog.md §6), when not the defaults below
+pull_seconds = 60         # read what changed this often
+reconcile_seconds = 3600  # read everything this often
 ```
 
 The file is machine-written (`sfactory/engine.py`'s settings writer: install, the CLI and the desk), so it keeps no
@@ -46,8 +50,9 @@ NAMESPACE = "factory"
 TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
-    "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "desk_port",
+    "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "desk_port", "feeds",
 }
+FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 
 
 def local_time_zone() -> str:
@@ -71,7 +76,10 @@ class EngineSettings:
     unattended: bool = True
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     desk_port: int = 8245
+    feeds: dict[str, dict[str, int]] = field(default_factory=dict)  # project id -> its feed's intervals
     state: Path = field(default_factory=default_state)
+    feed_pull_seconds: int = 60  # a feed's defaults (not keys of the file)
+    feed_reconcile_seconds: int = 3600
 
     @property
     def temporal(self) -> TemporalSettings:
@@ -91,4 +99,9 @@ def load(path: Path | None = None) -> EngineSettings:
         raise ValueError(f"{path}: unknown key(s) {', '.join(sorted(unknown))} (known: {', '.join(sorted(KEYS))})")
     if "repos" in raw:
         raw["repos"] = tuple(str(r) for r in raw["repos"])
+    for project, feed in raw.get("feeds", {}).items():
+        if not isinstance(feed, dict) or set(feed) - FEED_KEYS or not all(
+                isinstance(v, int) and not isinstance(v, bool) and v >= 10 for v in feed.values()):
+            raise ValueError(f"{path}: [feeds.\"{project}\"]: pull_seconds and reconcile_seconds, whole seconds of at "
+                             "least 10")
     return EngineSettings(**raw)

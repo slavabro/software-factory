@@ -94,7 +94,9 @@ class FlowActivities:
                     return FlowStart(ok=False, reason=f"no flow {ref.process} on {branch}")
                 if "engine" not in project.processes[ref.process].get("runs_in", []):
                     return FlowStart(ok=False, reason=f"{ref.process} doesn't run in the engine (runs_in)")
-            if not settings_mod.load().unattended:
+                light = not factory_flow.needs_checkout(project, ref.process)
+                spends = factory_flow.has_agents(project, ref.process)
+            if spends and not settings_mod.load().unattended:  # only agent sessions spend (D-22)
                 return FlowStart(ok=False, reason="unattended runs are off (the spend switch)")
             # by hand or on a schedule, one open engine run of a flow per task at a time (a scheduled run beside a
             # manual one would do the same work twice; a run waiting for a person is open too). An event's runs are
@@ -111,8 +113,10 @@ class FlowActivities:
                                billing="plan", event=inp.event, data=inp.data, depth=inp.depth)
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
+            if light:  # no worktree: its steps run in a folder of the run's own and read the repo as merged
+                Path(paths.worktree).mkdir(parents=True, exist_ok=True)
             runlog.set_root(run.id, paths.worktree)
-            return FlowStart(ok=True, run_id=run.id, paths=paths)
+            return FlowStart(ok=True, run_id=run.id, paths=paths, checkout=not light)
 
         return await asyncio.to_thread(go)
 
@@ -125,7 +129,8 @@ class FlowActivities:
             with merged(inp.ref) as project:
                 nxt = factory_flow.advance(project, run)
                 process = project.processes[inp.ref.process]
-            paths = flow_paths(self.settings, inp.ref, run.id)
+                light = not factory_flow.needs_checkout(project, inp.ref.process)
+            paths = None if light else flow_paths(self.settings, inp.ref, run.id)
             if nxt["state"] == "done":
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]
@@ -194,6 +199,9 @@ class FlowActivities:
         schedules with a note (a person looks, then resumes them)."""
         run = runlog.get(inp.run_id)
         assert run is not None
+        folder = Path(run.root)
+        if folder.is_dir() and not (folder / ".git").exists() and not any(folder.iterdir()):
+            folder.rmdir()  # a light run's own folder, left empty: its steps wrote nothing there
         failures = await asyncio.to_thread(runlog.failed_in_a_row, run.project, run.process)
         if failures < PAUSE_AFTER_FAILURES:
             return FlowStepResult(ok=True, message=f"{failures} failed in a row")
@@ -222,12 +230,16 @@ class FlowActivities:
 
         done = await asyncio.to_thread(go)
         message = str(done["result"])
-        if done.get("announce"):  # the step is ok: what it announces starts every listening flow, one level deeper
-            run = runlog.get(inp.run_id)
-            assert run is not None
+        run = runlog.get(inp.run_id)
+        assert run is not None
+        # the step is ok: what it announces, and the events it left (a task step's task.*), start every listening
+        # flow, one level deeper
+        events = ([{"event": done["announce"], "data": {"run": run.id, "task": run.task}}] if done.get("announce")
+                  else []) + list(done.get("events") or [])
+        for ev in events:
             started = await emit(self.client, self.settings, EmitInput(
-                event=done["announce"], repo=inp.ref.repo, data={"run": run.id, "task": run.task}, depth=run.depth + 1))
-            message += f"; announced {done['announce']}: started {len(started.started)}"
+                event=ev["event"], repo=inp.ref.repo, data={"run": run.id, **ev["data"]}, depth=run.depth + 1))
+            message += f"; {ev['event']}: started {len(started.started)}"
         return FlowStepResult(ok=bool(done["ok"]), message=message)
 
     @activity.defn(name="flow_wait")

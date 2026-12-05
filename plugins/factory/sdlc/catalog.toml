@@ -21,6 +21,12 @@ deploy = "a command that deploys to an environment (the step names it: env)"
 "ci.passed" = "GitHub: a CI run passed"
 "issue.opened" = "GitHub: an issue opened"
 "issue.labeled" = "GitHub: a label added to an issue"
+"task.created" = "a project's tracker: a task added"
+"task.started" = "a project's tracker: a task in progress"
+"task.done" = "a project's tracker: a task done"
+"task.dropped" = "a project's tracker: a task dropped"
+"task.reopened" = "a project's tracker: a closed or started task open again"
+"task.changed" = "a project's tracker: a task's fields changed"
 
 # Values a step takes when neither it nor its block sets them. An agent step's model applies in the engine; in a
 # session a step runs in the conversation unless it or its block names a model.
@@ -121,3 +127,59 @@ detail = "short"
 name = "Everything"
 views = ["summary", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
 detail = "everything"
+
+# The actions every face offers (the Desk, `factory task …`, the API), each run as its flow: `flow` is the factory's
+# default (plugins/factory/sdlc/flows/), which a project replaces per kind in .factory/actions.toml. `on`: what it
+# acts on; `needs`: the tracker capability it needs; `inputs`: what it asks for, which the flow's steps read as
+# $FACTORY_DATA_<NAME>. Work on something defaults to a human Review; a record change to one step that applies it.
+[actions."task.create"]
+name = "New task"
+does = "adds a task to the project's tracker"
+on = "project"
+flow = "task-apply"
+needs = "create"
+inputs = [
+  { name = "title", label = "Title", type = "text", required = true },
+  { name = "kind", label = "Kind", type = "choice", of = "kinds" },
+  { name = "bucket", label = "Bucket", type = "choice", of = "buckets" },
+  { name = "priority", label = "Priority", type = "choice", of = "priorities" },
+  { name = "size", label = "Size", type = "choice", of = "sizes" },
+  { name = "body", label = "The ask", type = "long", help = "the problem, the outcome, how we know it's done" },
+]
+
+[actions."task.update"]
+name = "Change"
+does = "changes a task's title, plan or ask"
+on = "task"
+flow = "task-apply"
+needs = "update"
+inputs = [
+  { name = "title", label = "Title", type = "text" },
+  { name = "kind", label = "Kind", type = "choice", of = "kinds" },
+  { name = "bucket", label = "Bucket", type = "choice", of = "buckets" },
+  { name = "priority", label = "Priority", type = "choice", of = "priorities" },
+  { name = "size", label = "Size", type = "choice", of = "sizes" },
+]
+
+[actions."task.start"]
+name = "Start"
+does = "starts work on the task: runs its kind's flow, the factory's Review until its department sets one"
+on = "task"
+flow = "review"
+needs = "update"
+
+[actions."task.drop"]
+name = "Drop"
+does = "closes the task as not planned"
+on = "task"
+flow = "task-apply"
+needs = "update"
+inputs = [{ name = "reason", label = "Why", type = "long", required = true }]
+
+[actions."task.move"]
+name = "Move tasks in"
+does = "moves open work from a file into the tracker (the move job, D-41)"
+on = "project"
+flow = "move-tasks"
+needs = "create"
+inputs = [{ name = "from", label = "File", type = "text", required = true, help = "a JSON file on the engine's machine: {\"tasks\": [{marker, title, body, kind, bucket, priority, size, status, parent, blocked_by}]}" }]
