@@ -5,7 +5,9 @@ registers projects, designs each project's SDLC ([sdlc.md](sdlc.md)), and turns 
 terminal. The day-to-day work (tasks in flight, PRs waiting, agents' questions) is not here: each developer handles
 it in their own tool (D-13). Mockup (interactive, sample data marked): https://claude.ai/artifact/DEoZ3SSHqqgNo5y21Ur5Vc
 
-Not real time: pages read fresh on load and the principal reloads; nothing polls or streams.
+Not real time: pages read fresh on load and the principal reloads; nothing polls or streams. *(Superseded by
+[platform.md](platform.md) §5: readings with their age, and live regions; and by [fleet.md](fleet.md) §4 for where
+the Desk listens and which Host it accepts.)*
 
 ## What it shows and does
 

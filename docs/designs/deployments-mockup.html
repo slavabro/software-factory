@@ -1,0 +1,366 @@
+<title>Factory Desk Production</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);
+--track:hsl(0 0% 93%);--ok:hsl(0 0% 11% / .55);--warn:hsl(36 92% 40%);--danger:hsl(345 70% 46%);--ink:hsl(213 53% 45%);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);
+--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--track:hsl(0 0% 18%);--ok:hsl(0 0% 98% / .55);--warn:hsl(38 92% 55%);
+--danger:hsl(345 72% 63%);--ink:hsl(213 60% 62%);color-scheme:dark}}
+:root[data-theme="dark"]{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);
+--track:hsl(0 0% 18%);--ok:hsl(0 0% 98% / .55);--warn:hsl(38 92% 55%);--danger:hsl(345 72% 63%);--ink:hsl(213 60% 62%);color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 var(--sans)}
+a{color:var(--ink)}
+code{font-family:var(--mono);font-size:13px}
+.wrap{max-width:1080px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+header.top{border-bottom:1px solid var(--border);background:var(--card)}
+header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:4px 20px;padding-block:4px}
+.brand{font-family:var(--serif);font-weight:600;color:var(--fg);text-decoration:none}
+nav{display:flex;flex-wrap:wrap;gap:4px}
+nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;color:var(--fg);text-decoration:none}
+nav a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:600}
+.banner{background:var(--track);font-size:13px;color:var(--muted)}
+.banner .wrap{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;padding-block:8px}
+.banner a{font-weight:600}
+.banner a[aria-current=true]{color:var(--fg);text-decoration:none;border-bottom:2px solid var(--fg)}
+main{padding-block:4px 60px}
+.crumbs{font-size:13px;color:var(--muted);margin:16px 0 0}
+h1{font-family:var(--serif);font-size:26px;font-weight:600;margin:16px 0 8px;text-wrap:balance}
+h2{font-size:15px;font-weight:600;margin:0 0 10px}
+.lede{font-family:var(--serif);font-size:19px;line-height:1.45;max-width:62ch;margin:4px 0 18px}
+.note{color:var(--muted);font-size:13px}
+section.part{border-top:1px solid var(--border);padding-block:18px 6px}
+.m{white-space:nowrap;font-weight:500}
+.m .g{display:inline-block;width:1.2em;text-align:center;font-weight:700}
+.m.neutral{color:var(--ok)} .m.neutral span:last-child{color:var(--fg)}
+.m.info{color:var(--ink)} .m.attention{color:var(--warn)} .m.negative{color:var(--danger)}
+.m.info span:last-child,.m.attention span:last-child,.m.negative span:last-child{color:var(--fg)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th{font-size:12px;font-weight:600;color:var(--muted);text-align:left;padding:6px 10px 6px 0;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:9px 10px 9px 0;border-bottom:1px solid var(--border);vertical-align:top}
+td.num,th.num{text-align:right}
+.sub{display:block;font-size:13px;color:var(--muted)}
+/* the lane */
+.lane{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1.3fr);gap:10px;align-items:stretch}
+.stage{border:1px solid var(--border);border-radius:10px;padding:12px 14px;min-width:0;background:var(--card)}
+.stage.here{border-color:var(--fg)}
+.stage .k{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.stage .v{font-family:var(--serif);font-size:22px;font-weight:600;margin:2px 0}
+.stage .row{font-size:13px;margin-top:4px}
+.join{display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);font-size:12px;min-width:56px;text-align:center}
+.join .gate{color:var(--ink);font-weight:600;font-size:13px}
+.join .arrow{font-size:18px;line-height:1}
+.progress{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 6px}
+.progress .arrow{color:var(--muted);font-size:12px}
+.progress .gate{color:var(--ink);font-weight:600}
+.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:0}
+.facts dt{color:var(--muted);font-size:13px}
+.facts dd{margin:0}
+details{margin:6px 0 14px}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:8px;font-weight:600}
+summary .note{font-weight:400}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:6px 0 12px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+input,select{font:16px var(--sans);color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:9px 10px;min-height:44px;box-sizing:border-box}
+.hint{font-size:12px;color:var(--muted)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+button{font:600 15px var(--sans);min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--fg);background:var(--fg);color:var(--bg);cursor:pointer}
+button.quiet{background:transparent;color:var(--fg);border-color:var(--border)}
+.load{display:flex;align-items:center;gap:8px}
+.meter{flex:0 0 120px;height:6px;background:var(--track);border-radius:3px;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--fg);opacity:.55}
+.moving{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:10px;margin-top:10px}
+.stage.ghost{border-style:dashed}
+.compare td:first-child{font-weight:600;white-space:nowrap}
+.here-tag{font-size:12px;color:var(--ink);font-weight:600;margin-left:6px}
+.tag{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--border);border-radius:4px;padding:1px 5px;margin-left:6px}
+@media (max-width:720px){
+ .lane,.moving{grid-template-columns:1fr}
+ .join{flex-direction:row;gap:8px;min-height:28px}
+ .join .arrow{transform:rotate(90deg)}
+ .lede{font-size:17px}
+ table.stack thead{display:none}
+ table.stack tr{display:block;border-bottom:1px solid var(--border);padding:8px 0}
+ table.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}
+ table.stack td::before{content:attr(data-label);color:var(--muted);font-size:13px;text-align:left}
+ table.stack td.num{text-align:right}
+}
+</style>
+
+<div class="banner"><div class="wrap">
+ <span>Mockup: real projects, releases and machines; durations, loads, data facts, the laptop and the coming #206 and #207, and the "Several instances" product are examples. Views:</span>
+ <a href="#products" data-v="products">Products</a>
+ <a href="#fleet" data-v="fleet">Fleet</a>
+ <a href="#product" data-v="product">FamilyOffice</a>
+ <a href="#instances" data-v="instances">Several instances</a>
+ <a href="#paused" data-v="paused">When a deploy fails</a>
+ <a href="#runs" data-v="runs">One way to draw a run</a>
+</div></div>
+
+<header class="top"><div class="wrap"><a class="brand" href="#products">Factory Desk</a>
+<nav><a href="#products">Overview</a><a href="#products">Projects</a><a href="#products">Runs</a><a href="#products">CI</a><a href="#products" aria-current="page">Production</a><a href="#fleet">Fleet</a><a href="#products">Costs</a></nav>
+</div></header>
+
+<main class="wrap">
+
+<!-- ============ PRODUCTS ============ -->
+<div data-view="products">
+<h1>Production</h1>
+<div class="lede">Both products run healthy. FamilyOffice has 1 release waiting: #206 ships when its CI passes. Both run on Home MacBook Pro, which is also where agent sessions run.</div>
+<section class="part">
+<div class="scroll"><table class="stack">
+<thead><tr><th>Product</th><th>Environment</th><th>Runs on</th><th>Release</th><th>Health</th><th>Next</th></tr></thead>
+<tbody>
+<tr><td data-label="Product"><a href="#product">FamilyOffice</a></td><td data-label="Environment">production</td>
+<td data-label="Runs on"><a href="#fleet">Home MacBook Pro</a><span class="sub">host · Docker Compose</span></td>
+<td data-label="Release"><a href="#product">#205</a> <code>a0d2903</code><span class="sub">for 18 h</span></td>
+<td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span><span class="sub">read 20 s ago</span></td>
+<td data-label="Next"><span class="m neutral"><span class="g">◷</span><span>#206 waits for CI</span></span><span class="sub">gate: auto</span></td></tr>
+<tr><td data-label="Product"><a href="#products">software-factory</a></td><td data-label="Environment">engine</td>
+<td data-label="Runs on"><a href="#fleet">Home MacBook Pro</a><span class="sub">host · launchd</span></td>
+<td data-label="Release">#91 <code>155a900</code><span class="sub">for 3 h</span></td>
+<td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span><span class="sub">read 20 s ago</span></td>
+<td data-label="Next">— <span class="sub">up to date with main</span></td></tr>
+</tbody></table></div>
+<p class="note">Every name here is absolute: a product is its repository, a machine is its fleet id. Nothing says "this machine".</p>
+</section>
+</div>
+
+<!-- ============ FLEET ============ -->
+<div data-view="fleet" hidden>
+<h1>Fleet</h1>
+<div class="lede">3 machines; the laptop has been silent for 2 days. Home MacBook Pro carries the most: the factory's control plane, production and agent sessions; its load is 4.8 on 8 cores.</div>
+<section class="part">
+<div class="scroll"><table class="stack">
+<thead><tr><th>Machine</th><th>Roles</th><th>Runs now</th><th class="num">Load, cores busy</th><th>Factory build</th><th>Reported</th></tr></thead>
+<tbody>
+<tr><td data-label="Machine">Home MacBook Pro <span class="here-tag">· the Desk runs here</span><span class="sub"><code>home-mbp</code> · host · home office · 8 cores, 16 GB</span></td>
+<td data-label="Roles">control plane, agents<span class="sub">control plane: runs the schedules, the Desk and the API</span></td>
+<td data-label="Runs now">FamilyOffice production (placed here) · factory engine · 3 agent sessions</td>
+<td class="num" data-label="Load">4.8 of 8</td><td data-label="Factory build"><code>155a900</code> current</td>
+<td data-label="Reported"><span class="m neutral"><span class="g">✓</span><span>20 s ago</span></span></td></tr>
+<tr><td data-label="Machine">Home mini PC<span class="sub"><code>minipc</code> · host · home office · 4 cores, 16 GB</span></td>
+<td data-label="Roles">ci</td>
+<td data-label="Runs now">CI pool for FamilyOffice: 2 runners, 1 busy</td>
+<td class="num" data-label="Load">1.1 of 4</td><td data-label="Factory build"><code>155a900</code> current</td>
+<td data-label="Reported"><span class="m neutral"><span class="g">✓</span><span>35 s ago</span></span></td></tr>
+<tr><td data-label="Machine">Laptop<span class="sub"><code>laptop-2</code> · host · travels</span></td>
+<td data-label="Roles">agents, dev</td>
+<td data-label="Runs now">—</td>
+<td class="num" data-label="Load">—</td><td data-label="Factory build"><code>08d88aa</code> 2 behind</td>
+<td data-label="Reported"><span class="m attention"><span class="g">!</span><span>Silent for 2 days</span></span></td></tr>
+</tbody></table></div>
+<p class="note">A machine joins once and reports its own facts; you choose only its label and roles, here, and the action log keeps the history. Moving production is a change of placement in the product's settings, through a PR. A target that stops reporting reads as silent, with how long it has been, never as fine.</p>
+</section>
+<section class="part">
+<h2>Join a machine</h2>
+<p class="note">On the new machine: <code>factory fleet join &lt;control-plane URL&gt; --as &lt;id&gt; --code &lt;code&gt;</code> with a one-time code from here. The URL is whatever your network gives the control plane: local only, a LAN, Tailscale, a VPN or a Cloudflare private network. The factory knows URLs, not networks; machines only ever talk to its API.</p>
+<div class="actions"><button>New join code…</button><button class="quiet">Set roles…</button></div>
+</section>
+<section class="part">
+<h2>Where costs and runs come from</h2>
+<p class="note">Agent spend and runs are counted from every machine with the agents role, each reading labelled with its source, so the costs page is the fleet's spend, not one laptop's.</p>
+</section>
+</div>
+
+<!-- ============ ONE PRODUCT ============ -->
+<div data-view="product" hidden>
+<p class="crumbs"><a href="#products">Production</a> › FamilyOffice</p>
+<h1>FamilyOffice in production</h1>
+<div class="lede">Production runs #205 on Home MacBook Pro, healthy for 18 h (read 20 s ago). #206 ships next once CI passes (usually 6 min); no gate stops it.</div>
+
+<section class="part">
+<h2>From main to production</h2>
+<div class="lane">
+ <div class="stage"><div class="k">main</div><div class="v">#206</div>
+  <div class="row"><code>b41c7e0</code> · merged 4 min ago</div>
+  <div class="row"><span class="progress"><span>Checks <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span>Tests <span class="m info"><span class="g">▶</span><span>running</span></span></span><span class="arrow">→</span><span class="gate">◆ CI OK</span></span></div>
+ </div>
+ <div class="join"><span class="gate">◆ gate</span><span>Auto</span><span class="arrow">→</span></div>
+ <div class="stage"><div class="k">release</div><div class="v">waiting</div>
+  <div class="row"><span class="m neutral"><span class="g">◷</span><span>Built once CI passes</span></span></div>
+  <div class="row note">promoted as the same artifact</div>
+ </div>
+ <div class="join"><span>deploys</span><span class="arrow">→</span></div>
+ <div class="stage here"><div class="k">production</div><div class="v">#205</div>
+  <div class="row"><code>a0d2903</code> · running for 18 h</div>
+  <div class="row"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span> <span class="note">read 20 s ago</span></div>
+  <div class="row">on <a href="#fleet">Home MacBook Pro</a></div>
+ </div>
+</div>
+<p class="note">Staging is one more column; customer rings are waves of instances inside an environment. Each step into an environment has a gate (auto or ask) and waves with a soak time.</p>
+</section>
+
+<section class="part">
+<h2>Services</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Service</th><th>Health</th><th>Data</th></tr></thead>
+<tbody>
+<tr><td data-label="Service">api</td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span></td><td data-label="Data">—</td></tr>
+<tr><td data-label="Service">worker</td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span></td><td data-label="Data">—</td></tr>
+<tr><td data-label="Service">frontend</td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span></td><td data-label="Data">—</td></tr>
+<tr><td data-label="Service">db</td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span></td><td data-label="Data">migration level 0042 · last backup 2 days ago</td></tr>
+<tr><td data-label="Service">temporal</td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span></td><td data-label="Data">14 open runs</td></tr>
+</tbody></table></div>
+<p class="note">Rolling back past a migration, or moving, is a data decision: this table shows what it would touch.</p>
+</section>
+
+<section class="part">
+<h2>The last rollout: #205, deployed in 9 min 40 s <span class="note">(usually 8 min 50 s)</span></h2>
+<span class="progress">
+ <span>Build <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span>
+ <span>Stop worker <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span>
+ <span>Replay check <span class="m neutral"><span class="g">✓</span></span> <span class="note">report mode, 14 open runs</span></span><span class="arrow">→</span>
+ <span>Switch <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span>
+ <span class="gate">◆ Smoke test</span> <span class="m neutral"><span class="g">✓</span><span>Passed</span></span>
+</span>
+<p class="note">Read from the deployment's statuses, which the product's deployer writes; the factory never reaches into production.</p>
+</section>
+
+<section class="part">
+<h2>Rollouts</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>When</th><th>Release</th><th>Outcome</th><th class="num">Took</th><th>Replay check</th><th>On</th></tr></thead>
+<tbody>
+<tr><td data-label="When">Yesterday 17:08</td><td data-label="Release">#205 <code>a0d2903</code></td><td data-label="Outcome"><span class="m neutral"><span class="g">✓</span><span>Deployed</span></span></td><td class="num" data-label="Took">9 min 40 s</td><td data-label="Replay check">✓ passed</td><td data-label="On">Home MacBook Pro</td></tr>
+<tr><td data-label="When">Yesterday 16:28</td><td data-label="Release">#204 <code>3808562</code></td><td data-label="Outcome"><span class="m neutral"><span class="g">✓</span><span>Deployed</span></span></td><td class="num" data-label="Took">8 min 50 s</td><td data-label="Replay check">✓ passed</td><td data-label="On">Home MacBook Pro</td></tr>
+<tr><td data-label="When">Yesterday 14:30</td><td data-label="Release">#203 <code>12e1558</code></td><td data-label="Outcome"><span class="m neutral"><span class="g">✓</span><span>Deployed</span></span></td><td class="num" data-label="Took">8 min 31 s</td><td data-label="Replay check">✓ passed</td><td data-label="On">Home MacBook Pro</td></tr>
+<tr><td data-label="When">3 Dec 21:40</td><td data-label="Release">#193</td><td data-label="Outcome"><span class="m negative"><span class="g">✕</span><span>Failed, rolled back</span></span></td><td class="num" data-label="Took">—</td><td data-label="Replay check">✓ passed</td><td data-label="On">Home MacBook Pro <span class="note">load 150 on 8</span></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="part">
+<h2>Findings</h2>
+<ul>
+ <li><span class="m attention"><span class="g">!</span><span>Built on the production host.</span></span> Each release is built where it serves users, under that host's load; the 3 Dec failure was that. Build once in CI and pull by digest.</li>
+ <li><span class="m attention"><span class="g">!</span><span>Shares its host</span></span> with the control plane and agent sessions (<a href="#fleet">Fleet</a>).</li>
+ <li><span class="m attention"><span class="g">!</span><span>Health only on the host itself.</span></span> It needs an address the fleet can reach.</li>
+</ul>
+</section>
+
+<section class="part" id="settings">
+<details>
+<summary>Settings <span class="note">from .factory.toml [deploy] · a change opens a PR</span></summary>
+<div class="form">
+ <label>Instance<select><option>default</option><option>+ Add an instance…</option></select><span class="hint">Production has 1 instance; the fields below are its own.</span></label>
+ <label>Runs on<select><option>Machine: Home MacBook Pro (home-mbp)</option><option>Machine: Home mini PC (minipc)</option><option>Kubernetes namespace…</option><option>Cloud service…</option></select><span class="hint">Its place. Moving it is changing this.</span></label>
+ <label>Gate into production<select><option>Auto: every release that passes CI</option><option>Ask: wait for my yes</option></select><span class="hint">Ask and waves need a deployer that acts on requests; FamilyOffice's still polls main.</span></label>
+ <label>Address<input value="https://familyoffice.example"><span class="hint">As users reach it.</span></label>
+ <label>Health<input value="https://familyoffice.example/health"><span class="hint">Probed from outside by the control plane, or by a machine you choose.</span></label>
+ <label>Replay check<select><option>Report</option><option>Enforce</option></select></label>
+ <label>Environments, in order<input value="production"><span class="hint">e.g. staging, production</span></label>
+ <label>Waves<input value="default"><span class="hint">instances in order, e.g. internal; eu, us; *</span></label>
+ <label>Record<select><option>GitHub Deployments</option></select><span class="hint">Where the deployer reports each step.</span></label>
+</div>
+<div class="actions"><button>Review changes…</button></div>
+</details>
+<details>
+<summary>Technical details <span class="note">record github-deployments · instance slavabro/FamilyOffice/production/default</span></summary>
+<dl class="facts">
+ <dt>Record</dt><dd>GitHub Deployments, environment <code>production</code>, through the factory's GitHub App</dd>
+ <dt>Deployer</dt><dd>the product's own: <code>scripts/deployer.py</code>, launchd, every 300 s</dd>
+ <dt>Compose project</dt><dd><code>familyoffice-prod</code></dd>
+ <dt>Images</dt><dd><code>familyoffice-api:a0d29036…</code>, <code>familyoffice-worker:a0d29036…</code></dd>
+</dl>
+</details>
+</section>
+
+<section class="part">
+<h2>When production moves</h2>
+<p class="note">The instance has two places during the move: one serving, one warming. It's the same model, and every rollout keeps its place, so the history shows the move by itself.</p>
+<div class="moving">
+ <div class="stage here"><div class="k">production · place 1</div><div class="v">#205</div><div class="row">Home MacBook Pro · Docker Compose</div><div class="row"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span> · serving</div></div>
+ <div class="join"><span>same release</span><span class="arrow">→</span></div>
+ <div class="stage ghost"><div class="k">production · place 2</div><div class="v">#205</div><div class="row">Home cluster · Kubernetes</div><div class="row"><span class="m info"><span class="g">▶</span><span>Warming up</span></span> · not serving yet</div></div>
+</div>
+</section>
+</div>
+
+<!-- ============ SEVERAL INSTANCES ============ -->
+<div data-view="instances" hidden>
+<p class="crumbs"><a href="#products">Production</a> › Example product</p>
+<h1>Example product in production</h1>
+<div class="lede">Release #48 is rolling out in waves: 1 of 5 production instances runs it, healthy. Wave 2 (eu, us) starts once internal has been healthy for 30 min, in 12 min.</div>
+<section class="part">
+<h2>From main to production</h2>
+<div class="lane">
+ <div class="stage"><div class="k">staging</div><div class="v">#48</div>
+  <div class="row">1 instance, on <a href="#fleet">Home mini PC</a></div>
+  <div class="row"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span> <span class="note">read 15 s ago</span></div>
+ </div>
+ <div class="join"><span class="gate">◆ gate</span><span>Ask · approved</span><span class="arrow">→</span></div>
+ <div class="stage here" style="grid-column:span 3"><div class="k">production · 5 instances · waves</div>
+  <div class="row"><span class="progress">
+   <span>1 internal <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span>
+   <span>2 eu, us <span class="m neutral"><span class="g">◷</span><span>in 12 min</span></span></span><span class="arrow">→</span>
+   <span>3 the rest</span></span></div>
+  <div class="row note">1 of 5 on #48 · 4 still on #47</div>
+ </div>
+</div>
+</section>
+<section class="part">
+<h2>Instances</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Instance</th><th>Wave</th><th>Runs on</th><th>Release</th><th>Health</th></tr></thead>
+<tbody>
+<tr><td data-label="Instance">internal</td><td data-label="Wave">1</td><td data-label="Runs on">Home MacBook Pro</td><td data-label="Release">#48 <span class="sub">for 18 min</span></td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span><span class="sub">read 20 s ago</span></td></tr>
+<tr><td data-label="Instance">eu</td><td data-label="Wave">2</td><td data-label="Runs on">cloud · Frankfurt</td><td data-label="Release">#47 <span class="sub">next: #48</span></td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span><span class="sub">read 20 s ago</span></td></tr>
+<tr><td data-label="Instance">us</td><td data-label="Wave">2</td><td data-label="Runs on">cloud · Virginia</td><td data-label="Release">#47 <span class="sub">next: #48</span></td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span><span class="sub">read 25 s ago</span></td></tr>
+<tr><td data-label="Instance">acme</td><td data-label="Wave">3</td><td data-label="Runs on">acme's cluster</td><td data-label="Release">#47 <span class="sub">next: #48</span></td><td data-label="Health"><span class="m neutral"><span class="g">✓</span><span>Healthy</span></span><span class="sub">read 40 s ago</span></td></tr>
+<tr><td data-label="Instance">globex</td><td data-label="Wave">3</td><td data-label="Runs on">cloud · Virginia</td><td data-label="Release">#47 <span class="sub">next: #48</span></td><td data-label="Health"><span class="m attention"><span class="g">!</span><span>Stale</span></span><span class="sub">read 7 min ago: couldn't reach its health URL</span></td></tr>
+</tbody></table></div>
+<p class="note">Each instance is one running copy, with its own data and address. Rings are waves of instances; a release moves to the next wave only once the last is healthy.</p>
+</section>
+</div>
+
+<!-- ============ PAUSED ============ -->
+<div data-view="paused" hidden>
+<p class="crumbs"><a href="#products">Production</a> › FamilyOffice</p>
+<h1>FamilyOffice in production</h1>
+<div class="lede"><span class="m negative"><span class="g">‖</span><span>Paused:</span></span> #207's replay check found 2 open runs it would break, so nothing was replaced. Production still runs #206 on Home MacBook Pro, healthy.</div>
+<div class="actions"><button>Resume with a retry…</button><button class="quiet">Skip #207…</button><button class="quiet">See the report</button></div>
+<section class="part">
+<h2>The rollout that stopped: #207</h2>
+<span class="progress">
+ <span>Build <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span>
+ <span>Stop worker <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span>
+ <span>Replay check <span class="m negative"><span class="g">✕</span><span>failed</span></span> <span class="note">2 of 14 open runs: DecisionWorkflow</span></span><span class="arrow">→</span>
+ <span>Switch <span class="m neutral"><span class="g">»</span><span>skipped</span></span></span><span class="arrow">→</span>
+ <span class="gate">◆ Smoke test</span> <span class="m neutral"><span class="g">»</span><span>skipped</span></span>
+</span>
+<p class="note">Each button writes a request to the record (a deployment with its task); the product's deployer acts on it and reports back, and the page reads the result.</p>
+</section>
+</div>
+
+<!-- ============ ONE WAY TO DRAW A RUN ============ -->
+<div data-view="runs" hidden>
+<h1>One way to draw a run</h1>
+<div class="lede">Today a CI run reads as progress, a flow run is a table of steps, and a deploy is a log. They become one component, drawn the same everywhere; each page keeps its own detail below it.</div>
+<section class="part">
+<div class="scroll"><table class="compare">
+<thead><tr><th>What runs</th><th>Today</th><th>Drawn as</th></tr></thead>
+<tbody>
+<tr><td>CI run</td><td>progress (built)</td><td><span class="progress"><span>Checks <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span>Tests <span class="m info"><span class="g">▶</span><span>running</span></span></span><span class="arrow">→</span><span class="gate">◆ CI OK</span></span></td></tr>
+<tr><td>Flow run</td><td>a table, "3 of 7"</td><td><span class="progress"><span>Design <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span>Review <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span>Approve <span class="m attention"><span class="g">‖</span><span>waiting for you</span></span></span><span class="arrow">→</span><span>Build</span><span class="arrow">→</span><span class="gate">◆ Merge</span></span></td></tr>
+<tr><td>Product rollout</td><td>not shown</td><td><span class="progress"><span>Build <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span>Replay check <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span>Switch <span class="m info"><span class="g">▶</span><span>running</span></span></span><span class="arrow">→</span><span class="gate">◆ Smoke test</span></span></td></tr>
+<tr><td>Engine deploy</td><td>a log</td><td><span class="progress"><span>Build <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span>Start workers <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span>Restart Desk <span class="m neutral"><span class="g">✓</span></span></span><span class="arrow">→</span><span class="gate">◆ Retire old build</span> <span class="m neutral"><span class="g">✓</span><span>Done</span></span></span></td></tr>
+</tbody></table></div>
+<p class="note">Steps not reached yet show their name and no mark. The gate always stands last, as ◆. Every state carries a shape and a word, never colour alone.</p>
+</section>
+</div>
+
+</main>
+<script>
+(function(){
+  var views=["products","fleet","product","instances","paused","runs"];
+  function show(){
+    var v=(location.hash||"#products").slice(1); if(views.indexOf(v)<0) v="products";
+    document.querySelectorAll("[data-view]").forEach(function(el){el.hidden=el.getAttribute("data-view")!==v;});
+    document.querySelectorAll(".banner a").forEach(function(a){a.setAttribute("aria-current",a.getAttribute("data-v")===v?"true":"false");});
+    window.scrollTo(0,0);
+  }
+  window.addEventListener("hashchange",show); show();
+})();
+</script>
