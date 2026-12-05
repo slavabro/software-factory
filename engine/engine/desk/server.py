@@ -222,15 +222,17 @@ class Desk:
             future.cancel()
             raise TimeoutError(f"the engine's {what} took longer than {timeout:.0f} s") from None
 
-    def on_engine(self, settings: EngineSettings, op: Callable[[Client], Coroutine[Any, Any, T]]) -> T:
-        """An action on the Temporal loop; EngineDown when the server can't be reached."""
+    def on_engine(self, settings: EngineSettings, op: Callable[[Client], Coroutine[Any, Any, T]],
+                  timeout: float = ACTION_TIMEOUT, what: str = "change") -> T:
+        """An action on the Temporal loop (or a read, given READ_TIMEOUT); EngineDown when the server can't be
+        reached."""
         async def run() -> T:
             try:
                 client = await self._client(settings)
             except Exception as e:  # noqa: BLE001 — down or refusing: the error page says so
                 raise EngineDown(f"the engine's Temporal server is not answering ({_short(e)})") from None
             return await op(client)
-        return self._on_loop(run(), ACTION_TIMEOUT, "change")
+        return self._on_loop(run(), timeout, what)
 
     async def _client(self, settings: EngineSettings) -> Client:
         client = await asyncio.wait_for(get_client(settings.temporal), CONNECT_TIMEOUT)
@@ -477,7 +479,8 @@ class Desk:
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read))
         if path in ("/production", "/production/project"):
-            prod = production.read(settings, self.readings)
+            prod = production.read(settings, self.readings, lambda project, env: self.on_engine(
+                settings, lambda c: production.rollout_run(c, project, env), READ_TIMEOUT, "reads"))
             machines = {m.id: m.label for m in ops.fleet(settings)}
             if path == "/production":
                 return Response(200, pages.production_page(settings, prod, machines))
@@ -485,7 +488,13 @@ class Desk:
             if chosen is None:
                 return Response(404, pages.message_page(settings, "Not found", "No such product declares [deploy]."))
             control = next((m.id for m in ops.fleet(settings) if m.control_plane), settings.machine)
-            return Response(200, pages.product_production_page(settings, chosen, machines, control))
+            said = {"production-deploy": "The rollout started; it goes wave by wave.",
+                    "production-approve": "Yes given: the wave's instances are being asked for the release.",
+                    "production-rollback": "Asked its deployer to roll back.",
+                    "production-pause": "Paused: its deployer starts no rollout until it is resumed.",
+                    "production-resume": "Resumed."}.get(args.get("done", ""), "")
+            return Response(200, pages.product_production_page(settings, chosen, machines, control, form,
+                                                               pages.notice("done", "Done", said) if said else ""))
         if path == "/fleet":
             done = args.get("done", "")
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
@@ -655,6 +664,16 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Tasks settings", str(e),
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, fields, form))
+        if action.startswith("production-"):  # its own preview, shown before it is made
+            prod_action = api.ACTIONS[action]
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = pages.production_url(fields.get("project", ""))
+            try:
+                shown = api.perform(prod_action, api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op),
+                                                 None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                return Response(e.status, pages.error_page(settings, "Production", str(e), back))
+            return Response(200, pages.confirm_preview(settings, prod_action.says, action, shown, fields, form, back))
         if action == "fleet-remove":
             machine = registry.get(settings, args.get("machine", ""))
             if machine is None or machine.control_plane:
@@ -782,6 +801,11 @@ class Desk:
             self.github.forget(ops.repo_root(settings, project))
             return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
                                                                            "pr": result.get("url", "")})
+        if action.startswith("production-"):
+            for kind in ("deploy.record", "deploy.paused", "rollout.run"):
+                for key in [k for k in self.readings.of(kind).keys() if isinstance(k, tuple) and k[0] == project]:
+                    self.readings.of(kind).forget(key)  # read again: the next page shows what it did
+            return pages.production_url(project) + "&" + urlencode({"done": action})
         if action in ("fleet-set", "fleet-remove"):
             return "/fleet?" + urlencode({"done": action})
         return back

@@ -32,6 +32,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from ... import tls
 from ..model import Change, Draft, Task, change_problems, draft_problems
 from ..port import Adapter, Bucket, NotFound, Option, Refused, TrackerError, register
 from ..settings import TaskSettings
@@ -113,7 +114,7 @@ class JiraTracker:
             headers={"Authorization": f"Basic {auth}", "Accept": "application/json",
                      "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310 — the configured site
+            with urllib.request.urlopen(request, timeout=TIMEOUT, context=tls.context()) as response:  # noqa: S310
                 raw = response.read()
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]

@@ -97,22 +97,31 @@ timeout_seconds = 5             # probed by the control plane (from another mach
 
 A second instance is one more table, and an instance may override its environment's settings (one enforces the
 replay check while another reports). A validator checks every name: `order` against the environment tables, wave members
-against instances, places' machines against the registry, and health parts against the declared services.
+against instances, places' machines against the registry. Health parts are the product's own checks, shown as it names
+them; services name what is deployed and what holds data.
 
 ## 4. How the factory acts without reaching in
 
 GitHub Deployments was built for this: whoever wants a change creates a **deployment** (ref, environment, payload),
 and the environment's deployer, watching for them, does the work and posts **statuses** back.
 
-- **Deploy or promote:** the factory creates a deployment of a release tag for an instance's `record_name`. Waves
-  run as a durable engine workflow: it creates one wave's deployments, waits for them to succeed and stay healthy for
-  `soak_minutes`, then moves on. If the control plane goes down, the rollout stalls in a safe state, and it resumes
-  when the control plane is back.
-- **Roll back:** a deployment of an earlier release tag (`payload.rollback = true`). Rolling back on its own when
-  health falls is the deployer's job, because it must work while the factory is down.
-- **Pause and resume:** the instance's paused state in the record, set by the factory through `Record.request` or by
-  the deployer itself (when its replay check blocks a release, for example), with the reason. It is not a deployment,
-  so it never shows up as the running release.
+- **Deploy or promote:** the factory creates a deployment of a release (a tag or a commit) for an instance's
+  `record_name`, and follows it by the deployment's own id. Waves run as a durable engine workflow
+  (`RolloutWorkflow`, one per environment at a time: `rollout/<project>/<environment>`): it creates one wave's
+  deployments, waits for them to succeed and stay healthy for `soak_minutes`, then moves on. It stops where it is,
+  saying why, when an instance fails, is paused, no longer runs the release (rolled back by hand) or doesn't stay
+  healthy. Reads are retried until a deadline, so if GitHub or the control plane goes down the rollout stalls in a
+  safe state and goes on when they are back; a request is made once. The Production page shows where a running
+  rollout is (its wave, what it waits for) and how the last one ended; the action log keeps both its start and its
+  end.
+- **Roll back:** a deployment of the release the instance ran before its current one came (`payload.rollback =
+  true`); a second rollback goes further back, never forward. Rolling back on its own when health falls is the
+  deployer's job, because it must work while the factory is down.
+- **Pause and resume:** the environment's variable `FACTORY_DEPLOY_PAUSED` in the record, holding why: set by the
+  factory (`Record.set_paused`) or by the deployer itself (a failed deploy, its replay check blocking a release), and
+  deleted to resume. It is the one owner of "paused": a deployer keeps at most an offline copy, and honours it by
+  reading it before every rollout. It is not a deployment, so it never shows up as the running release. A release is
+  refused while an instance of its environment is paused.
 - **Reading:** every rollout step comes from the statuses (`in_progress` with the step's name, then `success` or
   `failure` with the reason). Their times give each step's duration. The final status's payload carries the data
   facts (backup, migration level).
@@ -124,6 +133,12 @@ and the environment's deployer, watching for them, does the work and posts **sta
   never shown, and is replaced from the CLI.
 - A deployer that honours `gate = "ask"` acts only on deployments created by that App. Anyone else with write
   access can't bypass the gate through the record.
+- **A yes is a person's:** the Desk's confirm page, or the API with a token that may act (`act` scope, made by a
+  person; agent sessions get `read` tokens). The yes that starts a rollout covers its first wave; a later wave with an
+  instance whose own `gate = "ask"` waits for its own yes (`production-approve`, a button where the rollout waits).
+- **Until the App exists** (the principal creates it), requests go through the control plane's `gh` login: a
+  deployer can't tell the factory's requests from those of anyone with write access to the repository, so the gate
+  holds on the factory's side only.
 - Waves and the gate need a **request-driven deployer** (`deployer = "requests"`), one that acts on deployments rather
   than polling main. While a product's `deployer = "polls"`, its `[deploy]` validates only with one instance,
   `gate = "auto"` and one wave, and the Desk says why.

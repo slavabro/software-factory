@@ -49,10 +49,10 @@ def rollout_of(deployment: dict[str, Any], statuses: list[dict[str, Any]], pr: t
     if outcome == "superseded":  # when it stopped serving is not when it was deployed: the success before says that
         done = next((s for s in statuses if s.get("state") == "success"), None)
         ended = _iso(done["created_at"]) if done else None
-    return Rollout(version=str(deployment.get("sha", ""))[:12], started=_iso(deployment["created_at"]),
+    return Rollout(version=str(deployment.get("sha", "")), started=_iso(deployment["created_at"]),
                    outcome=outcome, ended=ended, says=str(last.get("description") or ""),
                    pr=pr[0] if pr else None, title=pr[1] if pr else "", steps=tuple(steps),
-                   url=str(last.get("log_url") or ""))
+                   url=str(last.get("log_url") or ""), id=str(deployment.get("id", "")))
 
 
 _PRS: dict[tuple[str, str], tuple[int, str]] = {}  # (checkout, commit) → its merged PR: a merged commit never changes
@@ -88,18 +88,70 @@ def github_deployments(root: Path, record_name: str, limit: int = 8) -> list[Rol
         return list(pool.map(one, deployments))
 
 
+PAUSED = "FACTORY_DEPLOY_PAUSED"  # an environment variable in the record: set (to the reason) while it is paused
+
+
 class Record(Protocol):
-    """Where a product's rollouts are kept: read now; requests (deploy, roll back, pause) are the next step's."""
+    """Where a product's rollouts are kept and asked for (docs/designs/deployments.md §4). A record that takes no
+    requests (`takes_requests` False) is read only: its product deploys some other way."""
+
+    takes_requests: bool
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]: ...
+
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]: ...
+
+    def paused(self, root: Path, record_name: str) -> str | None: ...
+
+    def set_paused(self, root: Path, record_name: str, reason: str | None) -> None: ...
 
 
 @dataclass(frozen=True)
 class GitHubDeployments:
+    """GitHub Deployments: a request is a deployment the product's deployer acts on (one that takes requests); its
+    paused state is a variable on the record's environment, which a deployer reads before every rollout."""
+
     name: str = "github-deployments"
+    takes_requests: bool = True
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]:
         return github_deployments(root, record_name, limit)
+
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
+        """Ask for `version` on the environment: a deployment of that commit or tag, with who asked and whether it
+        rolls back. The deployer does the rest and reports in its statuses. Returns the deployment's id (its rollout's
+        `id`, which its progress is read by), its commit and its URL."""
+        made = gh.api(root, "repos/{owner}/{repo}/deployments", method="POST", body={
+            "ref": version, "environment": record_name, "task": "deploy", "auto_merge": False,
+            "required_contexts": [], "payload": {"requested_by": by, "rollback": rollback},
+            "description": ("roll back" if rollback else "deploy") + f", asked by {by} through the factory"})
+        made = made or {}
+        return {"id": str(made.get("id", "")), "commit": str(made.get("sha", "")), "url": str(made.get("url", ""))}
+
+    def paused(self, root: Path, record_name: str) -> str | None:
+        env = urllib.parse.quote(record_name, safe="")
+        try:
+            got = gh.api(root, f"repos/{{owner}}/{{repo}}/environments/{env}/variables/{PAUSED}")
+        except gh.GhError as e:
+            if gh.missing(e):
+                return None
+            raise
+        return str((got or {}).get("value") or "") or None
+
+    def set_paused(self, root: Path, record_name: str, reason: str | None) -> None:
+        env = urllib.parse.quote(record_name, safe="")
+        base = f"repos/{{owner}}/{{repo}}/environments/{env}/variables"
+        if reason is None:
+            try:
+                gh.api(root, f"{base}/{PAUSED}", method="DELETE")
+            except gh.GhError as e:
+                if not gh.missing(e):
+                    raise
+            return
+        if self.paused(root, record_name) is None:
+            gh.api(root, base, method="POST", body={"name": PAUSED, "value": reason})
+        else:
+            gh.api(root, f"{base}/{PAUSED}", method="PATCH", body={"name": PAUSED, "value": reason})
 
 
 RECORDS: dict[str, Record] = {"github-deployments": GitHubDeployments()}  # the engine adds its own (production.py)

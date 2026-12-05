@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from . import engine as install
+from . import tls
 
 TOKEN = install.CONFIG_DIR / "machine.token"
 API_TOKEN = install.CONFIG_DIR / "api.token"  # a person's token (factory engine token new … on the control plane)
@@ -106,7 +107,7 @@ def _call(url: str, path: str, body: dict[str, Any] | None, token: str | None = 
                                  headers={"Content-Type": "application/json",
                                           **({"Authorization": f"Bearer {token}"} if token else {})})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=tls.context()) as resp:
             return json.loads(resp.read())["data"]
     except urllib.error.HTTPError as e:
         try:
