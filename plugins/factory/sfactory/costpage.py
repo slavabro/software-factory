@@ -22,6 +22,7 @@ from .cost import (
     days_in_month, fmt_tokens, fmt_usd, group, local_midnight, month_start, total,
 )
 from . import identity, status
+from .engine import machine_id
 from .ui import html as ui
 from .usage import UsageRecord
 
@@ -589,7 +590,7 @@ def render(m: Model) -> str:
 <header><h1>Agent costs</h1>
 <span class="caption">{esc(m.period.last)} · {esc(m.period.since.strftime("%-d %b"))} to {esc(asof)}</span></header>
 {stats(m)}
-<p class="provenance">USD at API list rates · from Claude Code session transcripts on this machine · interactive
+<p class="provenance">USD at API list rates · from Claude Code session transcripts on {esc(machine_id())} · interactive
 sessions, subagents and factory runs{plan} · another period: <code>factory cost page --since 7d</code></p>
 {budgets_section(m)}
 <section class="part"><h2>{esc(spend_trend_title(m))}</h2>

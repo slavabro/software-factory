@@ -15,7 +15,7 @@ from typing import Awaitable, Callable
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import ops, settings as settings_mod
+from engine import ops, registry, settings as settings_mod
 from engine.desk import server as desk
 from engine.factory import install, runlog, status
 from engine.settings import DEPLOYMENT, EngineSettings
@@ -92,29 +92,29 @@ def sweep_lines(sweeps: ops.TestServerSweeps) -> list[str]:
 
 def desk_line(settings: EngineSettings) -> str:
     """The desk's address and whether it answers there; never the token (`factory engine desk` prints the link)."""
-    state = desk.probe(settings.desk_port)
+    state = desk.probe(settings.listen_port, host=settings.listen_host)
     hint = {"up": "up; `factory engine desk` prints the sign-in link",
             "not running": "not running (`factory engine start` starts its service)",
             "not answering": "not answering within 2 s (busy, or the machine is loaded); try again",
-            "port held by something else": "port held by something else (set desk_port in engine.toml)"}[state]
-    return f"desk: {desk.base_url(settings.desk_port)} — {hint}"
+            "port held by something else": "port held by something else (set listen in engine.toml)"}[state]
+    return f"desk: {desk.base_url(settings)} — {hint}"
 
 
 def cmd_desk(settings: EngineSettings, a: argparse.Namespace) -> int:
     """The link that signs a browser in to the desk (makes the token the first time); --open opens it."""
-    link = desk.signed_url(settings.desk_port, install.desk_token())
+    link = desk.signed_url(settings, install.desk_token())
     if a.open:
         opener = "open" if sys.platform == "darwin" else "xdg-open"
         try:
             subprocess.run([opener, link], check=True, capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as e:
             raise SystemExit(f"factory engine: could not open the desk with {opener} ({e}); open the link by hand")
-        print(f"opened the desk ({desk.base_url(settings.desk_port)})")
+        print(f"opened the desk ({desk.base_url(settings)})")
     else:
         print(link)
-    state = desk.probe(settings.desk_port)
+    state = desk.probe(settings.listen_port, host=settings.listen_host)
     if state != "up":
-        print(f"the desk is {state} on port {settings.desk_port}", file=sys.stderr)
+        print(f"the desk is {state} on {settings.listen}", file=sys.stderr)
     return 0
 
 
@@ -205,6 +205,26 @@ async def cmd_emit(client: Client, settings: EngineSettings, a: argparse.Namespa
     return 0
 
 
+def cmd_fleet(settings: EngineSettings, a: argparse.Namespace) -> int:
+    """Every machine, the control plane first: label, id, roles and what each role means; `set` changes one."""
+    if a.fleet_action == "set":
+        roles = [r.strip() for r in a.roles.split(",") if r.strip()] if a.roles is not None else None
+        change = ops.fleet_set(settings, a.machine, a.label, roles)
+        said = [f"{key} {before!r} → {after!r}" if key == "label" else
+                f"{key} {', '.join(before) or 'none'} → {', '.join(after) or 'none'}"
+                for key in ("label", "roles") if (before := change.before[key]) != (after := change.after[key])]
+        print(f"{a.machine}: " + ("; ".join(said) or "unchanged"))
+        return 0
+    for m in ops.fleet(settings):
+        here = "  (here)" if m.id == settings.machine else ""
+        print(f"{m.label}  [{m.id}]{here}")
+        for role in m.roles:
+            print(f"    {role}: {registry.ROLES[role]}")
+        if not m.roles:
+            print("    no role")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="factory engine", description="The factory engine's commands")
     sub = p.add_subparsers(dest="command", required=True)
@@ -243,6 +263,12 @@ def parser() -> argparse.ArgumentParser:
     em.add_argument("event")
     em.add_argument("--repo", help="only this repo's flows (default: every repo)")
     em.add_argument("--data", help="JSON object of strings")
+    ft = sub.add_parser("fleet", help="the machines the factory runs on, and their roles")
+    fs2 = ft.add_subparsers(dest="fleet_action")
+    fset = fs2.add_parser("set", help="a machine's label or roles (the only facts about it that are chosen)")
+    fset.add_argument("machine")
+    fset.add_argument("--label")
+    fset.add_argument("--roles", help="comma-separated: " + ", ".join(registry.ROLES))
     sub.add_parser("build-id", help="this checkout's Build ID")
     c = sub.add_parser("set-current", help="route new runs to a Build ID")
     c.add_argument("--build-id")
@@ -269,6 +295,8 @@ async def run(argv: list[str]) -> int:
             return cmd_spend(settings, a)
         if a.command == "desk":  # the token file and a local probe: no server needed
             return cmd_desk(settings, a)
+        if a.command == "fleet":  # the registry: no server needed
+            return cmd_fleet(settings, a)
         client = await get_client(settings.temporal)
         return await COMMANDS[a.command](client, settings, a)
     except ops.OpError as e:

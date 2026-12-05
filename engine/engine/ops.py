@@ -39,7 +39,7 @@ from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import schedules
+from engine import registry, schedules
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
 from engine.factory import ci as factory_ci
@@ -404,6 +404,31 @@ def set_unattended(settings: EngineSettings, on: bool, who: Who = "cli") -> Chan
     before, after = install.set_setting("unattended", on)
     return log_action(settings, who, "spend", "unattended", before.get("unattended", EngineSettings.unattended),
                       after["unattended"])
+
+
+# ---- the fleet: the machines the factory runs on (engine/registry.py, docs/designs/fleet.md) ----------------------
+
+def fleet(settings: EngineSettings) -> list[registry.Machine]:
+    return registry.machines(settings)
+
+
+def fleet_set(settings: EngineSettings, machine_id: str, label: str | None = None, roles: list[str] | None = None,
+              who: Who = "cli") -> Change:
+    """A machine's label or roles, the only facts about a machine that are chosen; logged like every change."""
+    try:
+        before, after = registry.set_machine(settings, machine_id, label, roles)
+    except registry.RegistryError as e:
+        raise OpError(str(e)) from e
+    if before == after:  # nothing changed: nothing logged
+        state = {"label": after.label, "roles": list(after.roles)}
+        return Change(datetime.now(timezone.utc).isoformat(timespec="seconds"), who, "fleet-set", machine_id, state, state)
+    return log_action(settings, who, "fleet-set", machine_id, {"label": before.label, "roles": list(before.roles)},
+                      {"label": after.label, "roles": list(after.roles)})
+
+
+def here(settings: EngineSettings) -> registry.Machine:
+    """This machine, as the fleet names it."""
+    return registry.here(settings)
 
 
 def _git_root(path: Path) -> Path | None:
