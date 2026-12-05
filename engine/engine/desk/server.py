@@ -52,7 +52,7 @@ from factory_runtime.temporal import get_client
 from engine import api, backlog, ops, production, registry, schedules, tokens
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.desk import backlog_pages, ci_pages, pages, repos
+from engine.desk import backlog_pages, ci_pages, overview, pages, repos
 from engine.factory import board as factory_board
 from engine.readings import Readings
 from engine.factory import agent as factory_agent
@@ -180,6 +180,13 @@ def came_from(referer: str | None, scheme: str, host: str | None) -> str:
             or parts.path.startswith("/act/"):
         return "/"
     return parts.path + (f"?{parts.query}" if parts.query else "")
+
+
+def counted(settings: EngineSettings, project_id: str) -> dict[str, int] | None:
+    """A project's board counts (sfactory/board.py), or None when it keeps no tasks in a tracker."""
+    if not backlog.has_tracker(settings, project_id):
+        return None
+    return dict(backlog.board(settings, project_id, factory_board.Filters()).board.counts)
 
 
 class EngineDown(Exception):
@@ -329,11 +336,33 @@ class Desk:
         self.readings.of("costs").refresh("costs", lambda: ops.costs_view(settings))
         for _, name in ops.ci_projects(settings):
             self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
+            self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
+        self.readings.of("production").refresh("all", lambda: production.read(settings, self.readings))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             for process in repo.processes:
                 self.readings.of("flow.usage").refresh((repo.project, process),
                                                        partial(ops.flow_usage, settings, repo.project, process))
+
+
+
+    def overview_reads(self, settings: EngineSettings) -> overview.Reads:
+        """Everything the Overview shows, each slow read kept behind the page (readings)."""
+        live = self.live(settings)
+        github, _ = self.repo_reads(live)
+        projects = [r.project for r in live.snap.repos if r.project] if live.snap else []
+        try:
+            answered = ops.answered(settings, days=1)
+        except OSError:
+            answered = []
+        return overview.Reads(
+            live=live, github=github, waiting=self.waiting(), answered_today=overview.answered_today(answered, settings),
+            runs=runlog.started_since(overview.since_48h()),
+            costs=self.readings.ask("costs", "costs", lambda: ops.costs_view(settings)),
+            production=self.readings.ask("production", "all", lambda: production.read(settings, self.readings)),
+            backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name))
+                     for name in projects},
+            machines=ops.fleet(settings), plan=ops.deploy_plan(settings), now=time.time())
 
     def waiting(self) -> list[dict[str, Any]]:
         try:
@@ -400,10 +429,8 @@ class Desk:
         if path == "/desk.css":
             return Response(200, pages.STYLE + backlog_pages.STYLE, "text/css; charset=utf-8")
         if path == "/":
-            live = self.live(settings)
             notice = pages.spend_notice(settings) if done == "spend" else ""
-            return Response(200, pages.overview(settings, live, *self.repo_reads(live), form, notice,
-                                                self.waiting(), runlog.recent(pages.RECENT)))
+            return Response(200, overview.page(settings, self.overview_reads(settings), form, notice))
         if path == pages.INBOX:
             notice = pages.answer_notice(args) if done == "answer" else ""
             return Response(200, pages.inbox_page(settings, self.waiting(), ops.answered(settings), form, notice))
@@ -600,6 +627,8 @@ class Desk:
         if action == "spend-on":
             return Response(200, pages.confirm_spend_on(settings, form))
         if action == "flow-run":
+            if "flow" in args:  # the Overview's picker: one value, <project>/<process> (a project id holds a slash)
+                args = {**args, "project": args["flow"].rpartition("/")[0], "process": args["flow"].rpartition("/")[2]}
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:

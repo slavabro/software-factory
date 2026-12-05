@@ -41,11 +41,51 @@ def lede(sentence: str) -> str:
     return f'<div class="lede">{sentence}</div>'
 
 
-def strip(items: Iterable[tuple[str, str, str]]) -> str:
-    """Headline figures in one strip, label above, figure in the serif, a short note under (never a card each)."""
-    cells = "".join(f'<div class="stat"><div class="label">{e(label)}</div><div class="value">{figure}</div>'
-                    f'<div class="note">{note}</div></div>' for label, figure, note in items)
-    return f'<div class="stats">{cells}</div>'
+def strip(items: Iterable[tuple[str, str, str] | tuple[str, str, str, str]]) -> str:
+    """Headline figures in one strip, label above, figure in the serif, a short note under (never a card each). An
+    item's fourth part, when given, is where its label leads: the page that owns the figure."""
+    cells = []
+    for label, figure, note, *where in items:
+        head = f'<a href="{e(where[0])}">{e(label)}</a>' if where and where[0] else e(label)
+        cells.append(f'<div class="stat"><div class="label">{head}</div><div class="value">{figure}</div>'
+                     f'<div class="note">{note}</div></div>')
+    return f'<div class="stats">{"".join(cells)}</div>'
+
+
+def tile(title: str, href: str, body: str, fact: str = "", cls: str = "") -> str:
+    """A window onto one part of the system: its title opens the page that owns the detail, its key fact in the
+    serif, then a few lines (HTML). Windows sit in `tiles`, separated by hairlines, never boxed."""
+    head = f'<a href="{e(href)}">{e(title)} <span aria-hidden="true">›</span></a>' if href else e(title)
+    key = f'<div class="fact">{fact}</div>' if fact else ""
+    return f'<div class="tile{" " + e(cls) if cls else ""}"><h2>{head}</h2>{key}{body}</div>'
+
+
+def tiles(*windows: str) -> str:
+    """Windows side by side on a desk, one under another on a phone, in the order given."""
+    return f'<div class="tiles">{"".join(w for w in windows if w)}</div>'
+
+
+def planned(title: str, fills: str, owner_html: str) -> str:
+    """A window for what is not built yet: says so in a word and a shape, what will fill it and the backlog item that
+    owns it (HTML). Never a figure: a placeholder that showed one would read as real."""
+    return tile(title, "", f'<p class="note">{e(fills)}</p><p class="note">Owner: {owner_html}</p>',
+                fact=mark("planned"), cls="planned")
+
+
+def bars(values: Sequence[float], label: str, last: str = "") -> str:
+    """A small run of bars on one scale, oldest first, the last one in the heaviest ink (today, the newest): a
+    figure's recent history beside it. `label` says what they are to a screen reader; `last` names the last bar."""
+    if not values:
+        return ""
+    top = max(values) or 1.0
+    w, h, gap = 140, 28, 2
+    bar = (w - gap * (len(values) - 1)) / len(values)
+    now = ' class="now"'
+    rects = "".join(f'<rect x="{i * (bar + gap):.1f}" y="{h - max(v / top * h, 1 if v else 0):.1f}" '
+                    f'width="{bar:.1f}" height="{max(v / top * h, 1 if v else 0):.1f}"'
+                    f'{now if i == len(values) - 1 else ""}/>' for i, v in enumerate(values))
+    return (f'<svg class="bars" viewBox="0 0 {w} {h}" preserveAspectRatio="none" role="img" '
+            f'aria-label="{e(label)}">{rects}</svg>' + (f'<span class="note">{e(last)}</span>' if last else ""))
 
 
 @dataclass(frozen=True)
@@ -123,11 +163,13 @@ def reading(value_html: str, age: float | None, error: str = "", stale: bool = F
             quiet: bool = False) -> str:
     """A live value with how current it is, the one way (engine/readings.py): "read 2 min ago" in the note's ink;
     "! Stale" with the age when its reader says it is too old; "Not current" with the reason when the last try failed
-    (the last good value still shown). Never read and failing: the reason alone. `quiet`: a value in a table, whose
+    (the last good value still shown). Never read and failing: the reason alone; never read yet: "Reading…". `quiet`: a value in a table, whose
     section says once when it was read (as_of): only stale or failed values say anything."""
     src = f" from {e(source)}" if source else ""
+    if age is None and not error:  # its first read is under way: the page shows it once it is in
+        return f'{mark("queued", "Reading…")} <span class="note">the first read{src} is under way</span>'
     if age is None:
-        return f'{mark("unknown", "Couldn’t read")} <span class="note">{e(error or "not read yet")}</span>'
+        return f'{mark("unknown", "Couldn’t read")} <span class="note">{e(error)}</span>'
     when = fmt.ago(age)
     if quiet and (error or stale):  # in a table: the shape and its word; the section's as_of says why, once
         return f'{value_html} <span class="reading">{mark("unknown", "Not current") if error else mark("degraded", "Stale")}</span>'
@@ -142,8 +184,10 @@ def reading(value_html: str, age: float | None, error: str = "", stale: bool = F
 def as_of(age: float | None, source: str, error: str = "", stale: bool = False) -> str:
     """When a section's live values were read, once, under its heading (the oldest of them): "Read from GitHub 2 min
     ago." A failed or stale read says so in words and a shape."""
+    if age is None and not error:
+        return f'<p class="as-of">{mark("queued", "Reading…")} <span class="note">from {e(source)}</span></p>'
     if age is None:
-        return f'<p class="as-of">{mark("unknown", "Couldn’t read")} <span class="note">{e(source)}: {e(error or "not read yet")}</span></p>'
+        return f'<p class="as-of">{mark("unknown", "Couldn’t read")} <span class="note">{e(source)}: {e(error)}</span></p>'
     when = fmt.ago(age)
     if error:
         return (f'<p class="as-of">{mark("unknown", "Not current")} <span class="note">read from {e(source)} {e(when)}; '
@@ -220,6 +264,21 @@ details.sub>summary .sub-fact{font-size:var(--size-note);color:var(--muted);text
 details.sub>.sub-body{padding:0 0 14px 1.1em;font-size:14px}
 .actions{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
 .empty{color:var(--muted);font-size:14px}
+.stat .label a{color:inherit}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 var(--space-l);
+margin:var(--space-l) 0}
+.tile{border-top:1px solid var(--border);padding:var(--space-m) 0 var(--space-l);min-width:0}
+.tile h2{font-size:var(--size-body);margin:0 0 var(--space-xs)}
+.tile h2 a{color:var(--fg);text-decoration:none}
+.tile h2 a:hover,.tile h2 a:focus-visible{text-decoration:underline}
+.tile .fact{font-family:var(--serif);font-size:var(--size-figure);line-height:1.2;
+font-variant-numeric:tabular-nums;margin:0 0 var(--space-xs)}
+.tile .fact .mark{font-family:var(--sans);font-size:var(--size-body)}
+.tile p{margin:var(--space-xs) 0}
+.tile.planned{border-top-style:dashed}
+svg.bars{width:140px;height:28px;display:block;margin:var(--space-xs) 0}
+svg.bars rect{fill:var(--track)}
+svg.bars rect.now{fill:var(--ink)}
 """ + status.MARK_CSS + """
 @media (max-width:640px){
 .stats{grid-template-columns:1fr 1fr}

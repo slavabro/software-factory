@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 
 from engine import ops, schedules
 from engine import settings as settings_mod
-from engine.desk import pages
+from engine.desk import overview, pages
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
@@ -311,7 +311,7 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("answer it there", html)
         self.assertIn('name="outcome" value="changes"', html)
         self.assertEqual(pages.inbox_html([], settings), "")  # nothing waits: the overview's finding says so
-        self.assertIn("Nothing waits for you.", pages.overview_finding(None, {}, [], settings))
+        self.assertIn("Nothing waits for you.", overview.finding(overview.Reads(pages.Live(None, "down")), settings, []))
         self.assertIn("by hand", pages.trigger_words(view()))
         trusted = dict(item, asks="until-trusted", streak=10, trust_after=10)
         html = pages.inbox_html([trusted], settings, form="tok")
@@ -410,8 +410,9 @@ class FlowScheduleTest(unittest.TestCase):
         self.assertEqual([(f.process, f.index) for f in found], [("nightly-check", 1)])  # a dash in the id is fine
         repo = ops.RepoView("/r/demo", "/r/demo", "demo", flows=found)
         snap = ops.EngineSnapshot(settings, (repo,), (), (), "b1")
-        html = pages.needs_you(snap, form="tok")
-        self.assertIn("demo · nightly-check</a></strong> waits for a first run by hand", html)
+        html = overview.needs_html(overview.problems(overview.Reads(pages.Live(snap)), settings, "tok"))
+        self.assertIn("<span>Waits for a first run by hand</span></span> <strong>", html)
+        self.assertIn("demo · nightly-check</a></strong>", html)
         self.assertIn("flow-run", html)  # Run once now…, through its confirm page
         self.assertIn('name="schedule" value="schedule/demo/flow-nightly-check-1"', html)
         line = pages.schedule_words(list(found), settings, "tok")

@@ -28,6 +28,19 @@ class ReadingsTest(unittest.TestCase):
         self.assertEqual((got.value, got.read_at, got.error, got.source), ("tasks", 1000.0, "the tracker answered 502",
                                                                           "the tracker"))
 
+    def test_asking_never_waits_the_first_read_goes_on_behind_the_page(self):
+        import threading
+        go = threading.Event()
+        kept: Kept[str] = Kept(Reader("slow", "a slow source", fresh=60, stale=600))
+        first = kept.ask("k", lambda: (go.wait(5), "value")[1])
+        self.assertEqual((first.value, first.read_at, first.error), (None, None, ""))  # being read
+        self.assertIn("Reading…", ui.reading(first.value, first.age(), first.error, first.stale(), "a slow source"))
+        go.set()
+        deadline = time.time() + 5
+        while kept.peek("k").read_at is None and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(kept.ask("k", lambda: "again").value, "value")  # kept, fresh: no read again
+
     def test_readings_by_kind_share_one_table(self):
         readings = Readings(background=False)
         self.assertEqual(readings.get("costs", "costs", lambda: 3).reader, READERS["costs"])
