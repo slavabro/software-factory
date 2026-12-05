@@ -173,7 +173,15 @@ Each step is one or more PRs, each landing with its own review and green CI.
    - the route table, view types with `to_json`, tokens and scopes, preview and act, idempotency;
    - every existing read and action on it (projects, flows, runs, decisions, CI, costs, engine);
    - the coverage test.
-4. **The CLI through the API** from any machine, joining, the factory agent and the Fleet page (fleet.md §5).
+4. **The CLI through the API** from any machine, joining, the factory agent and the Fleet page (fleet.md §5), built
+   2026-12-05:
+   - `factory engine fleet code` (or the Fleet page) makes a one-time join code (15 min); on the new machine
+     `factory fleet join URL --as ID --code CODE` registers it, keeps its own `machine` token (0600) and installs
+     its agent's service; the control plane's Desk reports on itself;
+   - `factory fleet report|agent`: a machine's report (system, cores, memory, load, factory version) through the API,
+     every minute, as itself only; the registry keeps it with its time, and past the reader's `stale` it is silent;
+   - `factory fleet login|get|do`: the CLI on any joined machine, through the API, with a person's token;
+   - the Fleet page: every machine, its roles (changed in its row), load, factory version and last report.
 5. **Production, read-only** (deployments.md):
    - the model with environments, instances, places, services and waves;
    - `[deploy]` and its validator;

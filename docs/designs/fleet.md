@@ -64,9 +64,9 @@ and the Fleet page shows that from the places.
 not a file anyone edits:
 
 - **Joining:** on the new machine, `factory fleet join <control-plane URL> --as minipc --code <one-time code>`. The
-  code comes from the Desk or `factory fleet code`, lasts 15 minutes and is used once. Joining exchanges it for the
+  code comes from the Fleet page or `factory engine fleet code`, lasts 15 minutes and is used once. Joining exchanges it for the
   machine's own token (scope `machine`, platform.md §3). The machine then reports what it observes about itself.
-- **Choosing:** the Fleet page, or `factory fleet set minipc --label "Home mini PC" --roles ci`, through the
+- **Choosing:** the Fleet page, or `factory engine fleet set minipc --label "Home mini PC" --roles ci`, through the
   confirm page and the action log like every other action.
 - **Leaving:** `factory fleet remove minipc` revokes its token. Its history keeps its id and label.
 - **Projects in the registry:** a repository the forge can name. A `local/<folder>` id (a checkout without a remote)
@@ -90,7 +90,7 @@ still draining never meets a key it doesn't know.
 | Key | On | What it is |
 |---|---|---|
 | `machine` | every machine | this machine's fleet id (default: its host name as an id) |
-| `control_plane_url` | every machine | the control plane's API as *this* machine reaches it: `http://127.0.0.1:8245` on the control plane itself; `https://desk.<tailnet>` or a LAN or Cloudflare private address elsewhere |
+| `control_plane_url` | a joined machine | the control plane's API as *this* machine reaches it (empty on the control plane, which reads its registry directly); `https://desk.<tailnet>` or a LAN or Cloudflare private address elsewhere |
 | `listen` | the control plane | where its API and Desk listen: `127.0.0.1:8245` by default (only this machine), or an interface the principal's network exposes. Replaces `desk_port`. |
 | `public_url` | the control plane | the address people and machines use. The Host and Origin checks accept exactly this; every link the Desk builds uses it; the Desk cookie is `Secure` when it is `https`. |
 | `network_encrypts` | the control plane | `false` by default. Listening beyond loopback over plain `http` is refused unless this is `true`, which the principal sets for a network that encrypts itself (Tailscale, WireGuard). This keeps encryption the network's job without letting a token cross a LAN in clear text by accident. |

@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from engine import ops, schedules
+from engine import ops, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
@@ -29,8 +29,8 @@ from engine.settings import NAMESPACE, EngineSettings
 RECENT = 5  # flow runs on the overview
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
-NAV = (("/", "Overview"), ("/projects", "Projects"), ("/backlog", "Backlog"), ("/runs", "Runs"), ("/ci", "CI"), ("/costs", "Costs"),
-       ("/engine", "Engine"))
+NAV = (("/", "Overview"), ("/projects", "Projects"), ("/backlog", "Backlog"), ("/runs", "Runs"), ("/ci", "CI"),
+       ("/fleet", "Fleet"), ("/costs", "Costs"), ("/engine", "Engine"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
 
@@ -219,12 +219,13 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
     return out + (' <span class="note">(its pins differ)</span>' if len(pins) > 1 else "")
 
 
-ACTIONS = ("spend-on", "spend-off", "pause", "resume", "add-repo", "remove-repo", "deploy", "flow-change",
+ACTIONS = ("fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
+           "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings",
            "task-act", "task-sync", "tasks-settings")
-CONFIRM = ("spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "draft-publish",
-           "template-override", "ci-use", "ci-settings", "task-act", "tasks-settings")
+CONFIRM = ("fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
+           "draft-publish", "template-override", "ci-use", "ci-settings", "task-act", "tasks-settings")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -2359,3 +2360,81 @@ border-radius:10px}
 .trow .wait{stroke:var(--warn);stroke-width:3;stroke-dasharray:6 5}
 .trow .num{text-align:right;font-variant-numeric:tabular-nums}
 """
+
+
+# ---- the fleet: the machines the factory runs on (docs/designs/fleet.md) ------------------------------------------
+
+def machine_report(m: Any, now: float) -> Reading[dict[str, Any]]:
+    """A machine's last report as a reading: its own time, stale past the reader's limit (silent)."""
+    at = datetime.fromisoformat(m.reported_at).timestamp() if m.reported_at else None
+    return Reading(m.report if at else None, at, "" if at else "it has never reported", now,
+                   readings.READERS["machine.report"])
+
+
+def machine_load(report: dict[str, Any]) -> str:
+    """Its load (the last minute's average of runnable work) against its cores: past them it is overloaded, which a
+    page says in a word and a shape (work waits; a deploy or a test may fail for no fault of its own)."""
+    cores, load, memory = report.get("cores"), report.get("load"), report.get("memory_bytes")
+    size = " · ".join(x for x in (f"{cores} cores" if cores else "", f"{memory / 2**30:.0f} GB memory" if memory else "")
+                      if x)
+    if not isinstance(load, (int, float)):
+        return f'—<div class="note">{e(size or "size not reported")}</div>'
+    said = f"{load:.1f}" if load < 10 else f"{load:.0f}"
+    over = f' {mark("degraded", "Overloaded")}' if cores and load > cores else ""
+    return f'{e(said)}{over}<div class="note">{e(size or "size not reported")}</div>'
+
+
+def change_machine(m: Any, form: str) -> str:
+    """Its label and roles, as they are now, to change in place (the only facts about a machine that are chosen)."""
+    boxes = "".join(f'<label class="check"><input type="checkbox" name="role-{e(role)}" value="1"'
+                    f'{" checked" if role in m.roles else ""}> {e(role)} <span class="note">{e(says)}</span></label>'
+                    for role, says in registry.ROLES.items() if role != registry.CONTROL_PLANE)
+    fields = (f'<label class="field">Label<input type="text" name="label" maxlength="60" value="{e(m.label)}"></label>'
+              f'<fieldset class="field"><legend>Roles</legend>{boxes}</fieldset>')
+    return details("Change…", post_form("fleet-set", {"machine": m.id, "roles-given": "1"}, "Save", form, fields,
+                                         css="secondary"))
+
+
+def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: float, code: dict[str, Any] | None = None,
+               notice_html: str = "") -> str:
+    """Every machine: what it is for (its roles), what it says about itself and how long ago; silent ones say so."""
+    rows, silent = [], []
+    for m in machines:
+        r = machine_report(m, now)
+        if r.read_at is None or r.stale(now):
+            silent.append(m)
+        here = ' <span class="note">· the Desk runs here</span>' if m.id == settings.machine else ""
+        roles = "".join(f'<div>{e(role.replace("-", " "))} <span class="note">{e(registry.ROLES[role])}</span></div>'
+                        for role in m.roles) or '<span class="note">no role yet</span>'
+        roles += change_machine(m, form) if form else ""
+        reported = (mark("unknown", "Never reported") if r.read_at is None else
+                    mark("degraded", f"Silent for {ui_fmt.ago(r.age(now)).removesuffix(' ago')}") if r.stale(now)
+                    else mark("done", ui_fmt.ago(r.age(now))))
+        remove = (confirm_button("fleet-remove", {"machine": m.id}, "Remove…", quiet=True)
+                  if form and not m.control_plane else "")
+        report = r.value or {}
+        rows.append([f"<strong>{e(m.label)}</strong>{here}<div class=\"note\"><code>{e(m.id)}</code>"
+                     f"{' · ' + e(report['system']) if report.get('system') else ''}</div>",
+                     roles, machine_load(report),
+                     f"<code>{e(report.get('factory') or '—')}</code>", reported, remove])
+    n = len(machines)
+    finding = (f"{plural(n, 'machine')}, all reporting." if not silent else
+               f"{plural(n, 'machine')}; {len(silent)} silent: " + ", ".join(m.label for m in silent) + ".")
+    table_html = table([Col("Machine", phone=False), Col("Roles"), Col("Load (last minute)"), Col("Factory version"),
+                        Col("Reported"),
+                        Col("")], rows)
+    every = readings.READERS["machine.report"].fresh
+    body = notice_html + live_region("fleet-now", every, lede(e(finding))) + part("Machines", table_html)
+    if code:
+        body += part("Join a machine", f'<p>On the new machine, within {code["valid_minutes"]} minutes:</p>'
+                                       f'<pre class="text">{e(code["command"])}</pre>'
+                                       '<p class="note">The code works once. The machine keeps its own token; its '
+                                       'roles are chosen here.</p>')
+    elif form:
+        body += part("Join a machine", '<p class="note">A new machine joins with a one-time code. How it reaches '
+                     f'this control plane ({e(settings.desk_url)}) is your network\'s business: a LAN, Tailscale, a '
+                     'VPN or a Cloudflare private network.</p>' + actions(post_form("fleet-code", {}, "New join code",
+                                                                                  form, css="secondary")))
+    body += mechanics([("Registry", f"<code>{e(install.home_form(settings.state / 'registry.db'))}</code>"),
+                       ("Machines report", f"every minute; silent after {ui_fmt.duration(readings.READERS['machine.report'].stale)}")])
+    return layout("Fleet", "/fleet", settings, None, body)

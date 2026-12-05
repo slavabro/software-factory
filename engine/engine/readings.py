@@ -38,6 +38,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("flow.usage", "the session transcripts", fresh=120, stale=900),  # a flow's spend and runs
     Reader("costs", "the session transcripts", fresh=120, stale=900),  # the costs page
     Reader("engine.state", "the engine", fresh=60, stale=300),  # its builds, schedules and what waits for you
+    Reader("machine.report", "each machine's own report", fresh=30, stale=300),  # silent past `stale`: said so
 )}
 
 

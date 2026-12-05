@@ -27,6 +27,7 @@ def main() -> int:
     print(f"factory desk: serving on {settings.listen} as {settings.desk_url}; open the link `factory engine desk` "
           "prints", file=sys.stderr)
     desk.warm()
+    desk.report_self()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
