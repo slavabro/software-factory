@@ -21,51 +21,68 @@ now. The client looks at the board; nobody does the job at the board.
 
 ## 1. What the principal sees and does
 
-**On the Desk:** Projects → FamilyOffice → Backlog (sample numbers).
+**On the Desk:** Projects → FamilyOffice → Backlog (sample numbers). A kanban board first, with filters and two
+other views of the same tasks.
 
 ```
 FamilyOffice backlog · 11 in progress · 130 open · 116 done · 3 blocked · 2 in a run now           main @ 4f2a9c1
-                     Open   In progress   Done (14 days)   Closed (14 days)
- Inbox                 21        —              —                —
- v0.2                  12        4              6                1
- v0.3                  18        2              —                —
- …
- Icebox                31        —              —                1
-──────────────────────────────────────────────────────────────────────────────────────────────────────────────
- OPEN                             IN PROGRESS                       DONE (last 14 days)
- v0.2                             v0.2                              v0.2
+[ Board ] [ List ] [ Plan ]     Search…   Kind ▾  Bucket ▾  Priority ▾  Size ▾  ☐ blocked  ☐ in a run  ☐ has PR
+Swimlanes: Bucket ▾                                                                     Done, Closed: last 14 days
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ OPEN · 130                        IN PROGRESS · 11                  DONE · 6 of 116     CLOSED · 1 of 9
+ ▾ v0.2 · 12                       ▾ v0.2 · 4                        ▾ v0.2
  ┌─────────────────────────────┐  ┌─────────────────────────────┐  ┌─────────────────────┐
  │ 2.61 Basis            M  P1 │  │ 2.58 Tax lots         L  P0 │  │ 2.40 FX feed  ✓ done│
  │ ⊘ blocked: 2.58 in progress │  │ ▶ Feature delivery · Build  │  └─────────────────────┘
  └─────────────────────────────┘  │ PR #212 open                │
                                   └─────────────────────────────┘
+ ▸ v0.3 · 18                       ▸ v0.3 · 2
+ ▸ Inbox · 21 …
 ```
 
-- **The finding first:** the headline line says how much is where, what is blocked and what is running.
-- **Where it sits:** a matrix of plan buckets (rows, in the plan's order) by statuses (columns, in the workflow
-  file's order), with counts. A cell filters the cards below to that bucket and status.
-- **The cards:** columns are the statuses; inside a column, cards are grouped by bucket in plan order and by their
-  `order` inside it. Done and closed columns show the last 14 days and a count of the rest.
+**The board (kanban), the default view:**
+
+- **Columns** are the statuses, in the workflow file's order, each headed with its count (and its limit, when the
+  file sets one: a column over it says so in words and with a shape). Done and dropped columns show the last 14 days
+  and "6 of 116"; the window is a filter.
+- **Swimlanes** group the cards across all columns: by bucket (the default, in plan order), kind, priority, or none.
+  A lane folds to its header and counts; folded lanes are remembered in the URL.
 - **A card:** ID, title, kind, size, priority; **blocked** (a word and the ⊘ shape) when a dependency is not in a
   `done` status, naming it and where it sits; **in a run** (▶, the flow and its current step, from the run log);
   **in a PR** (the open PR that changes or names it); a status on an open PR's branch that differs from the default
   branch ("moving to In progress in PR #212"). Status is a word and a shape, never colour alone (CLAUDE.md rule 6).
-- **No zoom into a ticket (D-32):** a card links out to its spec on GitHub (or its page in the tracker). There is
-  no editor, comment thread or agent terminal on the Desk.
-- **Filters:** kind, bucket, blocked, in a run. On a phone the matrix stays and the cards become one list per status.
+  Clicking a card opens its spec on GitHub (or its page in the tracker): no zoom into a ticket on the Desk (D-32).
 - **Statuses no file maps** (a tracker's status nobody mapped, a front-matter value the workflow file doesn't know)
-  show in their own column, **Unmapped**, with a count and what to do; they are never dropped.
+  get their own column, **Unmapped**, with a count and what to do; they are never dropped.
+
+**Filters**, on every view: free text (ID and title), kind, bucket, priority, size, status, blocked, in a run, has a
+PR, and the done window. Every filter, the view, the swimlanes and folded lanes live in the URL, so a filtered board
+is a link; the same names are the CLI's flags and the API's query parameters. `/` jumps to search, `b` `l` `p`
+switch views.
+
+**The other views** of the same tasks and filters:
+
+| View | Shows | For |
+|---|---|---|
+| **List** | one row per task: ID, title, status, bucket, kind, priority, size, deps, run, PR, updated; sortable by any column | finding and comparing, a long backlog at a glance |
+| **Plan** | the roadmap: buckets in plan order (rows) by statuses (columns), with counts and a bar of done against the rest per bucket; a cell opens the board filtered to it | how far each release or milestone is, and what is left in it |
+
+New views (a timeline once buckets carry dates, a dependency graph) are views of the same read model: no new data.
+
+**On a phone:** the board shows one column at a time with the statuses as tabs; List and Plan keep their columns
+that fit.
 
 **From a chat or a terminal**, the same:
 
 ```sh
-factory task board                       # the headline, the matrix, then the cards as text
+factory task board                       # the headline, then the board as text, lane by lane
+factory task board --view list --kind bug --blocked   # the same views and filters, by the same names
 factory task board --bucket v0.2 --json  # the same read model as JSON
 factory task workflow                    # the statuses, kinds, buckets and IDs this repo's workflow file defines
 ```
 
-**Through the API:** `GET /api/projects/FamilyOffice/backlog` returns the JSON `factory task board --json` prints
-(F-77).
+**Through the API:** `GET /api/projects/FamilyOffice/backlog?bucket=v0.2&blocked=1` returns the JSON
+`factory task board --json` prints (F-77).
 
 ## 2. The pieces, each with one owner
 
@@ -260,7 +277,7 @@ tracker's key, because they land with the code. Two records kept in step by merg
 |---|---|
 | A project adds a "QA" status | a line in its workflow file, by PR; the board, `move` and `check` follow; nothing in the factory changes |
 | A new kind (incident, spike, epic) | `[[kinds]]`, optionally with its own statuses; the board's filter lists it |
-| Sprints, releases with dates | a bucket with `role = "plan"` and optional `starts`, `ends`; the matrix's rows are already buckets |
+| Sprints, releases with dates | a bucket with `role = "plan"` and optional `starts`, `ends`; the Plan view's rows are already buckets, and a Timeline view reads the dates |
 | A new flow should be startable on tasks | its trigger names the statuses it takes (F-78); the card's menu shows it on the next load |
 | GitHub issues, Linear, Jira | a source behind the same port (F-79); the board and flows don't change |
 | A second person (D-26) | an `assignee` field the source carries; the board's filter, not a new view |
@@ -285,4 +302,5 @@ Steps 1 to 5 are the visibility the principal asked for first; 6 and 7 add actin
 
 Working on one ticket on the Desk (D-32): its design, comments, review and agent sessions stay in GitHub, the editor
 and Orca. One board across projects: each project has its own. Drag and drop: until F-78, the board only reads;
-a move is `factory task move` or a flow.
+a move is `factory task move` or a flow. With F-78 a drag to another column is a move through the task source (a PR
+for files), allowed only where the workflow file's `to` allows it.
