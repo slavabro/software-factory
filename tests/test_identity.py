@@ -50,6 +50,17 @@ class IdentityTest(unittest.TestCase):
             self.assertEqual(identity.of(other), "acme/shop")
             self.assertEqual(config.load(other).project, "acme/shop")
 
+    def test_a_folder_named_after_its_repository_is_that_repository(self):
+        names = {"FamilyOffice", "slavabro/FamilyOffice", "app", "a/app", "b/app", "scratchpad", "local/tool", "tool",
+                 "web", "local/web", "acme/web"}  # "web": a local repo and a remote one share it: unmerged
+        self.assertEqual(identity.canonical(names), {"FamilyOffice": "slavabro/FamilyOffice"})  # one match only;
+        self.assertEqual(identity.canonical({"familyoffice", "slavabro/FamilyOffice"}), {})  # exactly the name
+        # "app" matches two owners and "tool" only a local id: both stay as they are
+
+    def test_side_by_side_each_project_is_its_name_unless_two_share_it(self):
+        self.assertEqual(identity.labels({"slavabro/FamilyOffice", "a/app", "b/app"}),
+                         {"slavabro/FamilyOffice": "FamilyOffice", "a/app": "a/app", "b/app": "b/app"})
+
     def test_the_project_is_not_a_setting(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, ".factory.toml").write_text('[repo]\nname = "shop"\n')

@@ -20,7 +20,9 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from engine import ops, schedules
-from engine.desk.repos import CI, PR, Read, RepoGitHub
+from engine.desk.repos import CI, PR, RepoGitHub
+from engine import readings
+from engine.readings import Reading
 from engine.factory import identity, install, outputs, runlog, status, ui, ui_fmt
 from engine.settings import NAMESPACE, EngineSettings
 
@@ -92,6 +94,24 @@ def empty(text: str, how: str = "") -> str:
 
 # ---- small pieces -------------------------------------------------------------------------------------------------
 
+def shown(read: Reading[Any], value_html: str, quiet: bool = False) -> str:
+    """A live value with how current it is (ui.reading)."""
+    return str(ui.reading(value_html, read.age(), read.error, read.stale(), read.source, quiet))
+
+
+def as_of(*reads: Reading[Any]) -> str:
+    """When a section's live values were read: the one that says the most (failed, then stale, then oldest)."""
+    if not reads:
+        return ""
+    worst = max(reads, key=lambda r: (r.read_at is None, bool(r.error), r.stale(), r.age() or 0.0))
+    return str(ui.as_of(worst.age(), worst.source, worst.error, worst.stale()))
+
+
+def live_region(region: str, every: float, body: str) -> str:
+    """A part of a page kept current while it is open (ui.live)."""
+    return str(ui.live(region, every, body))
+
+
 def zone(settings: EngineSettings) -> ZoneInfo:
     try:
         return ZoneInfo(settings.time_zone)
@@ -162,38 +182,32 @@ def health(live: Live) -> tuple[str, str, str]:
     return "running", "Engine running", ""
 
 
-def ci_mark(read: Read[CI]) -> str:
+def ci_mark(read: Reading[CI], quiet: bool = True) -> str:
+    """Main's latest CI run, as GitHub last said it: its state in a word and a shape, what failed, the run's link."""
     value = read.value
+    if value is None:
+        return shown(read, "")
     words = {"passing": ("done", "Passing"), "failing": ("failed", "Failing"), "running": ("running", "Running"),
              "none": ("unknown", "No runs")}
-    if read.error:
-        last = ""
-        if value is not None:
-            last = f" — last: {words[value.state][1].lower()}, {ago(read.age())}"
-        return f'{mark("unknown")} <span class="note">{e(read.error)}{e(last)}</span>'
-    if value is None:
-        return mark("unknown")
     key, word = words[value.state]
     out = mark(key, word)
     if value.failing:
         out += f' <span class="note">{e(", ".join(value.failing))}</span>'
     if value.url:
         out += " " + link(value.url, "run", external=True)
-    return out
+    return shown(read, out, quiet)
 
 
-def prs_html(read: Read[tuple[PR, ...]]) -> str:
+def prs_html(read: Reading[tuple[PR, ...]], quiet: bool = True) -> str:
+    """The factory's open PRs, as GitHub last said them."""
     value = read.value
-    if read.error:
-        last = f" — last: {len(value)} open, {ago(read.age())}" if value is not None else ""
-        return f'{mark("unknown")} <span class="note">{e(read.error)}{e(last)}</span>'
     if value is None:
-        return mark("unknown")
+        return shown(read, "")
     if not value:
-        return "none open"
+        return shown(read, "none open", quiet)
     items = "".join(f"<li>{link(p.url, f'#{p.number}', external=True)} {e(p.title)}"
                     f'{" (draft)" if p.draft else ""} <span class="note">{e(p.branch)}</span></li>' for p in value)
-    return f'{len(value)} open<ul class="plain">{items}</ul>'
+    return shown(read, f'{len(value)} open<ul class="plain">{items}</ul>', quiet)
 
 
 def pins_html(pins: tuple[str, ...] | None) -> str:
@@ -320,12 +334,14 @@ def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
             if not fs.schedule.paused:
                 continue
             new = fs.schedule.note == schedules.NEW_FLOW_NOTE
-            title = "is paused until its first run by hand" if new else "has its schedule paused"
+            title = "waits for a first run by hand" if new else "has its schedule paused"
+            why = ("Its schedule starts once the flow has run once and you resume it." if new
+                   else f"Its note: {fs.schedule.note or 'none'}")
             buttons = actions(confirm_button("flow-run", {"repo": repo.project, "process": fs.process}, "Run once now…"),
                               post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form,
                                         css="secondary")) if form else ""
             items.append(f'<li>{mark("paused")} <strong>{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
-                         f'</strong> {e(title)}<div class="note">Its note: {e(fs.schedule.note or "none")}</div>'
+                         f'</strong> {e(title)}<div class="note">{e(why)}</div>'
                          f'{buttons}</li>')
     body = f'<ul class="plain needs">{"".join(items)}</ul>' if items else empty("Nothing needs you right now.")
     return part("Needs you", body)
@@ -443,7 +459,7 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
     rows = [("Can’t be read", problem_html(repo.problem))] if repo.problem is not None else []
     rows.append(("Flows", processes_html(repo)))
     if gh is not None:
-        rows += [("Main branch CI", ci_mark(gh.ci)), ("Open factory PRs", prs_html(gh.prs))]
+        rows += [("Main branch CI", ci_mark(gh.ci, quiet=False)), ("Open factory PRs", prs_html(gh.prs, quiet=False))]
     rows.append(("Schedules", schedules_html(repo, settings)))
     more = ""
     if full and form:
@@ -463,8 +479,10 @@ def projects_table(snap: ops.EngineSnapshot, github: dict[str, RepoGitHub], sett
             continue
         rows.append([name, processes_html(r), ci_mark(gh.ci) if gh else "—", prs_html(gh.prs) if gh else "—",
                      schedules_html(r, settings)])
-    return table([Col("Project", phone=False), Col("Flows"), Col("Main branch CI"), Col("Factory PRs"),
-                  Col("Schedules")], rows, empty_text="No repos yet.")
+    reads = [x for gh in github.values() for x in (gh.ci, gh.prs)]
+    return live_region("projects", readings.every(*reads), (as_of(*reads) if reads else "") + table(
+        [Col("Project", phone=False), Col("Flows"), Col("Main branch CI"), Col("Factory PRs"), Col("Schedules")], rows,
+        empty_text="No repos yet."))
 
 
 def overview_finding(snap: ops.EngineSnapshot | None, github: dict[str, RepoGitHub], waiting: list[dict[str, Any]],
@@ -618,8 +636,9 @@ def overview(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
              pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
              waiting: list[dict[str, Any]] | None = None, runs: list[Any] | None = None) -> str:
     snap = live.snap
-    body = notice + lede(overview_finding(snap, github, waiting or [], settings))
-    body += inbox_html(waiting or [], settings, form)
+    # the finding is kept current; what you answer or press stays where it is (nothing moves under a click)
+    now = live_region("now", readings.every(), lede(overview_finding(snap, github, waiting or [], settings)))
+    body = notice + now + inbox_html(waiting or [], settings, form)
     if snap is None:
         return layout("Overview", "/", settings, live, body + spend_card(settings, form) + unreachable(live))
     body += needs_you(snap, form) + spend_card(settings, form)
@@ -784,18 +803,20 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         deploy = "the source checkout has newer code to deploy"
     else:
         deploy = ""
-    finding = (f"{e(word)}" + (f": {e(why)}" if why else f" on build <code>{e(build or 'none')}</code>")
+    machine = ops.here(settings).label
+    finding = (f"{e(word)}" + (f": {e(why)}" if why else f" on {e(machine)}, build <code>{e(build or 'none')}</code>")
                + (f"; {deploy}" if deploy else "") + ".")
     settings_facts = facts([
         ("Spend switch", mark("active", "On") if settings.unattended else mark("paused", "Off")),
         ("Time zone", e(settings.time_zone)),
-        ("Projects", e(plural(len(settings.repos), "repo"))),
+        ("Projects", e(plural(len(settings.repos), "project"))),
     ])
     plumbing = mechanics([
         ("Temporal server", f"{reachable} <code>{e(settings.server_host)}:{settings.server_port}</code>"),
         ("Namespace", f"<code>{e(NAMESPACE)}</code>"),
-        ("Temporal UI", link(ui_url(settings), f"localhost:{settings.ui_port}", external=True)),
-        ("Repos", "".join(f"<div><code>{e(r)}</code></div>" for r in settings.repos) or "none"),
+        ("Temporal UI", link(ui_url(settings), "Open it", external=True)
+         + f' <span class="note">from {e(machine)} only: it listens on its loopback, port {settings.ui_port}</span>'),
+        (f"Checkouts on {e(machine)}", "".join(f"<div><code>{e(r)}</code></div>" for r in settings.repos) or "none"),
         ("Desk", f"<code>{e(settings.desk_url)}</code> (listens on <code>{e(settings.listen)}</code>)"),
         ("Settings file", f"<code>{e(install.home_form(install.SETTINGS))}</code>"),
     ])
@@ -858,7 +879,7 @@ def model_word(model: str) -> str:
     return f"{m.group(1).capitalize()} {m.group(2)}.{m.group(3)}" if m else model.capitalize()
 
 
-def step_open_prs(read: Read[tuple[PR, ...]] | None, process: str, step: str) -> list[PR]:
+def step_open_prs(read: Reading[tuple[PR, ...]] | None, process: str, step: str) -> list[PR]:
     prefix = f"factory/sdlc-{process}-{step}-"
     return [pr for pr in (read.value or ()) if pr.branch.startswith(prefix)] if read else []
 
@@ -1592,9 +1613,9 @@ def draft_strip(view: ops.FlowView, form: str, just_added: bool, refused: str = 
     return f'<div class="draft-strip">{lines}{head}</div>'
 
 
-def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, ...]] | None, form: str = "",
+def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
-              refused: tuple[str, str] | None = None) -> str:
+              refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None) -> str:
     """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
     one sentence and one line of numbers; every explanation behind an ⓘ."""
     spends = {s["id"]: s["spend"] for s in view.spend["steps"]}
@@ -1669,7 +1690,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
         blocks += f'<section class="stage">{head}<div class="blocks">{cards}{add}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.project_id), project_label(view.project_id))} › {e(view.name)}</p>')
-    body = (notice + lede(finding) + f'{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
+    body = (notice + lede(finding) + (as_of(spend_read) if spend_read else "")
+            + f'{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
             + f'<p class="note hint">Open a block for how it runs, what it costs and what you can change.</p>{blocks}'
             + (f'<p><a class="add-stage" href="{e(add_url(view, "new"))}">+ Add a step in a new stage</a></p>'
                if form else "")
@@ -1734,7 +1756,7 @@ def setup_notice(args: dict[str, str]) -> str:
                   f"{args.get('pr', '')}; it shows here once you merge it.")
 
 
-def flow_notice(made_url: str, step: str, prs: Read[tuple[PR, ...]] | None, process: str) -> str:
+def flow_notice(made_url: str, step: str, prs: Reading[tuple[PR, ...]] | None, process: str) -> str:
     """After a change: the PR as GitHub lists it now, or the link the change returned while GitHub catches up."""
     found = step_open_prs(prs, process, step)
     if found:
@@ -1829,6 +1851,42 @@ window.addEventListener("hashchange", () => {
   const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
   if (open) open.querySelector(".close")?.focus({preventScroll: true});
 });
+// live regions (ui.live): read-only parts of a page, read again while the page is visible; each region's new HTML is
+// put in place. A region holding the focus is left alone (and the page is asked for again next time, not as
+// unchanged); disclosures stay open by their summary. One refresh at a time; it backs off when the Desk doesn't answer.
+(() => {
+  const regions = () => [...document.querySelectorAll("[data-live]")];
+  if (!regions().length) return;
+  const every = Math.max(5, Math.min(...regions().map((r) => +r.dataset.every || 60))) * 1000;
+  let wait = every, tag = null, timer = 0, busy = false;
+  const schedule = (ms) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
+  const tick = async () => {
+    if (busy) return;
+    if (document.hidden) { schedule(every); return; }
+    busy = true;
+    try {
+      const res = await fetch(location.href, {credentials: "same-origin", headers: tag ? {"If-None-Match": tag} : {}});
+      if (res.status === 200) {
+        const fresh = new DOMParser().parseFromString(await res.text(), "text/html");
+        let all = true;
+        for (const region of regions()) {
+          const next = fresh.getElementById(region.id);
+          if (!next) continue;
+          if (region.contains(document.activeElement)) { all = false; continue; }
+          const open = new Set([...region.querySelectorAll("details[open] > summary")].map((s) => s.textContent));
+          region.innerHTML = next.innerHTML;
+          region.querySelectorAll("details > summary").forEach((s) => { if (open.has(s.textContent)) s.parentElement.open = true; });
+        }
+        tag = all ? res.headers.get("ETag") : null;
+      }
+      wait = res.ok || res.status === 304 ? every : Math.min(wait * 2, 600000);
+    } catch { wait = Math.min(wait * 2, 600000); }
+    busy = false;
+    schedule(wait);
+  };
+  schedule(every);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule(0); });
+})();
 """
 
 
@@ -1864,7 +1922,7 @@ def costs_table(title: str, rows: list[tuple[str, dict[str, Any]]], whole: float
                               for name, t in rows]))
 
 
-def costs_page(settings: EngineSettings, view: ops.CostsView) -> str:
+def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any] | None = None) -> str:
     total = view.total
     whole = float(total["cost"])
     top = view.by_department[0] if view.by_department else None
@@ -1894,9 +1952,10 @@ def costs_page(settings: EngineSettings, view: ops.CostsView) -> str:
     explain = info(f"Every agent session on {e(ops.here(settings).label)}, priced at API list rates (on a subscription that is plan "
                    "usage, not a bill), attributed to departments by the org model. The same numbers as "
                    "<code>factory cost</code>.")
-    body = (lede(f"{finding} {explain}") + strip(stat_items) + part("Per day", day_chart(view.by_day)) + meters
+    body = (lede(f"{finding} {explain}") + (as_of(read) if read else "") + strip(stat_items) + part("Per day", day_chart(view.by_day)) + meters
             + costs_table("By department", view.by_department, whole, "Department")
-            + costs_table("By project", view.by_project, whole, "Project")
+            + costs_table("By project", [(view.project_names.get(p, p), t) for p, t in view.by_project], whole,
+                          "Project")
             + costs_table("By model", [(model_word(n), t) for n, t in view.by_model], whole, "Model")
             + costs_table("Top tasks", view.by_task, whole, "Task")
             )

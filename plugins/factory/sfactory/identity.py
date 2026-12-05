@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 LOCAL = "local"
@@ -70,6 +71,33 @@ def label(project: str) -> str:
     """How a page names the project in running text: its repository's own name (`FamilyOffice`); anything that is not
     an id ("home", a folder) as it is."""
     return project.rsplit("/", 1)[-1]
+
+
+def is_id(name: str) -> bool:
+    try:
+        check(name)
+        return True
+    except IdentityError:
+        return False
+
+
+def canonical(names: set[str]) -> dict[str, str]:
+    """Each name that is not an id → the one id among `names` whose repository has exactly that name, when
+    exactly one has: a folder that is gone (a removed worktree) was named after its repository, so its sessions are
+    that repository's. Names matching no id, or several, stay as they are."""
+    by_label: dict[str, set[str]] = {}
+    for project in names:
+        if is_id(project):  # a local id counts too: a folder named like it and like a remote one stays unmerged
+            by_label.setdefault(label(project), set()).add(project)
+    return {n: next(iter(by_label[n])) for n in names
+            if not is_id(n) and len(by_label.get(n, ())) == 1 and not is_local(next(iter(by_label[n])))}
+
+
+def labels(projects: set[str]) -> dict[str, str]:
+    """How a page names each of several projects side by side: its repository's name, or its whole id where two of
+    them share a name (two owners' `app`)."""
+    counts = Counter(label(p) for p in projects)
+    return {p: label(p) if counts[label(p)] == 1 else p for p in projects}
 
 
 def is_local(project: str) -> bool:

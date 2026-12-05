@@ -9,7 +9,7 @@ from unittest import mock
 
 from engine import ops
 from engine.desk import ci_pages
-from engine.desk.kept import Read
+from engine.readings import Reading
 from engine.factory import ci_model, ci_settings, ci_view, ci_write
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
@@ -52,16 +52,16 @@ class CiRenderTest(unittest.TestCase):
     settings = EngineSettings(time_zone="UTC")
 
     def project(self, s, form="x"):
-        return ci_pages.ci_project_page(self.settings, "demo", Read(s, NOW), form, "", NOW)
+        return ci_pages.ci_project_page(self.settings, "demo", Reading(s, NOW), form, "", NOW)
 
     def test_every_project_shows_where_ci_runs_and_its_pipelines_as_shapes(self):
-        html = ci_pages.ci_page(self.settings, [("demo", Read(snap(), NOW)), ("broken", Read(None, None, "gh failed"))],
+        html = ci_pages.ci_page(self.settings, [("demo", Reading(snap(), NOW)), ("broken", Reading(None, None, "gh failed"))],
                                 NOW)
         self.assertIn("Healthy", html)
         self.assertIn("pool → hosted", html)
         progress = html.split('class="progress"')[1].split("</td>")[0]
         self.assertIn("<span>Tests</span>", progress)  # each stage by its name; the router is plumbing, not a stage
-        self.assertIn("<span>◆ CI OK</span>", progress)  # the gate by the job it is
+        self.assertIn("<span>CI OK ◆</span>", progress)  # the gate by the job it is, its diamond after
         running = ci_pages.progress(ci_view.build(pipeline(state=M.State.RUNNING, jobs=(
             job("Tests", M.State.RUNNING, finished=None),)), SETTINGS, ()))
         self.assertIn("<span>Tests running</span>", running)  # a state other than passed is said in a word
@@ -126,7 +126,7 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn("The latest run on main passed", ci_pages.finding(snap(pipelines=(skipped, pipeline()))))
 
     def test_names_from_github_are_escaped(self):
-        html = ci_pages.ci_page(self.settings, [("demo", Read(snap(pipelines=(pipeline(title=SCRIPT),)), NOW))], NOW)
+        html = ci_pages.ci_page(self.settings, [("demo", Reading(snap(pipelines=(pipeline(title=SCRIPT),)), NOW))], NOW)
         self.assertNotIn(SCRIPT, html)
         self.assertIn("&lt;script&gt;", html)
 
@@ -161,6 +161,26 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         self.assertIn('aria-current="page">CI', body)
         self.assertEqual(self.get("/ci/project?repo=local/demo")[0], 200)
         self.assertEqual(self.get("/ci/project?repo=elsewhere")[0], 404)
+
+    def test_the_ci_pages_stay_current_and_an_unchanged_page_costs_nothing(self):
+        status, headers, body = self.get("/ci/project?repo=local/demo")
+        self.assertIn('id="live-ci-now" data-live', body)  # the finding and targets, read again while open
+        self.assertIn('id="live-ci-runs" data-live', body)
+        settings_form = body.index('id="settings"')
+        self.assertNotIn("data-live", body[settings_form:body.index('id="live-ci-runs"')])  # a form is never live
+        again = self.get("/ci/project?repo=local/demo", headers={"If-None-Match": headers["etag"]})
+        self.assertEqual((again[0], again[2]), (304, ""))
+        self.assertNotIn("content-type", again[1])  # a 304 has no body to describe
+        self.assertEqual(self.get("/ci/project?repo=local/demo", headers={"If-None-Match": '"other"'})[0], 200)
+        refused = self.post("ci-tick", repo="local/demo")
+        self.assertNotIn("etag", refused[1])  # only a page read again is ever answered as unchanged
+
+    def test_buttons_never_sit_in_a_live_region(self):
+        _, _, body = self.get("/ci/project?repo=local/demo")
+        for region in body.split('data-live')[1:]:
+            inside = region.split("</div>", 1)[0]
+            self.assertNotIn("<form", inside)
+            self.assertNotIn("<button", inside)
 
     def test_the_order_changes_only_after_its_confirm_page_and_as_the_desk(self):
         status, headers, _ = self.post("ci-use", repo="local/demo", order="hosted,pool")

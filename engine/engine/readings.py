@@ -1,0 +1,177 @@
+"""Readings: every live read the Desk (and, next, the API) shows, the one way (docs/designs/platform.md §5).
+
+A reading is a value plus where it came from, when it was read, and why the last try failed (if it did). Each kind of
+reading is declared once in READERS: its source in the reader's words, how long it stays fresh, how soon a failed
+read is tried again, and past what age a page must call it stale. No page decides any of these.
+
+The first read of a key waits for its answer (there is nothing to show yet). After that a face gets the last answer
+at once; one older than `fresh` starts a single refresh in the background, and the next look shows it. A failed read
+keeps the last good value with the reason it failed, and is tried again after `retry` seconds (`fresh` when 0).
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable, Hashable
+from dataclasses import dataclass
+from typing import Any, Generic, TypeVar
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class Reader:
+    """One kind of reading, declared once."""
+
+    kind: str
+    source: str  # where it comes from, as a page says it: "GitHub", "the session transcripts"
+    fresh: float  # seconds: read again behind the page after this long
+    stale: float  # seconds: past this age a page calls the value stale (a refresh is failing or slow)
+    retry: float = 0.0  # seconds before a failed read is tried again (0: `fresh`)
+
+
+READERS: dict[str, Reader] = {r.kind: r for r in (
+    Reader("github.ci", "GitHub", fresh=600, stale=1800, retry=60),  # main's latest CI run, per project
+    Reader("github.prs", "GitHub", fresh=600, stale=1800, retry=60),  # the factory's open PRs, per project
+    Reader("ci.snapshot", "GitHub Actions", fresh=30, stale=300, retry=30),  # a project's CI: targets, runs, runners
+    Reader("flow.usage", "the session transcripts", fresh=120, stale=900),  # a flow's spend and runs
+    Reader("costs", "the session transcripts", fresh=120, stale=900),  # the costs page
+    Reader("engine.state", "the engine", fresh=60, stale=300),  # its builds, schedules and what waits for you
+)}
+
+
+def every(*reads: "Reading[Any]") -> float:
+    """How often a page showing these readings asks again while it is open: as often as its freshest reader (the
+    engine's own state when it shows none)."""
+    return min((r.reader.fresh for r in reads if r.reader), default=READERS["engine.state"].fresh)
+
+
+@dataclass(frozen=True)
+class Reading(Generic[T]):
+    """One kept read: the last good value and when it was read, why the latest try failed ("" if it didn't), and the
+    reader it belongs to (None for a value made without one, as in tests)."""
+
+    value: T | None = None
+    read_at: float | None = None
+    error: str = ""
+    tried_at: float = 0.0
+    reader: Reader | None = None
+
+    def age(self, now: float | None = None) -> float | None:
+        return None if self.read_at is None else (time.time() if now is None else now) - self.read_at
+
+    def stale(self, now: float | None = None) -> bool:
+        """Older than its reader allows: a page says so rather than show it as current."""
+        age = self.age(now)
+        return age is not None and self.reader is not None and age > self.reader.stale
+
+    @property
+    def source(self) -> str:
+        return self.reader.source if self.reader else ""
+
+
+@dataclass(frozen=True)
+class Stamped(Generic[T]):
+    """What a fetch returns when its source keeps its own time: a store fed elsewhere (a feed's projection) knows
+    when it was last read from upstream, and why its last try failed; the reading takes those, not "now"."""
+
+    value: T
+    read_at: float
+    error: str = ""
+
+
+def _reason(e: Exception) -> str:
+    return (str(e) or type(e).__name__)[:300]
+
+
+class Kept(Generic[T]):
+    """Reads of one reader by key, shared by request threads; at most one read of a key runs at a time."""
+
+    def __init__(self, reader: Reader, background: bool = True) -> None:
+        self.reader, self.background = reader, background
+        self.fresh, self.retry = reader.fresh, reader.retry
+        self._lock = threading.Lock()  # guards the dicts
+        self._reads: dict[Hashable, Reading[T]] = {}
+        self._key_locks: dict[Hashable, threading.Lock] = {}
+        self._refreshing: set[Hashable] = set()
+
+    def _key_lock(self, key: Hashable) -> threading.Lock:
+        with self._lock:
+            return self._key_locks.setdefault(key, threading.Lock())
+
+    def _read(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+        now = time.time()
+        with self._lock:
+            have = self._reads.get(key, Reading(reader=self.reader))
+        try:
+            value = fetch()
+            got: Reading[T] = (Reading(value.value, value.read_at, value.error, now, self.reader)
+                               if isinstance(value, Stamped) else Reading(value, time.time(), "", now, self.reader))
+        except Exception as e:  # noqa: BLE001 — a read that fails keeps the last good value, with why
+            got = Reading(have.value, have.read_at, _reason(e), now, self.reader)
+        with self._lock:
+            self._reads[key] = got
+        return got
+
+    def _refresh(self, key: Hashable, fetch: Callable[[], T]) -> None:
+        try:
+            with self._key_lock(key):
+                self._read(key, fetch)
+        finally:
+            with self._lock:
+                self._refreshing.discard(key)
+
+    def get(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+        with self._lock:
+            have = self._reads.get(key, Reading(reader=self.reader))
+        now = time.time()
+        if have.read_at is not None:
+            if now - have.tried_at >= (self.retry if have.error and self.retry else self.fresh):
+                self.refresh(key, fetch)
+                if not self.background:
+                    return self.peek(key)
+            return have
+        with self._key_lock(key):  # nothing to show yet: pages asking at once wait for one read
+            with self._lock:
+                have = self._reads.get(key, Reading(reader=self.reader))
+            if have.read_at is not None or (have.error and now - have.tried_at < self.retry):
+                return have
+            return self._read(key, fetch)
+
+    def refresh(self, key: Hashable, fetch: Callable[[], T]) -> None:
+        """Read `key` again behind the pages (inline when `background` is off, as in tests); one at a time."""
+        with self._lock:
+            if key in self._refreshing:
+                return
+            self._refreshing.add(key)
+        if self.background:
+            threading.Thread(target=self._refresh, args=(key, fetch), name="desk-refresh", daemon=True).start()
+        else:
+            self._refresh(key, fetch)
+
+    def reread(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+        """Read `key` now and keep it, waiting for it (after a change: the next page shows what it did)."""
+        with self._key_lock(key):
+            return self._read(key, fetch)
+
+    def peek(self, key: Hashable) -> Reading[T]:
+        with self._lock:
+            return self._reads.get(key, Reading(reader=self.reader))
+
+    def forget(self, key: Hashable) -> None:
+        with self._lock:
+            self._reads.pop(key, None)
+
+
+class Readings:
+    """Every reader's kept reads, by kind: what the Desk's request threads share."""
+
+    def __init__(self, background: bool = True, readers: dict[str, Reader] | None = None) -> None:
+        self._kept: dict[str, Kept[Any]] = {k: Kept(r, background) for k, r in (readers or READERS).items()}
+
+    def of(self, kind: str) -> Kept[Any]:
+        return self._kept[kind]
+
+    def get(self, kind: str, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+        return self._kept[kind].get(key, fetch)
