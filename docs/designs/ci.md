@@ -111,7 +111,7 @@ service user (an account-wide credential). Instead the factory uses a **GitHub A
 ```toml
 [ci]
 mode = "hosted"                # hosted | self-hosted | auto. The default; `factory ci use` overrides it live
-pool = "<repo.name>-ci"        # runs-on label of the pool; derived from [repo] name when absent
+pool = "<repo>-ci"             # runs-on label of the pool; derived from the repository's name when absent
 hosted_light = "ubuntu-slim"   # runs-on of hosted class light and gate jobs
 hosted_heavy = "ubuntu-latest" # runs-on of hosted class heavy jobs
 workflow = "generated"         # generated | own: "own" = the repo keeps its workflow; render/check skip it

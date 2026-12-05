@@ -1,4 +1,4 @@
-# Design: tasks in a tracker, each project's backlog a board its flows move (F-74 to F-81)
+# Design: tasks in a tracker, each project's backlog a board its flows move (F-75 to F-80)
 
 Every project keeps its tasks in a **tracker**: GitHub Issues by default, any other through an adapter chosen in a
 setting. The principal opens a project on the Desk and sees its whole backlog as a kanban board: every task where it
@@ -18,8 +18,10 @@ Three rules carry the design:
 3. **The flows own the stages.** The board's middle columns are the stages of the project's default flow, and a card
    sits where its run is. Change the flow and the board follows; nothing is configured twice.
 
-D-32 says what the board is for (the big picture; working on one ticket stays in the developer's tools), D-33 where
-its columns come from, D-34 where tasks live, D-35 what happens to the old task files and IDs.
+It stands on [platform.md](platform.md) (D-37): the tracker is a provider, the board's copy of it a watched reading,
+and every read and action a route with its API, CLI and Desk faces. D-38 says what the board is for (the big picture;
+working on one ticket stays in the developer's tools), D-39 where its columns come from, D-40 where tasks live, D-41
+what happens to the old task files and IDs.
 
 ## The picture
 
@@ -63,7 +65,7 @@ Swimlanes: Bucket ▾                                              [ + New task 
   where it sits); **in a flow** (▶, the step it is on); **waits for you** (◆, a human step, answered in the inbox,
   D-19); **stopped** (■, the stage its last run stopped at and why, with the run's link); **in a PR** (the open PR
   that names it). Every mark is a word and a shape, never colour alone (CLAUDE.md rule 6). Clicking a card opens it
-  in the tracker; its design, when it has one, is linked from there. No zoom into a ticket on the Desk (D-32).
+  in the tracker; its design, when it has one, is linked from there. No zoom into a ticket on the Desk (D-38).
 - **Unmapped:** a task the mapping can't place (a tracker status or label nobody mapped) gets its own column with a
   count and what to fix; it is never dropped.
 - **Freshness:** the header names the tracker and how old the board's copy is (section 5); a stale or unreachable
@@ -91,8 +93,9 @@ factory task new --title "…" --kind feature --bucket v0.3 --body-file ask.md
 factory task show 214 | move 214 dropped --reason "…" | set 214 priority=P1 bucket=v0.2
 ```
 
-**Through the API:** `GET /api/projects/FamilyOffice/backlog?bucket=v0.2&blocked=1` returns what
-`factory task board --json` prints; every action is a `POST` beside it (F-77).
+**Through the API:** `GET /api/v1/projects/slavabro/FamilyOffice/backlog?bucket=v0.2&blocked=1` returns what
+`factory task board --json` prints; every action is a `POST` beside it, with preview and an idempotency key (F-74,
+platform.md §3).
 
 ## 2. The task model and where a card sits
 
@@ -123,15 +126,15 @@ A card moves across the stages by itself as the run works; the tracker changes o
 
 | Piece | Owner | What it does |
 |---|---|---|
-| The task model and the tracker port | `sfactory/tracker/port.py` | the record, the operations, the capabilities, the conformance suite every adapter passes |
-| An adapter | `sfactory/tracker/<kind>.py` (`github` first) | maps the model onto one tracker, as the project's mapping says |
+| The task model and the tracker port | `sfactory/tasks/` (model, no I/O) and `sfactory/tasks/port.py` | the record, the operations, the capabilities, the conformance suite every adapter passes |
+| An adapter | `sfactory/tasks/providers/<kind>.py` (`github` first) | maps the model onto one tracker, as the project's mapping says |
 | The project's settings | `.factory/tasks.toml` (in `[sdlc] dir`, D-14) | which tracker and how fields map, the kinds and their flows, buckets parked, where designs go |
 | The stages | the project's flows, `.factory/processes/<id>.json` (a step's `stage`, D-29) | the board's middle columns |
-| Which flows take tasks | each flow's trigger (`{"manual": true, "tasks": {…}}`, F-78) | the card's **Start ▸** menu |
+| Which flows take tasks | each flow's trigger (`{"manual": true, "tasks": {…}}`, F-79) | the card's **Start ▸** menu |
 | Where a run is | the run log (`runs.db`) | the stage a card sits in now |
-| The mirror | the engine (`tasks.db` in its state folder) | a read-only copy kept current from the tracker's changes; feeds the board and task events |
+| The tasks reading | a watched reader, `tracker.tasks:<project>`, in the readings store (platform.md §5) | a read-only copy kept current from the tracker's `changes`, with its source and age; feeds the board and task events |
 | The board | `sfactory/board.py`, one read model | the Desk page, `factory task board` and the API all show it |
-| The front door | `factory task …` and `ops.*` | every read and change of a task by a person, an agent, a flow or the Desk; nothing calls a tracker directly |
+| The front door | `ops.*` and its routes: `factory task …`, `/api/v1/projects/<owner>/<repo>/tasks…`, the Desk | every read and change of a task by a person, an agent, a flow or the Desk; nothing calls a tracker directly |
 | The designs | the repo (`designs` path in the settings) | written by a flow's design step, landed in its PR |
 
 ## 4. The tracker port and its adapters
@@ -156,7 +159,7 @@ class Tracker(Protocol):
   adapter defines and validates in `check`. GitHub's: `native`, `label:<prefix>`, `milestone`, `project:<number>.<field>`.
 - **Conformance.** One suite in `tests/` runs every adapter's contract: an in-memory fake always, and GitHub against
   a scratch repository when asked (`FACTORY_TRACKER_LIVE=1`). An adapter that passes it plugs in.
-- **Adding a tracker tomorrow:** write `sfactory/tracker/<kind>.py`, pass the suite, document its mapping
+- **Adding a tracker tomorrow:** write `sfactory/tasks/providers/<kind>.py`, pass the suite, document its mapping
   vocabulary. A project switches with `[tracker] kind` and its `[tracker.map]`, then moves its tasks with the same
   job that moves them today (section 7).
 - **Standard library only** (CLAUDE.md rule 2): adapters speak HTTP or `gh`; tokens come from the tracker's own login
@@ -212,7 +215,7 @@ flow = ""                             # no flow: open → done (decided) or drop
 ```
 
 `factory task check` (in CI through the factory's action) refuses a flow the settings name that isn't on the branch
-(and, with F-78, one whose trigger doesn't take that kind) and asks the adapter to check the mapping.
+(and, with F-79, one whose trigger doesn't take that kind) and asks the adapter to check the mapping.
 `factory task setup` makes what the mapping needs in the tracker (the labels, for instance) and changes nothing
 else. `[tasks]` leaves `.factory.toml`; a reference in prose is the adapter's pattern (`#\d+` on GitHub).
 
@@ -221,15 +224,15 @@ else. `[tasks]` leaves `.factory.toml`; a reference in prose is the adapter's pa
 | Risk | What the design does |
 |---|---|
 | Two writers change one task | each change is one field update through the tracker's API, and the tracker keeps the history; no file, no merge |
-| A stale board | the engine's mirror polls `changes(since)` every `poll_seconds` and refreshes after the factory's own writes; the header says its age |
+| A stale board | the tasks reading is watched: the watcher reads `changes(since)` every `poll_seconds`, the factory's own writes refresh it at once, and the header shows its age through `ui.reading` |
 | Two agents start the same task | a run's workflow ID is derived from the project and the task key, so the engine refuses a second run while one is in flight |
 | Done forgotten, or done twice | the flow's PR names its task with the adapter's closing reference; GitHub closes it on merge; for a tracker that can't, the engine closes it on `pr.merged`. Closing twice is a no-op |
 | Two PRs edit one design | a real conflict, because two changes designed the same thing; one run per task keeps it rare |
 | An agent writes the tracker by hand | the mirror reads whatever is there; what the mapping can't place shows under Unmapped |
-| The tracker is down | the board shows the mirror with its age; writes fail with the tracker's error, and a flow step that needs one fails visibly |
+| The tracker is down | the board shows the last good reading with its age and why the read failed; writes fail with the tracker's error, and a flow step that needs one fails visibly |
 | Many repos on one machine | one engine polls each project's tracker (D-16); one query a project a poll |
 
-## 7. Leaving the old task files: the move job (F-81)
+## 7. Leaving the old task files: the move job (F-77)
 
 One job, written as a factory flow template ("Move tasks to the tracker") over `factory task migrate --from A --to B`,
 so it is visible, resumable and reviewed like any change. `files` is a read-only adapter that exists only for it,
@@ -259,7 +262,7 @@ factory's own backlog moves by the same job (F-04 step 1), with one more reader 
 features, D rows decisions, the "Now" section, milestone M1 and the roadmap's layers become milestones, and
 BACKLOG.md keeps only its prose, pointing at the board.
 
-## 8. Acting from the board (F-78)
+## 8. Acting from the board (F-79)
 
 Each action is one `ops` function behind the Desk, the CLI and the API.
 
@@ -272,8 +275,9 @@ Each action is one `ops` function behind the Desk, the CLI and the API.
   "triggers": [{"manual": true, "tasks": {"kinds": ["feature", "bug"]}}]
   ```
 
-  It is `ops.run_flow(repo, process, task)` (it exists; the Desk's button gains the task),
-  `factory engine flow run REPO PROCESS --task KEY` and `POST /api/projects/<name>/flows/<id>/runs`.
+  It is `ops.run_flow(project, process, task)` (it exists; the Desk's button gains the task), as the route
+  `POST /api/v1/projects/<owner>/<repo>/flows/<id>/runs` with its CLI command
+  `factory engine flow run PROJECT PROCESS --task KEY`.
 - **The card moves up the stages by itself.** The factory block **Start the task**, first in the flow, sets it
   in progress; as the run goes, the card sits in its stage; at a human step it waits for you and the question is in
   the inbox; the flow's PR names the task with its closing reference, and the merge makes it Done. A failed run puts
@@ -282,7 +286,7 @@ Each action is one `ops` function behind the Desk, the CLI and the API.
 - **Drag and drop**, only for moves that are actions: Open → the first stage starts the default flow (with Start's
   confirm); any card → Dropped asks for a reason. Dragging between stages is refused with why: only the run moves
   them.
-- **Task events:** the mirror turns changes into `task.created`, `task.moved`, `task.done`, `task.dropped` and
+- **Task events:** the tasks reading turns changes into `task.created`, `task.moved`, `task.done`, `task.dropped` and
   intake's `task.ready`, beside GitHub's events, so a flow can also start when a task is ready, with no click.
 
 ## 9. Future cases and where they land
@@ -290,32 +294,31 @@ Each action is one `ops` function behind the Desk, the CLI and the API.
 | Case | How the design takes it |
 |---|---|
 | Jira, Linear, Azure Boards | an adapter that passes the suite; the project sets `[tracker] kind` and its map, and runs the move job |
-| A tracker with no adapter yet | the `commands` adapter: each operation a command of the project's that prints JSON (F-79) |
+| A tracker with no adapter yet | the `commands` adapter: each operation a command of the project's that prints JSON (F-80) |
 | A project adds a QA stage | a step with `stage: "QA"` in its flow; the board grows the column |
 | Bugs go through a shorter flow | `flow = "bug-fix"` on the kind; its lane shows that flow's stages |
 | A brand-new flow should take tasks | its trigger says so; it appears in Start ▸ on the next load |
 | A new kind (incident, spike, epic) | `[[kinds]]` and its label; the filter lists it |
 | Sprints, releases with dates | buckets are the tracker's milestones or sprints, with their dates; a Timeline view reads them |
 | A second person (D-26) | the tracker's assignee, mapped; a filter, not a new view |
-| Instant updates | the tracker's webhooks into the engine, beside polling; the mirror and events don't change |
+| Instant updates | the tracker's webhooks into the API, beside polling; the reading and events don't change |
 
 ## 10. Build order
 
 | Step | What | Task | Stands on |
 |---|---|---|---|
-| 1 | The task model, the tracker port, the fake adapter and conformance suite; `.factory/tasks.toml` and `check`; `factory task` rebuilt over the port | F-74 | — |
-| 2 | The GitHub adapter, `setup`, the live conformance run | F-75 | 1 |
-| 3 | The mirror and task events in the engine | F-80 | 2 |
-| 4 | The Desk's JSON API on every `ops` read and action | F-77 | — (parallel with 1 to 3) |
-| 5 | The move job; FamilyOffice moved; the factory's backlog moved (F-04 step 1); the files store deleted | F-81 | 2 |
-| 6 | The board, read only: Board, List, Plan, filters; Desk page, CLI and API; on both projects | F-76 | 3, 4, 5 |
-| 7 | Acting from the board: new task, Start and Start ▸, the Start block and closing references, drag, task events to flows | F-78 | 6, F-26 |
-| 8 | More trackers: Jira, the `commands` adapter | F-79 | 1, 5 |
+| 1 | The task model, the tracker port, the in-memory adapter and conformance suite; `.factory/tasks.toml` and `check`; `factory task` over the port | F-75 | — |
+| 2 | The GitHub Issues provider, `setup`, the live conformance run | F-76 | 1 |
+| 3 | The move job; FamilyOffice moved; the factory's backlog moved (F-04 step 1); the files store deleted | F-77 | 2 |
+| 4 | The board, read only: the tasks reading, Board, List, Plan, filters; its routes (Desk page, CLI, API); both projects | F-78 | 3, F-74 (readings, API) |
+| 5 | Acting from the board: new task, Start and Start ▸, the Start block and closing references, one run per task, drag, task events | F-79 | 4, F-26 |
+| 6 | More trackers: Jira, the `commands` adapter | F-80 | 1, 3 |
 
-Steps 1 to 6 are the visibility the principal asked for first; 7 and 8 act on it and widen it.
+Steps 1 to 3 need nothing from F-74 and can run beside it; step 4 waits for its readings and API. Steps 1 to 4 are the
+visibility the principal asked for first; 5 and 6 act on it and widen it.
 
 ## Out of scope
 
-Working on one ticket on the Desk (D-32): its discussion, review and agent sessions stay in the tracker, GitHub, the
+Working on one ticket on the Desk (D-38): its discussion, review and agent sessions stay in the tracker, GitHub, the
 editor and Orca. One board across projects: each project has its own. Moving a card between stages by hand: only a run
-moves it. Keeping old task IDs: new references only (D-35).
+moves it. Keeping old task IDs: new references only (D-41).

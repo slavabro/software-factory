@@ -201,7 +201,7 @@ class SessionDetectorTests(Base):
         self.assertEqual((spawn.session, spawn.count, spawn.items), ("parent", 3, ["general-purpose ×3"]))
         reread = self.found(report, "subagent-reread")
         self.assertEqual(len(reread), 3)
-        self.assertEqual({f.project for f in reread}, {"repo"})  # a subagent belongs to its parent's repo
+        self.assertEqual({f.project for f in reread}, {"local/repo"})  # a subagent belongs to its parent's repo
 
     def test_corrections_keep_the_category_never_the_text(self):
         t = Transcript(self.repo)
@@ -251,7 +251,7 @@ class SessionDetectorTests(Base):
         (dup,) = self.found(self.scan('thresholds = { min_usd = 0 }\n'), "duplicate-effort")
         self.assertEqual(sorted(dup.sessions), ["wt1", "wt2"])
         self.assertEqual(dup.items, files)
-        self.assertEqual(dup.project, "repo")
+        self.assertEqual(dup.project, "local/repo")
 
 
 class DepartmentTests(Base):
@@ -298,7 +298,7 @@ class DepartmentTests(Base):
         self.assertEqual({d["department"] for d in report.departments}, {"Quality", "Design", "Direct"})
 
     def test_a_factory_run_belongs_to_its_capability_skill(self):
-        run = self.dir / "home" / "runs" / "repo" / "efficiency-20261101-0600"
+        run = self.dir / "home" / "runs" / "local~repo" / "efficiency-20261101-0600"
         run.mkdir(parents=True)
         old = efficiency.runner.HOME
         efficiency.runner.HOME = self.dir / "home"
@@ -322,9 +322,9 @@ class ScopeAndPrivacyTests(Base):
     def test_scope_is_this_repo_unless_all(self):
         self._two_repos()
         mine = self.scan('thresholds = { min_usd = 0 }\n')
-        self.assertEqual((mine.sessions, {f.project for f in mine.findings}), (1, {"repo"}))
+        self.assertEqual((mine.sessions, {f.project for f in mine.findings}), (1, {"local/repo"}))
         every = self.scan('thresholds = { min_usd = 0 }\n', all_repos=True)
-        self.assertEqual((every.sessions, {f.project for f in every.findings}), (2, {"repo", "other"}))
+        self.assertEqual((every.sessions, {f.project for f in every.findings}), (2, {"local/repo", "local/other"}))
 
     def test_spend_counts_each_request_once_and_only_inside_the_window(self):
         t = Transcript(self.repo, start=time.time() - 10 * 86400)
@@ -346,7 +346,7 @@ class ScopeAndPrivacyTests(Base):
         self.assertEqual(self.found(self.scan('thresholds = { min_usd = 100 }\n'), "repeat-call"), [])
 
     def test_factory_runs_are_their_own_source(self):
-        run = self.dir / "home" / "runs" / "repo" / "upgrade-20261101-0600"
+        run = self.dir / "home" / "runs" / "local~repo" / "upgrade-20261101-0600"
         run.mkdir(parents=True)
         t = Transcript(run)
         t.call("Bash", {"command": "make ci"})

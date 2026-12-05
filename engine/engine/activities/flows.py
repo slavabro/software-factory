@@ -32,7 +32,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import factory
 from engine.activities.agent import slept_in_budget, slept_marker
 from engine import settings as settings_mod
-from engine.factory import config
+from engine.factory import config, identity
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
@@ -56,9 +56,9 @@ PAUSE_AFTER_FAILURES = 3  # failed runs in a row that pause a flow's schedules
 def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
     """A run's worktree, branch and log, all named by its run log id (an answer continues in the same worktree)."""
     kind = f"flow-{ref.process}"
-    logs = settings.state / "logs" / ref.repo_name / kind
+    logs = settings.state / "logs" / identity.slug(ref.project_id) / kind
     return RunPaths(
-        worktree=str(settings.state / "worktrees" / ref.repo_name / kind / run_id),
+        worktree=str(settings.state / "worktrees" / identity.slug(ref.project_id) / kind / run_id),
         branch=f"factory/{kind}/{run_id}",
         log=str(logs / f"{run_id}.log"),
         report=str(logs / f"{run_id}.report.md"),
@@ -100,14 +100,14 @@ class FlowActivities:
             # manual one would do the same work twice; a run waiting for a person is open too). An event's runs are
             # its own: two merged PRs are two runs.
             if inp.trigger in ("manual", "schedule") and (busy := [
-                    r.id for r in runlog.open_runs() if r.project == ref.repo_name and r.process == ref.process
+                    r.id for r in runlog.open_runs() if r.project == ref.project_id and r.process == ref.process
                     and r.executor == "engine" and r.task == inp.task and not r.event]):
                 what = f"task {inp.task}" if inp.task else "this flow"
                 return FlowStart(ok=False, reason=f"a run of {what} is still open ({busy[0]}): it finishes first")
             over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
             if over:
                 return FlowStart(ok=False, reason="budget " + "; ".join(over))
-            run = runlog.start(ref.repo_name, "", ref.process, task=inp.task, session="", executor="engine",
+            run = runlog.start(ref.project_id, "", ref.process, task=inp.task, session="", executor="engine",
                                billing="plan", event=inp.event, data=inp.data, depth=inp.depth)
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
@@ -276,13 +276,13 @@ class FlowActivities:
         def read_all() -> list[tuple[str, factory_events.Event]]:
             found = []
             for root, name in repo_refs(self.settings):
-                ref = FlowRef(repo=str(root), repo_name=name, process="")
+                ref = FlowRef(repo=str(root), project_id=name, process="")
                 with merged(ref) as project:
                     wanted = factory_flow.events_listened(project.processes) & set(factory_events.GITHUB_EVENTS)
                 if not wanted:
                     continue
                 branch = config.default_branch(root)
-                seen_path = self.settings.state / "events" / f"{name}.json"
+                seen_path = self.settings.state / "events" / f"{identity.slug(name)}.json"
                 try:
                     events = factory_events.read(root, branch, wanted)
                 except factory_events.EventReadError as e:
@@ -302,13 +302,13 @@ class FlowActivities:
 
 
 def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]]:
-    """(root, name) of every repo the engine serves, or just `repo`, as each default branch names it."""
+    """(root, project id) of every repo the engine serves, or just `repo`, as each default branch names it."""
     out = []
     for root in settings.repo_paths():
         if repo and Path(repo).resolve() != root:
             continue
         try:
-            name = config.load_committed(root).name
+            name = config.load_committed(root).project
         except Exception:  # noqa: BLE001 — a repo that can't be read starts nothing
             continue
         out.append((root, name))
@@ -330,10 +330,10 @@ async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> Emit
     def listening() -> tuple[list[tuple[FlowRef, int]], int]:
         found, depth_limit = [], 3
         for root, name in repo_refs(settings, inp.repo):
-            ref0 = FlowRef(repo=str(root), repo_name=name, process="")
+            ref0 = FlowRef(repo=str(root), project_id=name, process="")
             with merged(ref0) as project:
                 depth_limit = project.catalog.chain_depth
-                found += [(FlowRef(repo=str(root), repo_name=name, process=pid), depth_limit)
+                found += [(FlowRef(repo=str(root), project_id=name, process=pid), depth_limit)
                           for pid in factory_flow.listeners(project, inp.event)]
         return found, depth_limit
 

@@ -31,7 +31,7 @@ class Plan:
     """A run's paths, as the engine names them for a flow run (flow_paths), and the agent's prompt."""
 
     def __init__(self, repo: Path, run_id: str) -> None:
-        self.paths: RunPaths = flow_paths(EngineSettings(), FlowRef(repo=str(repo), repo_name="demo", process="qa"),
+        self.paths: RunPaths = flow_paths(EngineSettings(), FlowRef(repo=str(repo), project_id="local/demo", process="qa"),
                                           run_id)
         self.prompt = "/factory:qa"
 

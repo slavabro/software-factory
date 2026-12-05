@@ -52,7 +52,7 @@ class Brief(unittest.TestCase):
                                            "PATH": f"{ROOT / 'home/bin'}:{os.environ['PATH']}"})
         env.start()
         self.addCleanup(env.stop)
-        toml = (f'[repo]\nname = "shop"\n[verify]\ncommands = ["true"]\n[agent]\ncommand = ["{agent}", "{{prompt}}"]\n'
+        toml = (f'[verify]\ncommands = ["true"]\n[agent]\ncommand = ["{agent}", "{{prompt}}"]\n'
                 '[review]\nset = "quick"\n')
         self.repo = make_project(self.base, {"ship": PROCESS}, toml)
 
@@ -97,11 +97,11 @@ class Brief(unittest.TestCase):
                        "review.views: a list of views", "review.detail: short or everything",
                        "review.files: step `check` doesn't make `notes.md`", "review.form: no template `nope`"):
             self.assertIn(needle, found)
-        (self.repo / ".factory.toml").write_text('[repo]\nname = "shop"\n[review]\nset = "big"\nform = "gone"\n')
+        (self.repo / ".factory.toml").write_text('[review]\nset = "big"\nform = "gone"\n')
         errors = "\n".join(sdlc.check(config.load(self.repo)).errors)
         self.assertIn("[review].set: `big` is not a starting set", errors)
         self.assertIn("[review] form: no template `gone`", errors)
-        (self.repo / ".factory.toml").write_text('[repo]\nname = "shop"\n[review]\ndetail = 3\n')
+        (self.repo / ".factory.toml").write_text('[review]\ndetail = 3\n')
         with self.assertRaisesRegex(config.ConfigError, "review.detail must be str"):
             config.load(self.repo)
 

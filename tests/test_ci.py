@@ -87,7 +87,9 @@ class SettingsTest(unittest.TestCase):
 
     def test_factory_toml_carries_ci(self):
         with tempfile.TemporaryDirectory() as d:
-            Path(d, ".factory.toml").write_text('[repo]\nname = "FamilyOffice"\n[ci]\norder = ["pool", "hosted"]\n'
+            subprocess.run(["git", "init", "-q", d], check=True)
+            subprocess.run(["git", "remote", "add", "origin", "git@github.com:acme/FamilyOffice.git"], cwd=d, check=True)
+            Path(d, ".factory.toml").write_text('[ci]\norder = ["pool", "hosted"]\n'
                                                 '[ci.targets.pool]\nkind = "pool"\n[ci.targets.hosted]\nkind = "hosted"\n')
             cfg = config.load(Path(d))
             self.assertEqual(cfg.ci.targets["pool"].label, "familyoffice-ci")
@@ -432,7 +434,7 @@ class ControlTest(unittest.TestCase):
         self.state = tempfile.mkdtemp()
         os.environ["FACTORY_ENGINE_STATE"] = self.state
         self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE")
-        self.proj = control.Project(Path("."), "FamilyOffice", settings(), "main")
+        self.proj = control.Project(Path("."), "acme/FamilyOffice", settings(), "main")
         patcher = mock.patch.object(control, "project", lambda root: self.proj)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -443,7 +445,7 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(p.state["target"], "pool")
         self.assertIn("CI now runs on pool", report[0])
         self.assertEqual(control.tick(Path("."), p, NOW + 60), [])  # nothing changed: nothing said, nothing written
-        self.assertEqual(control.moves("FamilyOffice")[0]["to"], "pool")
+        self.assertEqual(control.moves("acme/FamilyOffice")[0]["to"], "pool")
 
     def test_a_pool_that_stays_down_hands_ci_to_hosted_after_the_fail_over_time_and_gets_it_back(self):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
@@ -456,7 +458,7 @@ class ControlTest(unittest.TestCase):
         p._health["pool"] = True
         control.tick(Path("."), p, NOW + 60 + 41 * 60)
         self.assertEqual(p.state["target"], "pool")
-        self.assertEqual([m["to"] for m in control.moves("FamilyOffice")], ["pool", "hosted", "pool"])
+        self.assertEqual([m["to"] for m in control.moves("acme/FamilyOffice")], ["pool", "hosted", "pool"])
 
     def test_a_live_order_takes_effect_at_once_and_default_returns_to_the_file(self):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
@@ -468,7 +470,7 @@ class ControlTest(unittest.TestCase):
         self.assertEqual((p.state["order"], p.state["target"]), ("", "pool"))
         with self.assertRaises(CiSettingsError):
             control.use(Path("."), ["gpu"], "desk", p, NOW)
-        whos = [m.get("who") for m in control.moves("FamilyOffice") if "order" in m]
+        whos = [m.get("who") for m in control.moves("acme/FamilyOffice") if "order" in m]
         self.assertEqual(whos, ["desk", "desk"])
 
     def test_stuck_runs_are_rescued_only_where_the_jobs_follow_the_router(self):
@@ -575,7 +577,6 @@ class ViewTest(unittest.TestCase):
 
 
 FO_TOML = """[repo]
-name = "FamilyOffice"
 
 [ci]
 # where CI runs
@@ -638,7 +639,7 @@ class WriteTest(unittest.TestCase):
             self.assertIn(words, str(caught.exception))
 
     def test_a_project_without_ci_gets_its_table(self):
-        new, after, rows = write.apply('[repo]\nname = "x"\n', "x", {"stall_minutes": "15"})
+        new, after, rows = write.apply('', "x", {"stall_minutes": "15"})
         self.assertIn("[ci]", new)
         self.assertEqual(after.stall_minutes, 15)
         self.assertEqual(rows, [("Stuck after (minutes)", "10", "15")])

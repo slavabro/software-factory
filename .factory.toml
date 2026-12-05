@@ -1,7 +1,6 @@
 # software-factory as a project of its own factory (docs/factory-toml.md). Only what differs from the defaults.
 
 [repo]
-name = "software-factory"
 default_branch = "main"
 
 [verify]

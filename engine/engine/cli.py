@@ -65,7 +65,7 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     snap = await ops.snapshot(client, settings)
     for repo in snap.repos:  # what needs the principal first: a repo the engine can't read, and the fix
         if repo.problem is not None:
-            print(f"{repo.name}: {status.text('failed', 'Can’t be read')} — {repo.problem}")
+            print(f"{repo.project}: {status.text('failed', 'Can’t be read')} — {repo.problem}")
     for line in sweep_lines(ops.test_server_sweeps(settings)):
         print(line)
     for s in snap.schedules:
@@ -141,10 +141,10 @@ async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespa
     if a.action == "add":
         res = await ops.add_repo(client, settings, a.path)
         done = "already one of the engine's repos" if res.unchanged else "added"
-        print(f"{res.entry}: {done} ({res.name})")
+        print(f"{res.entry}: {done} ({res.project})")
     else:
         res = await ops.remove_repo(client, settings, a.path)
-        print(f"{res.entry}: removed ({res.name})")
+        print(f"{res.entry}: removed ({res.project})")
     for line in res.report:
         print(line)
     for run in res.open_runs:

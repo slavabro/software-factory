@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from engine import ops, schedules
 from engine.desk.repos import CI, PR, Read, RepoGitHub
-from engine.factory import install, outputs, runlog, status, ui, ui_fmt
+from engine.factory import identity, install, outputs, runlog, status, ui, ui_fmt
 from engine.settings import NAMESPACE, EngineSettings
 
 RECENT = 5  # flow runs on the overview
@@ -313,7 +313,7 @@ def problem_html(problem: schedules.Problem) -> str:
 
 
 def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
-    items = [f'<li><strong>{link("/projects#" + anchor(r.name), r.name)}</strong> {problem_html(r.problem)}</li>'
+    items = [f'<li><strong>{link("/projects#" + anchor(r.key), r.label)}</strong> {problem_html(r.problem)}</li>'
              for r in snap.repos if r.problem is not None]  # a repo the engine can't read: nothing of it runs right
     for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
         for fs in repo.flows:
@@ -321,10 +321,10 @@ def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
                 continue
             new = fs.schedule.note == schedules.NEW_FLOW_NOTE
             title = "is paused until its first run by hand" if new else "has its schedule paused"
-            buttons = actions(confirm_button("flow-run", {"repo": repo.name, "process": fs.process}, "Run once now…"),
+            buttons = actions(confirm_button("flow-run", {"repo": repo.project, "process": fs.process}, "Run once now…"),
                               post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form,
                                         css="secondary")) if form else ""
-            items.append(f'<li>{mark("paused")} <strong>{link(flow_url(repo.name, fs.process), f"{repo.name} · {fs.process}")}'
+            items.append(f'<li>{mark("paused")} <strong>{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
                          f'</strong> {e(title)}<div class="note">Its note: {e(fs.schedule.note or "none")}</div>'
                          f'{buttons}</li>')
     body = f'<ul class="plain needs">{"".join(items)}</ul>' if items else empty("Nothing needs you right now.")
@@ -342,51 +342,57 @@ def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
     for fs in repo.flows:
         s = fs.schedule
         state = mark("paused") if s.paused else (f'next {when(s.next_run, settings)}' if s.next_run else "—")
-        name = e(fs.process) if repo.problem is not None else link(flow_url(repo.name, fs.process), fs.process)
+        name = e(fs.process) if repo.problem is not None else link(flow_url(repo.project, fs.process), fs.process)
         parts.append(f'{name} {state}')
     kept = ('<div class="note">As they were before it broke: left alone until it can be read again.</div>'
             if repo.problem is not None else "")
     return " · ".join(parts) + kept
 
 
-def anchor(name: str) -> str:
-    return "repo-" + re.sub(r"[^A-Za-z0-9_-]", "-", name)
+def project_label(project: str) -> str:
+    """How a page names a project in running text: its repository's own name; links and forms carry the id."""
+    return str(identity.label(project))
 
 
-def flow_url(repo_name: str, process: str) -> str:
-    return "/flow?" + urlencode({"repo": repo_name, "process": process})
+def anchor(key: str) -> str:
+    """A project's anchor on the Projects page: its id with `/` as `~` (as its slug), anything else made safe."""
+    return "repo-" + re.sub(r"[^A-Za-z0-9_.~-]", "-", key.replace("/", "~"))
+
+
+def flow_url(project_id: str, process: str) -> str:
+    return "/flow?" + urlencode({"repo": project_id, "process": process})
 
 
 def processes_html(repo: ops.RepoView) -> str:
     """Links to each of the repo's flows as merged; none yet; or why they are not read."""
     if repo.problem is not None:
         return f'<span class="note">not read while {e(repo.problem.what)} (above)</span>'
-    add = link("/setup?" + urlencode({"repo": repo.name}), "Add a flow…")
-    kept = link(templates_url(repo.name), "Templates")
+    add = link("/setup?" + urlencode({"repo": repo.project}), "Add a flow…")
+    kept = link(templates_url(repo.project), "Templates")
     if not repo.processes:
         return f'<span class="note">none yet</span> · {add} · {kept}'
-    return (", ".join(link(flow_url(repo.name, pid), name) for pid, name in repo.processes.items())
+    return (", ".join(link(flow_url(repo.project, pid), name) for pid, name in repo.processes.items())
             + f" · {add} · {kept}")
 
 
-def templates_url(repo_name: str) -> str:
-    return "/templates?" + urlencode({"repo": repo_name})
+def templates_url(project_id: str) -> str:
+    return "/templates?" + urlencode({"repo": project_id})
 
 
 TEMPLATE_SOURCE = {"factory": "Factory", "overridden": "Overridden here", "project": "This project only"}
 
 
-def templates_page(settings: EngineSettings, repo_name: str, found: list[Any], form: str, note: str = "") -> str:
+def templates_page(settings: EngineSettings, project_id: str, found: list[Any], form: str, note: str = "") -> str:
     """Every document template the repo's flows can use, whose file is used, and Preview and Override."""
     rows = []
     for t in found:
         whose = TEMPLATE_SOURCE.get(t.source, t.source)
         if t.factory_changed:
             whose += f' {mark("degraded", "factory’s changed since copied")}'
-        act = (post_form("template-override", {"repo": repo_name, "name": t.name}, "Override…", form, css="quiet")
+        act = (post_form("template-override", {"repo": project_id, "name": t.name}, "Override…", form, css="quiet")
                if form and t.source == "factory" else "")
         problems = (f'<p class="note">{mark("failed", "Broken")} {e("; ".join(t.problems))}</p>' if t.problems else "")
-        rows.append([f"<strong>{link(template_url(repo_name, t.name), t.name)}</strong>", e(t.purpose) + problems,
+        rows.append([f"<strong>{link(template_url(project_id, t.name), t.name)}</strong>", e(t.purpose) + problems,
                      str(len(t.sections)), whose, act])
     own = sum(t.source != "factory" for t in found)
     finding = (f"{plural(len(found), 'template')}; {own} of them this project’s own file." if own else
@@ -397,15 +403,15 @@ def templates_page(settings: EngineSettings, repo_name: str, found: list[Any], f
     body = note + lede(f"{e(finding)} {explain}") + table(
         [Col("Template", phone=False), Col("For"), Col("Sections", num=True), Col("Whose"), Col("", phone=False)], rows)
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              f'{link("/projects#" + anchor(repo_name), repo_name)} › Templates</p>')
+              f'{link("/projects#" + anchor(project_id), project_label(project_id))} › Templates</p>')
     return layout("Templates", "/projects", settings, None, body, crumbs)
 
 
-def template_url(repo_name: str, name: str) -> str:
-    return "/template?" + urlencode({"repo": repo_name, "name": name})
+def template_url(project_id: str, name: str) -> str:
+    return "/template?" + urlencode({"repo": project_id, "name": name})
 
 
-def template_page(settings: EngineSettings, repo_name: str, t: Any) -> str:
+def template_page(settings: EngineSettings, project_id: str, t: Any) -> str:
     """One template: what it is for, its sections (optional ones marked), its boxes, and the file as it is."""
     sections = "".join(f'<li><strong>{e(x.title)}</strong>{" <span class=note>(optional)</span>" if x.optional else ""}'
                        f'<br><span class="note">{e(x.guidance)}</span></li>' for x in t.sections)
@@ -414,16 +420,16 @@ def template_page(settings: EngineSettings, repo_name: str, t: Any) -> str:
     body = (lede(e(t.purpose)) + facts([("Whose", e(TEMPLATE_SOURCE.get(t.source, t.source))),
                                                           ("Name in a step", f'<code>{{"template": "{e(t.name)}"}}</code>')])
             + f'<h2>Sections</h2><ol>{sections}</ol>{boxes}<h2>The file</h2><pre class="text">{e(t.text)}</pre>')
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(repo_name), repo_name)}'
-              f' › {link(templates_url(repo_name), "Templates")} › {e(t.name)}</p>')
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(project_id), project_label(project_id))}'
+              f' › {link(templates_url(project_id), "Templates")} › {e(t.name)}</p>')
     return layout(f"Template · {t.name}", "/projects", settings, None, body, crumbs)
 
 
-def confirm_template_override(settings: EngineSettings, repo_name: str, name: str, form: str) -> str:
-    body = (f"<p>Open a PR in <strong>{e(repo_name)}</strong> that copies the factory’s <code>{e(name)}</code> "
+def confirm_template_override(settings: EngineSettings, project_id: str, name: str, form: str) -> str:
+    body = (f"<p>Open a PR in <strong>{e(project_id)}</strong> that copies the factory’s <code>{e(name)}</code> "
             "template into its templates folder? Once merged, its flows use that copy, and you change it there.</p>")
-    return confirm_page(settings, f"Override {name} for {repo_name}?", body, "template-override",
-                        {"repo": repo_name, "name": name}, "Open the PR", form, templates_url(repo_name))
+    return confirm_page(settings, f"Override {name} for {project_label(project_id)}?", body, "template-override",
+                        {"repo": project_id, "name": name}, "Open the PR", form, templates_url(project_id))
 
 
 def template_notice(args: dict[str, str]) -> str:
@@ -443,7 +449,7 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
     if full and form:
         more = actions("", confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…", quiet=True))
     plumbing = mechanics([("Factory pin", pins_html(pins)), ("Checkout", f"<code>{e(repo.entry)}</code>")])
-    return part(repo.name, facts(rows) + plumbing + more, anchor=anchor(repo.name))
+    return part(repo.label, facts(rows) + plumbing + more, anchor=anchor(repo.key))
 
 
 def projects_table(snap: ops.EngineSnapshot, github: dict[str, RepoGitHub], settings: EngineSettings) -> str:
@@ -451,7 +457,7 @@ def projects_table(snap: ops.EngineSnapshot, github: dict[str, RepoGitHub], sett
     rows = []
     for r in snap.repos:
         gh = github.get(r.root)
-        name = link("/projects#" + anchor(r.name), r.name)
+        name = link("/projects#" + anchor(r.key), r.label)
         if r.problem is not None:
             rows.append([name, problem_html(r.problem), "", "", ""])
             continue
@@ -467,9 +473,9 @@ def overview_finding(snap: ops.EngineSnapshot | None, github: dict[str, RepoGitH
     said = [f"{plural(len(waiting), 'decision')} {'waits' if len(waiting) == 1 else 'wait'} for you." if waiting
             else "Nothing waits for you."]
     if snap is not None:
-        broken = [r.name for r in snap.repos if r.problem is not None]
+        broken = [r.label for r in snap.repos if r.problem is not None]
         paused = sum(1 for r in snap.repos for f in r.flows if f.schedule.paused)
-        failing = [r.name for r in snap.repos if (gh := github.get(r.root)) and gh.ci.value
+        failing = [r.label for r in snap.repos if (gh := github.get(r.root)) and gh.ci.value
                    and gh.ci.value.state == "failing"]
         if broken:
             said.append(f"{e(', '.join(broken))} can't be read.")
@@ -643,7 +649,7 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
         body = (notice + unreachable(live) + f'<section><h2>Repos in engine.toml</h2><ul class="plain">{rows}</ul>'
                 f'</section>')
         return layout("Projects", "/projects", settings, live, body)
-    unreadable = [r.name for r in snap.repos if r.problem is not None]
+    unreadable = [r.label for r in snap.repos if r.problem is not None]
     paused = sum(1 for r in snap.repos for f in r.flows if f.schedule.paused)
     finding = (f"{plural(len(snap.repos), 'project')} on this engine"
                + (f"; {e(', '.join(unreadable))} can't be read" if unreadable else "")
@@ -917,7 +923,7 @@ def access_html(view: ops.FlowView, entry: dict[str, Any]) -> tuple[str, str]:
             f'</span></summary>{chips(denied)}</details>' if denied else "")
     files = []
     if view.engine:
-        files.append(f"In the engine: its own worktree of {e(view.repo_name)}, fresh from the default branch, on a "
+        files.append(f"In the engine: its own worktree of {e(project_label(view.project_id))}, fresh from the default branch, on a "
                      f"branch of the run (<code>factory/flow-{e(view.process)}/…</code>); it pushes that branch and "
                      "opens PRs through the repo’s landing, never merges.")
     if view.session:
@@ -929,7 +935,7 @@ def access_html(view: ops.FlowView, entry: dict[str, Any]) -> tuple[str, str]:
             f'<ul class="plain tool-groups">{groups}</ul>{kept}'
             f'<h3>Environment</h3><p class="note">The engine’s own, with secrets left out, plus: '
             f'{", ".join(f"<code>{x}</code>" for x in env)}.</p>'
-            f'<p class="note">The same for every agent step of {e(view.repo_name)} today (<code>[agent]</code> in its '
+            f'<p class="note">The same for every agent step of {e(project_label(view.project_id))} today (<code>[agent]</code> in its '
             '.factory.toml). Access set per step is F-72.</p>')
     kinds = len(tool_groups(allowed))
     return f"{len(allowed)} tools in {kinds} kinds · {len(denied)} kept from", body
@@ -1003,7 +1009,7 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -
                      f'<span>{e(shown)}</span></div>')
     if not form:
         return f'<div class="settings">{rows}</div>'
-    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"] if entry else ""}
+    where = {"repo": view.project_id, "process": view.process, "step": entry["id"] if entry else ""}
     return draft_form(where, rows, "Add to the draft", form,
                       note="Nothing is published yet: the draft gathers changes, you review them, one PR opens.")
 
@@ -1027,7 +1033,7 @@ def settings_fact(view: ops.FlowView, entry: dict[str, Any]) -> str:
 
 def actions_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
     """The deterministic checks around an agent step, each in full, with remove and add (both through a confirm)."""
-    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"]}
+    where = {"repo": view.project_id, "process": view.process, "step": entry["id"]}
     rows = ""
     for phase in ("before", "after"):
         for index, action in enumerate(entry.get(phase) or []):
@@ -1075,15 +1081,15 @@ def prompt_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
 
 
 def skill_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
-    source = "the factory, the same in every repo" if entry["block"].startswith("factory:") else f"{view.repo_name}"
-    url = "/skill?" + urlencode({"repo": view.repo_name, "process": view.process, "step": entry["id"]})
+    source = "the factory, the same in every repo" if entry["block"].startswith("factory:") else project_label(view.project_id)
+    url = "/skill?" + urlencode({"repo": view.project_id, "process": view.process, "step": entry["id"]})
     return (f'<p>{e(entry.get("does", "")) or "—"}</p><p class="note">From {e(source)} · '
             f'{link(url, "Read the whole skill")}</p>')
 
 
 def place_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
     """Where the step sits, and moving or removing it: each into the draft, undoable there."""
-    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"]}
+    where = {"repo": view.project_id, "process": view.process, "step": entry["id"]}
     stages = [name for name, ids in view.stages if ids]
     here = next((g for g, (_, ids) in enumerate(view.stages) if entry["id"] in ids), 0)
     ids = view.stages[here][1] if view.stages else ()
@@ -1241,7 +1247,7 @@ def review_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
              f'<div class="setting"><label>How much</label><select name="detail">{detail}</select></div>{boxes}'
              + (f'<fieldset class="setting wide"><legend>Files shown in full</legend>{made}</fieldset>' if made else "")
              + f'<div class="setting"><label>Your form</label><select name="form">{forms}</select></div>')
-    change = draft_form({"repo": view.repo_name, "process": view.process, "step": entry["id"], "op": "set-review"},
+    change = draft_form({"repo": view.project_id, "process": view.process, "step": entry["id"], "op": "set-review"},
                         inner, "Add to the draft", form,
                         note="Views left as the set has them follow the set; a form’s boxes are ticked before Approve.")
     return shown_now + '<details class="add"><summary>Change what you see…</summary>' + change + "</details>"
@@ -1250,7 +1256,7 @@ def review_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
 def inputs_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
     """A step's inputs, each with what it is and Remove; a form to give one, picked from lists (through the draft)."""
     names = {x["id"]: x["name"] for x in view.plan}
-    where = {"repo": view.repo_name, "process": view.process, "step": entry["id"]}
+    where = {"repo": view.project_id, "process": view.process, "step": entry["id"]}
     given = entry.get("inputs") or {}
     rows = "".join(
         f'<li><strong>{e(n)}</strong> <span>{e(ops.input_words(item, names))}</span>'
@@ -1320,7 +1326,7 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         if entry.get("trust_lost"):
             trust = f'<p class="note">{trust_words(entry["trust_lost"])}</p>'
         else:
-            stop = (post_form("trust-stop", {"repo": view.repo_name, "process": view.process, "step": entry["id"]},
+            stop = (post_form("trust-stop", {"repo": view.project_id, "process": view.process, "step": entry["id"]},
                               "Stop trusting", form, css="secondary") if form else "")
             trust = (f'<div class="change"><span class="note">Approves itself since {e(entry["trusted_since"])}.</span>'
                      f'{stop}</div>')
@@ -1382,11 +1388,11 @@ def trigger_words(view: ops.FlowView) -> str:
 
 
 def run_url(view: ops.FlowView, run_id: str) -> str:
-    return run_url_of(view.repo_name, view.process, run_id)
+    return run_url_of(view.project_id, view.process, run_id)
 
 
-def run_url_of(repo_name: str, process: str, run_id: str) -> str:
-    return "/run?" + urlencode({"repo": repo_name, "process": process, "id": run_id})
+def run_url_of(project_id: str, process: str, run_id: str) -> str:
+    return "/run?" + urlencode({"repo": project_id, "process": process, "id": run_id})
 
 
 def run_state(view: ops.FlowView, run: dict[str, Any]) -> str:
@@ -1434,8 +1440,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     head_line = (f'{e(view.name)} for <strong>{e(run["task"] or "no task")}</strong>: {result_mark(run["result"])} '
             f'{"in " + length if run["ended"] else length} · {usd(run["cost"])} '
             f'<span class="note">({e(run["billing"])})</span> · {count(run["tokens"])} tokens.')
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.repo_name), view.repo_name)}'
-              f' › {link(flow_url(view.repo_name, view.process), view.name)} › {e(run["task"] or run["id"])}</p>')
+    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.project_id), project_label(view.project_id))}'
+              f' › {link(flow_url(view.project_id, view.process), view.name)} › {e(run["task"] or run["id"])}</p>')
     body = lede(head_line) + part("Steps", table([Col("#", num=True, phone=False), Col("Step", phone=False),
                                                    Col("Kind"), Col("Started"), Col("Took", num=True), Col("Model"),
                                                    Col("Tokens", num=True), Col("Cost", num=True), Col("Result")], rows))
@@ -1479,7 +1485,7 @@ def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], se
 
 
 def add_url(view: ops.FlowView, stage: str) -> str:
-    return "/add-step?" + urlencode({"repo": view.repo_name, "process": view.process, "stage": stage})
+    return "/add-step?" + urlencode({"repo": view.project_id, "process": view.process, "stage": stage})
 
 
 def stage_head(view: ops.FlowView, g: int, name: str, form: str) -> str:
@@ -1487,7 +1493,7 @@ def stage_head(view: ops.FlowView, g: int, name: str, form: str) -> str:
     title = f'<h2 class="stage-name">{e(name)}</h2>' if name else ""
     if not form:
         return title
-    where = {"repo": view.repo_name, "process": view.process, "step": "", "index": str(g)}
+    where = {"repo": view.project_id, "process": view.process, "step": "", "index": str(g)}
     rename = draft_form({**where, "op": "rename-stage"},
                         f'<div class="setting"><label>Name</label><input type="text" name="name" required '
                         f'value="{e(name)}"></div>', "Rename", form, css="settings inline-form")
@@ -1499,7 +1505,7 @@ def stage_head(view: ops.FlowView, g: int, name: str, form: str) -> str:
 
 def draft_bar(view: ops.FlowView, form: str) -> str:
     """The flow's unpublished changes: each in words with undo; review them, then one PR; or discard them."""
-    where = {"repo": view.repo_name, "process": view.process}
+    where = {"repo": view.project_id, "process": view.process}
     if view.draft_error:
         return (f'<section class="draft-bar">{mark("degraded", "Draft out of date")} <span>The draft no longer applies '
                 f'to what is merged: {e(view.draft_error)}</span>'
@@ -1552,8 +1558,8 @@ def add_step_page(settings: EngineSettings, view: ops.FlowView, stage: str,
                '</div><div class="setting"><label>Runs on (an agent)</label><select name="model">' + models +
                '</select></div><div class="setting"><label>Announces (a script)</label><input type="text" '
                'name="announce" placeholder="design.ready"></div>')
-    fields = {"repo": view.repo_name, "process": view.process, "step": "", "op": "insert"}
-    back = flow_url(view.repo_name, view.process)
+    fields = {"repo": view.project_id, "process": view.process, "step": "", "op": "insert"}
+    back = flow_url(view.project_id, view.process)
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, view.name)} › Add a step</p>')
     body = (f'<form method="post" action="/act/draft-add" class="add-step">{hidden({**fields, "form": form})}'
             f'<section><h2>What it does</h2>{filter_box}{options}</section>'
@@ -1579,7 +1585,7 @@ def draft_strip(view: ops.FlowView, form: str, just_added: bool, refused: str = 
                   f'<span>{e(what)}: {e(before)} → <strong>{e(after)}</strong></span></p>')
     head = ""
     if view.draft:
-        review = confirm_button("draft-publish", {"repo": view.repo_name, "process": view.process},
+        review = confirm_button("draft-publish", {"repo": view.project_id, "process": view.process},
                                 "Review and open the PR…")
         head = (f'<div class="draft-head"><span>{plural(len(view.draft), "change")} not published</span>'
                 f'{review}</div>')
@@ -1622,7 +1628,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                "step from the moment its skill starts; a run through <code>/factory:run</code> or the engine records "
                f"each step exactly. {usd(outside['cost']['plan'] + outside['cost']['billed'])} went to turns outside any "
                "step (before a step's skill started, or after /clear).</p><p>Read from "
-               f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(view.repo_name)}; it applies once "
+               f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(project_label(view.project_id))}; it applies once "
                "you merge it.</p>")
     meta = (f'<div class="meta">{trigger_words(view)} · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}'
             f'{billed} · {last} {info(explain)}</div>')
@@ -1662,7 +1668,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
                f'Add a step{" to " + e(stage) if stage else ""}</a>' if form else "")
         blocks += f'<section class="stage">{head}<div class="blocks">{cards}{add}</div></section>'
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              f'{link("/projects#" + anchor(view.repo_name), view.repo_name)} › {e(view.name)}</p>')
+              f'{link("/projects#" + anchor(view.project_id), project_label(view.project_id))} › {e(view.name)}</p>')
     body = (notice + lede(finding) + f'{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
             + f'<p class="note hint">Open a block for how it runs, what it costs and what you can change.</p>{blocks}'
             + (f'<p><a class="add-stage" href="{e(add_url(view, "new"))}">+ Add a step in a new stage</a></p>'
@@ -1676,7 +1682,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Read[tuple[PR, 
 STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opus, verify"
 
 
-def setup_page(settings: EngineSettings, repo_name: str, skills: dict[str, str], form: str,
+def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], form: str,
                values: dict[str, str] | None = None) -> str:
     """Set up a flow from the repo's own skills: pick the order; the next page shows what it makes."""
     v = {"process": "feature-delivery", "name": "Feature delivery", "steps": "", **(values or {})}
@@ -1693,15 +1699,15 @@ def setup_page(settings: EngineSettings, repo_name: str, skills: dict[str, str],
               f'run it on its own context with that model</span><input type="text" name="steps" '
               f'value="{e(v["steps"])}" placeholder="{e(STEPS_EXAMPLE)}" required></label>')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              f'{link("/projects#" + anchor(repo_name), repo_name)} › Add a flow</p>')
-    body = (lede(f"A flow is the order {e(repo_name)}’s work goes through, from its own skills. You choose the steps; "
+              f'{link("/projects#" + anchor(project_id), project_label(project_id))} › Add a flow</p>')
+    body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills. You choose the steps; "
                  "the next page shows what it makes, and confirming opens a PR in the repo.")
-            + part("Your flow", post_form("sdlc-init", {"repo": repo_name}, "Preview…", form, fields))
+            + part("Your flow", post_form("sdlc-init", {"repo": project_id}, "Preview…", form, fields))
             + part("What it can use", table([Col("Step", phone=False), Col("What it does")], rows)))
     return layout("Add a flow", "/projects", settings, None, body, crumbs)
 
 
-def confirm_setup(settings: EngineSettings, repo_name: str, values: dict[str, str], process: dict[str, Any],
+def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, str], process: dict[str, Any],
                   form: str) -> str:
     rows = []
     for i, step in enumerate(process["steps"], 1):
@@ -1714,13 +1720,13 @@ def confirm_setup(settings: EngineSettings, repo_name: str, values: dict[str, st
             how = "Check: the repo’s [verify] commands"
         rows.append([str(i), f'<strong>{e(step["id"])}</strong>', how])
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
-            f'<strong>{e(repo_name)}</strong>:</p>'
+            f'<strong>{e(project_id)}</strong>:</p>'
             + table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("How it runs")], rows)
-            + f'<p class="note">This opens a PR in {e(repo_name)} with the flow, '
+            + f'<p class="note">This opens a PR in {e(project_id)} with the flow, '
             f'<code>.factory/processes/{e(values["process"])}.json</code>; its steps are the skills as they are. '
             'You merge it.</p>')
-    return confirm_page(settings, "Open a PR for this flow?", body, "sdlc-init", {"repo": repo_name, **values},
-                        "Open the PR", form, "/setup?" + urlencode({"repo": repo_name, **values}))
+    return confirm_page(settings, "Open a PR for this flow?", body, "sdlc-init", {"repo": project_id, **values},
+                        "Open the PR", form, "/setup?" + urlencode({"repo": project_id, **values}))
 
 
 def setup_notice(args: dict[str, str]) -> str:
@@ -1756,19 +1762,19 @@ def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str,
     trust = ("<p>Trusting it means it approves itself from now on; a run that goes wrong after it, or Stop trusting, "
              "makes it ask again (D-7, D-8).</p>" if any(getattr(c, "key", "") == "trusted_since" for c in shown.changes) else "")
     lands = (f'<p>{mark("done", "Settings only")} The project’s SDLC check is enough to land it.</p>' if shown.light
-             else f'<p>{mark("paused", "Changes what runs")} {e(view.repo_name)} reviews it as code before it '
+             else f'<p>{mark("paused", "Changes what runs")} {e(project_label(view.project_id))} reviews it as code before it '
                   'lands.</p>')
-    body = (f'<p><strong>{e(view.repo_name)} · {e(view.name)}</strong></p>{changes}{compare}{trust}{lands}'
+    body = (f'<p><strong>{e(project_label(view.project_id))} · {e(view.name)}</strong></p>{changes}{compare}{trust}{lands}'
             f'<p class="note">This opens one PR that changes only <code>.factory/processes/{e(view.process)}.json'
             '</code>. Runs read the default branch, so the next run uses it once you merge it.</p>')
-    back = flow_url(view.repo_name, view.process) + (f"#step-{step}" if step else "")
+    back = flow_url(view.project_id, view.process) + (f"#step-{step}" if step else "")
     title = "Open a PR for this change?" if len(shown.rows) == 1 else f"Open a PR for these {len(shown.rows)} changes?"
     return confirm_page(settings, title, body, action, fields, "Open the PR", form, back)
 
 
 def skill_page(settings: EngineSettings, view: ops.FlowView, step: str, skill: str, source: str, text: str) -> str:
     """A step's skill as its repo or the factory has it: what it says, escaped, as it is."""
-    back = flow_url(view.repo_name, view.process) + f"#step-{step}"
+    back = flow_url(view.project_id, view.process) + f"#step-{step}"
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, view.name)} › /{e(skill)}</p>')
     body = (f'<p class="note">From {e(source)}, as {e(view.ref)} has it. A change to it is a change to the skill, '
             f'made in its repo.</p><pre class="text">{e(text)}</pre>')
@@ -1926,10 +1932,10 @@ def spend_notice(settings: EngineSettings) -> str:
 def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live: Live) -> str:
     snap = live.snap
     if done == "add-repo":
-        repo = next((r for r in snap.repos if r.name == args.get("repo")), None) if snap else None
+        repo = next((r for r in snap.repos if r.project == args.get("repo")), None) if snap else None
         if repo is None:
             return notice("unknown", "Unknown", "The repo could not be read back from the engine.")
-        return notice("done", "Added", f"{repo.name} is one of the engine's repos; its flows' new schedules are "
+        return notice("done", "Added", f"{repo.label} is one of the engine's repos; its flows' new schedules are "
                                        "paused until each flow has run once by hand.")
     entry = args.get("entry", "")
     if any(install.same_repo(entry, r) for r in settings.repos):
@@ -1956,14 +1962,14 @@ def confirm_spend_on(settings: EngineSettings, form: str) -> str:
     return confirm_page(settings, "Turn unattended agent runs on?", body, "spend-on", {}, "Turn on", form, "/")
 
 
-def confirm_flow_run(settings: EngineSettings, repo_name: str, process: str, form: str) -> str:
-    body = (f"<p>Run the flow <strong>{e(repo_name)} · {e(process)}</strong> now in the engine, past its schedule's "
+def confirm_flow_run(settings: EngineSettings, project_id: str, process: str, form: str) -> str:
+    body = (f"<p>Run the flow <strong>{e(project_id)} · {e(process)}</strong> now in the engine, past its schedule's "
             "pause. Its agent steps start sessions: this spends money.</p>")
     if not settings.unattended:
         body += (f'<p class="alert">{mark("paused", "Spend switch off")} The run would stop at once, before it starts '
                  "a session. Turn the spend switch on first to have it work.</p>")
-    return confirm_page(settings, f"Run {repo_name} · {process} now?", body, "flow-run",
-                        {"repo": repo_name, "process": process}, "Run now", form, flow_url(repo_name, process))
+    return confirm_page(settings, f"Run {project_label(project_id)} · {process} now?", body, "flow-run",
+                        {"repo": project_id, "process": process}, "Run now", form, flow_url(project_id, process))
 
 
 def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: str) -> str:
@@ -1974,15 +1980,16 @@ def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: 
                 "answers.</p>")
         return layout(f"Remove {entry}?", "", settings, live, body + f'<p>{link("/projects", "Back")}</p>')
     repo = next((r for r in snap.repos if r.entry == entry), None)
-    name = repo.name if repo else Path(entry).name
-    gone = [s for s in snap.schedules if s.repo_name == name]
-    open_ = [r for r in runlog.open_runs() if r.project == name]
+    project = repo.project if repo else ""
+    name = repo.label if repo else Path(entry).name
+    gone = [f.schedule for f in repo.flows] if repo else []
+    open_ = [r for r in runlog.open_runs() if project and r.project == project]
     scheds = "".join(f"<li><code>{e(s.schedule_id)}</code></li>" for s in gone) or "<li>none</li>"
     runs = "".join(f"<li>{e(r.process)} · {e(r.task or r.id)}</li>" for r in open_) or "<li>none</li>"
     body = (f"<p>Remove <code>{e(entry)}</code> from the engine's repos. Its checkout and its history stay as they "
             f'are.</p><h3>Schedules that will be deleted</h3><ul class="plain">{scheds}</ul>'
             f'<h3>Runs still open</h3><p class="note">They finish; nothing new starts.</p><ul class="plain">{runs}</ul>')
-    return confirm_page(settings, f"Remove {name}?", body, "remove-repo", {"entry": entry, "repo": name},
+    return confirm_page(settings, f"Remove {name}?", body, "remove-repo", {"entry": entry, "repo": project},
                         "Remove the repo", form, "/projects")
 
 

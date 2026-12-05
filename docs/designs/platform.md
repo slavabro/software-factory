@@ -1,0 +1,164 @@
+# One service, three faces: the API, the CLI and the Desk, on live readings
+
+Asked by the principal on 2026-12-05: "in the UI we reuse some central framework for everything like probing live
+data … follow best practices and we'll have API and CLI for everything". This is the base [fleet.md](fleet.md) and
+[deployments.md](deployments.md) stand on, and it changes how every existing Desk page reads and acts.
+
+## 1. What is there today
+
+- `engine/ops.py` is already the one place that acts. The CLI and the Desk both call it, and every change is logged
+  with who made it (`state/actions.jsonl`, `Who = "cli" | "desk" | "engine"`).
+- There is **no API**. Anything that isn't the CLI or the Desk can only read files or shell out.
+- The CLI acts **only on the machine it runs on**.
+- Reads are kept by `desk/kept.py`, but only in the Desk's memory. A reading doesn't say where it came from, a page
+  shows its age only if that page builds it in, and nothing is watched while no page is open.
+- Pages are "not real time" (desk.md); a page is as old as its load.
+- Each command decides its own `--json` shape (CI, cost).
+
+## 2. The layers
+
+```
+ model      sfactory/…            plain types and rules, no I/O (CI's model, deploy's, the registry's)
+ providers  sfactory/…/providers  I/O behind interfaces: GitHub, health probes, Temporal, a machine's reports
+ readings   engine/readings       every read goes through here: stored, refreshed, stamped with source and age
+ service    engine/ops            the only place that acts: checked, previewed, logged with who
+ faces      api · cli · desk      each a thin translation of the service, and none of them reads or acts any other way
+```
+
+- **The faces share their view types.** Each thing the service returns (a project, an instance, a CI snapshot, a
+  rollout) is a frozen dataclass with one `to_json()`. The API returns that JSON, `factory … --json` prints the same
+  JSON, and the Desk renders HTML from the same objects. The three can't disagree, because they don't have three
+  sources.
+- **Everything has all three faces.** A route table (`engine/api/routes.py`) lists every read and every action
+  once: its path, its service function, its CLI command, its scope, and whether it previews first. A test fails when
+  a service action has no route, a route has no CLI command, or a Desk form posts to an action that isn't in the
+  table.
+
+## 3. The API (`/api/v1`)
+
+- **Where it runs:** on the control plane, in the same server as the Desk, on `listen` and `public_url` (fleet.md
+  §4). It is the only door to the control plane, and Temporal and the state files stay on loopback. It is built on
+  the standard library, like the Desk.
+- **Ids:** one canonical id per thing, used in paths, JSON and the CLI: `owner/repo` for projects,
+  `owner/repo/environment/instance` for instances, a machine's id, a run's id. Paths spell them out
+  (`/api/v1/projects/slavabro/FamilyOffice/environments/production/instances/default`).
+- **Resources:** `projects`, `machines`, `environments` and `instances` under a project, `releases`, `rollouts`,
+  `ci`, `flows`, `runs`, `decisions`, `costs`, `actions`, `readings`, `engine`.
+- **Reads:** `GET` returns `{"api": 1, "data": …, "readings": {"<key>": {"source": …, "read_at": …, "error": …}}}`, so
+  every fact comes with the reading it came from.
+- **Actions:**
+  - `POST …/<action>/preview` returns the change as before → after, the same thing the Desk's confirm pages show.
+  - `POST …/<action>` does it and returns the state read back.
+  - Each action carries an `Idempotency-Key`; the server remembers the keys for a day, so a retry over a flaky
+    network never acts twice.
+  - A refusal is `{"error": {"code": …, "message": …}}` with a 4xx status, worded for a reader.
+- **Auth:** `Authorization: Bearer <token>`.
+  - Tokens are issued by the control plane, stored only as hashes, each with a name and a scope:
+    - `read`;
+    - `act` (read plus actions);
+    - `machine`: only its own reports and work.
+  - They are listed and revoked from the CLI and the Desk.
+  - `Who` becomes a principal id: `desk`, `token:<name>`, `machine:<id>`, `engine`. Every action logs it.
+  - The Desk keeps its cookie (`Secure` when `public_url` is `https`), its Host, Origin and form-token checks.
+- **Deferred, with no debt:** a generated OpenAPI document. The route table already holds everything it needs, and it
+  is added when a client outside this repository first needs it.
+
+## 4. The CLI
+
+- **One CLI, any machine.** On the control plane, `factory …` calls the service in process. Anywhere else it calls
+  the API at `control_plane_url` with that machine's token. Commands, output and `--json` are the same either way; a
+  test runs commands both ways and compares the output.
+- Commands come from the route table, so a new action is in the CLI as soon as it is in the table.
+- Commands that only make sense on one machine (`factory engine install`, `factory fleet join`) stay local and say
+  so.
+
+## 5. Readings: one way to read anything live
+
+A **reading** is a value plus where it came from, when it was read, and why the last try failed (if it did).
+
+- **One store,** `state/readings.db` (SQLite) on the control plane. It survives restarts, so "silent for 2 days" is
+  known after a reboot. Each key keeps its latest reading; short histories (health, load) are kept for a week for
+  sparklines.
+- **A reader is declared once,** in one registry (`engine/readings/readers.py`):
+  - its key pattern (`instance.health:<id>`, `machine.report:<id>`, `ci.snapshot:<project>`, `github.prs:<project>`);
+  - its fetch function, or "reported" for facts that machines push;
+  - `fresh` (seconds until it is read again), `retry` (after a failure) and `stale` (when a page must call it stale).
+
+  Freshness lives with the reader, never in a page.
+- **Watched readers** must stay current while nobody looks: instance health, machine silence, CI control. They are
+  run by **one watcher loop** in the control plane's API service, not by a Temporal schedule per instance, which
+  would fill Temporal's history. The loop reads every watched key when it is due, a few at a time, and writes the
+  store. CI control keeps its engine schedule, because it acts.
+- **On-demand readers** are everything else: read when a face asks, kept for `fresh` seconds, refreshed behind the
+  page, as `Kept` does today. `desk/kept.py` becomes this, so there is one mechanism.
+- **What every reading guarantees:**
+  - a face never waits for a slow read it has made before;
+  - only one read per key runs at a time;
+  - a failure keeps the last good value with the reason;
+  - every value carries its source and age.
+- **Probes are readers.** The health probe is one generic reader configured by the product (URL, expected status,
+  where in the JSON the parts are, timeout, which machine probes it). When the prober isn't the control plane, it is
+  that machine's work, pulled through the API. No product's health format is in factory code.
+
+**On the Desk:**
+
+- **Ages:** every reading is shown through one component, `ui.reading(value_html, reading)`. It adds "read 20 s
+  ago", becomes "! Stale, read 6 min ago" past `stale`, and adds "couldn't read: <reason>" when the last try failed.
+  No page computes an age itself.
+- **Live regions:**
+  - A region marked `data-live="<path>"` is refreshed in place by one small script (`desk.js`) while the page is
+    visible.
+  - The script asks for the region's HTML fragment, sending what it has (`If-None-Match`), at the reader's `fresh`
+    interval. It backs off on errors and pauses while the tab is hidden.
+  - Short polls, not server-sent events: the threaded server would hold a thread for each open stream.
+  - No page writes its own script, and every page still works without JavaScript.
+- desk.md's "not real time" and its `localhost`-only Host check are superseded by this document and fleet.md §4.
+
+## 6. Build order (for all three designs)
+
+Each step is one or more PRs, each landing with its own review and green CI.
+
+1. **Identity** (fleet.md):
+   - the registry with projects by repository, machines (this one, as the control plane), roles and the company
+     time zone;
+   - checkouts per machine;
+   - every stored record (runs, usage, actions, CI moves) keyed by project id and machine;
+   - the final `engine.toml` keys. An installed build refuses keys it doesn't know, and old builds keep running
+     while their workflows drain (Worker Versioning). So this step ships a reader that knows the new keys, and
+     `factory engine upgrade` rewrites `engine.toml` only once no older build is installed;
+   - pages that no longer say "this machine".
+
+   Greenfield: stores are rebuilt, with no migration.
+2. **Readings:**
+   - the store, the reader registry and the watcher loop;
+   - `Kept` folded in;
+   - `ui.reading`;
+   - every Desk page's reads moved onto readers.
+3. **The API:**
+   - the route table, view types with `to_json`, tokens and scopes, preview and act, idempotency;
+   - every existing read and action on it (projects, flows, runs, decisions, CI, costs, engine);
+   - the coverage test;
+   - live regions.
+4. **The CLI through the API** from any machine, joining, the factory agent and the Fleet page (fleet.md §5).
+5. **Production, read-only** (deployments.md):
+   - the model with environments, instances, places, services and waves;
+   - `[deploy]` and its validator;
+   - the GitHub Deployments record;
+   - health probes;
+   - the Production page;
+   - `ui.progress` for every kind of run.
+6. **Production actions:**
+   - the GitHub App;
+   - deploy, roll back, pause and resume;
+   - waves as an engine workflow;
+   - the gate (D-21).
+
+   Then FamilyOffice's own changes: request-driven deployer, build once, releases as tags.
+
+## Decided here (D-37, for the principal to confirm)
+
+- **One service layer, three faces, one route table,** with a test that every action has an API route, a CLI command
+  and a Desk form where one exists.
+- **The API is the control plane's only door,** with scoped, named, hashed tokens. Temporal stays on loopback.
+- **Every read is a reading** with its source and age, in one store. Watched readers run in one watcher loop. The
+  Desk shows every reading through one component and keeps regions live by polling the API.
