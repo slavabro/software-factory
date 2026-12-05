@@ -149,17 +149,14 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
 
 Each step is one or more PRs, each landing with its own review and green CI.
 
-1. **Identity** (fleet.md):
-   - the registry with projects by repository, machines (this one, as the control plane), roles and the company
-     time zone;
-   - checkouts per machine;
-   - every stored record (runs, usage, actions, CI moves) keyed by project id and machine;
-   - the final `engine.toml` keys. An installed build refuses keys it doesn't know, and old builds keep running
-     while their workflows drain (Worker Versioning). So this step ships a reader that knows the new keys, and
-     `factory engine upgrade` rewrites `engine.toml` only once no older build is installed;
-   - pages that no longer say "this machine".
-
-   Greenfield: stores are rebuilt, with no migration.
+1. **Identity** (fleet.md), built 2026-12-05:
+   - a project is its repository (#94): every record, schedule and link keyed by `owner/repo`;
+   - the registry of machines and roles; the control plane is the machine holding it;
+   - `engine.toml` gains `machine`, `listen`, `public_url` and `network_encrypts`. Their defaults are what one
+     machine needs, so none is written by itself and an older build still draining never meets an unknown key.
+     `repos` stays the checkouts on this machine, and `time_zone` the company's;
+   - pages that name the machine instead of "this machine". Records are stamped with their machine when they leave
+     it (the factory agent's reports, step 4).
 2. **Readings:**
    - the store, the reader registry and the watcher loop;
    - `Kept` folded in;

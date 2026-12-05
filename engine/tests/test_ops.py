@@ -228,7 +228,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertTrue(any(line.startswith(f"{SID}: ‖ Paused ({schedules.NEW_FLOW_NOTE}), next ") for line in lines))
         self.assertIn("demo · qa · T-1: ✕ Failed (engine, started ", "\n".join(lines))
         desk = next(line for line in lines if line.startswith("desk: "))
-        self.assertIn(f"http://localhost:{self.settings.desk_port}/ — ", desk)
+        self.assertIn(f"{self.settings.desk_url}/ — ", desk)
         self.assertNotIn("token", desk)  # the sign-in link is `factory engine desk`'s alone
         self.assertFalse(install.DESK_TOKEN.exists())  # status never makes the token
 
@@ -259,12 +259,45 @@ def asyncio_run(coro):  # type: ignore[no-untyped-def]
 
 
 class SettingsKeysTest(unittest.TestCase):
-    def test_the_desk_port_has_a_default_and_loads(self):
-        self.assertEqual(EngineSettings().desk_port, 8245)
+    def load(self, text: str) -> EngineSettings:
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
-            f.write("desk_port = 9000\n")
+            f.write(text)
         self.addCleanup(os.unlink, f.name)
-        self.assertEqual(settings_mod.load(Path(f.name)).desk_port, 9000)
+        return settings_mod.load(Path(f.name))
+
+    def test_the_desk_listens_on_loopback_and_is_reached_at_its_public_url(self):
+        default = EngineSettings()
+        self.assertEqual((default.listen_host, default.listen_port, default.desk_url),
+                         ("127.0.0.1", 8245, "http://localhost:8245"))
+        moved = self.load('listen = "127.0.0.1:9000"\n')
+        self.assertEqual(moved.desk_url, "http://localhost:9000")  # follows the port it listens on
+        public = self.load('listen = "0.0.0.0:8245"\npublic_url = "https://desk.example.ts.net/"\n')
+        self.assertEqual(public.desk_url, "https://desk.example.ts.net")
+        said = self.load('public_url = "HTTPS://Desk.Example.TS.net:443/"\n')
+        self.assertEqual(said.desk_url, "https://desk.example.ts.net")  # as a browser sends it back: else locked out
+        self.assertEqual(self.load('public_url = "http://desk.lan:8245"\n').desk_url, "http://desk.lan:8245")
+        self.assertIsNone(public.address_problem())  # https: the token never crosses the network in clear text
+
+    def test_plain_http_beyond_loopback_needs_a_network_that_encrypts(self):
+        lan = self.load('listen = "0.0.0.0:8245"\npublic_url = "http://desk.lan:8245"\n')
+        self.assertIn("network_encrypts", lan.address_problem() or "")
+        tailnet = self.load('listen = "100.64.0.7:8245"\npublic_url = "http://desk.tail:8245"\nnetwork_encrypts = true\n')
+        self.assertIsNone(tailnet.address_problem())
+        self.assertIn("public_url", self.load('listen = "0.0.0.0:8245"\nnetwork_encrypts = true\n').address_problem() or "")
+
+    def test_addresses_and_the_machine_id_are_checked_when_read(self):
+        for text, words in (('listen = "8245"\n', "host:port"), ('listen = "x:99999"\n', "host:port"),
+                            ('public_url = "desk.example"\n', "public_url"),
+                            ('public_url = "https://desk.example/sub"\n', "no path"),
+                            ('public_url = "https://me@desk.example"\n', "no user"),
+                            ('public_url = "https://localhost:8245"\n', "loopback"),
+                            ('listen = "[::1]:8245"\n', "IPv4"),
+                            ('machine = "Home Mac"\n', "fleet id"), ('desk_port = 8245\n', "unknown key")):
+            with self.assertRaises(ValueError) as caught:
+                self.load(text)
+            self.assertIn(words, str(caught.exception), text)
+        self.assertEqual(self.load('machine = "home-mbp"\n').machine, "home-mbp")
+        self.assertRegex(EngineSettings().machine, r"^[a-z0-9-]+$")  # the default: from the host name
 
     def test_the_settings_path_has_one_owner(self):
         with mock.patch.object(install, "SETTINGS", Path("/elsewhere/engine.toml")):

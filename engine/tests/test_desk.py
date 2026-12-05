@@ -367,6 +367,23 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.cookie, f"factory_desk_{self.port}={desk_server.cookie_value(token)}")
         self.assertEqual(self.get("/desk.css", cookie=f"factory_desk_{self.port}={token}")[0], 403)
 
+    def test_the_desk_at_its_public_address_signs_in_over_https_and_takes_changes_only_from_there(self):
+        install.SETTINGS.write_text(install.SETTINGS.read_text() + 'public_url = "https://desk.example.test"\n')
+        token = install.desk_token()
+        status, headers, _ = self.get(f"/?token={token}", host="desk.example.test")
+        self.assertEqual(status, 303)
+        self.assertIn("; Secure", headers["set-cookie"])  # over https the cookie never travels in clear text
+        cookie = headers["set-cookie"].split(";")[0]
+        self.assertEqual(self.get("/desk.css", host="desk.example.test", cookie=cookie)[0], 200)
+        self.assertEqual(self.get("/desk.css", host="desk.evil.test", cookie=cookie)[0], 403)  # DNS rebinding
+        refused = self.get("/act/spend", host="desk.example.test", cookie=cookie, method="POST",
+                           origin="http://desk.example.test", body=b"form=x")
+        self.assertEqual(refused[0], 403)
+        self.assertIn("https://desk.example.test", refused[2])  # only its own https pages
+        local, headers, _ = self.get(f"/?token={token}")  # this machine's own loopback still works, without Secure
+        self.assertEqual(local, 303)
+        self.assertNotIn("Secure", headers["set-cookie"])
+
     def test_status_tells_the_desk_from_another_program_on_its_port(self):
         self.assertEqual(desk_server.probe(self.port), "up")
         quiet = type("Quiet", (http.server.BaseHTTPRequestHandler,), {"log_message": lambda *a: None})
@@ -388,7 +405,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
 
     def test_the_desk_command_prints_the_sign_in_link_and_makes_the_token(self):
         out = io.StringIO()
-        settings = replace(self.settings, desk_port=self.port)
+        settings = replace(self.settings, listen=f"127.0.0.1:{self.port}")
         with contextlib.redirect_stdout(out):
             self.assertEqual(cli.cmd_desk(settings, cli.parser().parse_args(["desk"])), 0)
         token = install.read_desk_token()
@@ -828,7 +845,7 @@ class DeskRestartTest(unittest.TestCase, Served):
             self.port = s.getsockname()[1]
         config, share = base / "config", base / "share"
         config.mkdir()
-        (config / "engine.toml").write_text(f'repos = []\ntime_zone = "UTC"\nserver_port = 1\ndesk_port = {self.port}\n')
+        (config / "engine.toml").write_text(f'repos = []\ntime_zone = "UTC"\nserver_port = 1\nlisten = "127.0.0.1:{self.port}"\n')
         self.env = dict(os.environ, FACTORY_ENGINE_CONFIG_DIR=str(config), FACTORY_ENGINE_HOME=str(share),
                         FACTORY_ENGINE_CONFIG=str(config / "engine.toml"), FACTORY_ENGINE_STATE=str(base / "state"))
         for name, value in (("DESK_TOKEN", config / "desk.token"), ("SOURCE", share / "source")):

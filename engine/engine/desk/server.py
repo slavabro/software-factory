@@ -1,6 +1,6 @@
 """The Factory Desk's server (docs/designs/desk.md, "The desk itself" and "Safety").
 
-A standard-library `ThreadingHTTPServer` on 127.0.0.1 that renders each page on the server from fresh reads. The
+A standard-library `ThreadingHTTPServer` on engine.toml's `listen` (127.0.0.1 by default) that renders each page on the server from fresh reads. The
 Temporal client lives on one asyncio loop in a background thread, and only Temporal calls run there; request threads
 hand it coroutines with `run_coroutine_threadsafe`. Pages are GETs; a change is a form POSTed to `/act/<action>` and
 made through `engine.ops` (as the CLI makes it, logged with who = desk), then redirected to a page that reads the
@@ -9,7 +9,8 @@ server-rendered confirm page first (`/confirm`), so no script is needed.
 
 Every request, reads included, passes these checks before anything is read:
 
-- **Host** is `localhost:<port>` or `127.0.0.1:<port>` (defeats DNS rebinding).
+- **Host** is `localhost:<port>`, `127.0.0.1:<port>` or `public_url`'s host (defeats DNS rebinding); pages served over
+  https (public_url) set a Secure cookie and take changes only from that Origin.
 - **Token**: the first visit carries `?token=` (the link `factory engine desk` prints); it is traded for an
   HttpOnly, SameSite=Strict cookie and a redirect to the URL without it. The cookie holds a value derived from the
   token, never the token: cookies are not scoped by port, so every other app on localhost receives it.
@@ -93,13 +94,21 @@ REFUSED = ("This is the Factory Desk. Open it with the link `factory engine desk
            "opens it); the link signs this browser in.\n")
 
 
-def base_url(port: int) -> str:
-    return f"http://localhost:{port}/"
+def base_url(settings: EngineSettings) -> str:
+    """The Desk's address as people reach it (engine.toml `public_url`, default http://localhost:<port>)."""
+    return settings.desk_url + "/"
 
 
-def signed_url(port: int, token: str) -> str:
+def signed_url(settings: EngineSettings, token: str) -> str:
     """The link that signs a browser in: what `factory engine desk` prints."""
-    return base_url(port) + "?" + urlencode({"token": token})
+    return base_url(settings) + "?" + urlencode({"token": token})
+
+
+def served_hosts(settings: EngineSettings, port: int) -> dict[str, str]:
+    """Each Host the Desk answers → the scheme pages are served over to it: the public address, and loopback on the
+    port it listens on (a request naming any other host is refused: DNS rebinding)."""
+    public = urlsplit(settings.desk_url)
+    return {f"localhost:{port}": "http", f"127.0.0.1:{port}": "http", public.netloc: public.scheme}
 
 
 def cookie_value(token: str) -> str:
@@ -127,9 +136,9 @@ def cookie_named(header: str | None, name: str) -> str | None:
 DeskState = Literal["up", "not running", "not answering", "port held by something else"]
 
 
-def probe(port: int, timeout: float = 2.0) -> DeskState:
+def probe(port: int, timeout: float = 2.0, host: str = "127.0.0.1") -> DeskState:
     """Whether the desk answers on `port`: an unauthenticated request it refuses, recognised by its header."""
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    conn = http.client.HTTPConnection("127.0.0.1" if host in ("0.0.0.0", "::") else host, port, timeout=timeout)
     try:
         conn.request("GET", "/", headers={"Host": f"localhost:{port}"})
         resp = conn.getresponse()
@@ -303,7 +312,12 @@ class Desk:
 
     def handle(self, req: Request) -> Response:
         method, target, host, cookie, port = req.method, req.target, req.host, req.cookie, req.port
-        if host not in (f"localhost:{port}", f"127.0.0.1:{port}"):
+        try:
+            settings = self.load_settings()
+        except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
+            return refused(500, f"Factory Desk: engine.toml could not be read: {_short(e)}\n")
+        scheme = served_hosts(settings, port).get(host or "")
+        if scheme is None:
             return refused(403, "Factory Desk: this host name is not served here; use the link `factory engine "
                                 "desk` prints.\n")
         token = install.read_desk_token()  # only read: a request never makes the token
@@ -321,7 +335,7 @@ class Desk:
             return Response(303, "", headers={
                 "Location": clean,
                 "Set-Cookie": f"{name}={cookie_value(token)}; HttpOnly; SameSite=Strict; Path=/; "
-                              f"Max-Age={COOKIE_MAX_AGE}",
+                              f"Max-Age={COOKIE_MAX_AGE}" + ("; Secure" if scheme == "https" else ""),
             })
         sent = cookie_named(cookie, name)
         if sent is None or not hmac.compare_digest(sent.encode(), cookie_value(token).encode()):
@@ -332,17 +346,13 @@ class Desk:
         if method == "POST":
             # SameSite treats every localhost port as one site, so a change must also show it comes from the desk's
             # own page: its exact origin (scheme, host and port) and the form token only the desk's pages carry.
-            if req.origin is None or req.origin != f"http://{host}":
+            if req.origin is None or req.origin != f"{scheme}://{host}":
                 return refused(403, f"Factory Desk: a change is taken only from the desk's own pages (Origin "
-                                    f"http://{host}); this request's Origin is {req.origin or 'missing'}.\n")
+                                    f"{scheme}://{host}); this request's Origin is {req.origin or 'missing'}.\n")
             form = {k: v[-1] for k, v in parse_qs(req.body.decode("utf-8", "replace"), keep_blank_values=True).items()}
             if not hmac.compare_digest(form.get("form", "").encode(), form_token(token).encode()):
                 return refused(403, "Factory Desk: this form's token is missing or out of date; reload the page and "
                                     "try again.\n")
-        try:
-            settings = self.load_settings()
-        except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
-            return refused(500, f"Factory Desk: engine.toml could not be read: {_short(e)}\n")
         if method == "POST":
             return self.post(parts.path, form, settings)
         args = {k: v[-1] for k, v in query.items()}
@@ -853,8 +863,8 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("factory desk: " + SECRET.sub(r"\1…", format % args) + "\n")
 
 
-def make_server(desk: Desk, port: int) -> ThreadingHTTPServer:
+def make_server(desk: Desk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
     handler = type("DeskHandler", (Handler,), {"desk": desk})
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server
