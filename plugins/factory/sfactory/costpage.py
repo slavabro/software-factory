@@ -21,7 +21,7 @@ from .cost import (
     APPROACHING, LANDED, NEAR, OVER, WITHIN, LandedRow, Meter, Period, Settings, Totals, agent_words, cost_per_landed_task,
     days_in_month, fmt_tokens, fmt_usd, group, local_midnight, month_start, total,
 )
-from . import status
+from . import identity, status
 from .ui import html as ui
 from .usage import UsageRecord
 
@@ -29,6 +29,14 @@ ROW_LIMIT = 6  # more rows fold into one "Other" row, so the breakdown tables st
 GRID_PROJECTS = 5  # project columns in the department × project grid before "Other"
 TOP_SESSIONS = 12
 
+
+
+def shown_project(project: str) -> str:
+    """A project as a page names it: its repository's own name; anything that is not a project id ("home") as it is."""
+    try:
+        return identity.label(identity.check(project))
+    except identity.IdentityError:
+        return project
 
 def esc(value) -> str:
     return html.escape(str(value), quote=True)
@@ -372,7 +380,7 @@ def grid_section(m: Model) -> str:
     top = max(g["rows"], key=lambda row: row[2])
     top_project = max(g["totals"].items(), key=lambda kv: kv[1]) if g["totals"] else ("—", 0)
     title = (f"{esc(m.dept(top[0]))} took {top[2] / total_cost * 100:.0f}% of spend; "
-             f"{esc(top_project[0])} {top_project[1] / total_cost * 100:.0f}%") if total_cost else "Department × project"
+             f"{esc(shown_project(top_project[0]))} {top_project[1] / total_cost * 100:.0f}%") if total_cost else "Department × project"
     body = []
     for dept, cells, row_total in g["rows"]:
         share = row_total / total_cost * 100 if total_cost else 0
@@ -380,7 +388,7 @@ def grid_section(m: Model) -> str:
         body.append([f"{esc(m.dept(dept))}{inferred}", *(fmt_usd(cells[c], dp) if cells.get(c) else "—"
                                                           for c in g["projects"]),
                      fmt_usd(row_total, dp), f'{mini_bar(share)}<span class="caption num">{share:.0f}%</span>'])
-    cols = [ui.Col("Department", phone=False), *(ui.Col(c, num=True) for c in g["projects"]),
+    cols = [ui.Col("Department", phone=False), *(ui.Col(shown_project(c), num=True) for c in g["projects"]),
             ui.Col("Total", num=True), ui.Col("Share")]
     foot = ["Total", *(fmt_usd(g["totals"][c], dp) for c in g["projects"]), fmt_usd(total_cost, dp), ""]
     return f"""

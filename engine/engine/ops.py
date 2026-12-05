@@ -72,7 +72,7 @@ class OpError(Exception):
 @dataclass(frozen=True)
 class ScheduleView:
     schedule_id: str
-    repo_name: str
+    project_id: str
     name: str  # the schedule's own part of its ID, e.g. flow-upgrade-0
     paused: bool
     note: str
@@ -82,7 +82,7 @@ class ScheduleView:
 @dataclass(frozen=True)
 class FlowSchedule:
     """One `schedule:` trigger of a flow, as its Temporal Schedule has it."""
-    repo_name: str
+    project_id: str
     process: str
     index: int
     schedule: ScheduleView
@@ -92,7 +92,7 @@ class FlowSchedule:
 class RepoView:
     entry: str  # as engine.toml has it
     root: str
-    name: str
+    project: str  # its repository id
     problem: schedules.Problem | None = None  # why it can't be read, and what puts it right
     flows: tuple[FlowSchedule, ...] = ()  # its flows' schedules, as the engine has them (kept while it is broken)
     processes: dict[str, str] = field(default_factory=dict)  # flow id → its name, as merged
@@ -156,7 +156,7 @@ class Change:
 class RepoChange:
     change: Change
     entry: str
-    name: str
+    project: str  # its repository id
     report: list[str]  # what reconcile did
     open_runs: tuple[factory_runlog.Run, ...] = ()  # a removed repo's flow runs still open: they finish
     unchanged: bool = False  # the repo was already in (add) — nothing written
@@ -230,13 +230,13 @@ def _committed(repo: str, fetch: bool) -> tuple[Path, str, Any]:
             raise OpError(f"{root}: {e}") from e
     found = schedules.read_committed(root)
     if found.problem is not None:
-        raise OpError(f"{found.name}: {found.problem}")
-    return root, found.name, found.cfg
+        raise OpError(f"{found.project}: {found.problem}")
+    return root, found.project, found.cfg
 
 
 def _repo_view(settings: EngineSettings, entry: str, scheduled: dict[str, ScheduleView]) -> RepoView:
     repo = schedules.read_committed(Path(entry))  # never raises: one repo's problem must not fail the page
-    return RepoView(entry, str(repo.root), repo.name, repo.problem, flow_schedules(repo.name, scheduled),
+    return RepoView(entry, str(repo.root), repo.project, repo.problem, flow_schedules(repo.project, scheduled),
                     {pid: str(proc.get("name", pid)) for pid, proc in sorted(repo.processes.items())})
 
 
@@ -344,7 +344,7 @@ async def _schedule_state(client: Client, schedule_id: str) -> dict[str, Any]:
 
 async def flow_schedule_ids(client: Client, repo: str, process: str) -> list[str]:
     """Every Temporal Schedule of a flow of the repo at `repo` (a path or a configured repo's name)."""
-    name = schedules.read_committed(Path(repo)).name  # a broken repo's schedules can still be paused or resumed
+    name = schedules.read_committed(Path(repo)).project  # a broken repo's schedules can still be paused or resumed
     views = {s.schedule_id: s for s in await schedule_views(client)}
     return [f.schedule.schedule_id for f in flow_schedules(name, views) if f.process == process]
 
@@ -420,7 +420,7 @@ async def remove_repo(client: Client, settings: EngineSettings, path: str, who: 
     """Remove a repo, then reconcile, which deletes its schedules. Its open runs finish; nothing new starts."""
     def checked() -> tuple[str, dict[str, Any], dict[str, Any]]:
         root = Path(path).expanduser().resolve()
-        name = schedules.read_committed(root).name  # a deleted or broken checkout can still be removed
+        name = schedules.read_committed(root).project  # a deleted or broken checkout can still be removed
         try:
             before, after = install.remove_repo(path)
         except KeyError as e:
@@ -583,7 +583,7 @@ FLOW_WINDOW_DAYS = 30  # the spend a flow page shows
 
 @dataclass(frozen=True)
 class FlowView:
-    repo_name: str
+    project_id: str
     root: str
     process: str
     name: str
@@ -608,43 +608,43 @@ class FlowView:
     review: dict[str, Any] = field(default_factory=dict)  # .factory.toml [review]: what a decision shows by default
 
 
-def _sdlc_repo(settings: EngineSettings, repo_name: str) -> tuple[Path, Any]:
+def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
     """A configured repo by its name, with its config as its default branch has it (local reads only)."""
     for entry in settings.repos:
         repo = schedules.read_committed(Path(entry))  # another repo's problem is never this one's
-        if repo.name == repo_name:
+        if repo.project == project_id:
             if repo.problem is not None:
-                raise OpError(f"{repo_name}: {repo.problem}")
+                raise OpError(f"{project_id}: {repo.problem}")
             return repo.root, repo.cfg
-    raise OpError(f"{repo_name} is not one of the engine's repos")
+    raise OpError(f"{project_id} is not one of the engine's repos")
 
 
-def repo_root(settings: EngineSettings, repo_name: str) -> Path:
-    return _sdlc_repo(settings, repo_name)[0]
+def repo_root(settings: EngineSettings, project_id: str) -> Path:
+    return _sdlc_repo(settings, project_id)[0]
 
 
-def flow_usage(settings: EngineSettings, repo_name: str, process: str) -> factory_flow.Usage:
+def flow_usage(settings: EngineSettings, project_id: str, process: str) -> factory_flow.Usage:
     """What a flow's spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (every transcript), which
     the Desk keeps and refreshes behind its pages; staged by the flow as merged, since that is what ran."""
-    root, cfg = _sdlc_repo(settings, repo_name)
+    root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
         with factory_flow.at_ref(root, ref) as project:
             if process not in project.processes:
-                raise OpError(f"{repo_name} has no process {process} on {ref}")
+                raise OpError(f"{project_id} has no process {process} on {ref}")
             return factory_flow.usage(project, process,
                                       datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
 
 
-def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft: bool = True,
+def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
               usage: factory_flow.Usage | None = None, with_spend: bool = True) -> FlowView:
     """A process as its default branch defines it, with its draft applied when it has one: its steps in order, with
     their settings, and each step's tokens and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as
     `factory sdlc show --spend`), worked out from `usage` (read here when not given). `with_spend=False` is the
     flow's shape alone (`spend` empty), for a change that only needs to check it."""
-    root, cfg = _sdlc_repo(settings, repo_name)
+    root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
     draft_done: tuple[Any, ...] = ()
@@ -652,8 +652,8 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft
     try:
         with factory_flow.at_ref(root, ref) as project:
             if process not in project.processes:
-                raise OpError(f"{repo_name} has no process {process} on {ref}")
-            ops = draft_ops(settings, repo_name, process) if with_draft else []
+                raise OpError(f"{project_id} has no process {process} on {ref}")
+            ops = draft_ops(settings, project_id, process) if with_draft else []
             if ops:
                 try:
                     changed, done = factory_flow.preview(project, process, ops)
@@ -685,7 +685,7 @@ def flow_view(settings: EngineSettings, repo_name: str, process: str, with_draft
             marks.setdefault(d.op.step, "moved")
         elif isinstance(d.op, factory_flow.Change) and d.op.step:
             marks.setdefault(d.op.step, "changed")
-    return FlowView(repo_name, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
+    return FlowView(project_id, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
                     session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review)
 
@@ -998,12 +998,12 @@ def _value_words(value: Any, key: str = "") -> str:
     return str(value)
 
 
-def preview_change(settings: EngineSettings, repo_name: str, process: str, step: str,
+def preview_change(settings: EngineSettings, project_id: str, process: str, step: str,
                    form: dict[str, str]) -> ChangePreview:
     """What the form would change, validated as the project's check would; nothing is written."""
-    view = flow_view(settings, repo_name, process, with_draft=False, with_spend=False)
+    view = flow_view(settings, project_id, process, with_draft=False, with_spend=False)
     changes = form_changes(view, step, form)
-    root, cfg = _sdlc_repo(settings, repo_name)
+    root, cfg = _sdlc_repo(settings, project_id)
     try:
         with factory_flow.at_ref(root, view.ref) as project:
             _, done = factory_flow.preview(project, process, changes)
@@ -1039,17 +1039,17 @@ def change_preview(view: FlowView, done: list[Any], labels: dict[str, str] | Non
     return ChangePreview(tuple(rows), light, tuple(d.op for d in done))
 
 
-def change_flow(settings: EngineSettings, repo_name: str, process: str, step: str, form: dict[str, str],
+def change_flow(settings: EngineSettings, project_id: str, process: str, step: str, form: dict[str, str],
                 who: Who = "cli") -> dict[str, str]:
     """The form's changes as one PR in the repo (sfactory/flow.py `publish`): only the process file changes, off the
     default branch. Logged with each setting before and after."""
-    shown = preview_change(settings, repo_name, process, step, form)
-    root, cfg = _sdlc_repo(settings, repo_name)
+    shown = preview_change(settings, project_id, process, step, form)
+    root, cfg = _sdlc_repo(settings, project_id)
     try:
         made: dict[str, str] = factory_flow.publish(cfg, process, list(shown.changes))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    log_action(settings, who, "flow-change", f"{repo_name}/{process}{'/' + step if step else ''}",
+    log_action(settings, who, "flow-change", f"{project_id}/{process}{'/' + step if step else ''}",
                [list(r) for r in shown.rows], {"pr": made["url"]})
     return made
 
@@ -1062,15 +1062,15 @@ def change_flow(settings: EngineSettings, repo_name: str, process: str, step: st
 DRAFTS = "drafts"
 
 
-def _draft_path(settings: EngineSettings, repo_name: str, process: str) -> Path:
+def _draft_path(settings: EngineSettings, project_id: str, process: str) -> Path:
     if not factory_sdlc.ID.fullmatch(process):
         raise OpError(f"{process}: not a flow id")
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", repo_name) or "_"
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", project_id) or "_"
     return settings.state / DRAFTS / safe / f"{process}.json"
 
 
-def draft_ops(settings: EngineSettings, repo_name: str, process: str) -> list[Any]:
-    path = _draft_path(settings, repo_name, process)
+def draft_ops(settings: EngineSettings, project_id: str, process: str) -> list[Any]:
+    path = _draft_path(settings, project_id, process)
     try:
         return [factory_flow.op_from_dict(d) for d in json.loads(path.read_text())]
     except FileNotFoundError:
@@ -1079,8 +1079,8 @@ def draft_ops(settings: EngineSettings, repo_name: str, process: str) -> list[An
         raise OpError(f"the draft of {process} can't be read ({e}); discard it") from e
 
 
-def _save_draft(settings: EngineSettings, repo_name: str, process: str, ops: list[Any]) -> None:
-    path = _draft_path(settings, repo_name, process)
+def _save_draft(settings: EngineSettings, project_id: str, process: str, ops: list[Any]) -> None:
+    path = _draft_path(settings, project_id, process)
     if not ops:
         path.unlink(missing_ok=True)
         return
@@ -1090,9 +1090,9 @@ def _save_draft(settings: EngineSettings, repo_name: str, process: str, ops: lis
     tmp.replace(path)
 
 
-def _checked(settings: EngineSettings, repo_name: str, process: str, ops: list[Any]) -> list[Any]:
+def _checked(settings: EngineSettings, project_id: str, process: str, ops: list[Any]) -> list[Any]:
     """The draft's changes in words, validated on the flow as merged."""
-    root, cfg = _sdlc_repo(settings, repo_name)
+    root, cfg = _sdlc_repo(settings, project_id)
     try:
         with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
             _, done = factory_flow.preview(project, process, ops)
@@ -1101,59 +1101,59 @@ def _checked(settings: EngineSettings, repo_name: str, process: str, ops: list[A
     return list(done)
 
 
-def add_to_draft(settings: EngineSettings, repo_name: str, process: str, step: str, form: dict[str, str],
+def add_to_draft(settings: EngineSettings, project_id: str, process: str, step: str, form: dict[str, str],
                  who: Who = "cli") -> list[Any]:
     """The form's changes added to the flow's draft (validated with all of it); nothing is published."""
-    view = flow_view(settings, repo_name, process, with_spend=False)
+    view = flow_view(settings, project_id, process, with_spend=False)
     if view.draft_error:
         raise OpError(f"the draft no longer applies ({view.draft_error}): discard it, or undo what breaks it")
     new = form_ops(view, step, form)
-    ops = draft_ops(settings, repo_name, process) + new
-    _checked(settings, repo_name, process, ops)
-    _save_draft(settings, repo_name, process, ops)
-    log_action(settings, who, "draft-add", f"{repo_name}/{process}", None,
+    ops = draft_ops(settings, project_id, process) + new
+    _checked(settings, project_id, process, ops)
+    _save_draft(settings, project_id, process, ops)
+    log_action(settings, who, "draft-add", f"{project_id}/{process}", None,
                [factory_flow.op_to_dict(op) for op in new])
     return new
 
 
-def undo_draft(settings: EngineSettings, repo_name: str, process: str, index: int, who: Who = "cli") -> None:
-    ops = draft_ops(settings, repo_name, process)
+def undo_draft(settings: EngineSettings, project_id: str, process: str, index: int, who: Who = "cli") -> None:
+    ops = draft_ops(settings, project_id, process)
     if not 0 <= index < len(ops):
         raise OpError("no such change in the draft")
     rest = ops[:index] + ops[index + 1:]
     if rest:
         try:
-            _checked(settings, repo_name, process, rest)
+            _checked(settings, project_id, process, rest)
         except OpError as e:
             raise OpError(f"a later change in the draft needs this one ({e}): undo that first") from e
-    _save_draft(settings, repo_name, process, rest)
-    log_action(settings, who, "draft-undo", f"{repo_name}/{process}", factory_flow.op_to_dict(ops[index]), None)
+    _save_draft(settings, project_id, process, rest)
+    log_action(settings, who, "draft-undo", f"{project_id}/{process}", factory_flow.op_to_dict(ops[index]), None)
 
 
-def discard_draft(settings: EngineSettings, repo_name: str, process: str, who: Who = "cli") -> None:
-    ops = draft_ops(settings, repo_name, process)
-    _save_draft(settings, repo_name, process, [])
-    log_action(settings, who, "draft-discard", f"{repo_name}/{process}", len(ops), 0)
+def discard_draft(settings: EngineSettings, project_id: str, process: str, who: Who = "cli") -> None:
+    ops = draft_ops(settings, project_id, process)
+    _save_draft(settings, project_id, process, [])
+    log_action(settings, who, "draft-discard", f"{project_id}/{process}", len(ops), 0)
 
 
-def draft_preview(settings: EngineSettings, repo_name: str, process: str) -> ChangePreview:
-    ops = draft_ops(settings, repo_name, process)
+def draft_preview(settings: EngineSettings, project_id: str, process: str) -> ChangePreview:
+    ops = draft_ops(settings, project_id, process)
     if not ops:
         raise OpError("the draft is empty")
-    base = flow_view(settings, repo_name, process, with_draft=False, with_spend=False)
-    return change_preview(base, _checked(settings, repo_name, process, ops))
+    base = flow_view(settings, project_id, process, with_draft=False, with_spend=False)
+    return change_preview(base, _checked(settings, project_id, process, ops))
 
 
-def publish_draft(settings: EngineSettings, repo_name: str, process: str, who: Who = "cli") -> dict[str, str]:
+def publish_draft(settings: EngineSettings, project_id: str, process: str, who: Who = "cli") -> dict[str, str]:
     """The draft as one PR off the default branch (only the process file changes); the draft is then cleared."""
-    shown = draft_preview(settings, repo_name, process)
-    root, cfg = _sdlc_repo(settings, repo_name)
+    shown = draft_preview(settings, project_id, process)
+    root, cfg = _sdlc_repo(settings, project_id)
     try:
         made: dict[str, str] = factory_flow.publish(cfg, process, list(shown.changes))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    _save_draft(settings, repo_name, process, [])
-    log_action(settings, who, "draft-publish", f"{repo_name}/{process}", [list(r) for r in shown.rows],
+    _save_draft(settings, project_id, process, [])
+    log_action(settings, who, "draft-publish", f"{project_id}/{process}", [list(r) for r in shown.rows],
                {"pr": made["url"]})
     return made
 
@@ -1167,10 +1167,10 @@ class Choice:
     does: str
 
 
-def step_choices(settings: EngineSettings, repo_name: str, process: str) -> list[tuple[str, list[Choice]]]:
+def step_choices(settings: EngineSettings, project_id: str, process: str) -> list[tuple[str, list[Choice]]]:
     """What can be added to a flow, grouped as a person looks for it: the repo's skills, the factory's agents,
     scripts, a person's decision. Only blocks that run where the flow runs."""
-    root, cfg = _sdlc_repo(settings, repo_name)
+    root, cfg = _sdlc_repo(settings, project_id)
     with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
         runs_in = set(project.processes.get(process, {}).get("runs_in", []))
         blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in)]
@@ -1275,10 +1275,10 @@ def form_ops(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
     return form_changes(view, step, form)
 
 
-def skill_text(settings: EngineSettings, repo_name: str, process: str, step: str) -> tuple[str, str, str]:
+def skill_text(settings: EngineSettings, project_id: str, process: str, step: str) -> tuple[str, str, str]:
     """(skill, where it comes from, its SKILL.md as the default branch has it) of an agent step; looked up by step,
     never by a path from the client."""
-    view = flow_view(settings, repo_name, process, with_spend=False)
+    view = flow_view(settings, project_id, process, with_spend=False)
     entry = next((e for e in view.plan if e["id"] == step and e["kind"] == "agent"), None)
     if entry is None or not entry.get("skill"):
         raise OpError(f"{process} has no agent step {step} with a skill")
@@ -1288,19 +1288,19 @@ def skill_text(settings: EngineSettings, repo_name: str, process: str, step: str
         if not path.is_file():
             raise OpError(f"the factory has no skill {skill}")
         return skill, "the factory (every repo has it)", path.read_text()
-    root, cfg = _sdlc_repo(settings, repo_name)
+    root, cfg = _sdlc_repo(settings, project_id)
     for d in cfg.sdlc.skills_dirs:
         shown = subprocess.run(["git", "show", f"{view.ref}:{d}/{skill}/SKILL.md"], cwd=root, capture_output=True,
                                text=True)
         if shown.returncode == 0:
-            return skill, f"{repo_name}, {d}/{skill}", shown.stdout
-    raise OpError(f"{repo_name} has no skill {skill} on {view.ref}")
+            return skill, f"{project_id}, {d}/{skill}", shown.stdout
+    raise OpError(f"{project_id} has no skill {skill} on {view.ref}")
 
 
-def stop_trusting(settings: EngineSettings, repo_name: str, process: str, step: str, who: Who = "cli") -> None:
+def stop_trusting(settings: EngineSettings, project_id: str, process: str, step: str, who: Who = "cli") -> None:
     """D-8 by hand: a trusted step asks again from its next run, at once (run state, not a PR). Trust comes back
     through a new `trusted_since`, once a person's approvals have built the streak again."""
-    entry = next((e for e in flow_view(settings, repo_name, process, with_spend=False).plan if e["id"] == step),
+    entry = next((e for e in flow_view(settings, project_id, process, with_spend=False).plan if e["id"] == step),
                  None)
     if entry is None:
         raise OpError(f"{process} has no step {step}")
@@ -1309,49 +1309,49 @@ def stop_trusting(settings: EngineSettings, repo_name: str, process: str, step: 
     if entry.get("trust_lost"):
         raise OpError(f"{step} already asks again ({entry['trust_lost']['reason']})")
     by = "you on the Desk" if who == "desk" else "you, by hand"
-    factory_runlog.lose_trust(repo_name, process, step, f"stopped by {by}")
-    log_action(settings, who, "trust-stop", f"{repo_name}/{process}/{step}", entry["trusted_since"], "asks again")
+    factory_runlog.lose_trust(project_id, process, step, f"stopped by {by}")
+    log_action(settings, who, "trust-stop", f"{project_id}/{process}/{step}", entry["trusted_since"], "asks again")
 
 
-def flow_skills(settings: EngineSettings, repo_name: str) -> dict[str, str]:
+def flow_skills(settings: EngineSettings, project_id: str) -> dict[str, str]:
     """The repo's own skills on its default branch (name -> what it does): what a new flow can be built from."""
-    root, cfg = _sdlc_repo(settings, repo_name)
+    root, cfg = _sdlc_repo(settings, project_id)
     found: dict[str, str] = factory_flow.skills_at(root, f"origin/{cfg.default_branch}", list(cfg.sdlc.skills_dirs))
     return found
 
 
-def preview_flow(settings: EngineSettings, repo_name: str, process: str, name: str,
+def preview_flow(settings: EngineSettings, project_id: str, process: str, name: str,
                  steps: str) -> dict[str, Any]:
     """The process a step list would make, before anything is written."""
     try:
         parsed = factory_flow.parse_steps(steps)
-        built: dict[str, Any] = factory_flow.build_process(process, name, parsed, flow_skills(settings, repo_name),
+        built: dict[str, Any] = factory_flow.build_process(process, name, parsed, flow_skills(settings, project_id),
                                                            list(factory_sdlc.load_catalog().models))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    if process in schedules.read_committed(_sdlc_repo(settings, repo_name)[0]).processes:
-        raise OpError(f"{repo_name} already has a flow {process}")
+    if process in schedules.read_committed(_sdlc_repo(settings, project_id)[0]).processes:
+        raise OpError(f"{project_id} already has a flow {process}")
     return built
 
 
-def add_flow(settings: EngineSettings, repo_name: str, process: str, name: str, steps: str,
+def add_flow(settings: EngineSettings, project_id: str, process: str, name: str, steps: str,
              who: Who = "cli") -> dict[str, str]:
     """Set a flow up as a PR in the repo (sfactory/flow.py `publish_init`, the same as `factory sdlc init --pr`)."""
-    preview_flow(settings, repo_name, process, name, steps)
-    _, cfg = _sdlc_repo(settings, repo_name)
+    preview_flow(settings, project_id, process, name, steps)
+    _, cfg = _sdlc_repo(settings, project_id)
     try:
         made: dict[str, str] = factory_flow.publish_init(cfg, process, name, factory_flow.parse_steps(steps))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    log_action(settings, who, "sdlc-init", f"{repo_name}/{process}", None, {"steps": steps, "pr": made["url"]})
+    log_action(settings, who, "sdlc-init", f"{project_id}/{process}", None, {"steps": steps, "pr": made["url"]})
     return made
 
 
 # ---- document templates: the factory's, overridden by a project, or its own (sfactory/templates.py) -------------
 
-def templates_view(settings: EngineSettings, repo_name: str) -> list[Any]:
+def templates_view(settings: EngineSettings, project_id: str) -> list[Any]:
     """Every template the repo's flows can use, as its default branch has them."""
-    root, cfg = _sdlc_repo(settings, repo_name)
+    root, cfg = _sdlc_repo(settings, project_id)
     try:
         with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
             return list(factory_templates.available(project.dir).values())
@@ -1359,14 +1359,14 @@ def templates_view(settings: EngineSettings, repo_name: str) -> list[Any]:
         raise OpError(str(e)) from e
 
 
-def override_template(settings: EngineSettings, repo_name: str, name: str, who: Who = "cli") -> dict[str, str]:
+def override_template(settings: EngineSettings, project_id: str, name: str, who: Who = "cli") -> dict[str, str]:
     """Copy the factory's template into the repo's templates folder, as a PR (`factory sdlc template override --pr`)."""
-    found = {t.name: t for t in templates_view(settings, repo_name)}
+    found = {t.name: t for t in templates_view(settings, project_id)}
     if name not in found:
         raise OpError(f"no template {name}")
     if found[name].source != "factory":
-        raise OpError(f"{repo_name} has its own {name} already: change it in the repo")
-    _, cfg = _sdlc_repo(settings, repo_name)
+        raise OpError(f"{project_id} has its own {name} already: change it in the repo")
+    _, cfg = _sdlc_repo(settings, project_id)
     rel = f"{cfg.sdlc.dir}/templates/{name}.md"
 
     def change(tree: Path) -> tuple[list[str], str, str]:
@@ -1381,7 +1381,7 @@ def override_template(settings: EngineSettings, repo_name: str, name: str, who: 
         made: dict[str, str] = factory_flow.publish_change(cfg, f"factory/template-{name}", change)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
-    log_action(settings, who, "template-override", f"{repo_name}/{name}", None, {"pr": made["url"]})
+    log_action(settings, who, "template-override", f"{project_id}/{name}", None, {"pr": made["url"]})
     return made
 
 
@@ -1393,18 +1393,18 @@ def run_actions(run_id: str) -> list[dict[str, Any]]:
 
 # ---- flows run by the engine: by hand, the inbox's answers, events ------------------------------------------------
 
-def _flow_root(settings: EngineSettings, repo_name: str) -> Path:
+def _flow_root(settings: EngineSettings, project_id: str) -> Path:
     for root, name in flow_acts.repo_refs(settings):
-        if name == repo_name:
+        if name == project_id:
             return root
-    raise OpError(f"{repo_name} is not one of the engine's repos")
+    raise OpError(f"{project_id} is not one of the engine's repos")
 
 
 async def run_flow(client: Client, settings: EngineSettings, repo: str, process: str, task: str = "",
                    who: Who = "cli") -> str:
     """Start a run of a flow now (`factory engine flow run`); the run checks the spend switch and budgets itself."""
     root, name, _ = _committed(repo, fetch=True)
-    ref = FlowRef(repo=str(root), repo_name=name, process=process)
+    ref = FlowRef(repo=str(root), project_id=name, process=process)
     with flow_acts.merged(ref) as project:
         if process not in project.processes:
             raise OpError(f"{name} has no flow {process} on its default branch")
@@ -1423,7 +1423,7 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
         if root is None or run.open_step is None:
             continue
         try:
-            with flow_acts.merged(FlowRef(repo=str(root), repo_name=run.project, process=run.process)) as project:
+            with flow_acts.merged(FlowRef(repo=str(root), project_id=run.project, process=run.process)) as project:
                 item = factory_flow.waiting(project, run)
                 if item:
                     item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
@@ -1447,7 +1447,7 @@ def decision_brief(settings: EngineSettings, run_id: str, step: str) -> dict[str
     if run.project not in roots or not Path(run.root).is_dir():
         raise OpError(f"no brief was kept for {step}, and the run's checkout is gone: `factory brief {run_id}`")
     try:
-        with flow_acts.merged(FlowRef(repo=str(roots[run.project]), repo_name=run.project,
+        with flow_acts.merged(FlowRef(repo=str(roots[run.project]), project_id=run.project,
                                       process=run.process)) as project:
             made: dict[str, Any] = factory_brief.build(project, run, step, write=False, records=None)
             return made
@@ -1472,7 +1472,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
             raise OpError("tick every box of the form before you approve: " + "; ".join(left))
     if run.executor != "engine":
         raise OpError("this run is in a developer's session: answer it there")
-    ref = FlowRef(repo=str(_flow_root(settings, run.project)), repo_name=run.project, process=run.process)
+    ref = FlowRef(repo=str(_flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
     workflow_id = await flow_acts.start_flow(
         client, FlowInput(ref=ref, run_id=run_id, task=run.task, trigger="answer", answer_step=step, answer=outcome),
@@ -1540,68 +1540,68 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
 def ci_projects(settings: EngineSettings) -> list[tuple[Path, str]]:
     """(checkout, name) of every project the engine serves, in engine.toml's order: each shows its CI, opted in or
     not."""
-    return [(root, schedules.read_committed(root).name) for root in settings.repo_paths()]
+    return [(root, schedules.read_committed(root).project) for root in settings.repo_paths()]
 
 
-def ci_root(settings: EngineSettings, repo_name: str) -> Path:
+def ci_root(settings: EngineSettings, project_id: str) -> Path:
     for root, name in ci_projects(settings):
-        if name == repo_name:
+        if name == project_id:
             return root
-    raise OpError(f"{repo_name} is not one of the engine's repos")
+    raise OpError(f"{project_id} is not one of the engine's repos")
 
 
-def ci_snapshot(settings: EngineSettings, repo_name: str) -> factory_ci_model.Snapshot:
+def ci_snapshot(settings: EngineSettings, project_id: str) -> factory_ci_model.Snapshot:
     """The project's CI now (the Desk keeps it and reads it again behind its pages)."""
-    return factory_ci.snapshot(ci_root(settings, repo_name))
+    return factory_ci.snapshot(ci_root(settings, project_id))
 
 
-def ci_use(settings: EngineSettings, repo_name: str, order: list[str] | None, who: Who = "cli") -> list[str]:
+def ci_use(settings: EngineSettings, project_id: str, order: list[str] | None, who: Who = "cli") -> list[str]:
     """Set the project's live CI order (None: back to its .factory.toml) and route by it at once; logged."""
-    root = ci_root(settings, repo_name)
+    root = ci_root(settings, project_id)
     try:
         before = factory_ci.live_order(root)
         said: list[str] = list(factory_ci.use(root, order, who=who))
     except (factory_ci_settings.CiSettingsError, factory_ci_providers.ProviderError) as e:
         raise OpError(str(e)) from None
-    log_action(settings, who, "ci-use", repo_name, before or "file", ",".join(order) if order else "file")
+    log_action(settings, who, "ci-use", project_id, before or "file", ",".join(order) if order else "file")
     return said
 
 
-def ci_pipeline(settings: EngineSettings, repo_name: str, pipeline_id: str) -> tuple[Any, Any]:
+def ci_pipeline(settings: EngineSettings, project_id: str, pipeline_id: str) -> tuple[Any, Any]:
     """(the project's CI settings, one pipeline's meaning: its stages, checks and usual times); OpError when it isn't
     among the newest 100."""
     try:
-        ci_settings, found = factory_ci.pipeline(ci_root(settings, repo_name), pipeline_id)
+        ci_settings, found = factory_ci.pipeline(ci_root(settings, project_id), pipeline_id)
     except factory_ci_providers.ProviderError as e:
         raise OpError(str(e)) from None
     if found is None:
-        raise OpError(f"no run {pipeline_id} among {repo_name}'s newest 100")
+        raise OpError(f"no run {pipeline_id} among {project_id}'s newest 100")
     return ci_settings, found
 
 
-def ci_tick(settings: EngineSettings, repo_name: str, who: Who = "cli") -> list[str]:
+def ci_tick(settings: EngineSettings, project_id: str, who: Who = "cli") -> list[str]:
     """One pass of CI control for the project now: route by its order, re-run what is stuck."""
     try:
-        return list(factory_ci.tick(ci_root(settings, repo_name), who=who))
+        return list(factory_ci.tick(ci_root(settings, project_id), who=who))
     except factory_ci_providers.ProviderError as e:
         raise OpError(str(e)) from None
 
 
-def ci_settings_preview(settings: EngineSettings, repo_name: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:
+def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:
     """What a change to the project's [ci] would do, before anything is written: (what, before, after) rows."""
     try:
-        return list(factory_ci.settings_preview(ci_root(settings, repo_name), fields))
+        return list(factory_ci.settings_preview(ci_root(settings, project_id), fields))
     except factory_ci_settings.CiSettingsError as e:
         raise OpError(str(e)) from None
 
 
-def ci_settings_save(settings: EngineSettings, repo_name: str, fields: dict[str, str], who: Who = "cli") -> dict[str, str]:
+def ci_settings_save(settings: EngineSettings, project_id: str, fields: dict[str, str], who: Who = "cli") -> dict[str, str]:
     """The change to the project's [ci] as one PR in the repo; logged with each setting before and after."""
-    root = ci_root(settings, repo_name)
+    root = ci_root(settings, project_id)
     try:
         rows = factory_ci.settings_preview(root, fields)
         made: dict[str, str] = dict(factory_ci.settings_publish(root, fields))
     except (factory_ci_settings.CiSettingsError, factory_ci_providers.ProviderError) as e:
         raise OpError(str(e)) from None
-    log_action(settings, who, "ci-settings", repo_name, [list(r) for r in rows], {"pr": made["url"]})
+    log_action(settings, who, "ci-settings", project_id, [list(r) for r in rows], {"pr": made["url"]})
     return made

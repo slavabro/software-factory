@@ -14,7 +14,8 @@ QA_FLOW = {
     "name": "QA", "runs_in": ["engine"], "triggers": [{"schedule": "0 2 * * *"}, {"manual": True}],
     "steps": [{"id": "check", "block": "factory:verify"}],
 }
-QA_SCHEDULE = "schedule/demo/flow-qa-0"
+PROJECT = "local/demo"  # its id: origin is a local path, so the checkout's folder names it (sfactory/identity.py)
+QA_SCHEDULE = f"schedule/{PROJECT}/flow-qa-0"
 
 
 def git(*args: str, cwd: Path) -> None:
@@ -25,13 +26,13 @@ def make_repo(agent_script: str, extra_toml: str = "") -> tuple[Path, Path, temp
     """(repo, state dir, the temp dir to clean). The agent runs `sh -c <agent_script>` in the worktree."""
     tmp = tempfile.TemporaryDirectory()
     base = Path(tmp.name)
-    origin, repo, state = base / "origin.git", base / "repo", base / "state"
+    origin, repo, state = base / "origin.git", base / "demo", base / "state"
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
     git("init", "-q", "-b", "main", str(repo), cwd=base)
     for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
         git("config", key, value, cwd=repo)
     (repo / ".factory.toml").write_text(
-        f'[repo]\nname = "demo"\n\n[agent]\ncommand = ["sh", "-c", {agent_script!r}]\n{extra_toml}'
+        f'\n[agent]\ncommand = ["sh", "-c", {agent_script!r}]\n{extra_toml}'
     )
     (repo / ".factory/processes").mkdir(parents=True)
     (repo / ".factory/processes/qa.json").write_text(json.dumps(QA_FLOW, indent=2))

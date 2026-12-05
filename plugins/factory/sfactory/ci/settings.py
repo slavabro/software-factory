@@ -34,6 +34,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import identity
 from .model import Kind, Target
 
 PROVIDER = "github-actions"
@@ -87,8 +88,9 @@ class CiSettings:
         return order
 
 
-def default_label(repo_name: str) -> str:
-    return re.sub(r"[^a-z0-9._-]", "-", repo_name.lower())[:38] + "-ci"
+def default_label(project: str) -> str:
+    """A pool's runner label when `[ci.targets.<pool>] label` is not set: the repository's own name, `-ci`."""
+    return re.sub(r"[^a-z0-9._-]", "-", identity.label(project).lower())[:38] + "-ci"
 
 
 def _strings(value: object, where: str) -> tuple[str, ...]:
@@ -99,7 +101,7 @@ def _strings(value: object, where: str) -> tuple[str, ...]:
     raise CiSettingsError(f"{where} must be a label or a list of labels")
 
 
-def parse(raw: object, path: Path | str, repo_name: str) -> CiSettings:
+def parse(raw: object, path: Path | str, project: str) -> CiSettings:
     """`[ci]` as read from TOML (None when absent); CiSettingsError names the file and the key."""
     if raw is None:
         return CiSettings()
@@ -113,7 +115,7 @@ def parse(raw: object, path: Path | str, repo_name: str) -> CiSettings:
     provider = raw.get("provider", PROVIDER)
     if provider not in PROVIDERS:
         raise CiSettingsError(f"{path}: ci.provider must be one of {', '.join(sorted(PROVIDERS))}")
-    targets = _targets(raw.get("targets"), path, repo_name)
+    targets = _targets(raw.get("targets"), path, project)
     order_raw = raw.get("order", ["hosted"] if "hosted" in targets else list(targets)[:1])
     if not isinstance(order_raw, list) or not all(isinstance(t, str) for t in order_raw):
         raise CiSettingsError(f"{path}: ci.order must be a list of target names")
@@ -168,7 +170,7 @@ def _checks(raw: object, path: Path | str) -> tuple[tuple[str, str], ...]:
     return tuple((k, v.strip()) for k, v in raw.items())
 
 
-def _targets(raw: object, path: Path | str, repo_name: str) -> dict[str, Target]:
+def _targets(raw: object, path: Path | str, project: str) -> dict[str, Target]:
     if raw is None:
         return {"hosted": hosted()}
     if not isinstance(raw, dict) or not raw:
@@ -194,7 +196,7 @@ def _targets(raw: object, path: Path | str, repo_name: str) -> dict[str, Target]
             heavy = _strings(body.get("heavy", HOSTED_HEAVY), f"{where}.heavy")
             out[name] = Target(name, kind, light, heavy)
             continue
-        label = body.get("label", default_label(repo_name))
+        label = body.get("label", default_label(project))
         if not isinstance(label, str) or not LABEL.match(label) or label.lower() in RESERVED_LABELS:
             raise CiSettingsError(f"{where}.label: letters, digits, '.', '_' or '-', at most 41 characters, and not "
                                   f"one of {', '.join(sorted(RESERVED_LABELS))}")

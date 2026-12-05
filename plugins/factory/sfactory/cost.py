@@ -82,8 +82,8 @@ class Settings:
         notes, found = [], {}
         if current is not None and (current / config_mod.CONFIG_NAME).is_file():
             cfg = config_mod.load(current)
-            projects[cfg.name] = cfg.cost
-            found[cfg.name] = str(current)
+            projects[cfg.project] = cfg.cost
+            found[cfg.project] = str(current)
         for project, root in (roots or {}).items():
             if project in projects or not root or not (Path(root) / config_mod.CONFIG_NAME).is_file():
                 continue

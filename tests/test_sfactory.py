@@ -159,7 +159,6 @@ class ConfigAndTaskTests(Repo):
         self.assertEqual(config.default_branch(self.root), "trunk")  # an unknown key doesn't stop this read
         write(self.root, ".factory.toml", "not = [toml")
         self.assertEqual(config.default_branch(self.root), "main")
-        self.assertEqual(config.repo_name(self.root), self.root.resolve().name)
 
     def test_default_tools_deny_merge_and_default_branch_push(self):
         argv = runner.agent_argv(config.load(self.root), "/x")

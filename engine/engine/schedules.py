@@ -41,7 +41,7 @@ from temporalio.client import (
 from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError
 
-from engine.factory import config, events, flow
+from engine.factory import config, events, flow, identity
 from engine.models import FlowInput, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
 
@@ -62,7 +62,7 @@ class Desired:
 @dataclass
 class Wanted:
     schedules: dict[str, Desired] = field(default_factory=dict)
-    unreadable: dict[str, Problem] = field(default_factory=dict)  # repo name → why its schedules were left alone
+    unreadable: dict[str, Problem] = field(default_factory=dict)  # project id → why its schedules were left alone
     github: bool = False  # some flow listens for a GitHub event: the event reader runs
     ci: bool = False  # some project declares [ci]: CI control runs
 
@@ -91,7 +91,7 @@ class Problem:
 class Committed:
     """A repo as its already-fetched default branch sets it up: the one read behind reconcile, status and the Desk."""
     root: Path
-    name: str
+    project: str  # its repository id (sfactory/identity.py)
     ref: str  # origin/<default>
     cfg: Any = None  # sfactory Config; None when there is a problem
     processes: dict[str, dict[str, Any]] = field(default_factory=dict)  # flow id → the flow as merged
@@ -103,10 +103,10 @@ def read_committed(root: Path) -> Committed:
     status or the Desk, stays local and quick) and never raises: one repo's problem never hides another repo."""
     root = root.expanduser().resolve()
     if not root.is_dir():
-        return Committed(root, root.name, "", problem=Problem(
+        return Committed(root, identity.of(root) if root.parent.is_dir() else root.name, "", problem=Problem(
             "checkout", "its checkout is gone", f"{root} is not a folder",
             "Clone it there again, or remove the repo from the engine. Until then its schedules stay as they are."))
-    name, ref = config.repo_name(root), f"origin/{config.default_branch(root)}"
+    name, ref = identity.of(root), f"origin/{config.default_branch(root)}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True).returncode:
         return Committed(root, name, ref, problem=Problem(
             "checkout", "its default branch can't be found", f"{ref} is not in {root}",
@@ -128,11 +128,11 @@ def read_committed(root: Path) -> Committed:
         with flow.at_ref(root, ref) as project:
             processes = dict(project.processes)
     except Exception as e:  # noqa: BLE001 — a broken SDLC folder
-        return Committed(root, cfg.name, ref, problem=Problem(
+        return Committed(root, cfg.project, ref, problem=Problem(
             "flows", "its flows can't be read", str(e)[:400],
-            f"Fix {cfg.sdlc.dir}/ on its default branch in a PR to {cfg.name}: `factory sdlc check` in its checkout "
+            f"Fix {cfg.sdlc.dir}/ on its default branch in a PR to {cfg.project}: `factory sdlc check` in its checkout "
             "says what and where. Until it merges, its schedules stay as they are."))
-    return Committed(root, cfg.name, ref, cfg, processes)
+    return Committed(root, cfg.project, ref, cfg, processes)
 
 
 def desired(settings: EngineSettings) -> Wanted:
@@ -145,13 +145,13 @@ def desired(settings: EngineSettings) -> Wanted:
         repo = read_committed(root)
         if repo.problem is not None:
             if repo.problem.kind != "not opted in":  # a repo that opted out has no schedules
-                out.unreadable[repo.name] = repo.problem  # one repo's problem never touches the others' schedules
+                out.unreadable[repo.project] = repo.problem  # one repo's problem never touches the others' schedules
             continue
         out.github |= bool(flow.events_listened(repo.processes) & set(events.GITHUB_EVENTS))
         out.ci |= bool(repo.cfg.ci.declared)
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in repo.processes[pid].get("runs_in", []):
-                fref = FlowRef(repo=str(root), repo_name=repo.name, process=pid)
+                fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
                 out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron)
     return out
 

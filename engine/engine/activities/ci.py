@@ -23,7 +23,7 @@ def declared(root: Path) -> tuple[str, bool]:
     if root.is_dir():
         fetch_default(root)
     repo = read_committed(root)
-    return repo.name, repo.problem is None and bool(repo.cfg.ci.declared)
+    return repo.project, repo.problem is None and bool(repo.cfg.ci.declared)
 
 
 class CiActivities:

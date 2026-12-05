@@ -44,16 +44,17 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
+from . import identity
 from . import org as org_mod
 from .runner import HOME
 
 # Where factory runs work (one owner each: sfactory/runner.py `run`, engine/engine/activities/repo.py `resolve`).
-RUNS = HOME / "runs"  # <repo>/<capability>-<YYYYmmdd>-<HHMM>
-ENGINE_WORKTREES = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "worktrees"  # <repo>/<team>/<run>
+RUNS = HOME / "runs"  # <project slug>/<capability>-<YYYYmmdd>-<HHMM>
+ENGINE_WORKTREES = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "worktrees"  # <project slug>/<team>/<run>
 DB = HOME / "usage.db"
 CACHE = HOME / "usage"  # the page and the saved budget state
 PROJECTS = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser() / "projects"
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"  # 4: a project is its repository id (sfactory/identity.py)
 _RUN_DIR = re.compile(r"^(?P<cap>.+)-\d{8}-\d{4}$")
 _COMMAND = re.compile(r"<command-name>/?([^<\s]+)\s*</command-name>")
 RESET_COMMANDS = {"clear"}  # a typed /clear starts a new context: the stage resets to Direct
@@ -253,12 +254,6 @@ def _git_root(path: Path) -> Path | None:
     return common.parent if common.name == ".git" else None
 
 
-def _repo_name(root: Path) -> str:
-    try:
-        name = tomllib.loads((root / ".factory.toml").read_text()).get("repo", {}).get("name")
-        return str(name) if name else root.name
-    except (OSError, ValueError):
-        return root.name
 
 
 def resolve_repo(cwd: str) -> Where:
@@ -276,13 +271,13 @@ def resolve_repo(cwd: str) -> Where:
                 m = _RUN_DIR.match(cap)
                 cap = m.group("cap") if m else cap
             root = _git_root(path) if path.is_dir() else None
-            return Where(rel[0], cap, str(root) if root else None)
+            return Where(identity.from_slug(rel[0]) or rel[0], cap, str(root) if root else None)
     probe = path
     while not probe.is_dir() and probe != probe.parent:
         probe = probe.parent
     root = _git_root(probe) if probe.is_dir() else None
     if root:
-        return Where(_repo_name(root), None, str(root))
+        return Where(identity.of(root), None, str(root))
     if probe == Path.home():
         return Where("home")
     return Where(probe.name or "/")

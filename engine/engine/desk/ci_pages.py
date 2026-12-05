@@ -14,7 +14,7 @@ from typing import Any, TypeAlias
 from urllib.parse import urlencode
 
 from engine.desk.kept import Read
-from engine.desk.pages import (Col, actions, ago, confirm_button, confirm_page, details, e, empty, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, project_label, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
 from engine.factory import ci_model, ci_view, ci_words, ui_fmt
 from engine.settings import EngineSettings
@@ -117,7 +117,7 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Read[Snapshot]]], no
     for name, read in rows:
         snap = read.value
         if snap is None:
-            projects.append([link(project_url(name), name), mark("unknown") + f' <span class="note">'
+            projects.append([link(project_url(name), project_label(name)), mark("unknown") + f' <span class="note">'
                              f'{e(read.error or "not read yet")}</span>', "", "", ""])
             continue
         stale = f' <span class="note">(last read {e(ago(read.age()))}: {e(read.error)})</span>' if read.error else ""
@@ -126,7 +126,7 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Read[Snapshot]]], no
         stuck += len(snap.stuck)
         order = " → ".join(e(t) for t in snap.order) + (' <span class="note">(live)</span>'
                                                          if snap.order_source == "live" else "")
-        projects.append([link(project_url(name), name) + stale
+        projects.append([link(project_url(name), project_label(name)) + stale
                          + f'<div class="note">{link(project_url(name) + "#settings", "Settings")}</div>',
                          target_word(snap, snap.current) + " " + (health_mark(snap, snap.current) if h else ""),
                          order + ("" if snap.steered else ' <span class="note">shown only: no [ci]</span>'),
@@ -145,7 +145,7 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Read[Snapshot]]], no
 def pipelines_table(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with_project: bool = False) -> str:
     out = []
     for name, snap, p in rows:
-        cells = [link(project_url(name), name)] if with_project else []
+        cells = [link(project_url(name), project_label(name))] if with_project else []
         cells += [state_mark(p.state), f'{link(pipeline_url(name, p.id), p.workflow)}<div class="note">'
                   f'{e(p.title[:80])}</div>', f"<code>{e(p.branch[:40])}</code>", progress(snap.views.get(p.id)),
                   duration(p.took()), e(ago(now - p.created) if p.created else "—")]
@@ -173,7 +173,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Read[Snapshot], f
     snap = read.value
     if snap is None:
         body = f'<p class="alert">{mark("unknown")} {e(read.error or "not read yet")}</p>'
-        return layout(f"{name} · CI", "/ci", settings, None, body, crumbs)
+        return layout(f"{project_label(name)} · CI", "/ci", settings, None, body, crumbs)
     stale = (f'<p class="alert">{mark("unknown", "Not current")} the last read failed {e(ago(read.age()))}: '
              f"{e(read.error)}</p>" if read.error else "")
     note_line = f'<p class="alert">{mark("unknown", "Note")} {e(snap.error)}</p>' if snap.error else ""
@@ -195,7 +195,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Read[Snapshot], f
     body += mechanics([("CI system", e(snap.provider)),
                        ("Gate", e(snap.gate) if snap.gate else "none named ([ci] gate)"),
                        ("Order from", "the Desk (live)" if snap.order_source == "live" else ".factory.toml")])
-    return layout(f"{name} · CI", "/ci", settings, None, body, crumbs)
+    return layout(f"{project_label(name)} · CI", "/ci", settings, None, body, crumbs)
 
 
 def targets_section(snap: Snapshot, name: str, form: str) -> str:
@@ -300,7 +300,7 @@ def stuck_item(name: str, s: Stuck) -> str:
 
 def ci_pipeline_page(settings: EngineSettings, name: str, gate: str, view: View, now: float) -> str:
     p = view.pipeline
-    crumbs = f'<p class="crumbs">{link("/ci", "CI")} › {link(project_url(name), name)} ›</p>'
+    crumbs = f'<p class="crumbs">{link("/ci", "CI")} › {link(project_url(name), project_label(name))} ›</p>'
     said = e(ci_view.verdict(view, gate, now))
     slowest = view.slowest(now)
     if slowest is not None and p.state.finished and len(view.checks()) > 1:
@@ -381,7 +381,7 @@ def confirm_ci_use(settings: EngineSettings, name: str, snap: Snapshot | None, o
         hosted = [t for t, x in snap.targets.items() if x.kind.value == "hosted" and t in order.split(",")]
         if hosted:
             costs = "<p>Runs on the CI system's runners spend its minutes; runs on your own runners spend none.</p>"
-    body = (f"<p>Set the order {e(name)}'s CI tries its targets in to {what}. New runs go to the first healthy one at "
+    body = (f"<p>Set the order {e(project_label(name))}'s CI tries its targets in to {what}. New runs go to the first healthy one at "
             "once; runs still waiting on a target CI leaves are re-run there within a minute.</p>" + costs)
     return confirm_page(settings, "Change where CI runs?", body, "ci-use", {"repo": name, "order": order},
                         "Change the order", form, back)
@@ -393,7 +393,7 @@ def confirm_ci_settings(settings: EngineSettings, name: str, rows: list[tuple[st
     tbl = table([Col("", phone=False), Col("Now"), Col("After")],
                 [[f"<strong>{e(what)}</strong>", _lines(before), f"<strong>{_lines(after)}</strong>"]
                  for what, before, after in rows])
-    body = (f"<p><strong>{e(name)}</strong> · <code>.factory.toml</code> [ci]</p>{tbl}"
+    body = (f"<p><strong>{e(project_label(name))}</strong> · <code>.factory.toml</code> [ci]</p>{tbl}"
             "<p class=\"note\">This opens one PR that changes only the [ci] table (and the router workflow when its "
             "fallback changes). Runs read the default branch, so it applies once you merge it.</p>")
     title = "Open a PR for this change?" if len(rows) == 1 else f"Open a PR for these {len(rows)} changes?"

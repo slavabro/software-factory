@@ -20,7 +20,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
-from sfactory import config, flow, runlog, sdlc, usage  # noqa: E402
+from sfactory import config, flow, identity, runlog, sdlc, usage  # noqa: E402
+
+SHOP = "local/shop"  # make_project's id: its origin is a local path, so the checkout's folder names it
 from test_cost import Sandbox, at, turn, typed  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -57,7 +59,7 @@ def make_project(base: Path, processes: dict | None = None, toml: str = "") -> P
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
     files = {
-        ".factory.toml": toml or '[repo]\nname = "shop"\n[verify]\ncommands = ["test -f built"]\n',
+        ".factory.toml": toml or '[verify]\ncommands = ["test -f built"]\n',
         ".gitignore": "hooks.log\nbuilt\n",
         "scripts/ready.sh": READY,
         ".claude/skills/design-task/SKILL.md": "---\nname: design-task\ndescription: x\n---\n",
@@ -74,7 +76,7 @@ def make_project(base: Path, processes: dict | None = None, toml: str = "") -> P
     git("commit", "-qm", "seed", cwd=seed)
     git("remote", "add", "origin", str(origin), cwd=seed)
     git("push", "-q", "origin", "main", cwd=seed)
-    repo = base / "repo"
+    repo = base / "shop"  # its id: local/shop (its origin is a local path)
     subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
     for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
         git("config", key, value, cwd=repo)  # CI runners have no git identity of their own
@@ -136,7 +138,7 @@ class PlanTests(Base):
         self.assertEqual(flow.step_minutes(entry(30, "catalog"), {}), 30)
 
     def test_a_run_keeps_its_event_data_and_depth(self):
-        run = runlog.start("shop", "/x", "feature", event="pr.merged", data={"pr": "7"}, depth=2)
+        run = runlog.start(SHOP, "/x", "feature", event="pr.merged", data={"pr": "7"}, depth=2)
         got = runlog.get(run.id)
         self.assertEqual((got.event, got.data, got.depth), ("pr.merged", {"pr": "7"}, 2))
         runlog.set_root(run.id, "/y")
@@ -160,7 +162,7 @@ class RunTests(Base):
             yield project
 
     def test_a_whole_run_with_actions_a_human_loop_and_a_check_that_goes_back(self):
-        run = runlog.start("shop", str(self.repo), "feature", task="T-7", session="s9")
+        run = runlog.start(SHOP, str(self.repo), "feature", task="T-7", session="s9")
         with self.merged() as p:
             nxt = flow.advance(p, run)
             self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["attempt"]), ("design", "conversation", 1))
@@ -211,7 +213,7 @@ class RunTests(Base):
         strict = json.loads(json.dumps(FEATURE))
         strict["steps"][0]["before"] = [{"name": "gate", "run": "echo no >&2; exit 3"}]
         repo = make_project(self.base / "strict", {"feature": strict})
-        run = runlog.start("shop", str(repo), "feature")
+        run = runlog.start(SHOP, str(repo), "feature")
         with flow.at_ref(repo, "origin/main") as p:
             began = flow.begin(p, run.id, "design")
             self.assertFalse(began["ok"])
@@ -219,13 +221,13 @@ class RunTests(Base):
             self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
 
     def test_a_check_out_of_retries_fails_the_run_and_a_rejection_ends_it(self):
-        run = runlog.start("shop", str(self.repo), "feature")
+        run = runlog.start(SHOP, str(self.repo), "feature")
         with self.merged() as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "rejected")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "rejected")
-        run = runlog.start("shop", str(self.repo), "feature")
+        run = runlog.start(SHOP, str(self.repo), "feature")
         with self.merged() as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
@@ -244,7 +246,7 @@ class RunTests(Base):
             (self.repo / ".factory/processes/feature.json").write_text(json.dumps(proc, indent=2) + "\n")
             git("commit", "-qam", f"verify: {on_fail}", cwd=self.repo)
             git("push", "-q", "origin", "main", cwd=self.repo)
-            run = runlog.start("shop", str(self.repo), "feature")
+            run = runlog.start(SHOP, str(self.repo), "feature")
             with self.merged() as p:
                 flow.begin(p, run.id, "design")
                 flow.end(p, run.id, "design", "ok")
@@ -259,7 +261,7 @@ class RunTests(Base):
         quiet = json.loads(json.dumps(FEATURE))
         quiet["steps"][1]["asks"] = "never"
         repo = make_project(self.base / "quiet", {"feature": quiet})
-        run = runlog.start("shop", str(repo), "feature")
+        run = runlog.start(SHOP, str(repo), "feature")
         with flow.at_ref(repo, "origin/main") as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
@@ -272,7 +274,7 @@ class RunTests(Base):
         (self.repo / ".factory/processes/feature.json").write_text(json.dumps(changed))
         with self.merged() as p:
             self.assertEqual(flow.plan(p, "feature")[2]["model"], "sonnet")
-            self.assertEqual(p.cfg.name, "shop")
+            self.assertEqual(p.cfg.project, identity.of(self.repo))  # the extracted tree keeps its repository's id
 
     def test_the_cli_drives_a_run_with_json_and_exit_codes(self):
         cfg = config.load(self.repo)
@@ -331,12 +333,12 @@ class SpendTests(Sandbox):
         def ts(minute):
             return (day + dt.timedelta(minutes=minute)).isoformat()
 
-        run = runlog.Run(id="r", project="shop", root=str(root), process="feature", task="", session="s2",
+        run = runlog.Run(id="r", project=SHOP, root=str(root), process="feature", task="", session="s2",
                          executor="session", billing="billed", started=ts(10), ended=ts(17), result="ok", steps=[
                              runlog.StepRow(1, "design", 1, ts(10), ts(12), "ok", "opus"),
                              runlog.StepRow(2, "build", 1, ts(13), ts(15), "ok", "sonnet")])
         project = sdlc.load(config.load(root))
-        records = usage.records(stage_skills={"shop": flow.stage_skills(project)})
+        records = usage.records(stage_skills={SHOP: flow.stage_skills(project)})
         got = flow.spend(project, "feature", records, [run])
         steps = {s["id"]: s["spend"] for s in got["steps"]}
         self.assertEqual(steps["design"]["input"], 1000 + 10 + 100)
@@ -467,7 +469,7 @@ def bare_project(base: Path) -> Path:
     git("commit", "-qm", "seed", cwd=seed)
     git("remote", "add", "origin", str(origin), cwd=seed)
     git("push", "-q", "origin", "main", cwd=seed)
-    repo = base / "repo"
+    repo = base / "shop"  # its id: local/shop (its origin is a local path)
     subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
     for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
         git("config", key, value, cwd=repo)
@@ -549,12 +551,12 @@ class TimelineTests(Base):
         self.assertEqual([e["face"] for e in flow.plan(project, "feature")], ["agent", "gate", "agent", "script"])
         day = dt.datetime(2026, 11, 17, 10, tzinfo=dt.timezone.utc)
         ts = lambda m: (day + dt.timedelta(minutes=m)).isoformat()
-        run = runlog.Run(id="r", project="shop", root=str(repo), process="feature", task="T-1", session="s2",
+        run = runlog.Run(id="r", project=SHOP, root=str(repo), process="feature", task="T-1", session="s2",
                          executor="session", billing="plan", started=ts(0), ended=ts(10), result="ok", steps=[
                              runlog.StepRow(1, "design", 1, ts(0), ts(4), "ok", ""),
                              runlog.StepRow(2, "build", 1, ts(5), ts(9), "ok", "sonnet")])
         rec = lambda m, sid, usd: usage.UsageRecord(
-            ts=day + dt.timedelta(minutes=m), project="shop", department="", agent="", process="", task="",
+            ts=day + dt.timedelta(minutes=m), project=SHOP, department="", agent="", process="", task="",
             model="claude-sonnet-5-5", input_tokens=100, output_tokens=0, cache_write_tokens=0, cache_read_tokens=0,
             cost_usd=usd, session_id=sid)
         got = flow.run_timelines([run], [rec(1, "s2", 0.5), rec(6, "s2", 0.25), rec(6, "other", 9.0)])[0]
@@ -671,13 +673,13 @@ class EventTests(Base):
         trusting["steps"][1]["asks"] = "until-trusted"
         repo = make_project(self.base, {"feature": trusting})
         for answer in ("changes", "approved", "approved"):
-            run = runlog.start("shop", str(repo), "feature")
+            run = runlog.start(SHOP, str(repo), "feature")
             with flow.at_ref(repo, "origin/main") as p:
                 flow.begin(p, run.id, "design")
                 flow.end(p, run.id, "design", "ok")
                 flow.answer(p, run.id, "approve", answer)
-        self.assertEqual(runlog.streak("shop", "feature", "approve"), 2)
-        run = runlog.start("shop", str(repo), "feature")
+        self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 2)
+        run = runlog.start(SHOP, str(repo), "feature")
         with flow.at_ref(repo, "origin/main") as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
@@ -685,21 +687,21 @@ class EventTests(Base):
             self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "approve")  # still asks
         trusting["steps"][1]["trusted_since"] = "2026-11-30"
         trusted = make_project(self.base / "t", {"feature": trusting})
-        run = runlog.start("shop", str(trusted), "feature")
+        run = runlog.start(SHOP, str(trusted), "feature")
         with flow.at_ref(trusted, "origin/main") as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")  # approved itself
             self.assertTrue(runlog.get(run.id).steps[-1].auto)  # marked: never a person's approval
-            self.assertEqual(runlog.streak("shop", "feature", "approve"), 2)
+            self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 2)
             # D-8: what it let through went wrong, so it loses its trust at once, with the reason
             flow.begin(p, run.id, "build")
             flow.end(p, run.id, "build", "failed")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
-        lost = runlog.trust_lost("shop", "feature", "approve")
+        lost = runlog.trust_lost(SHOP, "feature", "approve")
         self.assertIn(f"run {run.id} ended failed after this step approved itself", lost["reason"])
-        self.assertEqual(runlog.streak("shop", "feature", "approve"), 0)  # the streak starts again
-        run = runlog.start("shop", str(trusted), "feature")
+        self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 0)  # the streak starts again
+        run = runlog.start(SHOP, str(trusted), "feature")
         with flow.at_ref(trusted, "origin/main") as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
@@ -708,9 +710,9 @@ class EventTests(Base):
             self.assertEqual(gate["trust_lost"]["run"], lost["run"])  # what the Desk and the inbox show
             self.assertFalse(flow.passes(gate))
             flow.answer(p, run.id, "approve", "approved")
-        self.assertEqual(runlog.streak("shop", "feature", "approve"), 1)
+        self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 1)
         # a run stopped by hand says nothing about the checkpoint
-        flow_run = runlog.start("shop", str(trusted), "feature")
+        flow_run = runlog.start(SHOP, str(trusted), "feature")
         runlog.finish(flow_run.id, "stopped")
         self.assertEqual(flow.miss(runlog.get(flow_run.id), {}), [])
         bad = json.loads(json.dumps(FEATURE))

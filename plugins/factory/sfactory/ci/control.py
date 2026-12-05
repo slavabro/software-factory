@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config as config_mod
+from .. import identity
 from . import policy
 from . import view as view_mod
 from . import write as write_mod
@@ -55,17 +56,17 @@ def project(root: Path) -> Project:
     """The project's CI settings as its default branch has them (what every run uses)."""
     root = root.expanduser().resolve()
     cfg = config_mod.load_committed(root)
-    return Project(root, cfg.name, cfg.ci, cfg.default_branch)
+    return Project(root, cfg.project, cfg.ci, cfg.default_branch)
 
 
 # ---- memory between ticks ------------------------------------------------------------------------------------------
 
-def _memory_path(name: str) -> Path:
-    return state_dir() / f"{name}.json"
+def _memory_path(project: str) -> Path:
+    return state_dir() / f"{identity.slug(project)}.json"
 
 
-def _moves_path(name: str) -> Path:
-    return state_dir() / f"{name}.moves.jsonl"
+def _moves_path(project: str) -> Path:
+    return state_dir() / f"{identity.slug(project)}.moves.jsonl"
 
 
 def read_memory(name: str) -> dict:

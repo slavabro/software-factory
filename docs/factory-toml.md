@@ -3,9 +3,12 @@
 A repo opts into the factory with a `.factory.toml` at its root. Every key is optional; the defaults suit a plain
 repo with `make ci`. `factory config` prints the resolved result.
 
+A project is its repository: its id is read from the checkout's `origin` remote (`owner/repo` on GitHub,
+`host/group/repo` elsewhere; `local/<folder>` without a remote), the same on every machine, and names its runs, logs,
+schedules, costs and Desk pages (docs/designs/fleet.md). There is no key for it.
+
 ```toml
 [repo]
-name = "my-repo"              # default: the directory name (used for run dirs, logs, scheduler labels)
 default_branch = "main"
 
 [verify]

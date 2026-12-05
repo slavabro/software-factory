@@ -13,7 +13,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from . import costconfig
+from . import costconfig, identity
 from .ci import settings as ci_settings
 
 CONFIG_NAME = ".factory.toml"
@@ -152,7 +152,7 @@ class Efficiency:
 @dataclass
 class Config:
     root: Path
-    name: str = ""
+    project: str = ""  # the repository's id, the same on every machine (sfactory/identity.py)
     default_branch: str = "main"
     verify: list[str] = field(default_factory=lambda: ["make ci"])  # proves the code still works
     # Tasks: "factory" = the factory's task system (docs/tasks/, `factory task`); "commands" = new/exists below.
@@ -191,7 +191,7 @@ class ConfigError(ValueError):
 
 
 SECTIONS = {
-    "repo": {"name", "default_branch"},
+    "repo": {"default_branch"},
     "verify": {"commands"},
     "tasks": {"system", "new", "exists", "legacy_duplicate_ids", "id_pattern"},
     "worktree": {"setup", "path"},
@@ -300,10 +300,6 @@ def _lenient_repo_key(root: Path, key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def repo_name(root: Path) -> str:
-    """The repo's name when its committed config can't be read (to name what was left alone): leniently, else the
-    directory's name."""
-    return _lenient_repo_key(root, "name") or root.resolve().name
 
 
 def default_branch(root: Path) -> str:
@@ -329,13 +325,12 @@ def committed(root: Path, ref: str) -> bool:
 
 def parse(root: Path, text: str | None, path: Path) -> Config:
     root = root.resolve()
-    cfg = Config(root=root, name=root.name)
+    cfg = Config(root=root, project=identity.of(root))
     if text is None:
         return cfg
     raw = tomllib.loads(text)
     _check(raw, path)
     repo = raw.get("repo", {})
-    cfg.name = str(repo.get("name", cfg.name))
     cfg.default_branch = str(repo.get("default_branch", cfg.default_branch))
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
     tasks = raw.get("tasks", {})
@@ -371,11 +366,11 @@ def parse(root: Path, text: str | None, path: Path) -> Config:
     for key, value in raw.get("efficiency", {}).items():
         setattr(cfg.efficiency, key, value)
     try:
-        cfg.cost = costconfig.parse(raw, path, owner_repo=cfg.name)
+        cfg.cost = costconfig.parse(raw, path, owner_repo=cfg.project)
     except costconfig.CostConfigError as exc:
         raise ConfigError(str(exc)) from None
     try:
-        cfg.ci = ci_settings.parse(raw.get("ci"), path, cfg.name)
+        cfg.ci = ci_settings.parse(raw.get("ci"), path, cfg.project)
     except ci_settings.CiSettingsError as exc:
         raise ConfigError(str(exc)) from None
     return cfg

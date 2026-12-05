@@ -216,7 +216,7 @@ class Delivery(unittest.TestCase):
         self.assertFalse(any(c[:2] == ["release", "create"] for c in self.calls()))
 
     def test_land_is_gone_and_an_agent_may_not_publish_a_release(self):
-        (self.repo / ".factory.toml").write_text('[repo]\nname = "shop"\n[land]\nwith = "skill:land"\n')
+        (self.repo / ".factory.toml").write_text('[land]\nwith = "skill:land"\n')
         with self.assertRaisesRegex(config.ConfigError, "land"):
             config.load(self.repo)
         self.assertIn("Bash(factory step publish-release*)", config.DEFAULT_DISALLOWED_TOOLS)

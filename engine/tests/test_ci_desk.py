@@ -159,39 +159,39 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         status, _, body = self.get("/ci")
         self.assertEqual(status, 200)
         self.assertIn('aria-current="page">CI', body)
-        self.assertEqual(self.get("/ci/project?repo=demo")[0], 200)
+        self.assertEqual(self.get("/ci/project?repo=local/demo")[0], 200)
         self.assertEqual(self.get("/ci/project?repo=elsewhere")[0], 404)
 
     def test_the_order_changes_only_after_its_confirm_page_and_as_the_desk(self):
-        status, headers, _ = self.post("ci-use", repo="demo", order="hosted,pool")
+        status, headers, _ = self.post("ci-use", repo="local/demo", order="hosted,pool")
         self.assertEqual(status, 303)
         self.assertTrue(headers["location"].startswith("/confirm?"))
         ops.ci_use.assert_not_called()  # type: ignore[attr-defined]
         status, _, body = self.get(headers["location"])
         self.assertIn("Change where CI runs?", body)
-        page = self.follow("ci-use", repo="demo", order="hosted,pool", confirmed="yes")
-        ops.ci_use.assert_called_once_with(self.settings, "demo", ["hosted", "pool"], who="desk")  # type: ignore[attr-defined]
+        page = self.follow("ci-use", repo="local/demo", order="hosted,pool", confirmed="yes")
+        ops.ci_use.assert_called_once_with(self.settings, "local/demo", ["hosted", "pool"], who="desk")  # type: ignore[attr-defined]
         self.assertIn("Order set", page)
-        self.follow("ci-use", repo="demo", order="default", confirmed="yes")
+        self.follow("ci-use", repo="local/demo", order="default", confirmed="yes")
         self.assertEqual(ops.ci_use.call_args.args[2], None)  # type: ignore[attr-defined]
 
     def test_ci_settings_open_a_pr_only_after_the_review_and_as_the_desk(self):
-        status, headers, _ = self.post("ci-settings", repo="demo", stall_minutes="15")
+        status, headers, _ = self.post("ci-settings", repo="local/demo", stall_minutes="15")
         self.assertEqual(status, 303)
         _, _, review = self.get(headers["location"])
         self.assertIn("Stuck after (minutes)", review)
         ops.ci_settings_save.assert_not_called()  # type: ignore[attr-defined]
-        page = self.follow("ci-settings", repo="demo", stall_minutes="15", confirmed="yes")
-        ops.ci_settings_save.assert_called_once_with(self.settings, "demo", {"stall_minutes": "15"}, who="desk")  # type: ignore[attr-defined]
+        page = self.follow("ci-settings", repo="local/demo", stall_minutes="15", confirmed="yes")
+        ops.ci_settings_save.assert_called_once_with(self.settings, "local/demo", {"stall_minutes": "15"}, who="desk")  # type: ignore[attr-defined]
         self.assertIn("PR opened", page)
         self.assertIn("https://example.com/pr/9", page)
         ops.ci_settings_preview.return_value = []  # type: ignore[attr-defined]
-        status, headers, _ = self.post("ci-settings", repo="demo", stall_minutes="10")
+        status, headers, _ = self.post("ci-settings", repo="local/demo", stall_minutes="10")
         self.assertIn("Nothing to change", self.get(headers["location"])[2])
 
     def test_rerunning_what_is_stuck_needs_no_confirm(self):
-        page = self.follow("ci-tick", repo="demo")
-        ops.ci_tick.assert_called_once_with(self.settings, "demo", who="desk")  # type: ignore[attr-defined]
+        page = self.follow("ci-tick", repo="local/demo")
+        ops.ci_tick.assert_called_once_with(self.settings, "local/demo", who="desk")  # type: ignore[attr-defined]
         self.assertIn("Checked", page)
 
 

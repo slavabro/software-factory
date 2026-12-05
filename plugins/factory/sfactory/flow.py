@@ -102,7 +102,7 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
             out.append(_entry(project, step, ""))
     for entry in out:  # D-8: a trusted step that lost its trust since asks again, with the reason
         if entry["kind"] == "human" and entry.get("trusted_since"):
-            lost = runlog.trust_lost(project.cfg.name, pid, entry["id"])
+            lost = runlog.trust_lost(project.cfg.project, pid, entry["id"])
             entry["trust_lost"] = lost if lost and lost["at"][:10] >= str(entry["trusted_since"]) else None
     return out
 
@@ -562,7 +562,7 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
                 windows.setdefault(key, []).append((begun, ended, s.step, run.billing, run.id))
     buckets = {e["id"]: _bucket() for e in entries}
     outside, total = _bucket(), _bucket()
-    mine = [r for r in records if r.project == project.cfg.name and r.source == "session"]
+    mine = [r for r in records if r.project == project.cfg.project and r.source == "session"]
     relevant: set[str] = {k for k in windows if not k.startswith("/")}
     relevant |= {r.session_id for r in mine if r.skill in by_skill}
     roots = [k for k in windows if k.startswith("/")]
@@ -585,7 +585,7 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
             _add(outside, r, "plan")
             _add(total, r, "plan")
     return {
-        "project": project.cfg.name, "process": pid, "name": project.processes[pid].get("name", pid),
+        "project": project.cfg.project, "process": pid, "name": project.processes[pid].get("name", pid),
         "steps": [{"id": e["id"], "name": e["name"], "kind": e["kind"], "spend": _done(buckets[e["id"]])}
                   for e in entries],
         "outside": _done(outside), "total": _done(total),
@@ -673,14 +673,14 @@ def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
     from . import cost  # the costs page's settings: its prices and org, so the totals agree with it
 
     settings = cost.load(project.cfg.root)
-    records = cost.session_records(settings, since, stage_skills={project.cfg.name: stage_skills(project)})
-    return Usage(since, tuple(r for r in records if r.project == project.cfg.name))
+    records = cost.session_records(settings, since, stage_skills={project.cfg.project: stage_skills(project)})
+    return Usage(since, tuple(r for r in records if r.project == project.cfg.project))
 
 
 def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usage | None = None) -> dict[str, Any]:
     """`spend` over the usage store and the run log (`read`: what `usage` read already, for this process)."""
     read = read or usage(project, pid, since)
-    runs = runlog.runs(project.cfg.name, pid, read.since)
+    runs = runlog.runs(project.cfg.project, pid, read.since)
     models = list(project.catalog.models)
     key = (pid, str(project.processes[pid].get("name", pid)),
            tuple((e["id"], e["name"], e["kind"], e.get("skill")) for e in plan(project, pid)), tuple(models),
@@ -1181,7 +1181,7 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     written = []
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
-        toml.write_text(f"[repo]\nname = {json.dumps(root.name)}\n")
+        toml.write_text("# Software factory config (reference: docs/factory-toml.md in software-factory).\n")
         written.append(toml)
     try:
         written.append(sdlc.write_process(sdlc.load(config_mod.load(root)), pid, process))
@@ -1216,7 +1216,7 @@ def _words(value: Any) -> str:
 class _Tree:
     """A commit's config, flows and skills, extracted once; read-only (nothing ever writes into it)."""
     folder: tempfile.TemporaryDirectory[str]
-    name: str
+    project: str  # the repository it was extracted from (the folder itself has no remote)
     users: int = 0
 
 
@@ -1240,7 +1240,7 @@ def _extract(root: Path, commit: str) -> _Tree:
             raise FlowError(f"git archive {commit} failed")
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(folder.name, filter="data")
-    return _Tree(folder, cfg0.name)
+    return _Tree(folder, cfg0.project)
 
 
 @contextlib.contextmanager
@@ -1270,7 +1270,7 @@ def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
             made.folder.cleanup()
     try:
         cfg = config_mod.load(Path(tree.folder.name))
-        cfg.name = tree.name
+        cfg.project = tree.project
         yield sdlc.load(cfg)
     finally:
         with _TREES_LOCK:

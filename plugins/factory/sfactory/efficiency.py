@@ -35,6 +35,7 @@ from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 
+from . import identity
 from . import runner
 from .config import Config, Efficiency
 
@@ -457,14 +458,14 @@ def place(s: Session) -> None:
         if cwd and (cwd == base or base in cwd.parents):
             parts = cwd.relative_to(base).parts
             s.origin = "factory-run"
-            s.repo = parts[0] if parts else ""
+            s.repo = (identity.from_slug(parts[0]) or parts[0]) if parts else ""
             if len(parts) > 1:
                 s.capability = re.sub(r"-\d{8}-\d{4}$", "", parts[1])
             break
     root, top = _git_roots(s.cwd)
     s.repo_root, s.worktree = root, top or s.cwd
     if not s.repo:
-        s.repo = Path(root).name if root else (cwd.name if cwd else "?")
+        s.repo = identity.of(Path(root)) if root else (cwd.name if cwd else "?")
 
 
 def adopt(sessions: list[Session]) -> None:
@@ -1027,19 +1028,16 @@ def main_root(cfg: Config) -> str:
     return _git_roots(str(cfg.root))[0] or str(cfg.root)
 
 
-def repo_name(cfg: Config) -> str:
-    """[repo] name when set, else the main checkout's directory name (a worktree's name says nothing)."""
-    return cfg.name if cfg.name != cfg.root.name else Path(main_root(cfg)).name
 
 
 def _wanted(cfg: Config) -> tuple[set[str], set[str]]:
     main = main_root(cfg)
-    roots, names = {str(cfg.root), main}, {cfg.name, cfg.root.name, Path(main).name}
+    roots, names = {str(cfg.root), main}, {cfg.project}
     for r in cfg.efficiency.repos:
         p = Path(r).expanduser()
         main = _git_roots(str(p))[0] or str(p.resolve())
         roots.add(main)
-        names.add(Path(main).name)
+        names.add(identity.of(Path(main)))
     return roots, names
 
 
@@ -1087,7 +1085,7 @@ def scan(cfg: Config, since: str | None = None, all_repos: bool | None = None, p
     records: list[dict] = []
     if runtime and "runtime" in eff.sources:
         records, errors = read_runtime(cfg, cutoff)
-        scout.runtime(records, cfg.name)
+        scout.runtime(records, cfg.project)
 
     # Spend counts each model request once (by message id, across transcripts) and only inside the window, as
     # usage.py does; the detectors read whole sessions, since a pattern does not stop at the window's edge.
@@ -1124,7 +1122,7 @@ def scan(cfg: Config, since: str | None = None, all_repos: bool | None = None, p
         })
     departments.sort(key=lambda d: -d["at_stake_usd"])
     return Report(
-        since=_when(cutoff), scope="all repos" if all_repos else repo_name(cfg),
+        since=_when(cutoff), scope="all repos" if all_repos else cfg.project,
         sessions=sum(not s.is_subagent for s in keep), subagents=sum(s.is_subagent for s in keep),
         factory_runs=sum(s.origin == "factory-run" and not s.is_subagent for s in keep),
         usd=round(sum(t.usd for t in turns), 2), tokens=sum(t.context + t.output for t in turns),

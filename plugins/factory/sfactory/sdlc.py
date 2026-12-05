@@ -1142,7 +1142,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 entries = flow.plan(merged, args.process)
                 if problems := flow.session_problems(entries):
                     raise flow.FlowError("; ".join(problems))
-                run = runlog.start(cfg.name, str(cfg.root), args.process, task=args.task, session=args.session,
+                run = runlog.start(cfg.project, str(cfg.root), args.process, task=args.task, session=args.session,
                                    executor="session", billing=args.billing)
                 out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
             return 0

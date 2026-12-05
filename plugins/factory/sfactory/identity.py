@@ -1,0 +1,88 @@
+"""What a project is: its repository, the same id on every machine (docs/designs/fleet.md §2).
+
+A project's id is its repository's path on its forge: `owner/repo` on GitHub, `host/group/repo` anywhere else, read
+from the checkout's `origin` remote. A checkout without a remote is `local/<folder>`: it exists only on the machine
+that has it, and the id says so. Paths, folder names and `[repo] name` are never identities.
+
+Ids name Temporal ids and URLs as they are, and files and folders as their slug (`owner~repo`: `~` is never in an id,
+so the slug reads back), so every segment is checked: letters, digits, `.`, `_` and `-`, never `.` or `..` alone.
+"""
+
+from __future__ import annotations
+
+import functools
+import re
+import subprocess
+from pathlib import Path
+
+LOCAL = "local"
+GITHUB = "github.com"
+_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+_SCP = re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>.+)$")  # git@github.com:owner/repo.git
+_URL = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^@/]+@)?(?P<host>[^/:]+)(?::\d+)?/(?P<path>.+)$")
+
+
+class IdentityError(ValueError):
+    pass
+
+
+def check(project: str) -> str:
+    """`project` when it is a well-formed id, else IdentityError saying why."""
+    parts = project.split("/")
+    if len(parts) < 2 or any(not _SEGMENT.fullmatch(p) or p in (".", "..") for p in parts):
+        raise IdentityError(f"{project!r} is not a project id (owner/repo: letters, digits, '.', '_' and '-')")
+    return project
+
+
+def from_remote(url: str) -> str | None:
+    """The project id a remote URL names, or None when it names none (a local path, a bundle)."""
+    url = url.strip()
+    m = _URL.match(url) or (None if "://" in url else _SCP.match(url))
+    if not m:
+        return None
+    path = m["path"].strip("/").removesuffix(".git").strip("/")
+    host = m["host"].lower()
+    project = path if host == GITHUB else f"{host}/{path}"
+    try:
+        return check(project)
+    except IdentityError:
+        return None
+
+
+@functools.lru_cache(maxsize=256)
+def _of(root: Path) -> str:
+    got = subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True, text=True)
+    if got.returncode == 0 and (project := from_remote(got.stdout)):
+        return project
+    return check(f"{LOCAL}/{_safe(root.name)}")
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "-", name).strip(".") or "repo"
+
+
+def of(root: Path) -> str:
+    """The project id of the checkout at `root` (a worktree's id is its repository's)."""
+    return _of(root.expanduser().resolve())
+
+
+def label(project: str) -> str:
+    """How a page names the project in running text: its repository's own name (`FamilyOffice`)."""
+    return project.rsplit("/", 1)[-1]
+
+
+def is_local(project: str) -> bool:
+    return project.startswith(f"{LOCAL}/")
+
+
+def slug(project: str) -> str:
+    """The id as one file or folder name: `owner~repo`."""
+    return check(project).replace("/", "~")
+
+
+def from_slug(name: str) -> str | None:
+    """The id a slug names, or None when `name` is not one."""
+    try:
+        return check(name.replace("~", "/"))
+    except IdentityError:
+        return None

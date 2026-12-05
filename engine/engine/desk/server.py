@@ -252,13 +252,13 @@ class Desk:
                  if live.snap else [])  # a broken config still has its CI, PRs and pin to show
         return self.github.repos(roots), {str(r): repos.factory_pins(r) for r in roots}
 
-    def flow(self, settings: EngineSettings, repo_name: str, process: str) -> ops.FlowView:
+    def flow(self, settings: EngineSettings, project_id: str, process: str) -> ops.FlowView:
         """A process as merged, with its draft, and its spend worked out from its kept usage (only a flow's first page
         waits for its transcripts; a change to the draft never reads them again)."""
-        got = self._usage.get((repo_name, process), lambda: ops.flow_usage(settings, repo_name, process))
+        got = self._usage.get((project_id, process), lambda: ops.flow_usage(settings, project_id, process))
         if got.value is None:
             raise ops.OpError(got.error)
-        return ops.flow_view(settings, repo_name, process, usage=got.value)
+        return ops.flow_view(settings, project_id, process, usage=got.value)
 
     def costs(self, settings: EngineSettings) -> ops.CostsView:
         got = self._costs.get("costs", lambda: ops.costs_view(settings))
@@ -266,9 +266,9 @@ class Desk:
             raise ops.OpError(got.error)
         return got.value
 
-    def ci(self, settings: EngineSettings, repo_name: str) -> Any:
+    def ci(self, settings: EngineSettings, project_id: str) -> Any:
         """A project's CI, kept and read again behind the pages."""
-        return self._ci.get(repo_name, partial(ops.ci_snapshot, settings, repo_name))
+        return self._ci.get(project_id, partial(ops.ci_snapshot, settings, project_id))
 
     def ci_all(self, settings: EngineSettings) -> list[tuple[str, Any]]:
         """Every project's CI at once, so the page waits for the slowest project, not the sum."""
@@ -290,7 +290,7 @@ class Desk:
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             for process in repo.processes:
-                self._usage.refresh((repo.name, process), partial(ops.flow_usage, settings, repo.name, process))
+                self._usage.refresh((repo.project, process), partial(ops.flow_usage, settings, repo.project, process))
 
     def waiting(self) -> list[dict[str, Any]]:
         try:
@@ -373,38 +373,38 @@ class Desk:
             waiting = any(i["run"] == run_id and i["step"] == step for i in self.waiting())
             return Response(200, pages.decide_page(settings, decision, form, waiting))
         if path in ("/templates", "/template"):
-            repo_name = args.get("repo", "")
+            project_id = args.get("repo", "")
             try:
-                found = ops.templates_view(settings, repo_name)
+                found = ops.templates_view(settings, project_id)
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Templates", str(e), "/projects"))
             if path == "/templates":
                 note = pages.template_notice(args) if done == "template-override" else ""
-                return Response(200, pages.templates_page(settings, repo_name, found, form, note))
+                return Response(200, pages.templates_page(settings, project_id, found, form, note))
             t = next((x for x in found if x.name == args.get("name")), None)
             if t is None:
                 return Response(404, pages.error_page(settings, "Template", "no such template",
-                                                      pages.templates_url(repo_name)))
-            return Response(200, pages.template_page(settings, repo_name, t))
+                                                      pages.templates_url(project_id)))
+            return Response(200, pages.template_page(settings, project_id, t))
         if path == "/setup":
-            repo_name = args.get("repo", "")
+            project_id = args.get("repo", "")
             try:
-                skills = ops.flow_skills(settings, repo_name)
+                skills = ops.flow_skills(settings, project_id)
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
-            return Response(200, pages.setup_page(settings, repo_name, skills, form, values))
+            return Response(200, pages.setup_page(settings, project_id, skills, form, values))
         if path == "/add-step":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
-                choices = ops.step_choices(settings, view.repo_name, view.process)
+                choices = ops.step_choices(settings, view.project_id, view.process)
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Add a step", str(e), "/projects"))
             return Response(200, pages.add_step_page(settings, view, args.get("stage", ""), choices, form))
         if path == "/skill":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
-                skill, source, text = ops.skill_text(settings, view.repo_name, view.process, args.get("step", ""))
+                skill, source, text = ops.skill_text(settings, view.project_id, view.process, args.get("step", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Skill", str(e), "/projects"))
             return Response(200, pages.skill_page(settings, view, args.get("step", ""), skill, source, text))
@@ -416,7 +416,7 @@ class Desk:
             run = next((r for r in view.spend.get("runs", []) if r["id"] == args.get("id")), None)
             if run is None:
                 return Response(404, pages.error_page(settings, "Run", "no such run of this flow in the last 30 days",
-                                                      pages.flow_url(view.repo_name, view.process)))
+                                                      pages.flow_url(view.project_id, view.process)))
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"])))
         if path == "/flow":
             try:
@@ -428,7 +428,7 @@ class Desk:
                       if done == "flow-change" else pages.untrust_notice(args.get("step", "")) if done == "trust-stop"
                       else "")
             live = self.live(settings)
-            scheduled = [fs for r in (live.snap.repos if live.snap else ()) if r.name == view.repo_name
+            scheduled = [fs for r in (live.snap.repos if live.snap else ()) if r.project == view.project_id
                          for fs in r.flows if fs.process == view.process]
             if done == "draft":
                 notice = pages.notice("active", "In the draft", "nothing is published until you review it")
@@ -439,7 +439,7 @@ class Desk:
             refused = ""
             if done == "refused":
                 with self._flows_lock:
-                    refused = self._refused.pop((view.repo_name, view.process, args.get("step", "")), "")
+                    refused = self._refused.pop((view.project_id, view.process, args.get("step", "")), "")
                 if refused and not args.get("step"):
                     notice = pages.notice("failed", "Not added", refused)
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
@@ -500,7 +500,7 @@ class Desk:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
-            return Response(200, pages.confirm_flow_run(settings, view.repo_name, view.process, form))
+            return Response(200, pages.confirm_flow_run(settings, view.project_id, view.process, form))
         if action == "remove-repo":
             entry = args.get("entry", "")
             if entry not in settings.repos:
@@ -510,21 +510,21 @@ class Desk:
             return Response(200, pages.confirm_template_override(settings, args.get("repo", ""), args.get("name", ""),
                                                                  form))
         if action == "sdlc-init":
-            repo_name = args.get("repo", "")
+            project_id = args.get("repo", "")
             values = {k: args.get(k, "").strip() for k in ("process", "name", "steps")}
             try:
-                process = ops.preview_flow(settings, repo_name, values["process"], values["name"], values["steps"])
+                process = ops.preview_flow(settings, project_id, values["process"], values["name"], values["steps"])
             except ops.OpError as e:
-                back = "/setup?" + urlencode({"repo": repo_name, **values})
+                back = "/setup?" + urlencode({"repo": project_id, **values})
                 return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
-            return Response(200, pages.confirm_setup(settings, repo_name, values, process, form))
+            return Response(200, pages.confirm_setup(settings, project_id, values, process, form))
         if action == "draft-publish":
             try:
                 view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
-                shown = ops.draft_preview(settings, view.repo_name, view.process)
+                shown = ops.draft_preview(settings, view.project_id, view.process)
             except ops.OpError as e:
                 return Response(409, pages.error_page(settings, "Review", str(e), "/projects"))
-            fields = {"repo": view.repo_name, "process": view.process}
+            fields = {"repo": view.project_id, "process": view.process}
             return Response(200, pages.confirm_flow_change(settings, view, "", shown, fields, form, "draft-publish"))
         if action == "flow-change":
             try:
@@ -532,9 +532,9 @@ class Desk:
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Change", str(e), "/projects"))
             step = args.get("step", "")
-            back = pages.flow_url(view.repo_name, view.process) + (f"#step-{step}" if step else "")
+            back = pages.flow_url(view.project_id, view.process) + (f"#step-{step}" if step else "")
             try:
-                shown = ops.preview_change(settings, view.repo_name, view.process, step, args)
+                shown = ops.preview_change(settings, view.project_id, view.process, step, args)
             except ops.OpError as e:
                 return Response(409, pages.error_page(settings, "Change", str(e), back))
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
@@ -612,8 +612,8 @@ class Desk:
             self.on_engine(settings, lambda c: act(c, settings, sid, note, who="desk"))
             return pages.flow_url(*flow) + "&" + urlencode({"done": action})
         if action == "flow-run":
-            repo_name, process = fields.get("repo", ""), fields.get("process", "")
-            root = ops._flow_root(settings, repo_name)
+            project_id, process = fields.get("repo", ""), fields.get("process", "")
+            root = ops._flow_root(settings, project_id)
             self.on_engine(settings, lambda c: ops.run_flow(c, settings, str(root), process, who="desk"))
             return "/runs?" + urlencode({"done": "flow-run"})
         if action == "add-repo":
@@ -621,13 +621,13 @@ class Desk:
             if not path:
                 raise ops.OpError("give the path of the repo's checkout")
             added = self.on_engine(settings, lambda c: ops.add_repo(c, settings, path, who="desk"))
-            return "/projects?" + urlencode({"done": "add-repo", "repo": added.name}) + "#" + pages.anchor(added.name)
+            return "/projects?" + urlencode({"done": "add-repo", "repo": added.project}) + "#" + pages.anchor(added.project)
         if action == "remove-repo":
             entry = fields.get("entry", "")
             if entry not in settings.repos:
                 raise ops.OpError(f"{entry} is not one of the engine's repos")
             removed = self.on_engine(settings, lambda c: ops.remove_repo(c, settings, entry, who="desk"))
-            return "/projects?" + urlencode({"done": "remove-repo", "entry": removed.entry, "repo": removed.name})
+            return "/projects?" + urlencode({"done": "remove-repo", "entry": removed.entry, "repo": removed.project})
         if action == "ci-settings":
             name = fields.get("repo", "")
             made = ops.ci_settings_save(settings, name, {k: v for k, v in fields.items() if k != "repo"}, who="desk")
@@ -651,26 +651,26 @@ class Desk:
                                                                ticked=ticked))
             return "/?" + urlencode({"done": "answer", "step": step, "outcome": outcome})
         if action == "sdlc-init":
-            repo_name, process = fields.get("repo", ""), fields.get("process", "").strip()
-            made = ops.add_flow(settings, repo_name, process, fields.get("name", "").strip(),
+            project_id, process = fields.get("repo", ""), fields.get("process", "").strip()
+            made = ops.add_flow(settings, project_id, process, fields.get("name", "").strip(),
                                 fields.get("steps", "").strip(), who="desk")
-            return "/projects?" + urlencode({"done": "sdlc-init", "repo": repo_name, "process": process,
-                                             "pr": made["url"]}) + "#" + pages.anchor(repo_name)
+            return "/projects?" + urlencode({"done": "sdlc-init", "repo": project_id, "process": process,
+                                             "pr": made["url"]}) + "#" + pages.anchor(project_id)
         if action == "template-override":
-            repo_name, name = fields.get("repo", ""), fields.get("name", "")
-            made = ops.override_template(settings, repo_name, name, who="desk")
-            self.github.forget(ops.repo_root(settings, repo_name))
-            return pages.templates_url(repo_name) + "&" + urlencode({"done": "template-override", "name": name,
+            project_id, name = fields.get("repo", ""), fields.get("name", "")
+            made = ops.override_template(settings, project_id, name, who="desk")
+            self.github.forget(ops.repo_root(settings, project_id))
+            return pages.templates_url(project_id) + "&" + urlencode({"done": "template-override", "name": name,
                                                                     "pr": made["url"]})
         if action == "trust-stop":
-            repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
-            ops.stop_trusting(settings, repo_name, process, step, who="desk")
-            return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "trust-stop", "step": step})
+            project_id, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
+            ops.stop_trusting(settings, project_id, process, step, who="desk")
+            return pages.flow_url(project_id, process) + "&" + urlencode({"done": "trust-stop", "step": step})
         if action in ("draft-add", "draft-undo", "draft-discard", "draft-publish"):
-            repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
-            back = pages.flow_url(repo_name, process)
+            project_id, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
+            back = pages.flow_url(project_id, process)
             if action == "draft-add":
-                ops.add_to_draft(settings, repo_name, process, step, fields, who="desk")
+                ops.add_to_draft(settings, project_id, process, step, fields, who="desk")
                 return back + "&" + urlencode({"done": "draft", "step": step}) + (
                     f"#step-{step}" if step and fields.get("op") != "remove" else "")
             if action == "draft-undo":
@@ -678,19 +678,19 @@ class Desk:
                     index = int(fields.get("index", ""))
                 except ValueError:
                     raise ops.OpError("no such change in the draft") from None
-                ops.undo_draft(settings, repo_name, process, index, who="desk")
+                ops.undo_draft(settings, project_id, process, index, who="desk")
             elif action == "draft-discard":
-                ops.discard_draft(settings, repo_name, process, who="desk")
+                ops.discard_draft(settings, project_id, process, who="desk")
             else:
-                made = ops.publish_draft(settings, repo_name, process, who="desk")
-                self.github.forget(ops.repo_root(settings, repo_name))
+                made = ops.publish_draft(settings, project_id, process, who="desk")
+                self.github.forget(ops.repo_root(settings, project_id))
                 return back + "&" + urlencode({"done": "flow-change", "pr": made["url"]})
             return back
         if action == "flow-change":
-            repo_name, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
-            made = ops.change_flow(settings, repo_name, process, step, fields, who="desk")
-            self.github.forget(ops.repo_root(settings, repo_name))
-            return pages.flow_url(repo_name, process) + "&" + urlencode({"done": "flow-change", "step": step,
+            project_id, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
+            made = ops.change_flow(settings, project_id, process, step, fields, who="desk")
+            self.github.forget(ops.repo_root(settings, project_id))
+            return pages.flow_url(project_id, process) + "&" + urlencode({"done": "flow-change", "step": step,
                                                                          "pr": made["url"]})
         raise ops.OpError(f"no such change: {action}")
 
@@ -717,7 +717,7 @@ class Desk:
         run = runlog.get(run_id) if 0 < len(run_id) <= 200 else None
         if run is None or run.executor != "engine":
             return Response(404, pages.message_page(settings, "Not found", "No such engine run."))
-        ref = FlowRef(repo=run.root, repo_name=run.project, process=run.process)
+        ref = FlowRef(repo=run.root, project_id=run.project, process=run.process)
         file, within = Path(flow_acts.flow_paths(settings, ref, run.id).log), settings.state / "logs"
         back = pages.run_url_of(run.project, run.process, run.id)
         heading = f"{run.project} · {run.process} · log of {run.task or run.id}"
