@@ -60,7 +60,7 @@ from engine.factory import install
 from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
-Who = Literal["cli", "desk", "engine"]  # engine: its own upkeep (activities/upkeep.py)
+Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "token:<name>" (the API)
 ACTIONS_LOG = "actions.jsonl"
 
 
@@ -1437,7 +1437,7 @@ def run_actions(run_id: str) -> list[dict[str, Any]]:
 
 # ---- flows run by the engine: by hand, the inbox's answers, events ------------------------------------------------
 
-def _flow_root(settings: EngineSettings, project_id: str) -> Path:
+def flow_root(settings: EngineSettings, project_id: str) -> Path:
     for root, name in flow_acts.repo_refs(settings):
         if name == project_id:
             return root
@@ -1516,7 +1516,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
             raise OpError("tick every box of the form before you approve: " + "; ".join(left))
     if run.executor != "engine":
         raise OpError("this run is in a developer's session: answer it there")
-    ref = FlowRef(repo=str(_flow_root(settings, run.project)), project_id=run.project, process=run.process)
+    ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
     workflow_id = await flow_acts.start_flow(
         client, FlowInput(ref=ref, run_id=run_id, task=run.task, trigger="answer", answer_step=step, answer=outcome),

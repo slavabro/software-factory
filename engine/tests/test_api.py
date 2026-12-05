@@ -1,0 +1,155 @@
+"""The one table of reads and actions, served as /api/v1 and run by the CLI (engine/api.py, docs/designs/platform.md)."""
+
+from __future__ import annotations
+
+import contextlib
+import re
+import io
+import json
+import os
+import time
+import unittest
+
+from engine import api, cli, ops, tokens
+from engine import settings as settings_mod
+from engine.desk import pages
+from engine.factory import install
+from engine.readings import Reader, Reading
+from tests.test_desk import Isolated, Served
+
+
+class TableTest(unittest.TestCase):
+    def test_every_desk_change_is_in_the_table_and_every_confirmed_one_previews(self):
+        self.assertEqual(set(pages.ACTIONS) - set(api.ACTIONS), set())  # the Desk can't do what the API can't
+        self.assertEqual({a for a in pages.CONFIRM if api.ACTIONS[a].preview is None}, set())
+        for a in api.ACTIONS.values():
+            self.assertTrue(a.says and a.path.startswith("/"), a.name)
+
+    def test_every_change_the_service_makes_has_an_action(self):
+        import inspect
+        source = inspect.getsource(api)
+        internal = {"set_current",  # a step of `factory engine upgrade` (the deploy action runs the whole of it)
+                    "log_action"}  # what every action does, not one of its own
+        changes = {name for name, f in vars(ops).items() if inspect.isfunction(f) and f.__module__ == ops.__name__
+                   and not name.startswith("_") and "who" in inspect.signature(f).parameters} - internal
+        self.assertEqual({n for n in changes if not re.search(rf"\bops\.{n}\b", source)}, set())
+
+    def test_paths_take_any_forges_ids_and_previews_have_their_own(self):
+        entry, values, preview = api.match("GET", "/projects/git.example.com/team/sub/app/ci")
+        self.assertEqual((entry.name, values, preview), ("ci", {"project": "git.example.com/team/sub/app"}, False))
+        entry, values, preview = api.match("POST", "/projects/slavabro/FamilyOffice/ci/use/preview")
+        self.assertEqual((entry.name, values["project"], preview), ("ci-use", "slavabro/FamilyOffice", True))
+        self.assertIsNone(api.match("GET", "/projects/../etc/ci"))
+        self.assertIsNone(api.match("POST", "/engine/spend/off/preview"))  # it says what it does: no preview
+
+    def test_one_encoder_for_every_value(self):
+        r = Reading({"a": (1, 2)}, time.time() - 5, "", 0, Reader("t", "GitHub", fresh=60, stale=600))
+        out = api.encode(r)
+        self.assertEqual(out["value"], {"a": [1, 2]})
+        self.assertEqual((out["reading"]["source"], out["reading"]["stale"]), ("GitHub", False))
+        self.assertEqual(api.encode(ops.Change("t", "desk", "spend", "x", 1, 2))["who"], "desk")
+
+
+class JsonFieldsTest(unittest.TestCase):
+    def test_a_json_body_becomes_fields_without_guessing(self):
+        self.assertEqual(api.fields_of({"box-1": False, "box-2": True, "note": None, "n": 3, "s": "x"}),
+                         {"box-1": "", "box-2": "on", "n": "3", "s": "x"})  # false is an unticked box, not "False"
+        with self.assertRaises(api.Refused):
+            api.fields_of({"order": ["pool", "hosted"]})
+
+
+class ServedApiTest(unittest.TestCase, Isolated, Served):
+    def setUp(self):
+        base = self.isolate(self)
+        os.environ["FACTORY_ENGINE_STATE"] = str(base / "state")
+        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        install.SETTINGS.write_text('repos = []\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
+        self.settings = settings_mod.load()
+        self.serve(self)
+        self.read = tokens.make(self.settings, "laptop", "read")
+        self.act = tokens.make(self.settings, "script", "act")
+
+    def call(self, method: str, path: str, token: str | None, body: dict | None = None, key: str = ""):
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if key:
+            headers["Idempotency-Key"] = key
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        status, got, text = self.get(path, method=method, cookie="", headers=headers,
+                                     body=json.dumps(body).encode() if body is not None else b"")
+        return status, got, json.loads(text) if text else None
+
+    def test_a_token_is_needed_and_its_scope_decides(self):
+        status, headers, out = self.call("GET", "/api/v1/machines", None)
+        self.assertEqual((status, out["error"]["code"]), (401, "unauthorized"))
+        self.assertEqual(headers["www-authenticate"], "Bearer")
+        self.assertEqual(self.call("GET", "/api/v1/machines", "sft_wrong")[0], 401)
+        status, _, out = self.call("GET", "/api/v1/machines", self.read)
+        self.assertEqual((status, [m["id"] for m in out["data"]]), (200, ["home-mbp"]))
+        status, _, out = self.call("POST", "/api/v1/engine/spend/off", self.read, {})
+        self.assertEqual((status, out["error"]["code"]), (403, "forbidden"))  # a read token reads only
+
+    def test_an_action_is_logged_as_its_token_and_a_retry_never_acts_twice(self):
+        status, _, out = self.call("POST", "/api/v1/engine/spend/off", self.act, {}, key="k-1")
+        self.assertEqual((status, out["data"]["who"]), (200, "token:script"))
+        status, headers, again = self.call("POST", "/api/v1/engine/spend/off", self.act, {}, key="k-1")
+        self.assertEqual((status, headers.get("idempotent-replay"), again), (200, "true", out))
+        self.assertEqual(len([c for c in ops.read_actions(self.settings) if c.action == "spend"]), 1)
+        self.assertEqual(self.call("POST", "/api/v1/machines/set", self.act, {"machine": "home-mbp"}, key="k-1")[0],
+                         409)  # one key, one request
+
+    def test_a_preview_changes_nothing_and_the_table_describes_itself(self):
+        status, _, out = self.call("POST", "/api/v1/engine/spend/on/preview", self.read, {})
+        self.assertEqual((status, out["data"]["unattended"]["after"]), (200, True))
+        self.assertEqual(ops.read_actions(self.settings), [])
+        status, _, out = self.call("GET", "/api/v1/", self.read)
+        names = {a["name"] for a in out["data"]["actions"]}
+        self.assertTrue({"spend-on", "ci-use", "fleet-set"} <= names)
+        status, _, out = self.call("GET", "/api/v1/nowhere", self.read)
+        self.assertEqual((status, out["error"]["code"]), (404, "not-found"))
+        status, _, out = self.call("POST", "/api/v1/machines/set", self.act, {"machine": "nowhere", "label": "x"})
+        self.assertEqual(status, 400)
+        self.assertIn("no machine", out["error"]["message"])
+
+    def test_only_get_and_post_and_a_retry_with_another_body_is_refused(self):
+        status, headers, out = self.call("DELETE", "/api/v1/projects/remove", self.act)
+        self.assertEqual((status, headers["allow"], out["error"]["code"]), (405, "GET, POST", "method-not-allowed"))
+        self.call("POST", "/api/v1/machines/set", self.act, {"machine": "home-mbp", "label": "A"}, key="k-2")
+        status, _, out = self.call("POST", "/api/v1/machines/set", self.act, {"machine": "home-mbp", "label": "B"},
+                                   key="k-2")
+        self.assertEqual((status, out["error"]["code"]), (409, "conflict"))  # the key names one request
+        other = tokens.make(self.settings, "other", "act")
+        status, _, out = self.call("POST", "/api/v1/machines/set", other, {"machine": "home-mbp", "label": "B"},
+                                   key="k-2")
+        self.assertEqual(status, 200)  # keys are each token's own
+
+    def test_the_desk_cookie_never_opens_the_api(self):
+        self.sign_in()
+        self.assertEqual(self.get("/api/v1/machines")[0], 401)
+
+
+class CliTableTest(unittest.TestCase):
+    def test_get_and_do_print_what_the_api_answers(self):
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings = settings_mod.EngineSettings(state=Path(tmp.name), machine="home-mbp", time_zone="UTC")
+        out = io.StringIO()
+
+        async def go() -> None:
+            with contextlib.redirect_stdout(out):
+                await cli.cmd_table(None, settings, cli.parser().parse_args(["get", "/machines"]))  # type: ignore[arg-type]
+
+        import asyncio
+        asyncio.run(go())
+        self.assertEqual(json.loads(out.getvalue())["data"][0]["id"], "home-mbp")
+        token = io.StringIO()
+        with contextlib.redirect_stdout(token), contextlib.redirect_stderr(io.StringIO()):
+            cli.cmd_token(settings, cli.parser().parse_args(["token", "new", "phone", "--scope", "read"]))
+        self.assertTrue(token.getvalue().startswith(tokens.PREFIX))
+        self.assertEqual([t.name for t in tokens.listed(settings)], ["phone"])
+
+
+if __name__ == "__main__":
+    unittest.main()

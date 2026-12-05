@@ -177,7 +177,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertEqual(html.count('<select name="f.model"'), 2)  # every agent step: its model, or its default
         self.assertIn('<option value="sonnet" selected>Sonnet</option>', html)
         self.assertIn('<option value="" selected>Your conversation</option>', html)  # design: no model of its own
-        self.assertIn('href="/skill?repo=demo&amp;process=feature&amp;step=build"', html)
+        self.assertIn('href="/skill?project=demo&amp;process=feature&amp;step=build"', html)
         self.assertNotIn("<script>", html)
 
     def test_kinds_runs_a_run_page_and_the_estimate_before_a_change(self):
@@ -185,7 +185,7 @@ class FlowRenderTest(unittest.TestCase):
         v = view()
         html = pages.flow_page(settings, v, None, form="tok")
         self.assertIn('<span class="face face-gate"><span aria-hidden="true">✋</span> You decide</span>', html)
-        self.assertIn('href="/run?repo=demo&amp;process=feature&amp;id=feature-1">T-7</a>', html)  # runs, newest first
+        self.assertIn('href="/run?project=demo&amp;process=feature&amp;id=feature-1">T-7</a>', html)  # runs, newest first
         self.assertIn("2 of 3", html)
         self.assertIn("One session on each model", html)
         run_html = pages.run_page(settings, v, v.spend["runs"][0], [
@@ -197,7 +197,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn('<p class="crumbs">', run_html.split("<h1>")[0])
         shown = ops.ChangePreview((("Model · Build", "Sonnet", "Haiku"),), True,
                                   (factory_flow.Change("build", "model", "haiku"),))
-        confirm = pages.confirm_flow_change(settings, v, "build", shown, {"repo": "demo"}, "tok")
+        confirm = pages.confirm_flow_change(settings, v, "build", shown, {"project": "demo"}, "tok")
         self.assertIn("about <strong>$0.01</strong> now and <strong>$0</strong> after: $0.01 less", confirm)
         self.assertIn("Settings only", confirm)
         build = next(x for x in v.plan if x["id"] == "build")
@@ -437,7 +437,7 @@ class RunsPageTest(unittest.TestCase):
                              executor="engine", billing="plan", started="2026-11-30T09:00:00+00:00", event="pr.merged")
         html = pages.runs_page(settings, [waiting, done])
         self.assertLess(html.index("<h2>Flow runs"), html.index("f-2"))
-        self.assertIn('href="/run?repo=demo&amp;process=feature&amp;id=f-1">T-7</a>', html)
+        self.assertIn('href="/run?project=demo&amp;process=feature&amp;id=f-1">T-7</a>', html)
         self.assertIn("engine · pr.merged", html)
         self.assertIn("Waiting", html)  # an open run with no open step waits for a person
         self.assertIn("4 min", html)
@@ -469,9 +469,9 @@ class CostsRenderTest(unittest.TestCase):
 class ProjectsListTest(unittest.TestCase):
     def test_each_repo_card_links_its_processes_or_says_why_not(self):
         repo = ops.RepoView("~/x", "/x", "demo", processes={"feature": "Feature"})
-        self.assertIn('href="/flow?repo=demo&amp;process=feature">Feature', pages.processes_html(repo))
+        self.assertIn('href="/flow?project=demo&amp;process=feature">Feature', pages.processes_html(repo))
         none = pages.processes_html(replace(repo, processes={}))
-        self.assertIn('href="/setup?repo=demo">Add a flow…', none)
+        self.assertIn('href="/setup?project=demo">Add a flow…', none)
         self.assertIn("none yet", none)  # genuinely none: said, with the way to add one
         broken = replace(repo, problem=schedules.Problem("flows", "its flows can't be read", "bad.json", "Fix it."))
         self.assertEqual(pages.processes_html(broken), '<span class="note">not read while its flows can&#x27;t be read '
@@ -506,20 +506,20 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.sign_in()
 
     def test_the_flow_page_and_a_model_change_through_a_pr(self):
-        status, _, body = self.get("/flow?repo=local/demo&process=feature")
+        status, _, body = self.get("/flow?project=local/demo&process=feature")
         self.assertEqual(status, 200, body)
         self.assertIn("<h1>Feature delivery</h1>", body)
         from engine.factory import runlog
         run = runlog.start("local/demo", str(self.repo), "feature", task="T-9", session="s-none")
         runlog.begin(run.id, "design")
         runlog.end(run.id, "ok")
-        status, _, page = self.get(f"/run?repo=local/demo&process=feature&id={run.id}")
+        status, _, page = self.get(f"/run?project=local/demo&process=feature&id={run.id}")
         self.assertEqual(status, 200, page)
         self.assertIn("for <strong>T-9</strong>", page)
-        self.assertEqual(self.get("/run?repo=local/demo&process=feature&id=nope")[0], 404)
+        self.assertEqual(self.get("/run?project=local/demo&process=feature&id=nope")[0], 404)
         self.assertIn("<strong>task is ready</strong>", body)  # the check before Design, in full
         self.assertIn("<code>scripts/ready.sh</code>", body)
-        self.assertEqual(self.get("/flow?repo=local/demo&process=nope")[0], 404)
+        self.assertEqual(self.get("/flow?project=local/demo&process=nope")[0], 404)
         status, headers, script = self.get("/desk.js")  # Esc closes a panel; served by the desk, so the CSP allows it
         self.assertEqual((status, headers["content-type"].split(";")[0]), (200, "text/javascript"))
         self.assertIn('ev.key === "Escape"', script)
@@ -527,13 +527,13 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("f.dataset.sent", script)  # a change is sent once, and its button says it is working
         self.assertIn('b.setAttribute("aria-busy", "true")', script)
         # the skill, read from the default branch by step, never by path
-        status, _, skill = self.get("/skill?repo=local/demo&process=feature&step=build")
+        status, _, skill = self.get("/skill?project=local/demo&process=feature&step=build")
         self.assertEqual(status, 200, skill)
         self.assertIn("Build it &lt;carefully&gt;.", skill)
-        self.assertEqual(self.get("/skill?repo=local/demo&process=feature&step=approve")[0], 404)
+        self.assertEqual(self.get("/skill?project=local/demo&process=feature&step=approve")[0], 404)
 
         def confirm(**fields: str) -> tuple[int, str]:
-            status, _, page = self.get("/confirm?" + urlencode({"action": "flow-change", "repo": "local/demo",
+            status, _, page = self.get("/confirm?" + urlencode({"action": "flow-change", "project": "local/demo",
                                                                 "process": "feature", **fields}))
             return status, page
         # refused on the confirm page, with the reason: a model the catalog doesn't know and a change to the value it
@@ -553,7 +553,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         light = confirm(step="build", **{"f.model": "haiku"})[1]
         self.assertIn("Settings only", light)
         # confirmed: one PR with only the process file changed, logged, and the page says so
-        body = self.follow("flow-change", repo="local/demo", process="feature", step="build",
+        body = self.follow("flow-change", project="local/demo", process="feature", step="build",
                            **{"f.model": "haiku", "f.instructions": "Keep it small.", "confirmed": "yes"})
         self.assertIn("PR open", body)
         created = [json.loads(line) for line in self.gh_log.read_text().splitlines() if line.startswith('["pr", "create"')]
@@ -604,27 +604,27 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
             self.assertEqual(self.get("/kept?" + urlencode(bad))[0], 404, bad)
 
     def test_a_draft_change_never_reads_the_transcripts_again(self):
-        self.assertEqual(self.get("/flow?repo=local/demo&process=feature")[0], 200)  # the one slow read
+        self.assertEqual(self.get("/flow?project=local/demo&process=feature")[0], 200)  # the one slow read
         with mock.patch.object(ops, "flow_usage", side_effect=AssertionError("read again")) as read:
-            self.follow("draft-add", repo="local/demo", process="feature", step="build", **{"f.model": "haiku"})
-            self.follow("draft-undo", repo="local/demo", process="feature", index="0")
-            self.follow("draft-add", repo="local/demo", process="feature", step="build", op="move", to="earlier")
-            body = self.follow("draft-discard", repo="local/demo", process="feature")
+            self.follow("draft-add", project="local/demo", process="feature", step="build", **{"f.model": "haiku"})
+            self.follow("draft-undo", project="local/demo", process="feature", index="0")
+            self.follow("draft-add", project="local/demo", process="feature", step="build", op="move", to="earlier")
+            body = self.follow("draft-discard", project="local/demo", process="feature")
         self.assertEqual(read.call_count, 0)
         self.assertNotIn("not published", body)
 
     def test_a_draft_gathers_structure_and_settings_then_publishes_as_one_pr(self):
-        status, _, page = self.get("/add-step?repo=local/demo&process=feature&stage=0")
+        status, _, page = self.get("/add-step?project=local/demo&process=feature&stage=0")
         self.assertEqual(status, 200, page)
         self.assertIn("<legend>Scripts <span", page)
         self.assertIn('value="factory:verify"', page)
         self.assertIn("<legend>You decide <span", page)
         # a check added in a new stage, Build moved earlier, a setting: each into the draft, nothing published
-        body = self.follow("draft-add", repo="local/demo", process="feature", step="", op="insert", block="factory:verify",
+        body = self.follow("draft-add", project="local/demo", process="feature", step="", op="insert", block="factory:verify",
                            stage="new", new_stage="Prove", name="Prove it")
         self.assertIn("2 changes not published", body)  # the step, then its new stage
-        self.follow("draft-add", repo="local/demo", process="feature", step="build", op="move", to="earlier")
-        body = self.follow("draft-add", repo="local/demo", process="feature", step="build", **{"f.model": "haiku"})
+        self.follow("draft-add", project="local/demo", process="feature", step="build", op="move", to="earlier")
+        body = self.follow("draft-add", project="local/demo", process="feature", step="build", **{"f.model": "haiku"})
         # the panel the change was made in says so, with the draft's count and Review, not only the bar behind it
         panel = body.split('<aside class="drawer" id="step-build"')[1].split("</aside>")[0]
         self.assertIn("Added to the draft</span></span><span>Runs on · Build: Sonnet → <strong>Haiku</strong>", panel)
@@ -636,19 +636,19 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn('<h2 class="stage-name">Prove</h2>', body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         # undo the model change; a refused edit says why and leaves the draft as it was
-        body = self.follow("draft-undo", repo="local/demo", process="feature", index="3")
+        body = self.follow("draft-undo", project="local/demo", process="feature", index="3")
         self.assertIn("3 changes not published", body)
-        page = self.follow("draft-add", repo="local/demo", process="feature", step="design", op="move", to="earlier")
+        page = self.follow("draft-add", project="local/demo", process="feature", step="design", op="move", to="earlier")
         panel = page.split('<aside class="drawer" id="step-design"')[1].split("</aside>")[0]
         self.assertIn("Not added</span></span><span>it is the first step already", panel)  # in its own panel
-        again = self.get("/flow?repo=local/demo&process=feature&done=refused&step=design")[2]
+        again = self.get("/flow?project=local/demo&process=feature&done=refused&step=design")[2]
         self.assertNotIn("Not added", again)  # shown once, never read from the URL
         # reviewed, then one PR with the new shape
-        status, _, review = self.get("/confirm?action=draft-publish&repo=local/demo&process=feature")
+        status, _, review = self.get("/confirm?action=draft-publish&project=local/demo&process=feature")
         self.assertEqual(status, 200, review)
         self.assertIn("Open a PR for these 3 changes?", review)
         self.assertIn("Changes what runs", review)
-        body = self.follow("draft-publish", repo="local/demo", process="feature", confirmed="yes")
+        body = self.follow("draft-publish", project="local/demo", process="feature", confirmed="yes")
         self.assertIn("PR open", body)
         self.assertNotIn("not published", body)  # the draft is cleared
         created = [json.loads(line) for line in self.gh_log.read_text().splitlines() if line.startswith('["pr", "create"')]
@@ -659,8 +659,8 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(shown["steps"][3], {"id": "verify", "block": "factory:verify", "description": "Prove it",
                                              "stage": "Prove"})
         # discard drops a draft without publishing anything
-        self.follow("draft-add", repo="local/demo", process="feature", step="approve", **{"f.asks": "never"})
-        body = self.follow("draft-discard", repo="local/demo", process="feature")
+        self.follow("draft-add", project="local/demo", process="feature", step="approve", **{"f.asks": "never"})
+        body = self.follow("draft-discard", project="local/demo", process="feature")
         self.assertNotIn("not published", body)
 
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
@@ -671,16 +671,16 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         git("add", "-A", cwd=self.repo)
         git("commit", "-q", "-m", "skills", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
-        status, _, body = self.get("/setup?repo=local/demo")
+        status, _, body = self.get("/setup?project=local/demo")
         self.assertEqual(status, 200, body)
         self.assertIn('<code>write-plan</code></td><td data-label="What it does">Does write-plan.</td>', body)
         self.assertIn("<code>approve</code>", body)
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
-            status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "repo": "local/demo", "process": process,
+            status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo", "process": process,
                                                             "name": "Q", "steps": steps}))
             self.assertEqual(status, 409, steps)
-        fields = {"repo": "local/demo", "process": "quick", "name": "Quick", "steps": "write-plan, approve, ship-it:haiku"}
+        fields = {"project": "local/demo", "process": "quick", "name": "Quick", "steps": "write-plan, approve, ship-it:haiku"}
         status, headers, _ = self.post("sdlc-init", **fields)
         self.assertEqual(status, 303)
         status, _, body = self.get(headers["location"])
@@ -698,19 +698,19 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
 
 
     def test_templates_listed_previewed_and_overridden_through_a_pr(self):
-        status, _, body = self.get("/templates?repo=local/demo")
+        status, _, body = self.get("/templates?project=local/demo")
         self.assertEqual(status, 200, body)
         self.assertIn("10 templates, all the factory’s.", body)
-        self.assertIn('href="/template?repo=local%2Fdemo&amp;name=release-notes"', body)
-        status, _, body = self.get("/template?repo=local/demo&name=release-notes")
+        self.assertIn('href="/template?project=local%2Fdemo&amp;name=release-notes"', body)
+        status, _, body = self.get("/template?project=local/demo&name=release-notes")
         self.assertEqual(status, 200, body)
         self.assertIn("<strong>Changed</strong> <span class=note>(optional)</span>", body)
         self.assertIn('<code>{"template": "release-notes"}</code>', body)
-        self.assertEqual(self.get("/template?repo=local/demo&name=nope")[0], 404)
-        status, headers, _ = self.post("template-override", repo="local/demo", name="release-notes")
+        self.assertEqual(self.get("/template?project=local/demo&name=nope")[0], 404)
+        status, headers, _ = self.post("template-override", project="local/demo", name="release-notes")
         self.assertEqual(status, 303)
         self.assertIn("Override release-notes for demo?", self.get(headers["location"])[2])
-        body = self.follow("template-override", confirmed="yes", repo="local/demo", name="release-notes")
+        body = self.follow("template-override", confirmed="yes", project="local/demo", name="release-notes")
         self.assertIn("the override is opened as https://github.com/o/demo/pull/7", body)
         branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
                       if line.startswith('["pr", "create"'))
@@ -720,7 +720,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
 
 
 def ops_page(case: FlowDeskTest) -> str:
-    return case.get("/flow?repo=local/demo&process=feature")[2]
+    return case.get("/flow?project=local/demo&process=feature")[2]
 
 
 if __name__ == "__main__":

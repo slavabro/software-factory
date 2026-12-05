@@ -38,11 +38,11 @@ TIMELINE_INFO = "From the first job ready to the last one done. Dotted: waiting 
 
 
 def project_url(name: str) -> str:
-    return "/ci/project?" + urlencode({"repo": name})
+    return "/ci/project?" + urlencode({"project": name})
 
 
 def pipeline_url(name: str, pid: str) -> str:
-    return "/ci/pipeline?" + urlencode({"repo": name, "id": pid})
+    return "/ci/pipeline?" + urlencode({"project": name, "id": pid})
 
 
 def state_mark(state: Any, word: str | None = None) -> str:
@@ -230,9 +230,9 @@ def targets_section(snap: Snapshot, name: str, form: str, every: float) -> str:
             if order == snap.order:
                 buttons.append(f'<span class="chosen">{mark("current", label)}</span>')
             else:
-                buttons.append(confirm_button("ci-use", {"repo": name, "order": ",".join(order)}, label, quiet=True))
+                buttons.append(confirm_button("ci-use", {"project": name, "order": ",".join(order)}, label, quiet=True))
         if snap.order_source == "live":
-            buttons.append(confirm_button("ci-use", {"repo": name, "order": "default"},
+            buttons.append(confirm_button("ci-use", {"project": name, "order": "default"},
                                           "Back to .factory.toml's order", quiet=True))
         choose = (f'<h3>The order {why}</h3>{actions("", *buttons)}'
                   '<p class="note">Also <code>factory ci use pool,hosted</code> in the project\'s checkout.</p>')
@@ -288,7 +288,7 @@ def stuck_section(snap: Snapshot, name: str, form: str) -> str:
     items = "".join(stuck_item(name, s) for s in snap.stuck)
     button = ""
     if form and any(s.rescue for s in snap.stuck) and snap.steered and snap.routable:
-        button = actions(post_form("ci-tick", {"repo": name}, "Re-run what can move now", form, css="secondary",
+        button = actions(post_form("ci-tick", {"project": name}, "Re-run what can move now", form, css="secondary",
                                    busy="Re-running…"))
     return part("Stuck", f'<ul class="plain needs">{items}</ul>{button}')
 
@@ -386,7 +386,7 @@ def confirm_ci_use(settings: EngineSettings, name: str, snap: Snapshot | None, o
             costs = "<p>Runs on the CI system's runners spend its minutes; runs on your own runners spend none.</p>"
     body = (f"<p>Set the order {e(project_label(name))}'s CI tries its targets in to {what}. New runs go to the first healthy one at "
             "once; runs still waiting on a target CI leaves are re-run there within a minute.</p>" + costs)
-    return confirm_page(settings, "Change where CI runs?", body, "ci-use", {"repo": name, "order": order},
+    return confirm_page(settings, "Change where CI runs?", body, "ci-use", {"project": name, "order": order},
                         "Change the order", form, back)
 
 
@@ -400,7 +400,7 @@ def confirm_ci_settings(settings: EngineSettings, name: str, rows: list[tuple[st
             "<p class=\"note\">This opens one PR that changes only the [ci] table (and the router workflow when its "
             "fallback changes). Runs read the default branch, so it applies once you merge it.</p>")
     title = "Open a PR for this change?" if len(rows) == 1 else f"Open a PR for these {len(rows)} changes?"
-    return confirm_page(settings, title, body, "ci-settings", {"repo": name, **fields}, "Open the PR", form,
+    return confirm_page(settings, title, body, "ci-settings", {"project": name, **fields}, "Open the PR", form,
                         project_url(name) + "#settings")
 
 
