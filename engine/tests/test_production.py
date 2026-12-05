@@ -159,7 +159,11 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Pause…", page)
         self.assertIn("Roll back to 2222222…", page)
         self.assertIn("Release…", page)
-        done = self.follow("production-pause", project="local/demo", instance="production/eu", reason="checking")
+        confirm = self.get("/confirm?" + urlencode({"action": "production-pause", "project": "local/demo",
+                                                   "instance": "production/eu"}))[2]
+        self.assertIn('name="reason" required', confirm)  # why, given with the yes
+        done = self.follow("production-pause", project="local/demo", instance="production/eu", reason="checking",
+                           confirmed="yes")
         self.assertEqual(self.record.pauses, {"production/eu": "checking"})
         self.assertIn("Paused", done)
         self.assertIn("Resume…", done)
@@ -232,7 +236,8 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
             raise gh.GhError("GitHub said: Resource not accessible by integration (HTTP 403)")
 
         self.record.set_paused = refuse
-        _, _, body = self.post("production-pause", project="local/demo", instance="production/eu", reason="x")
+        _, _, body = self.post("production-pause", project="local/demo", instance="production/eu", reason="x",
+                               confirmed="yes")
         self.assertIn("Resource not accessible", body)  # the Desk says it in its words
         ctx = api.Ctx(self.settings, "test", lambda op: None, None, Readings(background=False))
         with self.assertRaises(api.Refused) as caught:

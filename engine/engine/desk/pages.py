@@ -225,8 +225,8 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings",
            "task-act", "task-sync", "tasks-settings")
-CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-resume",
-           "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
+CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause",
+           "production-resume", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
            "draft-publish", "template-override", "ci-use", "ci-settings", "task-act", "tasks-settings")
 
 
@@ -2014,9 +2014,10 @@ def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live:
 # ---- confirm pages -----------------------------------------------------------------------------------------------
 
 def confirm_page(settings: EngineSettings, title: str, body: str, action: str, fields: dict[str, str], label: str,
-                 form: str, back: str) -> str:
+                 form: str, back: str, inputs: str = "") -> str:
+    """A change shown before it is made; `inputs`: what the person gives with their yes (HTML fields)."""
     busy = "Opening the PR…" if label == "Open the PR" else ""
-    go = post_form(action, {**fields, "confirmed": "yes"}, label, form, busy=busy)
+    go = post_form(action, {**fields, "confirmed": "yes"}, label, form, inputs=inputs, busy=busy)
     return layout(title, "", settings, None, f'<section class="card confirm">{body}'
                                              f'{actions(go, link(back, "Cancel"))}</section>')
 
@@ -2651,11 +2652,19 @@ def preview_rows(preview: dict[str, Any]) -> str:
                   for k, v in preview.items() if k not in PREVIEW_HIDDEN])
 
 
+CONFIRM_INPUTS = {  # what a person gives with their yes, on the confirm page
+    "production-pause": '<label class="field">Why<input type="text" name="reason" required maxlength="200" '
+                        'placeholder="e.g. a migration is being checked"></label>',
+}
+
+
 def confirm_preview(settings: EngineSettings, says: str, action: str, preview: dict[str, Any], fields: dict[str, str],
                     form: str, back: str) -> str:
-    """A change shown before it is made, from its own preview: what it does, then what it would change."""
+    """A change shown before it is made, from its own preview: what it does, then what it would change, then what the
+    person gives with their yes (CONFIRM_INPUTS)."""
     body = f"<p>{e(says.capitalize())}.</p>" + preview_rows(preview)
-    return confirm_page(settings, says.capitalize() + "?", body, action, fields, "Yes, do it", form, back)
+    return confirm_page(settings, says.capitalize() + "?", body, action, fields, "Yes, do it", form, back,
+                        CONFIRM_INPUTS.get(action, ""))
 
 
 ROLLOUT_RUN_MARK = {"running": ("running", "Rolling out"), "waiting": ("waiting", "Waits for you"),
@@ -2701,10 +2710,8 @@ def instance_actions(project: str, v: Any, deployer: str, form: str) -> str:
         out.append(confirm_button("production-resume", {"project": project, "instance": v.instance.key}, "Resume…",
                                   quiet=True))
     elif v.paused.value is not None:
-        field = ('<label class="field">Why<input type="text" name="reason" required maxlength="200" '
-                 'placeholder="e.g. a migration is being checked"></label>')
-        out.append(details("Pause…", post_form("production-pause", {"project": project, "instance": v.instance.key},
-                                                "Pause it", form, field, css="secondary")))
+        out.append(confirm_button("production-pause", {"project": project, "instance": v.instance.key}, "Pause…",
+                                  quiet=True))
     if deployer == "requests" and v.previous is not None:
         out.append(confirm_button("production-rollback", {"project": project, "instance": v.instance.key},
                                   f"Roll back to {v.previous.release}…", quiet=True))
