@@ -30,6 +30,8 @@
     factory engine ...                     the factory engine: install, upgrade, status, flow run … (`factory engine --help`)
     factory cost ...                       agent spend by department, agent, task, repo, session or model; budgets;
                                            the costs page (`factory cost --help`, sfactory/cost.py)
+    factory rules [NAME]                   the engineering rules every system the factory builds follows
+                                           (plugins/factory/rules/; NAME picks one file, e.g. `engineering`)
 
 Every command takes --repo PATH (default: the git root of the current directory).
 """
@@ -80,6 +82,22 @@ def task(argv: list[str], repo: Path | None) -> int:
     for k, v in values.items():
         cmd = cmd.replace("{" + k + "}", shlex.quote(v))
     return subprocess.run(cmd, shell=True, cwd=cfg.root).returncode
+
+
+RULES = Path(__file__).resolve().parents[1] / "rules"
+
+
+def show_rules(name: str) -> int:
+    """`factory rules [NAME]`: the factory's rules files, so a project's skills read them from their one owner."""
+    files = sorted(RULES.glob("*.md"))
+    if name:
+        files = [f for f in files if f.stem == name]
+        if not files:
+            known = ", ".join(f.stem for f in sorted(RULES.glob("*.md")))
+            print(f"factory rules: no rules named {name!r} (known: {known})", file=sys.stderr)
+            return 1
+    print("\n\n".join(f.read_text().rstrip() for f in files))
+    return 0
 
 
 def show_brief(args: argparse.Namespace) -> int:
@@ -240,6 +258,8 @@ def main(argv: list[str] | None = None) -> int:
         from .ci import cli as ci_cli
 
         return ci_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[:1] == ["rules"]:  # the factory's own files: no repo needed
+        return show_rules(argv[1] if len(argv) > 1 else "")
     if argv[:1] == ["engine"]:  # machine-wide, not per repo: it takes its own --repo options
         return engine.main(argv[1:])
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend

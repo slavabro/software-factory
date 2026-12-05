@@ -4,6 +4,7 @@ template and Check a document. Every repo here is local.
 Run: python3 -m unittest discover -s tests"""
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -229,3 +230,17 @@ class Inputs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Rules(unittest.TestCase):
+    def test_the_rules_print_from_their_one_owner_and_an_unknown_name_says_which_exist(self):
+        from sfactory import cli
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["rules", "engineering"]), 0)
+        self.assertIn("## 2. The generic base before its first use", out.getvalue())
+        self.assertIn("## 4. Every change is a workflow run", out.getvalue())
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["rules", "nope"]), 1)
+        self.assertIn("known: engineering", err.getvalue())

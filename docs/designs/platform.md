@@ -122,6 +122,10 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
   control plane's settings override them per provider or per project; they are shown and changed on the Desk, the
   CLI and the API like any setting, and logged. A project's repo never holds them: how often to look is the
   installation's concern, not the rulebook's.
+- **Run in Temporal:** a feed is a `FeedWorkflow`, one per project and source (an entity workflow that waits for a
+  push signal or its pull timer, writes the projection and the cursor in one transaction, and continues as new to
+  keep its history small), so it is durable, visible and retried like every flow, without a workflow per reading.
+  Designed with the backlog ([backlog.md](backlog.md) §6).
 - **Seen on the Desk:** each feed's mode (push and pull, or pull only, and why), its last change and its lag, through
   `ui.reading`.
 - **One mechanism for all:** GitHub's PR and CI events (`sfactory/events.py`, poll only today) move onto the same
