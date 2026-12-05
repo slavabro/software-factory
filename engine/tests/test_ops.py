@@ -61,6 +61,20 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
     def actions(self) -> list[ops.Change]:
         return ops.read_actions(self.settings)
 
+    async def test_a_checkout_that_is_gone_keeps_its_schedules_and_needs_you(self):
+        await ops.reconcile(self.client, self.settings)
+        moved = self.repo.with_name("moved-away")
+        self.repo.rename(moved)
+        self.addCleanup(moved.rename, self.repo)
+        report = await ops.reconcile(self.client, self.settings)  # never raises: the repo can't be read
+        self.assertTrue(any(line.startswith("needs you: demo — its checkout is gone") for line in report), report)
+        self.assertFalse(any(line.startswith("deleted") for line in report), report)
+        await self.client.get_schedule_handle(SID).describe()  # still there, named by the checkout it runs in
+        snap = await ops.snapshot(self.client, self.settings)
+        self.assertEqual([(r.project, r.label, r.key) for r in snap.repos], [("", "demo", str(self.repo))])
+        self.assertEqual([f.schedule.schedule_id for f in snap.repos[0].flows], [SID])  # still shown, still its own
+        self.assertEqual(await ops.flow_schedule_ids(self.client, str(self.repo), "qa"), [SID])  # can be paused
+
     async def test_a_snapshot_shows_the_repos_their_flows_schedules_and_the_builds(self):
         await ops.reconcile(self.client, self.settings)
         build = install.BUILDS / "abc123"
@@ -69,7 +83,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         install.CURRENT.write_text("abc123")
         snap = await ops.snapshot(self.client, self.settings)
         (repo,) = snap.repos
-        self.assertEqual((repo.name, repo.problem), ("demo", None))
+        self.assertEqual((repo.project, repo.problem), ("local/demo", None))
         (qa,) = repo.flows
         self.assertEqual((qa.process, qa.index, qa.schedule.schedule_id), ("qa", 0, SID))
         self.assertEqual((qa.schedule.paused, qa.schedule.note), (True, schedules.NEW_FLOW_NOTE))
@@ -122,7 +136,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_remove_then_add_a_repo(self):
         await ops.reconcile(self.client, self.settings)
-        still = runlog.start("demo", str(self.repo), "qa", executor="engine")  # a run still open
+        still = runlog.start("local/demo", str(self.repo), "qa", executor="engine")  # a run still open
         removed = await ops.remove_repo(self.client, self.settings, str(self.repo))
         self.assertIn(f"deleted {SID} (no longer in config)", removed.report)
         self.assertEqual([r.id for r in removed.open_runs], [still.id])  # it finishes on its own
@@ -134,7 +148,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertFalse(added.unchanged)
         self.assertIn(f"created {SID} (0 2 * * *, paused until a first run by hand)", added.report)
         snap = await ops.snapshot(self.client, settings_mod.load())
-        self.assertEqual([r.name for r in snap.repos], ["demo"])
+        self.assertEqual([r.project for r in snap.repos], ["local/demo"])
         log = self.actions()
         self.assertEqual([(a.who, a.action) for a in log if a.action.endswith("-repo")],
                          [("cli", "remove-repo"), ("desk", "add-repo")])
@@ -169,26 +183,26 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         git("push", "-q", "origin", "main", cwd=self.repo)
 
         report = await ops.reconcile(self.client, self.settings)
-        said = next(line for line in report if line.startswith("needs you: demo — its settings are refused: "))
+        said = next(line for line in report if line.startswith("needs you: local/demo — its settings are refused: "))
         self.assertIn("origin/main:.factory.toml: unknown section [land]", said)
-        self.assertIn("Fix .factory.toml on its default branch in a PR to demo", said)
+        self.assertIn("Fix .factory.toml on its default branch in a PR to local/demo", said)
         snap = await ops.snapshot(self.client, self.settings)
         self.assertEqual([s.schedule_id for s in snap.schedules], [SID])  # left alone, not deleted
         (repo,) = snap.repos
         assert repo.problem is not None
-        self.assertEqual((repo.name, repo.problem.kind, repo.processes), ("demo", "settings", {}))
+        self.assertEqual((repo.project, repo.problem.kind, repo.processes), ("local/demo", "settings", {}))
         self.assertEqual([f.schedule.schedule_id for f in repo.flows], [SID])  # still shown
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             await cli.cmd_status(self.client, self.settings, cli.parser().parse_args(["status"]))
         first = out.getvalue().splitlines()[0]  # what needs the principal comes first
-        self.assertTrue(first.startswith("demo: ✕ Can’t be read — its settings are refused: origin/main:.factory.toml: "
+        self.assertTrue(first.startswith("local/demo: ✕ Can’t be read — its settings are refused: origin/main:.factory.toml: "
                                          "unknown section [land]"), first)
         self.assertIn("`factory config` in its checkout shows the same", first)
 
         needs = pages.needs_you(snap, "f")
-        self.assertIn('href="/projects#repo-demo">demo</a></strong> <span class="mark', needs)
+        self.assertIn('href="/projects#repo-local~demo">demo</a></strong> <span class="mark', needs)
         self.assertIn('data-state="failed"', needs)
         self.assertIn("<span>Its settings are refused</span>", needs)  # a shape and a word, never colour alone
         self.assertIn("<strong>What to do:</strong> Fix .factory.toml", needs)
@@ -205,7 +219,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)
-        run = runlog.start("demo", str(self.repo), "qa", task="T-1", executor="engine")
+        run = runlog.start("local/demo", str(self.repo), "qa", task="T-1", executor="engine")
         runlog.finish(run.id, "failed")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

@@ -33,16 +33,16 @@ Trigger = Literal["manual", "schedule", "event", "answer"]
 
 class FlowRef(BaseModel):
     repo: str  # absolute path of the repo's main checkout
-    repo_name: str
+    project_id: str
     process: str
 
     @property
     def workflow_prefix(self) -> str:
-        return f"flow/{self.repo_name}/{self.process}"
+        return f"flow/{self.project_id}/{self.process}"
 
     def schedule_id(self, index: int) -> str:
         """The Temporal Schedule of the flow's `index`-th `schedule:` trigger."""
-        return f"schedule/{self.repo_name}/flow-{self.process}-{index}"
+        return f"schedule/{self.project_id}/flow-{self.process}-{index}"
 
 
 class FlowInput(BaseModel):

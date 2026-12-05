@@ -67,13 +67,13 @@ print(json.dumps(json.load(open(os.environ["FAKE_GH_STATE"])).get(" ".join(sys.a
 
 
 def make_flow_repo(base: Path) -> Path:
-    origin, repo = base / "origin.git", base / "repo"
+    origin, repo = base / "origin.git", base / "demo"
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
     git("init", "-q", "-b", "main", str(repo), cwd=base)
     for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
         git("config", key, value, cwd=repo)
     (repo / ".factory.toml").write_text(
-        f'[repo]\nname = "demo"\n\n[verify]\ncommands = ["test -f built"]\n\n[agent]\n'
+        f'\n[verify]\ncommands = ["test -f built"]\n\n[agent]\n'
         f'command = ["sh", "-c", {json.dumps(AGENT)}, "agent", "{{prompt}}"]\n')
     for skill in ("write-plan", "build-note"):
         (repo / ".claude/skills" / skill).mkdir(parents=True)
@@ -183,14 +183,14 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             left = {o["step"]: o for o in runlog.outputs(run_id)}
             self.assertEqual(sorted(left), ["announce", "build", "plan", "verify"])
             self.assertEqual(left["build"]["files"], [])  # `built` is git-ignored: no repo change
-            self.assertTrue(run.root.endswith(f"/worktrees/demo/flow-demo/{run_id}"))
+            self.assertTrue(run.root.endswith(f"/worktrees/local~demo/flow-demo/{run_id}"))
             self.assertFalse(Path(run.root).exists())  # removed once done (nothing unpushed)
             actions = runlog.hooks(run_id)
             self.assertEqual([(a["phase"], a["name"], a["code"]) for a in actions][:2],
                              [("before", "has a task", 0), ("run", "test -f built", 0)])
             # the announcing script started the flow listening for demo.built
             started = [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
-                       if w.id.startswith("flow/demo/after/demo.built-")]
+                       if w.id.startswith("flow/local/demo/after/demo.built-")]
             self.assertEqual(len(started), 1)
             after = await self.result(started[0].id)
             self.assertEqual(after["state"], "failed")  # its own worktree has no `built`: a failed check, recorded
@@ -215,11 +215,11 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             for _ in range(10):  # follow the chain: each run's announcing script starts the next, one level deeper
                 await self.result(ids[-1])
                 nxt = [w.id async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
-                       if w.id.startswith("flow/demo/loop/") and w.id not in ids]
+                       if w.id.startswith("flow/local/demo/loop/") and w.id not in ids]
                 if not nxt:
                     break
                 ids += nxt
-            runs = sorted((r for r in runlog.runs("demo", "loop")), key=lambda r: r.depth)
+            runs = sorted((r for r in runlog.runs("local/demo", "loop")), key=lambda r: r.depth)
             self.assertEqual([r.depth for r in runs], [0, 1, 2, 3])  # the catalog's chain_depth is 3
             self.assertEqual((runs[0].event, runs[0].data), ("demo.loop", {"pr": "12"}))
             log = "\n".join(self.prompts())  # the agent's argv: the prompt (on lines), then the model
@@ -253,14 +253,14 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
                 state.write_text(json.dumps({"pr list": [merged, dict(merged, number=8)]}))
                 second = await acts.poll_events()
                 self.assertEqual(len(second.started), 1)
-                self.assertTrue(second.started[0].startswith("flow/demo/on-merge/pr.merged-"))
+                self.assertTrue(second.started[0].startswith("flow/local/demo/on-merge/pr.merged-"))
                 self.assertEqual((await acts.poll_events()).started, [])  # fired once
                 run = await self.result(second.started[0])
                 self.assertEqual(runlog.get(run["run_id"]).steps[0].step, "note")
 
     async def test_schedule_triggers_become_temporal_schedules(self):
         report = await schedules.reconcile(self.client, self.settings)
-        sid = "schedule/demo/flow-after-1"
+        sid = "schedule/local/demo/flow-after-1"
         self.assertTrue(any(sid in line for line in report), report)
         desc = await self.client.get_schedule_handle(sid).describe()
         self.assertEqual(desc.schedule.action.workflow, "FlowWorkflow")
@@ -304,7 +304,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
                                                          result_type=CiControlResult)
                 res = await asyncio.wait_for(handle.result(), timeout=60)
         self.assertEqual(ticked, [self.repo])
-        self.assertIn("CI now runs on hosted", res.said["demo"][0])
+        self.assertIn("CI now runs on hosted", res.said["local/demo"][0])
         # engine.toml is read at each tick: a repo removed after the worker started is no longer steered
         self.toml.write_text('repos = []\ntime_zone = "UTC"\n')
         ticked.clear()
@@ -352,7 +352,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_three_failed_runs_in_a_row_pause_the_flows_schedules(self):
         await schedules.reconcile(self.client, self.settings)
-        handle = self.client.get_schedule_handle("schedule/demo/flow-after-1")
+        handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-1")
         await handle.unpause(note="resumed")
         async with self.worker:
             await self.current()
@@ -362,7 +362,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
                 state = (await handle.describe()).schedule.state
                 self.assertEqual(state.paused, n == 2, n)
         self.assertIn("paused after 3 failed runs in a row", state.note)
-        self.assertEqual(runlog.failed_in_a_row("demo", "after"), 3)
+        self.assertEqual(runlog.failed_in_a_row("local/demo", "after"), 3)
 
 
 if __name__ == "__main__":

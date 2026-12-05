@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import identity
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 
@@ -185,8 +186,8 @@ def run(cfg: Config, capability: str, dry_run: bool = False, keep: bool = False)
     if capability not in PROMPTS:
         raise SystemExit(f"factory: unknown capability {capability!r} (known: {', '.join(PROMPTS)})")
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
-    runs = HOME / "runs" / cfg.name
-    logs = HOME / "logs" / cfg.name
+    runs = HOME / "runs" / identity.slug(cfg.project)
+    logs = HOME / "logs" / identity.slug(cfg.project)
     lock = runs / f"{capability}.lock"
     log_path = logs / f"{capability}-{stamp}.log"
     report = logs / f"{capability}-{stamp}.report.md"
@@ -208,13 +209,13 @@ def run(cfg: Config, capability: str, dry_run: bool = False, keep: bool = False)
     stopped = budget_blockers(cfg, capability)
     if stopped:
         for reason in stopped:
-            print(f"factory: {capability} run for {cfg.name} not started — budget {reason}")
+            print(f"factory: {capability} run for {cfg.project} not started — budget {reason}")
         print("factory: `factory cost budgets` shows every budget; raise the limit or wait for the window to reset")
         return 1
     runs.mkdir(parents=True, exist_ok=True)
     logs.mkdir(parents=True, exist_ok=True)
     if not acquire(lock):
-        print(f"factory: a {capability} run for {cfg.name} is already going ({lock}); skipping")
+        print(f"factory: a {capability} run for {cfg.project} is already going ({lock}); skipping")
         return 0
     previous = signal.signal(signal.SIGTERM, _raise_exit)  # launchd/systemd stop → finally still cleans up
 
@@ -261,11 +262,11 @@ def run_budget_watch(cfg: Config, capability: str, worktree: Path) -> Callable[[
         settings = cost.Settings.load(None, cfg.root)
     except Exception:  # noqa: BLE001 — a broken budget file already held the run at the gate
         return None
-    cap = cost.run_cap(settings, cfg.name, capability)
+    cap = cost.run_cap(settings, cfg.project, capability)
     if cap is None:
         return None
     limit, source = cap
-    prices = settings.prices(cfg.name)
+    prices = settings.prices(cfg.project)
 
     def check() -> str | None:
         spent = usage.spend_under(worktree, prices=prices)
@@ -371,7 +372,7 @@ def _prepare_and_run(cfg: Config, capability: str, worktree: Path, branch: str, 
         print(f"factory: could not create the run worktree — see {log_path}")
         return code
     if code == _NOT_OPTED_IN:
-        print(f"factory: {cfg.name} has no {CONFIG_NAME} on {cfg.default_branch} — not opted in; nothing to do")
+        print(f"factory: {cfg.project} has no {CONFIG_NAME} on {cfg.default_branch} — not opted in; nothing to do")
         return code
     if code or wcfg is None:
         why = "invalid config" if code == _INVALID_CONFIG else "worktree setup failed"

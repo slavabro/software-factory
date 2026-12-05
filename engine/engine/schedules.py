@@ -41,7 +41,7 @@ from temporalio.client import (
 from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError
 
-from engine.factory import config, events, flow
+from engine.factory import config, events, flow, identity
 from engine.models import FlowInput, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
 
@@ -62,7 +62,8 @@ class Desired:
 @dataclass
 class Wanted:
     schedules: dict[str, Desired] = field(default_factory=dict)
-    unreadable: dict[str, Problem] = field(default_factory=dict)  # repo name → why its schedules were left alone
+    unreadable: dict[str, tuple[str, Problem]] = field(default_factory=dict)  # checkout → (how it is named, why its
+    # schedules were left alone): a checkout that is gone has no id to read, and its schedules name it
     github: bool = False  # some flow listens for a GitHub event: the event reader runs
     ci: bool = False  # some project declares [ci]: CI control runs
 
@@ -91,7 +92,7 @@ class Problem:
 class Committed:
     """A repo as its already-fetched default branch sets it up: the one read behind reconcile, status and the Desk."""
     root: Path
-    name: str
+    project: str  # its repository id (sfactory/identity.py)
     ref: str  # origin/<default>
     cfg: Any = None  # sfactory Config; None when there is a problem
     processes: dict[str, dict[str, Any]] = field(default_factory=dict)  # flow id → the flow as merged
@@ -103,10 +104,10 @@ def read_committed(root: Path) -> Committed:
     status or the Desk, stays local and quick) and never raises: one repo's problem never hides another repo."""
     root = root.expanduser().resolve()
     if not root.is_dir():
-        return Committed(root, root.name, "", problem=Problem(
+        return Committed(root, "", "", problem=Problem(
             "checkout", "its checkout is gone", f"{root} is not a folder",
             "Clone it there again, or remove the repo from the engine. Until then its schedules stay as they are."))
-    name, ref = config.repo_name(root), f"origin/{config.default_branch(root)}"
+    name, ref = identity.of(root), f"origin/{config.default_branch(root)}"
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True).returncode:
         return Committed(root, name, ref, problem=Problem(
             "checkout", "its default branch can't be found", f"{ref} is not in {root}",
@@ -128,11 +129,11 @@ def read_committed(root: Path) -> Committed:
         with flow.at_ref(root, ref) as project:
             processes = dict(project.processes)
     except Exception as e:  # noqa: BLE001 — a broken SDLC folder
-        return Committed(root, cfg.name, ref, problem=Problem(
+        return Committed(root, cfg.project, ref, problem=Problem(
             "flows", "its flows can't be read", str(e)[:400],
-            f"Fix {cfg.sdlc.dir}/ on its default branch in a PR to {cfg.name}: `factory sdlc check` in its checkout "
+            f"Fix {cfg.sdlc.dir}/ on its default branch in a PR to {cfg.project}: `factory sdlc check` in its checkout "
             "says what and where. Until it merges, its schedules stay as they are."))
-    return Committed(root, cfg.name, ref, cfg, processes)
+    return Committed(root, cfg.project, ref, cfg, processes)
 
 
 def desired(settings: EngineSettings) -> Wanted:
@@ -145,13 +146,13 @@ def desired(settings: EngineSettings) -> Wanted:
         repo = read_committed(root)
         if repo.problem is not None:
             if repo.problem.kind != "not opted in":  # a repo that opted out has no schedules
-                out.unreadable[repo.name] = repo.problem  # one repo's problem never touches the others' schedules
+                out.unreadable[str(root)] = (repo.project or root.name, repo.problem)  # never touches the others'
             continue
         out.github |= bool(flow.events_listened(repo.processes) & set(events.GITHUB_EVENTS))
         out.ci |= bool(repo.cfg.ci.declared)
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in repo.processes[pid].get("runs_in", []):
-                fref = FlowRef(repo=str(root), repo_name=repo.name, process=pid)
+                fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
                 out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron)
     return out
 
@@ -284,10 +285,35 @@ async def ensure_test_server_sweep(client: Client) -> str:
     return f"created {SWEEP_SCHEDULE} (leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min)"
 
 
+UNKNOWN = "?"  # a schedule whose checkout couldn't be read: never deleted for it
+
+
+def checkout_in(client: Client, schedule: Schedule) -> str:
+    """The checkout a flow schedule starts its runs in, as the schedule itself holds it (its FlowInput's repo): the
+    one owner of which repo a schedule is, whatever its id says. UNKNOWN when it can't be told."""
+    action = schedule.action
+    if not isinstance(action, ScheduleActionStartWorkflow) or not action.args:
+        return UNKNOWN
+    raw = action.args[0]
+    try:
+        got = (client.data_converter.payload_converter.from_payloads([raw], [FlowInput])[0]
+               if isinstance(raw, Payload) else raw)
+    except Exception:  # noqa: BLE001 — another build's input: can't be told
+        return UNKNOWN
+    return got.ref.repo if isinstance(got, FlowInput) else UNKNOWN
+
+
+async def checkout_of(client: Client, sid: str) -> str:
+    try:
+        return checkout_in(client, (await client.get_schedule_handle(sid).describe()).schedule)
+    except RPCError:
+        return UNKNOWN
+
+
 async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     want = await asyncio.to_thread(desired, settings)  # git fetches: off the event loop (the desk shares it)
     have = {s.id async for s in await client.list_schedules() if s.id.startswith(PREFIX)}
-    report = [f"needs you: {name} — {why}" for name, why in sorted(want.unreadable.items())]
+    report = [f"needs you: {name} — {why}" for name, why in sorted(want.unreadable.values(), key=lambda x: x[0])]
     for sid, w in sorted(want.schedules.items()):
         try:
             if sid not in have:
@@ -311,11 +337,12 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
                 report.append(f"updated {sid} ({w.cron})")
         except RPCError as e:  # e.g. a cron the server refuses: report it, carry on with the rest
             report.append(f"could not set {sid} ({w.cron}): {e.message}")
-    kept = tuple(f"{PREFIX}{name}/" for name in want.unreadable)
     for sid in sorted(have - set(want.schedules)):
-        if not sid.startswith(kept):
-            await client.get_schedule_handle(sid).delete()
-            report.append(f"deleted {sid} (no longer in config)")
+        checkout = await checkout_of(client, sid)
+        if checkout in want.unreadable or (checkout == UNKNOWN and want.unreadable):
+            continue  # its repo can't be read now (or which repo it is can't be told): it stays until it can
+        await client.get_schedule_handle(sid).delete()
+        report.append(f"deleted {sid} (no longer in config)")
     if made := await ensure_event_poll(client, want.github):
         report.append(made)
     if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False):

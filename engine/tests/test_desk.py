@@ -489,7 +489,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
     def test_a_flow_run_confirms_and_says_it_would_stop_at_once_while_spend_is_off(self):
         self.sign_in()
         install.set_setting("unattended", False)
-        status, headers, _ = self.post("flow-run", repo="demo", process="qa")
+        status, headers, _ = self.post("flow-run", repo="local/demo", process="qa")
         self.assertEqual(status, 303)
         status, _, confirm = self.get(headers["location"])
         self.assertEqual(status, 200)
@@ -498,7 +498,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertIn('data-state="paused"><svg', confirm)
         install.set_setting("unattended", True)
         self.assertNotIn("would stop at once", self.get(headers["location"])[2])
-        self.assertEqual(self.get("/confirm?action=flow-run&repo=demo&process=nobody")[0], 404)
+        self.assertEqual(self.get("/confirm?action=flow-run&repo=local/demo&process=nobody")[0], 404)
 
     def test_a_change_the_engine_cant_take_is_a_page_with_the_reason(self):
         self.sign_in()
@@ -647,11 +647,11 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         from engine.models import FlowRef
 
         self.sign_in()
-        run = runlog.start("demo", str(self.repo), "qa", executor="engine")
-        log = Path(flow_paths(self.settings, FlowRef(repo=str(self.repo), repo_name="demo", process="qa"), run.id).log)
+        run = runlog.start("local/demo", str(self.repo), "qa", executor="engine")
+        log = Path(flow_paths(self.settings, FlowRef(repo=str(self.repo), project_id="local/demo", process="qa"), run.id).log)
         log.parent.mkdir(parents=True)
         log.write_text(f"the agent's log {SCRIPT}\n")
-        session = runlog.start("demo", str(self.repo), "qa", executor="session")
+        session = runlog.start("local/demo", str(self.repo), "qa", executor="session")
         (self.base / "secret.txt").write_text("not for the desk")
 
         status, _, body = self.get(f"/log?run={run.id}")
@@ -695,7 +695,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         (install.BUILDS / build).mkdir(parents=True)
         (install.BUILDS / build / install.COMMIT).write_text("c0ffee\n")
         install.CURRENT.write_text(build)
-        done = runlog.start("demo", str(self.repo), "qa", task="T-1", executor="engine")
+        done = runlog.start("local/demo", str(self.repo), "qa", task="T-1", executor="engine")
         runlog.finish(done.id, "ok")
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("gh failed: no network")):
             async with make_worker(self.client, self.settings, build=build):
@@ -718,9 +718,9 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
                 projects = await self.page("/projects")
                 self.assertIn('data-state="paused"', projects)  # its flow's schedule
-                self.assertIn("/flow?repo=demo&amp;process=qa", projects)
+                self.assertIn("/flow?repo=local%2Fdemo&amp;process=qa", projects)
 
-                flow = await self.page("/flow?repo=demo&process=qa")
+                flow = await self.page("/flow?repo=local/demo&process=qa")
                 self.assertIn("Schedule paused", flow)
                 self.assertIn(schedules.NEW_FLOW_NOTE, flow)
                 self.assertIn('action="/act/resume"', flow)
@@ -783,7 +783,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertIn("it is not opted in: origin/main has no .factory.toml. Add one in a PR", body)
         self.assertEqual(settings_mod.load().repos, (str(self.repo),))
 
-        runlog.start("demo", str(self.repo), "qa", task="T-9", executor="engine")  # still open
+        runlog.start("local/demo", str(self.repo), "qa", task="T-9", executor="engine")  # still open
         entry = str(self.repo)
         status, headers, _ = await asyncio.to_thread(self.post, "remove-repo", entry=entry)
         self.assertEqual(status, 303)
@@ -793,7 +793,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertIn("qa · T-9", confirm)
         self.assertEqual(settings_mod.load().repos, (entry,))  # nothing changed yet
 
-        page = await asyncio.to_thread(self.follow, "remove-repo", entry=entry, repo="demo", confirmed="yes")
+        page = await asyncio.to_thread(self.follow, "remove-repo", entry=entry, repo="local/demo", confirmed="yes")
         self.assertEqual(settings_mod.load().repos, ())
         self.assertEqual((await ops.snapshot(self.client, settings_mod.load())).schedules, ())
         self.assertIn("<span>Removed</span>", page)
@@ -808,13 +808,11 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertEqual([(c.who, c.action) for c in ops.read_actions(self.settings) if c.action.endswith("-repo")],
                          [("desk", "remove-repo"), ("desk", "add-repo")])
 
-    async def test_a_repo_name_any_config_allows_is_found_by_lookup(self):
-        (self.repo / ".factory.toml").write_text((self.repo / ".factory.toml").read_text()
-                                                 .replace('name = "demo"', 'name = "odd name+1 & co"'))
-        for args in (("commit", "-qam", "rename"), ("push", "-q", "origin", "main")):
-            git(*args, cwd=self.repo)
-        flow = await self.page(pages.flow_url("odd name+1 & co", "qa"))
-        self.assertIn("odd name+1 &amp; co", flow)
+    async def test_a_project_on_another_forge_is_found_by_its_id_and_shown_by_its_name(self):
+        git("remote", "set-url", "origin", "git@git.example.com:team/sub/app.git", cwd=self.repo)
+        flow = await self.page(pages.flow_url("git.example.com/team/sub/app", "qa"))
+        self.assertIn("app", flow)
+        self.assertIn("/projects#repo-git.example.com~team~sub~app", flow)
 
 
 class DeskRestartTest(unittest.TestCase, Served):

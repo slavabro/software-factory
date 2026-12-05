@@ -198,17 +198,17 @@ class StageTests(Sandbox):
 
     def test_factory_runs_take_their_capability_and_repo_mappings_stay_in_their_repo(self):
         o = test_org(capabilities={"upgrade": "upkeep"})
-        o.project_maps["shop"] = {"skills": {"design-task": "design"}}
-        run = usage.RUNS / "shop" / "upgrade-20261117-0600"
-        shop = self.git_repo("shop", '[repo]\nname = "shop"\n')
+        o.project_maps["local/shop"] = {"skills": {"design-task": "design"}}  # git_repo's id: its origin is local
+        run = usage.RUNS / "local~shop" / "upgrade-20261117-0600"  # a run's folder is its project's slug
+        shop = self.git_repo("shop", '')
         blog = self.git_repo("blog")
         self.session([turn("r", at(0), run, skill="design-task"), turn("r2", at(1), run)], "run")
         self.session([turn("s", at(0), shop, skill="design-task", sid="s2"), turn("s2", at(1), shop, sid="s2")], "s2")
         self.session([turn("b", at(0), blog, skill="design-task", sid="s3"), turn("b2", at(1), blog, sid="s3")], "s3")
         got = {r.message_id: (r.project, r.department, r.agent) for r in self.recs(org=o)}
-        self.assertEqual(got["r2"], ("shop", "upkeep", "run:upgrade"))
-        self.assertEqual(got["s2"], ("shop", "design", "interactive"))
-        self.assertEqual(got["b2"], ("blog", "direct", "interactive"))
+        self.assertEqual(got["r2"], ("local/shop", "upkeep", "run:upgrade"))
+        self.assertEqual(got["s2"], ("local/shop", "design", "interactive"))
+        self.assertEqual(got["b2"], ("local/blog", "direct", "interactive"))
 
 
 class OrgTests(Sandbox):
@@ -231,7 +231,7 @@ class OrgTests(Sandbox):
         with self.assertRaises(config.ConfigError) as e:
             config.parse(self.base, '[[org.departments]]\nid = "x"\n', Path("x"))
         self.assertIn("a repo maps its own skills", str(e.exception))
-        cfg = config.parse(self.base, '[repo]\nname = "shop"\n[org.skills]\ndesign-task = "design"\n', Path("x"))
+        cfg = config.parse(self.base, '[org.skills]\ndesign-task = "design"\n', Path("x"))
         s = cost.Settings(costconfig.CostConfig(), {"shop": cfg.cost})
         self.assertEqual((s.org.skill("design-task", "shop"), s.org.skill("design-task", "blog")), ("design", None))
 
@@ -260,9 +260,8 @@ class PriceTests(unittest.TestCase):
 
 class ConfigTests(Sandbox):
     def test_budgets_speak_the_spending_rules_vocabulary_and_default_hard_where_money_is_guarded(self):
-        cfg = config.parse(self.base, textwrap.dedent("""
-            [repo]
-            name = "shop"
+        (self.base / "shop").mkdir()
+        cfg = config.parse(self.base / "shop", textwrap.dedent("""
             [[budgets]]
             daily_spend_usd = 50
             [[budgets]]
@@ -280,10 +279,11 @@ class ConfigTests(Sandbox):
             hard = true
             """), Path("x"))
         got = [(b.label, b.project, b.hard) for b in cfg.cost.budgets]
-        self.assertEqual(got, [("project shop", "shop", True), ("department engineering · project shop", "shop", False),
-                               ("project shop · capability upgrade", "shop", True),
-                               ("project shop (runtime)", "shop", True),
-                               ("department design · project shop", "shop", True)])
+        shop = "local/shop"  # a folder without a remote: its id says so
+        self.assertEqual(got, [(f"project {shop}", shop, True), (f"department engineering · project {shop}", shop, False),
+                               (f"project {shop} · capability upgrade", shop, True),
+                               (f"project {shop} (runtime)", shop, True),
+                               (f"department design · project {shop}", shop, True)])
         user = costconfig.parse({"budgets": [{"department": "upkeep", "monthly_spend_usd": 5},
                                              {"agent": "interactive", "daily_tokens": 5}, {"task": "*", "daily_spend_usd": 5}]},
                                 "u")
@@ -372,7 +372,7 @@ class BudgetTests(unittest.TestCase):
 class GateTests(Sandbox):
     def seed(self, cwd=None):
         repo = self.git_repo("shop")
-        cwd = cwd or usage.RUNS / "shop" / "upgrade-20261117-0600"
+        cwd = cwd or usage.RUNS / "local~shop" / "upgrade-20261117-0600"
         now = dt.datetime.now(UTC).isoformat()
         self.session([turn("m1", now, cwd, inp=1_000_000, out=0)])  # $4
         return repo
@@ -387,6 +387,13 @@ class GateTests(Sandbox):
                       out.getvalue())
         self.assertFalse((self.base / "h" / "runs").exists())  # nothing was created
         self.assertEqual(cost.run_blockers(repo, "efficiency"), [])  # another capability: not covered
+
+    def test_a_repo_with_its_own_settings_is_held_by_its_budget(self):
+        repo = self.git_repo("shop", '[verify]\ncommands = ["true"]\n')  # its .factory.toml names nothing: its id is read
+        now = dt.datetime.now(UTC).isoformat()
+        self.session([turn("m1", now, usage.RUNS / "local~shop" / "upgrade-20261117-0600", inp=1_000_000, out=0)])
+        self.user('[[budgets]]\nproject = "local/shop"\nmonthly_spend_usd = 1\n')
+        self.assertIn("project local/shop", cost.run_blockers(repo, "upgrade")[0])
 
     def test_department_budgets_steer_and_unrelated_ones_let_it_run(self):
         repo = self.seed()
@@ -478,7 +485,7 @@ class HookTests(Sandbox):
 
 class CommandTests(Sandbox):
     def seed(self):
-        shop = self.git_repo("shop", '[repo]\nname = "shop"\n[org.skills]\nbuild-it = "engineering"\n'
+        shop = self.git_repo("shop", '[org.skills]\nbuild-it = "engineering"\n'
                                      f'[efficiency]\nruntime_usage = "cat {self.base}/rt.jsonl"\n')
         (self.base / "rt.jsonl").write_text(json.dumps({
             "ts": dt.datetime.now(UTC).isoformat(), "model": "claude-opus-5-5", "department": "investment",
