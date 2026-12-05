@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine.backlog import BoardView, Plan, SettingsView, runnable
+from engine.desk.pages import flow_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import board as factory_board
@@ -42,30 +43,22 @@ ISO = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?
 # ---- links ------------------------------------------------------------------------------------------------------
 
 def backlog_url(project_id: str, query: Mapping[str, str] | None = None, anchor: str = "") -> str:
-    return "/backlog?" + urlencode({"repo": project_id, **(query or {})}) + (f"#{anchor}" if anchor else "")
+    return "/backlog?" + urlencode({"project": project_id, **(query or {})}) + (f"#{anchor}" if anchor else "")
 
 
 def settings_url(project_id: str) -> str:
-    return "/backlog/settings?" + urlencode({"repo": project_id})
+    return "/backlog/settings?" + urlencode({"project": project_id})
 
 
 def new_url(project_id: str) -> str:
-    return "/backlog/new?" + urlencode({"repo": project_id})
+    return "/backlog/new?" + urlencode({"project": project_id})
 
 
 def act_url(project_id: str, action: str, task: str = "", flow: str = "", given: Mapping[str, str] | None = None) -> str:
     """The confirm page of an action: what it runs, then the button."""
-    fields = {"action": "task-act", "repo": project_id, "act": action, **({"task": task} if task else {}),
+    fields = {"action": "task-act", "project": project_id, "act": action, **({"task": task} if task else {}),
               **({"flow": flow} if flow else {}), **{f"in.{k}": v for k, v in (given or {}).items() if v}}
     return "/confirm?" + urlencode(fields)
-
-
-def flow_url(project_id: str, process: str) -> str:
-    return "/flow?" + urlencode({"repo": project_id, "process": process})
-
-
-def run_url(project_id: str, process: str, run_id: str) -> str:
-    return "/run?" + urlencode({"repo": project_id, "process": process, "id": run_id})
 
 
 def repo_file_url(project_id: str, path: str, branch: str = "main") -> str:
@@ -327,7 +320,7 @@ def filters_html(b: Board, project_id: str) -> str:
                    for d in DAYS_CHOICES)
     lanes = "".join(f'<option value="{e(v)}"{" selected" if v == f.lanes else ""}>Lanes: {e(t)}</option>'
                     for v, t in b.options["lanes"])
-    body = (hidden({"repo": project_id, **keep})
+    body = (hidden({"project": project_id, **keep})
             + f'<input class="fsearch" type="search" name="q" value="{e(f.q)}" placeholder="Search key or title" '
               'aria-label="Search key or title" data-search-key="/">'
             + select("kind", "Kind", b.options["kind"], f.kind)
@@ -394,7 +387,7 @@ def freshness(b: Board, project_id: str, form: str, view: BoardView) -> str:
             age = f"read {feed.read_at}"
     where = link(b.link, b.source, external=True) if b.link else e(b.source)
     warn = f' {mark("failed", "Last read failed")} <span class="note">{e(feed.error)}</span>' if feed and feed.error else ""
-    sync = post_form("task-sync", {"repo": project_id}, "Read now", form, css="quiet", busy="Reading…") if form else ""
+    sync = post_form("task-sync", {"project": project_id}, "Read now", form, css="quiet", busy="Reading…") if form else ""
     return (f'<div class="bsource"><span>{where} · <span class="note">{e(age)}</span>{warn}</span>{sync}'
             f'{link(settings_url(project_id), "Tasks settings")}</div>')
 
@@ -569,7 +562,7 @@ def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
         return layout(title, "/backlog", settings, None,
                       f'<section class="card confirm">{lead}<p class="alert">{mark("failed", "Can’t run")} '
                       f'{e(p.refused)}</p>{actions(link(back, "Back"))}</section>')
-    fields = {"repo": p.project, "act": p.action, **({"task": p.task.key} if p.task else {}), "flow": p.flow,
+    fields = {"project": p.project, "act": p.action, **({"task": p.task.key} if p.task else {}), "flow": p.flow,
               "back": back, "form": form, "confirmed": "yes"}
     inputs = "".join(input_html(i, p.given.get(i.name, i.value if p.action != "task.update" else "")) for i in p.inputs)
     label = p.action_name + (f" · {p.flow_name}" if p.action == "task.start" else "")
@@ -587,7 +580,7 @@ def new_task_page(settings: EngineSettings, p: Plan, form: str) -> str:
     body = (lede(f"A new task in {e(project_label(p.project))}&rsquo;s tracker, made by the flow its department binds "
                  f"to <code>task.create</code> (now <strong>{e(p.flow_name)}</strong>).")
             + f'<form method="get" action="/confirm" class="settings new-task">'
-              f'{hidden({"action": "task-act", "repo": p.project, "act": "task.create"})}{inputs}'
+              f'{hidden({"action": "task-act", "project": p.project, "act": "task.create"})}{inputs}'
               f'<div class="setting wide submit"><button type="submit">Review and create</button>{link(back, "Cancel")}'
               f'</div></form>')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, project_label(p.project) + " backlog")}'
@@ -649,7 +642,7 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
              f'type="text" id="s-designs" name="designs" value="{e(ts.designs if ts else "")}"><span class="help">'
              "a repo path with {key} and {slug}</span></div>"]
     source = (f'<form method="get" action="/confirm" class="settings" data-dirty>'
-              f'{hidden({"action": "tasks-settings", "repo": v.project})}{"".join(rows)}'
+              f'{hidden({"action": "tasks-settings", "project": v.project})}{"".join(rows)}'
               f'<div class="setting wide submit"><button type="submit">Review the change</button>'
               f'<span class="help">opens one PR to <code>{e(v.path)}</code>; it applies once merged</span></div></form>')
     check = (f'<p>{mark("done", "The settings hold")}</p>' if not v.problems else
@@ -662,9 +655,9 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
     if feed and feed.error:
         feed_rows.append(("Last failure", f'{mark("failed", "Failed")} {e(feed.error)} <span class="note">'
                                           f'{_when(feed.error_at)}</span>'))
-    feed_actions = actions(post_form("task-sync", {"repo": v.project}, "Read what changed", form, css="secondary",
+    feed_actions = actions(post_form("task-sync", {"project": v.project}, "Read what changed", form, css="secondary",
                                      busy="Reading…"),
-                           post_form("task-sync", {"repo": v.project, "full": "1"}, "Read everything", form,
+                           post_form("task-sync", {"project": v.project, "full": "1"}, "Read everything", form,
                                      css="quiet", busy="Reading…")) if ts and form else ""
     acts = ""
     if view is not None:
@@ -701,7 +694,7 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
             + (details("Now", f'<pre class="text small">{e(before)}</pre>') if before else "")
             + f'<h3>After</h3><pre class="text small">{e(after)}</pre>')
     return confirm_page(settings, f"Change {project_label(project_id)}'s task settings?", body, "tasks-settings",
-                        {"repo": project_id, **fields}, "Open the PR", form, settings_url(project_id))
+                        {"project": project_id, **fields}, "Open the PR", form, settings_url(project_id))
 
 
 # ---- the board's own styles and script (served after the desk's: pages.STYLE, pages.SCRIPT) --------------------

@@ -29,7 +29,7 @@ data … follow best practices and we'll have API and CLI for everything". This 
   rollout) is a frozen dataclass with one `to_json()`. The API returns that JSON, `factory … --json` prints the same
   JSON, and the Desk renders HTML from the same objects. The three can't disagree, because they don't have three
   sources.
-- **Everything has all three faces.** A route table (`engine/api/routes.py`) lists every read and every action
+- **Everything has all three faces.** One table (`engine/api.py`) lists every read and every action
   once: its path, its service function, its CLI command, its scope, and whether it previews first. A test fails when
   a service action has no route, a route has no CLI command, or a Desk form posts to an action that isn't in the
   table.
@@ -44,13 +44,14 @@ data … follow best practices and we'll have API and CLI for everything". This 
   (`/api/v1/projects/slavabro/FamilyOffice/environments/production/instances/default`).
 - **Resources:** `projects`, `machines`, `environments` and `instances` under a project, `releases`, `rollouts`,
   `ci`, `flows`, `runs`, `decisions`, `costs`, `actions`, `readings`, `engine`.
-- **Reads:** `GET` returns `{"api": 1, "data": …, "readings": {"<key>": {"source": …, "read_at": …, "error": …}}}`, so
-  every fact comes with the reading it came from.
+- **Reads:** `GET` returns `{"api": 1, "data": …}`. A live value in it is a reading: `{"value": …, "reading":
+  {"source", "read_at", "age_seconds", "stale", "error"}}`, so every fact comes with where it came from and its age.
 - **Actions:**
   - `POST …/<action>/preview` returns the change as before → after, the same thing the Desk's confirm pages show.
   - `POST …/<action>` does it and returns the state read back.
-  - Each action carries an `Idempotency-Key`; the server remembers the keys for a day, so a retry over a flaky
-    network never acts twice.
+  - An action may carry an `Idempotency-Key`, claimed before it acts and kept for a day with its answer (each token's
+    own keys): a retry gets the same answer and never acts twice; the same key for another request is refused; a 5xx
+    is not kept, so a retry after the engine was down acts.
   - A refusal is `{"error": {"code": …, "message": …}}` with a 4xx status, worded for a reader.
 - **Auth:** `Authorization: Bearer <token>`.
   - Tokens are issued by the control plane, stored only as hashes, each with a name and a scope:

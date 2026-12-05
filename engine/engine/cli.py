@@ -10,12 +10,12 @@ import json
 import subprocess
 import sys
 from datetime import datetime
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import backlog, ops, registry, settings as settings_mod
+from engine import api, backlog, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import install, runlog, status
 from engine.settings import DEPLOYMENT, EngineSettings
@@ -205,16 +205,6 @@ async def cmd_emit(client: Client, settings: EngineSettings, a: argparse.Namespa
     return 0
 
 
-def _given(pairs: list[str]) -> dict[str, str]:
-    out = {}
-    for pair in pairs:
-        name, sep, value = pair.partition("=")
-        if not sep or not name:
-            raise SystemExit(f"--input takes name=value, not {pair!r}")
-        out[name] = value
-    return out
-
-
 def plan_lines(p: backlog.Plan) -> list[str]:
     """An action's preview, in words: what it acts on, the flow it runs and its steps, or why it can't."""
     on = f"task {p.task.key} {p.task.title}" if p.task else p.project
@@ -230,26 +220,91 @@ def plan_lines(p: backlog.Plan) -> list[str]:
 
 
 async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    """`factory engine task plan|act|sync`: what `factory task new|run|change|drop|sync` call (sfactory/tasks/cli.py)."""
-    if a.task_action == "sync":
-        print(await backlog.poke(client, settings, a.project, full=a.full))
-        return 0
-    given = _given(a.input)
-    if a.task_action == "plan" or a.preview:
-        p = await asyncio.to_thread(backlog.plan, settings, a.project, a.action, a.task, a.flow, given)
-        if a.json:
-            print(json.dumps({"ok": p.ok, "refused": p.refused, "action": p.action, "flow": p.flow,
-                              "flow_name": p.flow_name, "steps": list(p.steps), "light": p.light, "spends": p.spends,
-                              "task": p.task.key if p.task else "", "given": p.given}))
-        else:
-            print("\n".join(plan_lines(p)))
-        return 0 if p.ok else 1
-    done = await backlog.act(client, settings, a.project, a.action, a.task, a.flow, given, who="cli")
+    """`factory engine task plan|act|sync`: what `factory task new|run|change|drop|sync` call (sfactory/tasks/cli.py),
+    through the one table (engine/api.py) as `factory engine do task-act|task-sync` is, said in words."""
+    loop = asyncio.get_running_loop()
+
+    def on_engine(op: Any) -> Any:
+        return asyncio.run_coroutine_threadsafe(op(client), loop).result()
+
+    ctx = api.Ctx(settings, "cli", on_engine)
+    fields = {"project": a.project}
+    try:
+        if a.task_action == "sync":
+            print(await asyncio.to_thread(api.perform, api.ACTIONS["task-sync"], ctx,
+                                          fields | ({"full": "on"} if a.full else {})))
+            return 0
+        fields |= {"act": a.action, "task": a.task, "flow": a.flow}
+        fields |= {f"in.{k}": v for k, v in _pairs(a.input).items()}
+        entry = api.ACTIONS["task-act"]
+        if a.task_action == "plan" or a.preview:
+            p = await asyncio.to_thread(api.perform, entry, ctx, fields, True)
+            print(json.dumps(api.encode(p)) if a.json else "\n".join(plan_lines(p)))
+            return 0 if p.ok else 1
+        done = await asyncio.to_thread(api.perform, entry, ctx, fields)
+    except api.Refused as e:
+        print(api.error_json(e) if a.json else f"factory engine task: {e}", file=sys.stdout if a.json else sys.stderr)
+        return 1
     if a.json:
         print(json.dumps({"ok": True, "workflow": done.workflow_id, "flow": done.plan.flow}))
     else:
         print("\n".join(plan_lines(done.plan)))
         print(f"started: {done.workflow_id}")
+    return 0
+
+
+def _pairs(items: list[str]) -> dict[str, str]:
+    out = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise SystemExit(f"factory engine: {item!r}: give key=value")
+        out[key] = value
+    return out
+
+
+async def cmd_table(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    """`get PATH` and `do ACTION`: every read and action of the one table (engine/api.py), as the API answers them,
+    JSON on stdout. On the control plane they run here, as you; logged as the CLI's."""
+    loop = asyncio.get_running_loop()
+
+    def on_engine(op: Any) -> Any:
+        return asyncio.run_coroutine_threadsafe(op(client), loop).result()
+
+    ctx = api.Ctx(settings, "cli", on_engine)
+    if a.command == "get":
+        found = api.match("GET", a.path if a.path.startswith("/") else "/" + a.path)
+        if found is None:
+            raise SystemExit(f"factory engine: no read at {a.path} (`factory engine get /` lists them)")
+        entry, values, preview = found
+    else:
+        if a.action not in api.ACTIONS:
+            raise SystemExit(f"factory engine: no action {a.action} (`factory engine get /` lists them)")
+        entry, values, preview = api.ACTIONS[a.action], {}, a.preview
+        if preview and entry.preview is None:
+            raise SystemExit(f"factory engine: {a.action} has no preview: it says what it does")
+    try:
+        data = await asyncio.to_thread(api.run, entry, ctx, _pairs(a.values) | values, preview)
+    except api.Refused as e:
+        print(api.error_json(e))
+        return 1
+    print(json.dumps({"api": api.VERSION, "data": data}, indent=1, ensure_ascii=False))
+    return 0
+
+
+def cmd_token(settings: EngineSettings, a: argparse.Namespace) -> int:
+    """API tokens: `new NAME --scope read|act|machine` prints it once; `list`; `revoke NAME`."""
+    try:
+        if a.token_action == "new":
+            print(tokens.make(settings, a.name, a.scope))
+            print(f"(shown once; it can {tokens.SCOPES[a.scope]})", file=sys.stderr)
+        elif a.token_action == "revoke":
+            print("revoked" if tokens.revoke(settings, a.name) else f"no token named {a.name}")
+        else:
+            for t in tokens.listed(settings):
+                print(f"{t.name}  {t.scope}  made {t.made_at}  last used {t.used_at or 'never'}")
+    except tokens.TokenError as e:
+        raise SystemExit(f"factory engine: {e}") from None
     return 0
 
 
@@ -331,6 +386,21 @@ def parser() -> argparse.ArgumentParser:
     fset.add_argument("machine")
     fset.add_argument("--label")
     fset.add_argument("--roles", help="comma-separated: " + ", ".join(registry.ROLES))
+    gt = sub.add_parser("get", help="any read of the one table, as JSON (`get /` lists every read and action)")
+    gt.add_argument("path")
+    gt.add_argument("values", nargs="*", help="key=value")
+    do = sub.add_parser("do", help="any action of the one table, as JSON (--preview: what it would change)")
+    do.add_argument("action")
+    do.add_argument("values", nargs="*", help="key=value")
+    do.add_argument("--preview", action="store_true")
+    tk = sub.add_parser("token", help="API tokens: new NAME --scope read|act|machine, list, revoke NAME")
+    tks = tk.add_subparsers(dest="token_action")
+    tn = tks.add_parser("new")
+    tn.add_argument("name")
+    tn.add_argument("--scope", choices=sorted(tokens.SCOPES), default="read")
+    tr = tks.add_parser("revoke")
+    tr.add_argument("name")
+    tks.add_parser("list")
     sub.add_parser("build-id", help="this checkout's Build ID")
     c = sub.add_parser("set-current", help="route new runs to a Build ID")
     c.add_argument("--build-id")
@@ -342,7 +412,7 @@ def parser() -> argparse.ArgumentParser:
 COMMANDS: dict[str, Command] = {
     "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
     "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained, "repo": cmd_repo,
-    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task,
+    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "get": cmd_table, "do": cmd_table,
 }
 
 
@@ -359,6 +429,8 @@ async def run(argv: list[str]) -> int:
             return cmd_desk(settings, a)
         if a.command == "fleet":  # the registry: no server needed
             return cmd_fleet(settings, a)
+        if a.command == "token":
+            return cmd_token(settings, a)
         client = await get_client(settings.temporal)
         return await COMMANDS[a.command](client, settings, a)
     except ops.OpError as e:

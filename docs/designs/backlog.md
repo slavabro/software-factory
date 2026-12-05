@@ -111,8 +111,10 @@ factory task run 12 --flow review                                           # ru
 
 **Through the API:** `GET /api/v1/projects/slavabro/software-factory/backlog?bucket=M1&blocked=1` returns what
 `factory task board --json` prints (`…/tasks/<key>` one task); `POST …/tasks/actions/<action>` with `task`, `flow` and
-`in.<input>` fields runs one, and `…/preview` returns its plan, the confirm page's content. The routes are entries in
-the API's route table (F-74, platform.md §3) over the same service (`engine/backlog.py`) the Desk and the CLI call.
+`in.<input>` fields runs one, and `…/preview` returns its plan, the confirm page's content; `…/tasks/sync` pokes the
+feed and `…/settings/tasks` reads or changes the settings. They are entries in the one table (`engine/api.py`,
+platform.md §3) over `engine/backlog.py`: the Desk's forms and `factory engine task` (`factory engine do task-act …`)
+go through the same entries, and the table's coverage test names any service change without one.
 
 ## 2. The task model and where a card sits
 

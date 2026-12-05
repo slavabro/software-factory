@@ -8,6 +8,8 @@ settings, all from the same service."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -22,7 +24,7 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import backlog, ops
+from engine import api, backlog, ops
 from engine.cli import COMMANDS, parser
 from engine.factory import board as factory_board
 from engine.factory import install
@@ -132,34 +134,53 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual((task.title, task.kind, task.bucket, task.status), ("Feeds push and pull", "feature",
                                                                                   "M1", "open"))
             self.assertEqual(self.card(task.key).column, "open")
-            # Run ▸ Review: a light flow (no worktree), the card in its stage, waiting for a person
-            started = await backlog.act(self.client, self.settings, PROJECT, "task.start", task.key)
-            waiting = await self.result(started.workflow_id)
+            # Run ▸ Review, from the CLI through the one table (engine/api.py): a light flow (no worktree), the card
+            # in its stage, waiting for a person
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = await COMMANDS["task"](self.client, self.settings, parser().parse_args(
+                    ["task", "act", "--project", PROJECT, "--action", "task.start", "--task", task.key, "--json"]))
+            self.assertEqual(code, 0, out.getvalue())
+            waiting = await self.result(json.loads(out.getvalue())["workflow"])
             self.assertEqual(waiting["state"], "waiting", waiting)
             c = self.card(task.key)
             self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:review:0", True, "Review"))
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "in_progress")
             again = backlog.plan(self.settings, PROJECT, "task.start", task.key)
             self.assertIn("one run on a task at a time", again.refused)
+            # the API's reads and an action's preview: the same service, as JSON
+            ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"))
+            entry, values, _ = api.match("GET", f"/projects/{PROJECT}/backlog")
+            shown = api.run(entry, ctx, values | {"view": "list"})
+            self.assertIn(task.key, json.dumps(shown))
+            entry, values, _ = api.match("GET", f"/projects/{PROJECT}/tasks/{task.key}")
+            self.assertEqual(api.run(entry, ctx, values)["title"], "Feeds push and pull")
+            entry, values, preview = api.match("POST", f"/projects/{PROJECT}/tasks/actions/task.start/preview")
+            said = api.run(entry, ctx, values | {"task": task.key}, preview)
+            self.assertIn("one run on a task at a time", said["refused"])
+            with self.assertRaises(api.Refused):
+                api.perform(api.ACTIONS["task-act"], ctx, {"project": PROJECT, "act": "task.start", "task": task.key})
+            entry, values, _ = api.match("GET", f"/projects/{PROJECT}/settings/tasks")
+            self.assertEqual(api.run(entry, ctx, values)["project"], PROJECT)
             # the Desk: the board, its details expanded, Run's confirm page, the new-task form, the settings
             self.serve(self, self.settings)
             self.sign_in()
-            status, _, page = self.get(f"/backlog?repo={PROJECT}")
+            status, _, page = self.get(f"/backlog?project={PROJECT}")
             self.assertEqual(status, 200, page)
             self.assertIn("Feeds push and pull", page)
             self.assertIn("Review flow", page)
             self.assertIn("Waits for you", page)
-            status, _, page = self.get(f"/backlog?repo={PROJECT}&task={task.key}&expand=1")
+            status, _, page = self.get(f"/backlog?project={PROJECT}&task={task.key}&expand=1")
             self.assertEqual(status, 200, page)
             self.assertIn('class="drawer is-open wide"', page)
             self.assertIn("Answer it in the inbox", page)
             for view in ("list", "plan"):
-                self.assertEqual(self.get(f"/backlog?repo={PROJECT}&view={view}")[0], 200)
-            status, _, page = self.get(f"/confirm?action=task-act&repo={PROJECT}&act=task.create&in.title=x")
+                self.assertEqual(self.get(f"/backlog?project={PROJECT}&view={view}")[0], 200)
+            status, _, page = self.get(f"/confirm?action=task-act&project={PROJECT}&act=task.create&in.title=x")
             self.assertEqual(status, 200, page)
             self.assertIn("It runs <strong>Apply a task change</strong>, the factory&rsquo;s default", page)
-            self.assertEqual(self.get(f"/backlog/new?repo={PROJECT}")[0], 200)
-            status, _, page = self.get(f"/backlog/settings?repo={PROJECT}")
+            self.assertEqual(self.get(f"/backlog/new?project={PROJECT}")[0], 200)
+            status, _, page = self.get(f"/backlog/settings?project={PROJECT}")
             self.assertEqual(status, 200, page)
             self.assertIn("Stand-in", page)
             self.assertEqual(self.get("/backlog")[0], 200)

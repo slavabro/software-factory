@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import hmac
 import http.client
 import re
@@ -43,12 +44,12 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import unquote, parse_qs, urlencode, urlsplit
 
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import backlog, ops, schedules
+from engine import api, backlog, ops, schedules, tokens
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import backlog_pages, ci_pages, pages, repos
@@ -65,7 +66,6 @@ CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
 BODY_LIMIT = 16 * 1024  # bytes a form may have
-NOTE_CHARS = 300  # a pause or resume note
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
 TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
 KEPT_LIMIT = 8 * 1024 * 1024  # a kept file shows at most this many bytes
@@ -160,7 +160,12 @@ class Request:
     cookie: str | None
     port: int  # the port the desk listens on
     origin: str | None = None
-    body: bytes = b""  # a POST's form
+    body: bytes = b""  # a POST's form, or the API's JSON
+    authorization: str | None = None  # the API's bearer token
+    idempotency_key: str | None = None  # the API: a retried action answers what it answered
+
+
+API_ROOT = "/api/v1"
 
 
 class EngineDown(Exception):
@@ -316,6 +321,8 @@ class Desk:
         if scheme is None:
             return refused(403, "Factory Desk: this host name is not served here; use the link `factory engine "
                                 "desk` prints.\n")
+        if (path := urlsplit(target).path) == API_ROOT or path.startswith(API_ROOT + "/"):
+            return self.api(req, settings)  # its own auth: a bearer token, never the Desk's cookie
         token = install.read_desk_token()  # only read: a request never makes the token
         if token is None:
             return refused(403, "Factory Desk: there is no desk token yet; `factory engine desk` makes one.\n")
@@ -380,7 +387,7 @@ class Desk:
             waiting = any(i["run"] == run_id and i["step"] == step for i in self.waiting())
             return Response(200, pages.decide_page(settings, decision, form, waiting))
         if path in ("/templates", "/template"):
-            project_id = args.get("repo", "")
+            project_id = args.get("project", "")
             try:
                 found = ops.templates_view(settings, project_id)
             except ops.OpError as e:
@@ -394,7 +401,7 @@ class Desk:
                                                       pages.templates_url(project_id)))
             return Response(200, pages.template_page(settings, project_id, t))
         if path == "/setup":
-            project_id = args.get("repo", "")
+            project_id = args.get("project", "")
             try:
                 skills = ops.flow_skills(settings, project_id)
             except ops.OpError as e:
@@ -403,21 +410,21 @@ class Desk:
             return Response(200, pages.setup_page(settings, project_id, skills, form, values))
         if path == "/add-step":
             try:
-                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                view = self.flow(settings, args.get("project", ""), args.get("process", ""))
                 choices = ops.step_choices(settings, view.project_id, view.process)
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Add a step", str(e), "/projects"))
             return Response(200, pages.add_step_page(settings, view, args.get("stage", ""), choices, form))
         if path == "/skill":
             try:
-                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                view = self.flow(settings, args.get("project", ""), args.get("process", ""))
                 skill, source, text = ops.skill_text(settings, view.project_id, view.process, args.get("step", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Skill", str(e), "/projects"))
             return Response(200, pages.skill_page(settings, view, args.get("step", ""), skill, source, text))
         if path == "/run":
             try:
-                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
             run = next((r for r in view.spend.get("runs", []) if r["id"] == args.get("id")), None)
@@ -427,7 +434,7 @@ class Desk:
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"])))
         if path == "/flow":
             try:
-                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
             prs = self.github.repo(Path(view.root)).prs
@@ -484,7 +491,7 @@ class Desk:
     def backlog_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
         """A project's backlog (board, list, plan, a task's details), its new-task form, its Tasks settings; with no
         project, every project and whether it has a backlog."""
-        project_id = args.get("repo", "")
+        project_id = args.get("project", "")
         known = [name for _, name in flow_acts.repo_refs(settings)]
         if path == "/backlog" and not project_id:
             return Response(200, backlog_pages.backlog_index(
@@ -513,7 +520,7 @@ class Desk:
         now = time.time()
         if path == "/ci":
             return Response(200, ci_pages.ci_page(settings, self.ci_all(settings), now))
-        name = args.get("repo", "")
+        name = args.get("project", "")
         if name not in {n for _, n in ops.ci_projects(settings)}:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
         if path == "/ci/project":
@@ -535,7 +542,7 @@ class Desk:
             return Response(200, pages.confirm_spend_on(settings, form))
         if action == "flow-run":
             try:
-                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
             return Response(200, pages.confirm_flow_run(settings, view.project_id, view.process, form))
@@ -545,28 +552,28 @@ class Desk:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             return Response(200, pages.confirm_remove_repo(settings, self.live(settings), entry, form))
         if action == "template-override":
-            return Response(200, pages.confirm_template_override(settings, args.get("repo", ""), args.get("name", ""),
+            return Response(200, pages.confirm_template_override(settings, args.get("project", ""), args.get("name", ""),
                                                                  form))
         if action == "sdlc-init":
-            project_id = args.get("repo", "")
+            project_id = args.get("project", "")
             values = {k: args.get(k, "").strip() for k in ("process", "name", "steps")}
             try:
                 process = ops.preview_flow(settings, project_id, values["process"], values["name"], values["steps"])
             except ops.OpError as e:
-                back = "/setup?" + urlencode({"repo": project_id, **values})
+                back = "/setup?" + urlencode({"project": project_id, **values})
                 return Response(409, pages.error_page(settings, "Add a flow", str(e), back))
             return Response(200, pages.confirm_setup(settings, project_id, values, process, form))
         if action == "draft-publish":
             try:
-                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                view = self.flow(settings, args.get("project", ""), args.get("process", ""))
                 shown = ops.draft_preview(settings, view.project_id, view.process)
             except ops.OpError as e:
                 return Response(409, pages.error_page(settings, "Review", str(e), "/projects"))
-            fields = {"repo": view.project_id, "process": view.process}
+            fields = {"project": view.project_id, "process": view.process}
             return Response(200, pages.confirm_flow_change(settings, view, "", shown, fields, form, "draft-publish"))
         if action == "flow-change":
             try:
-                view = self.flow(settings, args.get("repo", ""), args.get("process", ""))
+                view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Change", str(e), "/projects"))
             step = args.get("step", "")
@@ -578,8 +585,8 @@ class Desk:
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             return Response(200, pages.confirm_flow_change(settings, view, step, shown, fields, form))
         if action == "ci-settings":
-            name = args.get("repo", "")
-            fields = {k: v for k, v in args.items() if k not in ("action", "repo", "form", "confirmed")}
+            name = args.get("project", "")
+            fields = {k: v for k, v in args.items() if k not in ("action", "project", "form", "confirmed")}
             back = ci_pages.project_url(name) + "#settings"
             try:
                 rows = ops.ci_settings_preview(settings, name, fields)
@@ -590,13 +597,13 @@ class Desk:
                                                         "The form matches the project's [ci]; nothing was saved."))
             return Response(200, ci_pages.confirm_ci_settings(settings, name, rows, fields, form))
         if action == "ci-use":
-            name = args.get("repo", "")
+            name = args.get("project", "")
             if name not in {n for _, n in ops.ci_projects(settings)}:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             return Response(200, ci_pages.confirm_ci_use(settings, name, self.readings.of("ci.snapshot").peek(name).value,
                                                          args.get("order", ""), form))
         if action == "task-act":
-            project_id = args.get("repo", "")
+            project_id = args.get("project", "")
             task, act = args.get("task", ""), args.get("act", "")
             back = args.get("back", "") if args.get("back", "").startswith("/backlog?") else backlog_pages.backlog_url(
                 project_id, {"task": task} if task else {})
@@ -607,8 +614,8 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Not possible", str(e), back))
             return Response(200, backlog_pages.confirm_act(settings, made, form, back))
         if action == "tasks-settings":
-            project_id = args.get("repo", "")
-            fields = {k: v for k, v in args.items() if k not in ("action", "repo", "form", "confirmed")}
+            project_id = args.get("project", "")
+            fields = {k: v for k, v in args.items() if k not in ("action", "project", "form", "confirmed")}
             try:
                 before, after = backlog.settings_preview(settings, project_id, fields)
             except ops.OpError as e:
@@ -635,13 +642,13 @@ class Desk:
         try:
             location = self.act(action, fields, settings)
         except ops.OpError as e:
-            if action == "draft-add" and fields.get("repo") and fields.get("process"):
+            if action == "draft-add" and fields.get("project") and fields.get("process"):
                 # back into the panel it came from, with the reason (kept here once, never read from a URL)
-                key = (fields["repo"], fields["process"], fields.get("step", ""))
+                key = (fields["project"], fields["process"], fields.get("step", ""))
                 with self._flows_lock:
                     self._refused[key] = str(e)
                 step = fields.get("step", "")
-                return Response(303, "", headers={"Location": pages.flow_url(fields["repo"], fields["process"]) + "&"
+                return Response(303, "", headers={"Location": pages.flow_url(fields["project"], fields["process"]) + "&"
                                                   + urlencode({"done": "refused", "step": step})
                                                   + (f"#step-{step}" if step else "")})
             return Response(409, pages.error_page(settings, "Not done", str(e)))
@@ -655,125 +662,146 @@ class Desk:
         return Response(303, "", headers={"Location": location})
 
     def act(self, action: str, fields: dict[str, str], settings: EngineSettings) -> str:
-        """Make the change through engine.ops (the CLI's own operations, logged as the desk's); where to go next."""
+        """Make the change through the one table of actions (engine/api.py, as the API and the CLI do), logged as the
+        desk's; where to go next."""
+        entry = api.ACTIONS.get(action)
+        if entry is None:
+            raise ops.OpError(f"no such change: {action}")
+        given = dict(fields)
+        ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op))
+        try:
+            result = api.perform(entry, ctx, given)
+        except api.Refused as e:
+            raise ops.OpError(str(e)) from e
+        return self.after(action, given, result, settings)
+
+    def after(self, action: str, f: dict[str, str], result: Any, settings: EngineSettings) -> str:
+        """Where the Desk goes once a change is made, with what to read again behind the pages."""
+        project, process, step = f.get("project", ""), f.get("process", ""), f.get("step", "")
         if action in ("spend-on", "spend-off"):
-            ops.set_unattended(settings, action == "spend-on", who="desk")
             return "/?done=spend"
-        if action in ("pause", "resume") and fields.get("schedule"):  # a flow's schedule
-            sid = fields["schedule"]
-            flow = next(((name, sid[len(f"schedule/{name}/flow-"):].rpartition("-")[0])
-                         for _, name in flow_acts.repo_refs(settings) if sid.startswith(f"schedule/{name}/flow-")), None)
-            if flow is None:
-                raise ops.OpError("no such flow schedule in the engine's repos")
-            note = fields.get("note", "").strip()[:NOTE_CHARS] or None
-            act = ops.pause if action == "pause" else ops.resume
-            self.on_engine(settings, lambda c: act(c, settings, sid, note, who="desk"))
-            return pages.flow_url(*flow) + "&" + urlencode({"done": action})
+        if action in ("pause", "resume"):
+            sid = f.get("schedule", "")
+            owner = next((p for _, p in ops.ci_projects(settings) if sid.startswith(f"schedule/{p}/flow-")), "")
+            flow = sid[len(f"schedule/{owner}/flow-"):].rpartition("-")[0]
+            return pages.flow_url(owner, flow) + "&" + urlencode({"done": action})
         if action == "flow-run":
-            project_id, process = fields.get("repo", ""), fields.get("process", "")
-            root = ops._flow_root(settings, project_id)
-            self.on_engine(settings, lambda c: ops.run_flow(c, settings, str(root), process, who="desk"))
             return "/runs?" + urlencode({"done": "flow-run"})
         if action == "add-repo":
-            path = fields.get("path", "").strip()
-            if not path:
-                raise ops.OpError("give the path of the repo's checkout")
-            added = self.on_engine(settings, lambda c: ops.add_repo(c, settings, path, who="desk"))
-            return "/projects?" + urlencode({"done": "add-repo", "repo": added.project}) + "#" + pages.anchor(added.project)
+            return "/projects?" + urlencode({"done": "add-repo", "project": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
-            entry = fields.get("entry", "")
-            if entry not in settings.repos:
-                raise ops.OpError(f"{entry} is not one of the engine's repos")
-            removed = self.on_engine(settings, lambda c: ops.remove_repo(c, settings, entry, who="desk"))
-            return "/projects?" + urlencode({"done": "remove-repo", "entry": removed.entry, "repo": removed.project})
+            return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "project": result.project})
         if action == "ci-settings":
-            name = fields.get("repo", "")
-            made = ops.ci_settings_save(settings, name, {k: v for k, v in fields.items() if k != "repo"}, who="desk")
-            return ci_pages.project_url(name) + "&" + urlencode({"done": "ci-settings", "pr": made["url"]}) + "#settings"
+            return ci_pages.project_url(project) + "&" + urlencode({"done": "ci-settings", "pr": result["url"]}) + "#settings"
         if action in ("ci-use", "ci-tick"):
-            name = fields.get("repo", "")
-            if action == "ci-use":
-                raw = fields.get("order", "").strip()
-                order = None if raw == "default" else [t.strip() for t in raw.split(",") if t.strip()]
-                ops.ci_use(settings, name, order, who="desk")
-            else:
-                ops.ci_tick(settings, name, who="desk")
-            self.readings.of("ci.snapshot").reread(name, partial(ops.ci_snapshot, settings, name))
-            return ci_pages.project_url(name) + "&" + urlencode({"done": action})
+            self.readings.of("ci.snapshot").reread(project, partial(ops.ci_snapshot, settings, project))
+            return ci_pages.project_url(project) + "&" + urlencode({"done": action})
         if action == "deploy":
-            return pages.deploy_url(ops.start_deploy(settings, who="desk").deploy_id)
+            return pages.deploy_url(result.deploy_id)
+        if action == "answer":
+            return "/?" + urlencode({"done": "answer", "step": step, "outcome": f.get("outcome", "")})
+        if action == "sdlc-init":
+            self.github.forget(ops.repo_root(settings, project))
+            return "/projects?" + urlencode({"done": "sdlc-init", "project": project, "process": process.strip(),
+                                             "pr": result["url"]}) + "#" + pages.anchor(project)
+        if action == "template-override":
+            self.github.forget(ops.repo_root(settings, project))
+            return pages.templates_url(project) + "&" + urlencode({"done": "template-override",
+                                                                    "name": f.get("name", ""), "pr": result["url"]})
+        if action == "trust-stop":
+            return pages.flow_url(project, process) + "&" + urlencode({"done": "trust-stop", "step": step})
+        back = pages.flow_url(project, process)
+        if action == "draft-add":
+            return back + "&" + urlencode({"done": "draft", "step": step}) + (
+                f"#step-{step}" if step and f.get("op") != "remove" else "")
+        if action in ("draft-publish", "flow-change"):
+            self.github.forget(ops.repo_root(settings, project))
+            done = {"done": "flow-change", "pr": result["url"]} | ({"step": step} if action == "flow-change" else {})
+            return back + "&" + urlencode(done)
+        if action == "fleet-set":
+            return "/engine?" + urlencode({"done": "fleet-set"})
         if action == "task-act":
-            project_id, task = fields.get("repo", ""), fields.get("task", "")
-            given = {k[3:]: v for k, v in fields.items() if k.startswith("in.")}
-            acted = self.on_engine(settings, lambda c: backlog.act(c, settings, project_id, fields.get("act", ""), task,
-                                                                   fields.get("flow", ""), given, who="desk"))
-            back = fields.get("back", "")
-            back = back if back.startswith("/backlog?") else backlog_pages.backlog_url(project_id)
-            what = f"{acted.plan.action_name}" + (f" {backlog_pages.key_text(task)}" if task else "")
-            return back.split("#")[0] + "&" + urlencode({"done": "task-act", "flow_name": acted.plan.flow_name,
+            task = f.get("task", "")
+            back = f.get("back", "")
+            back = back if back.startswith("/backlog?") else backlog_pages.backlog_url(project)
+            what = result.plan.action_name + (f" {backlog_pages.key_text(task)}" if task else "")
+            return back.split("#")[0] + "&" + urlencode({"done": "task-act", "flow_name": result.plan.flow_name,
                                                          "what": what})
         if action == "task-sync":
-            project_id = fields.get("repo", "")
-            self.on_engine(settings, lambda c: backlog.poke(c, settings, project_id, fields.get("full") == "1",
-                                                            who="desk"))
-            back = backlog_pages.settings_url(project_id) if fields.get("full") else backlog_pages.backlog_url(project_id)
+            back = backlog_pages.settings_url(project) if f.get("full") else backlog_pages.backlog_url(project)
             return back + "&" + urlencode({"done": "task-sync"})
         if action == "tasks-settings":
-            project_id = fields.get("repo", "")
-            made = backlog.settings_save(settings, project_id, {k: v for k, v in fields.items() if k != "repo"},
-                                         who="desk")
-            self.github.forget(ops.repo_root(settings, project_id))
-            return backlog_pages.settings_url(project_id) + "&" + urlencode({"done": "tasks-settings",
-                                                                              "pr": made.get("url", "")})
-        if action == "answer":
-            run_id, step, outcome = fields.get("run", ""), fields.get("step", ""), fields.get("outcome", "")
-            ticked = {int(k[4:]) for k, v in fields.items() if k.startswith("box-") and k[4:].isdigit() and v}
-            self.on_engine(settings, lambda c: ops.answer_flow(c, settings, run_id, step, outcome, who="desk",
-                                                               ticked=ticked))
-            return "/?" + urlencode({"done": "answer", "step": step, "outcome": outcome})
-        if action == "sdlc-init":
-            project_id, process = fields.get("repo", ""), fields.get("process", "").strip()
-            made = ops.add_flow(settings, project_id, process, fields.get("name", "").strip(),
-                                fields.get("steps", "").strip(), who="desk")
-            return "/projects?" + urlencode({"done": "sdlc-init", "repo": project_id, "process": process,
-                                             "pr": made["url"]}) + "#" + pages.anchor(project_id)
-        if action == "template-override":
-            project_id, name = fields.get("repo", ""), fields.get("name", "")
-            made = ops.override_template(settings, project_id, name, who="desk")
-            self.github.forget(ops.repo_root(settings, project_id))
-            return pages.templates_url(project_id) + "&" + urlencode({"done": "template-override", "name": name,
-                                                                    "pr": made["url"]})
-        if action == "trust-stop":
-            project_id, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
-            ops.stop_trusting(settings, project_id, process, step, who="desk")
-            return pages.flow_url(project_id, process) + "&" + urlencode({"done": "trust-stop", "step": step})
-        if action in ("draft-add", "draft-undo", "draft-discard", "draft-publish"):
-            project_id, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
-            back = pages.flow_url(project_id, process)
-            if action == "draft-add":
-                ops.add_to_draft(settings, project_id, process, step, fields, who="desk")
-                return back + "&" + urlencode({"done": "draft", "step": step}) + (
-                    f"#step-{step}" if step and fields.get("op") != "remove" else "")
-            if action == "draft-undo":
-                try:
-                    index = int(fields.get("index", ""))
-                except ValueError:
-                    raise ops.OpError("no such change in the draft") from None
-                ops.undo_draft(settings, project_id, process, index, who="desk")
-            elif action == "draft-discard":
-                ops.discard_draft(settings, project_id, process, who="desk")
-            else:
-                made = ops.publish_draft(settings, project_id, process, who="desk")
-                self.github.forget(ops.repo_root(settings, project_id))
-                return back + "&" + urlencode({"done": "flow-change", "pr": made["url"]})
-            return back
-        if action == "flow-change":
-            project_id, process, step = fields.get("repo", ""), fields.get("process", ""), fields.get("step", "")
-            made = ops.change_flow(settings, project_id, process, step, fields, who="desk")
-            self.github.forget(ops.repo_root(settings, project_id))
-            return pages.flow_url(project_id, process) + "&" + urlencode({"done": "flow-change", "step": step,
-                                                                         "pr": made["url"]})
-        raise ops.OpError(f"no such change: {action}")
+            self.github.forget(ops.repo_root(settings, project))
+            return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
+                                                                           "pr": result.get("url", "")})
+        return back
+
+    def api(self, req: Request, settings: EngineSettings) -> Response:
+        """/api/v1: the reads and actions of engine/api.py, JSON in and out, with a bearer token's scope."""
+        def answer(status: int, text: str, headers: dict[str, str] | None = None) -> Response:
+            return Response(status, text, "application/json; charset=utf-8", headers or {})
+
+        def refused_json(e: api.Refused) -> Response:
+            return answer(e.status, api.error_json(e))
+
+        if req.method not in ("GET", "POST"):
+            return answer(405, api.error_json(api.Refused("only GET (a read) and POST (an action)", 405,
+                                                          "method-not-allowed")), {"Allow": "GET, POST"})
+        auth = (req.authorization or "").strip()
+        who = tokens.check(settings, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+        if who is None:
+            return answer(401, api.error_json(api.Refused("a token is needed: Authorization: Bearer <token> "
+                                                          "(factory engine token new NAME)", 401, "unauthorized")),
+                          {"WWW-Authenticate": "Bearer"})
+        parts = urlsplit(req.target)
+        found = api.match(req.method, unquote(parts.path[len(API_ROOT):]) or "/")
+        if found is None:
+            return refused_json(api.Refused(f"no {req.method} {parts.path} here (GET {API_ROOT}/ lists them)", 404,
+                                            "not-found"))
+        entry, values, preview = found
+        needs: api.Scope = "read" if preview or isinstance(entry, api.Read) else entry.scope
+        if not api.allowed(who.scope, needs):  # type: ignore[arg-type]
+            return refused_json(api.Refused(f"this token may {who.scope}; this needs {needs}", 403, "forbidden"))
+        fields = {k: v[-1] for k, v in parse_qs(parts.query).items()} | values
+        if req.method == "POST" and req.body:
+            try:
+                sent = json.loads(req.body)
+            except ValueError:
+                return refused_json(api.Refused("the body must be a JSON object"))
+            if not isinstance(sent, dict):
+                return refused_json(api.Refused("the body must be a JSON object"))
+            try:
+                fields = api.fields_of(sent) | values
+            except api.Refused as e:
+                return refused_json(e)
+        key = (req.idempotency_key or "").strip()[:200]
+        acting = isinstance(entry, api.Action) and not preview
+        if acting and key:
+            asked = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+            try:
+                before = tokens.claim(settings, who.name, key, entry.name, asked)
+            except tokens.InProgress as e:
+                return refused_json(api.Refused(str(e), 409, "in-progress"))
+            except tokens.TokenError as e:
+                return refused_json(api.Refused(str(e), 409, "conflict"))
+            if before is not None:
+                return answer(before[0], before[1], {"Idempotent-Replay": "true"})
+        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op))
+        try:
+            status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
+        except api.Refused as e:
+            status, text = e.status, api.error_json(e)
+        except EngineDown as e:
+            status, text = 503, api.error_json(api.Refused(str(e), 503, "engine-down"))
+        except TimeoutError:
+            status, text = 504, api.error_json(api.Refused("the engine took too long to answer; try again", 504,
+                                                           "timeout"))
+        except Exception as e:  # noqa: BLE001 — a bug: said in words, never a traceback; the log has its kind
+            sys.stderr.write(f"factory desk: api {entry.name} failed: {type(e).__name__}\n")
+            status, text = 500, api.error_json(api.Refused("this failed in the Desk; see its log", 500, "failed"))
+        if acting and key:
+            tokens.settle(settings, who.name, key, status, text)
+        return answer(status, text)
 
     def kept(self, args: dict[str, str], settings: EngineSettings) -> Response:
         """A file a step kept, found from its run's record (a name the record lists), never from a client path.
@@ -832,7 +860,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body = self.rfile.read(length) if length else b""
             req = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
-                          self.headers.get("Origin"), body)
+                          self.headers.get("Origin"), body, self.headers.get("Authorization"),
+                          self.headers.get("Idempotency-Key"))
             try:
                 resp = self.desk.handle(req)
             except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server

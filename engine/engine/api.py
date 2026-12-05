@@ -1,0 +1,523 @@
+"""The factory's one table of reads and actions: the API (`/api/v1`), the CLI (`factory engine get|do`) and the Desk's
+forms all go through it (docs/designs/platform.md §2–§4).
+
+A **read** is a path and a function returning a value; an **action** is a name, a path, the scope a token needs, its
+inputs in words, what it does, how to preview it (where a person should see the change before it is made) and the
+function that makes it through engine.ops, logged with who. Every value leaves as JSON through `encode`, the one
+encoder: the Desk renders the same objects the API returns. Nothing here knows HTML.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal, TypeVar
+
+from temporalio.client import Client
+
+from engine import backlog, ops, registry
+from engine.factory import board as factory_board
+from engine.factory import identity as factory_identity
+from engine.factory import runlog as factory_runlog
+from engine.readings import Reading
+from engine.settings import EngineSettings
+
+T = TypeVar("T")
+Scope = Literal["read", "act", "machine"]
+VERSION = 1
+NOTE_CHARS = 300  # a schedule's pause note: enough to say why
+
+
+# ---- the one encoder -----------------------------------------------------------------------------------------------
+
+def encode(value: Any) -> Any:
+    """Any value the service returns, as JSON-ready data: dataclasses by their fields, paths and times as text,
+    a Reading as its value with where it came from and how old it is."""
+    if isinstance(value, Reading):
+        return {"value": encode(value.value), "reading": reading_meta(value)}
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, dict):
+        return {str(k): encode(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [encode(v) for v in value]
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
+def reading_meta(r: Reading[Any]) -> dict[str, Any]:
+    return {"source": r.source, "read_at": r.read_at, "age_seconds": r.age(), "stale": r.stale(), "error": r.error}
+
+
+# ---- what an action or a read runs with ---------------------------------------------------------------------------
+
+@dataclass
+class Ctx:
+    """What a read or an action runs with: the settings, who asks (logged), and the engine's Temporal client."""
+
+    settings: EngineSettings
+    who: str
+    on_engine: Callable[[Callable[[Client], Coroutine[Any, Any, Any]]], Any]
+
+
+class Refused(Exception):
+    """A request the service won't take, in the reader's words; `status` is the HTTP status it means."""
+
+    def __init__(self, message: str, status: int = 400, code: str = "refused") -> None:
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+@dataclass(frozen=True)
+class Field:
+    name: str
+    says: str  # what it is, in words
+    required: bool = True
+
+
+@dataclass(frozen=True)
+class Action:
+    name: str  # what the Desk posts and `factory engine do` takes
+    path: str  # under /api/v1; {project} is a repository id (owner/repo)
+    says: str  # what it does, in words
+    run: Callable[[Ctx, dict[str, str]], Any]
+    fields: tuple[Field, ...] = ()
+    preview: Callable[[Ctx, dict[str, str]], Any] | None = None  # what it would change; None: it says itself
+    scope: Scope = "act"
+
+
+@dataclass(frozen=True)
+class Read:
+    name: str
+    path: str  # under /api/v1
+    says: str
+    run: Callable[[Ctx, dict[str, str]], Any]
+    scope: Scope = "read"
+
+
+def _need(fields: dict[str, str], *names: str) -> list[str]:
+    missing = [n for n in names if not fields.get(n, "").strip()]
+    if missing:
+        raise Refused("give " + " and ".join(f"the {n}" for n in missing))
+    return [fields[n].strip() for n in names]
+
+
+def _project(ctx: Ctx, fields: dict[str, str]) -> str:
+    [project] = _need(fields, "project")
+    if project not in {name for _, name in ops.ci_projects(ctx.settings)}:
+        raise Refused(f"{project} is not one of the engine's projects", 404, "not-found")
+    return project
+
+
+# ---- the actions ----------------------------------------------------------------------------------------------------
+
+def _spend(on: bool) -> Callable[[Ctx, dict[str, str]], Any]:
+    return lambda ctx, f: ops.set_unattended(ctx.settings, on, who=ctx.who)
+
+
+def _schedule(pause: bool) -> Callable[[Ctx, dict[str, str]], Any]:
+    def run(ctx: Ctx, f: dict[str, str]) -> Any:
+        [sid] = _need(f, "schedule")
+        if not any(sid.startswith(f"schedule/{p}/flow-") for _, p in ops.ci_projects(ctx.settings)):
+            raise Refused("no such flow schedule in the engine's projects", 404, "not-found")
+        note = f.get("note", "").strip()[:NOTE_CHARS] or None
+        act = ops.pause if pause else ops.resume
+        return ctx.on_engine(lambda c: act(c, ctx.settings, sid, note, who=ctx.who))
+    return run
+
+
+def _flow_run(ctx: Ctx, f: dict[str, str]) -> Any:
+    project, (process,) = _project(ctx, f), _need(f, "process")
+    root = ops.flow_root(ctx.settings, project)
+    return {"workflow": ctx.on_engine(lambda c: ops.run_flow(c, ctx.settings, str(root), process, who=ctx.who))}
+
+
+def _answer(ctx: Ctx, f: dict[str, str]) -> Any:
+    run_id, step, outcome = _need(f, "run", "step", "outcome")
+    ticked = {int(k[4:]) for k, v in f.items() if k.startswith("box-") and k[4:].isdigit() and v}
+    return ctx.on_engine(lambda c: ops.answer_flow(c, ctx.settings, run_id, step, outcome, who=ctx.who, ticked=ticked))
+
+
+def _add_repo(ctx: Ctx, f: dict[str, str]) -> Any:
+    [path] = _need(f, "path")
+    return ctx.on_engine(lambda c: ops.add_repo(c, ctx.settings, path, who=ctx.who))
+
+
+def _remove_repo(ctx: Ctx, f: dict[str, str]) -> Any:
+    [entry] = _need(f, "entry")
+    if entry not in ctx.settings.repos:
+        raise Refused(f"{entry} is not one of the engine's checkouts", 404, "not-found")
+    return ctx.on_engine(lambda c: ops.remove_repo(c, ctx.settings, entry, who=ctx.who))
+
+
+def _remove_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    [entry] = _need(f, "entry")
+    snap = ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))
+    repo = next((r for r in snap.repos if r.entry == entry), None)
+    if repo is None:
+        raise Refused(f"{entry} is not one of the engine's checkouts", 404, "not-found")
+    return {"schedules_deleted": [x.schedule.schedule_id for x in repo.flows],
+            "runs_still_open": [r.id for r in factory_runlog.open_runs() if repo.project and r.project == repo.project]}
+
+
+def _ci_use(ctx: Ctx, f: dict[str, str]) -> Any:
+    project, (raw,) = _project(ctx, f), _need(f, "order")
+    order = None if raw == "default" else [t.strip() for t in raw.split(",") if t.strip()]
+    return ops.ci_use(ctx.settings, project, order, who=ctx.who)
+
+
+def _ci_settings_fields(f: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in f.items() if k != "project"}
+
+
+def _rows(rows: list[tuple[str, str, str]]) -> list[dict[str, str]]:
+    return [{"what": w, "now": n, "after": a} for w, n, a in rows]
+
+
+def _flow_change_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    project, [process, step] = _project(ctx, f), _need(f, "process", "step")
+    shown = ops.preview_change(ctx.settings, project, process, step, f)
+    return {"changes": _rows(list(shown.rows)), "settings_only": shown.light}
+
+
+def _draft_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    project, (process,) = _project(ctx, f), _need(f, "process")
+    shown = ops.draft_preview(ctx.settings, project, process)
+    return {"changes": _rows(list(shown.rows)), "settings_only": shown.light}
+
+
+def _deploy_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    plan = ops.deploy_plan(ctx.settings)
+    if plan is None:
+        raise Refused("the engine has no source checkout to deploy from", 409, "nothing-to-deploy")
+    return plan
+
+
+def _sdlc_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    project, (process, name, steps) = _project(ctx, f), _need(f, "process", "name", "steps")
+    return ops.preview_flow(ctx.settings, project, process, name, steps)
+
+
+def _add_flow(ctx: Ctx, f: dict[str, str]) -> Any:
+    project, (process, name, steps) = _project(ctx, f), _need(f, "process", "name", "steps")
+    return ops.add_flow(ctx.settings, project, process, name, steps, who=ctx.who)
+
+
+def _emit(ctx: Ctx, f: dict[str, str]) -> Any:
+    [event] = _need(f, "event")
+    root = str(ops.flow_root(ctx.settings, _project(ctx, f))) if f.get("project") else ""
+    try:
+        data = json.loads(f.get("data") or "{}")
+    except ValueError:
+        raise Refused("data: give a JSON object of strings") from None
+    if not isinstance(data, dict):
+        raise Refused("data: give a JSON object of strings")
+    return ctx.on_engine(lambda c: ops.emit_event(c, ctx.settings, event, root, {k: str(v) for k, v in data.items()},
+                                                  who=ctx.who))
+
+
+def _fleet_set(ctx: Ctx, f: dict[str, str]) -> Any:
+    [machine] = _need(f, "machine")
+    roles = [r.strip() for r in f["roles"].split(",") if r.strip()] if f.get("roles", "").strip() else None
+    return ops.fleet_set(ctx.settings, machine, f.get("label") or None, roles, who=ctx.who)
+
+
+
+# ---- a project's tasks (docs/designs/backlog.md): every action runs the flow bound to it --------------------------
+
+def _task_given(f: dict[str, str]) -> dict[str, str]:
+    """An action's inputs: the fields named `in.<input>` (the Desk's form, the CLI's k=v, the API's body)."""
+    return {k[3:]: v for k, v in f.items() if k.startswith("in.")}
+
+
+def _task_plan(ctx: Ctx, f: dict[str, str]) -> backlog.Plan:
+    project, [act] = _project(ctx, f), _need(f, "act")
+    return backlog.plan(ctx.settings, project, act, f.get("task", ""), f.get("flow", ""), _task_given(f))
+
+
+def _task_act(ctx: Ctx, f: dict[str, str]) -> Any:
+    checked = _task_plan(ctx, f)
+    if checked.refused:
+        raise Refused(checked.refused, 409, "refused")
+    return ctx.on_engine(lambda c: backlog.act(c, ctx.settings, checked.project, checked.action, f.get("task", ""),
+                                               f.get("flow", ""), _task_given(f), who=ctx.who))
+
+
+def _settings_form(f: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in f.items() if k not in ("project", "back")}
+
+
+def _task(ctx: Ctx, p: dict[str, str]) -> Any:
+    project, [key] = _project(ctx, p), _need(p, "key")
+    card = backlog.board(ctx.settings, project, factory_board.Filters(days=3650)).board.card(key)
+    if card is None:
+        raise Refused(f"no task {key} in {project}'s board", 404, "not-found")
+    return factory_board.card_json(card)
+
+
+P = Field("project", "the project's repository id, e.g. owner/repo")
+FLOW = Field("process", "the flow's id, e.g. feature-delivery")
+STEP = Field("step", "the step's id in the flow")
+
+ACTIONS: dict[str, Action] = {a.name: a for a in (
+    Action("spend-on", "/engine/spend/on", "turn unattended agent runs on: flows may start agent sessions",
+           _spend(True), preview=lambda ctx, f: {"unattended": {"now": ctx.settings.unattended, "after": True}}),
+    Action("spend-off", "/engine/spend/off", "turn unattended agent runs off: no flow starts a new agent session",
+           _spend(False)),
+    Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
+           (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
+    Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
+           (Field("schedule", "the schedule's id"), Field("note", "a note", False))),
+    Action("flow-run", "/projects/{project}/flows/run", "start a flow's run now", _flow_run, (P, FLOW),
+           preview=lambda ctx, f: {"starts": f"a run of {f.get('process', '')}",
+                                   "spend_switch_on": ctx.settings.unattended}),
+    Action("answer", "/decisions/answer", "answer a decision a run waits for", _answer,
+           (Field("run", "the run's id"), STEP, Field("outcome", "the answer, as the decision lists it"))),
+    Action("trust-stop", "/projects/{project}/flows/trust-stop", "a trusted human step asks again, at once",
+           lambda ctx, f: ops.stop_trusting(ctx.settings, _project(ctx, f), _need(f, "process")[0],
+                                            _need(f, "step")[0], who=ctx.who),
+           (P, FLOW, STEP)),
+    Action("add-repo", "/projects/add", "add a checkout on this machine to the engine's projects", _add_repo,
+           (Field("path", "the checkout's path on the control plane"),)),
+    Action("remove-repo", "/projects/remove", "remove a checkout from the engine's projects (history stays)",
+           _remove_repo, (Field("entry", "the checkout as engine.toml lists it"),), preview=_remove_preview),
+    Action("ci-use", "/projects/{project}/ci/use", "set where CI runs, now (a live order), or back to the file's",
+           _ci_use, (P, Field("order", "targets in order, comma-separated, or default")),
+           preview=lambda ctx, f: {"order": {"now": list(ops.ci_snapshot(ctx.settings, _project(ctx, f)).order),
+                                             "after": f.get("order", "")}}),
+    Action("ci-tick", "/projects/{project}/ci/tick", "one pass of CI control: route, record, re-run what is stuck",
+           lambda ctx, f: ops.ci_tick(ctx.settings, _project(ctx, f), who=ctx.who), (P,)),
+    Action("ci-settings", "/projects/{project}/ci/settings", "change [ci] in .factory.toml: opens a PR",
+           lambda ctx, f: ops.ci_settings_save(ctx.settings, _project(ctx, f), _ci_settings_fields(f), who=ctx.who),
+           (P,), preview=lambda ctx, f: {"changes": _rows(ops.ci_settings_preview(
+               ctx.settings, _project(ctx, f), _ci_settings_fields(f)))}),
+    Action("flow-change", "/projects/{project}/flows/change", "change one step's settings: opens a PR",
+           lambda ctx, f: ops.change_flow(ctx.settings, _project(ctx, f), _need(f, "process")[0], _need(f, "step")[0],
+                                          f, who=ctx.who), (P, FLOW, STEP), preview=_flow_change_preview),
+    Action("draft-add", "/projects/{project}/flows/draft/add", "add a change to the flow's draft",
+           lambda ctx, f: ops.add_to_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0],
+                                           f.get("step", ""), f, who=ctx.who), (P, FLOW)),
+    Action("draft-undo", "/projects/{project}/flows/draft/undo", "take one change out of the draft",
+           lambda ctx, f: ops.undo_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0],
+                                         _index(f), who=ctx.who), (P, FLOW, Field("index", "the change's place"))),
+    Action("draft-discard", "/projects/{project}/flows/draft/discard", "drop the whole draft",
+           lambda ctx, f: ops.discard_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0], who=ctx.who),
+           (P, FLOW)),
+    Action("draft-publish", "/projects/{project}/flows/draft/publish", "publish the draft as one PR",
+           lambda ctx, f: ops.publish_draft(ctx.settings, _project(ctx, f), _need(f, "process")[0], who=ctx.who),
+           (P, FLOW), preview=_draft_preview),
+    Action("sdlc-init", "/projects/{project}/flows/add", "add a flow from the project's skills: opens a PR",
+           _add_flow,
+           (P, FLOW, Field("name", "the flow's name"), Field("steps", "its steps, comma-separated")),
+           preview=_sdlc_preview),
+    Action("template-override", "/projects/{project}/templates/override",
+           "copy a factory template into the project to change it: opens a PR",
+           lambda ctx, f: ops.override_template(ctx.settings, _project(ctx, f), _need(f, "name")[0], who=ctx.who),
+           (P, Field("name", "the template's name")),
+           preview=lambda ctx, f: {"copies": f.get("name", ""), "into": _project(ctx, f)}),
+    Action("deploy", "/engine/deploy", "deploy the source checkout's HEAD to the engine",
+           lambda ctx, f: ops.start_deploy(ctx.settings, who=ctx.who), preview=_deploy_preview),
+    Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged",
+           lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))}),
+    Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,
+           (Field("event", "the event's name, e.g. pr.merged"), Field("project", "only this project's flows", False),
+            Field("data", "a JSON object of strings", False))),
+    Action("fleet-set", "/machines/set", "a machine's label or roles", _fleet_set,
+           (Field("machine", "the machine's fleet id"), Field("label", "its label", False),
+            Field("roles", "roles, comma-separated", False))),
+    Action("task-act", "/projects/{project}/tasks/actions/{act}",
+           "a task action (task.create, task.start, task.update, task.drop, …): starts the flow bound to it",
+           _task_act, (P, Field("act", "the catalog's action, e.g. task.start"),
+                       Field("task", "the task's key, for an action on a task", False),
+                       Field("flow", "run this flow instead of the bound one (Run ▸)", False),
+                       Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
+           preview=_task_plan),
+    Action("task-sync", "/projects/{project}/tasks/sync", "the project's feed reads its tracker now",
+           lambda ctx, f: ctx.on_engine(lambda c: backlog.poke(c, ctx.settings, _project(ctx, f), bool(f.get("full")),
+                                                               who=ctx.who)),
+           (P, Field("full", "read everything, not only what changed", False))),
+    Action("tasks-settings", "/projects/{project}/settings/tasks",
+           "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
+           lambda ctx, f: backlog.settings_save(ctx.settings, _project(ctx, f), _settings_form(f), who=ctx.who),
+           (P,), preview=lambda ctx, f: dict(zip(("now", "after"), backlog.settings_preview(
+               ctx.settings, _project(ctx, f), _settings_form(f))))),
+)}
+
+
+def _index(f: dict[str, str]) -> int:
+    try:
+        return int(_need(f, "index")[0])
+    except ValueError:
+        raise Refused("no such change in the draft") from None
+
+
+# ---- the reads ------------------------------------------------------------------------------------------------------
+
+def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
+    project, (process,) = _project(ctx, p), _need(p, "process")
+    return ops.flow_view(ctx.settings, project, process)
+
+
+def _pipeline(ctx: Ctx, p: dict[str, str]) -> Any:
+    settings_, view = ops.ci_pipeline(ctx.settings, _project(ctx, p), _need(p, "id")[0])
+    return {"settings": settings_, "pipeline": view}
+
+
+def _run(ctx: Ctx, p: dict[str, str]) -> Any:
+    run = factory_runlog.get(_need(p, "id")[0])
+    if run is None:
+        raise Refused("no such run", 404, "not-found")
+    return {"run": run, "actions": ops.run_actions(run.id)}
+
+
+def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
+    try:
+        return max(1, min(int(p.get(key) or default), most))
+    except ValueError:
+        raise Refused(f"{key}: give a number") from None
+
+
+def _deploy(ctx: Ctx, p: dict[str, str]) -> Any:
+    found = ops.read_deploy(ctx.settings, _need(p, "id")[0])
+    if found is None:
+        raise Refused("no such deploy", 404, "not-found")
+    return found
+
+
+def _projects(ctx: Ctx, p: dict[str, str]) -> Any:
+    snap = ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))
+    return [{"id": r.project, "name": r.label, "checkout": r.entry, "problem": r.problem, "flows": r.processes,
+             "schedules": r.flows} for r in snap.repos]
+
+
+READS: dict[str, Read] = {r.name: r for r in (
+    Read("engine", "/engine", "the engine: builds, workers, schedules, settings",
+         lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))),
+    Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
+    Read("projects", "/projects", "every project, its flows and schedules", _projects),
+    Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs", _flow),
+    Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
+         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p))),
+    Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
+    Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
+         lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),
+    Read("run", "/runs/{id}", "one run: its steps and what each did", _run),
+    Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
+    Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
+         lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),
+    Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
+    Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
+         lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),
+    Read("actions", "/actions", "every change made, by whom", lambda ctx, p: ops.read_actions(ctx.settings)[-200:]),
+    Read("backlog", "/projects/{project}/backlog",
+         "a project's backlog: every task where it sits (view, lane and the filters as parameters)",
+         lambda ctx, p: factory_board.board_json(backlog.board(ctx.settings, _project(ctx, p),
+                                                               factory_board.Filters.parse(p)).board)),
+    Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs",
+         _task),
+    Read("tasks-settings", "/projects/{project}/settings/tasks",
+         "where the project's tasks live, how they map, the check and the feed",
+         lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p))),
+    Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
+)}
+
+
+def describe() -> dict[str, Any]:
+    """The API as data: what `factory engine get /` and GET /api/v1/ answer."""
+    return {"api": VERSION,
+            "reads": [{"name": r.name, "method": "GET", "path": "/api/v1" + r.path, "says": r.says, "scope": r.scope}
+                      for r in READS.values()],
+            "actions": [{"name": a.name, "method": "POST", "path": "/api/v1" + a.path, "says": a.says,
+                         "scope": a.scope, "preview": a.preview is not None,
+                         "fields": [{"name": f.name, "says": f.says, "required": f.required} for f in a.fields]}
+                        for a in ACTIONS.values()]}
+
+
+# ---- matching a path ------------------------------------------------------------------------------------------------
+
+def _pattern(path: str) -> re.Pattern[str]:
+    out = re.escape(path)
+    out = out.replace(re.escape("{project}"), r"(?P<project>[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)+?)")
+    out = re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>[^/]+)", out)
+    return re.compile(f"^{out}/?$")
+
+
+_READ_PATTERNS = [(r, _pattern(r.path)) for r in READS.values()]
+_ACTION_PATTERNS = [(a, _pattern(a.path)) for a in ACTIONS.values()]
+_PREVIEW_PATTERNS = [(a, _pattern(a.path + "/preview")) for a in ACTIONS.values() if a.preview is not None]
+
+
+def match(method: str, path: str) -> tuple[Read | Action, dict[str, str], bool] | None:
+    """(the read or action, its path's values, whether it is a preview) for a path under /api/v1."""
+    table: list[tuple[Any, re.Pattern[str], bool]] = (
+        [(r, p, False) for r, p in _READ_PATTERNS] if method == "GET" else
+        [(a, p, True) for a, p in _PREVIEW_PATTERNS] + [(a, p, False) for a, p in _ACTION_PATTERNS])
+    for entry, pattern, preview in table:
+        if m := pattern.match(path):
+            values = {k: v for k, v in m.groupdict().items()}
+            if "project" in values and not factory_identity.is_id(values["project"]):
+                continue
+            return entry, values, preview
+    return None
+
+
+def perform(entry: Read | Action, ctx: Ctx, values: dict[str, str], preview: bool = False) -> Any:
+    """Do a read, an action or an action's preview: its result as the service returns it (the Desk renders it), or
+    Refused with the reader's words when it can't be done."""
+    try:
+        if isinstance(entry, Action) and preview:
+            assert entry.preview is not None
+            return entry.preview(ctx, values)
+        return entry.run(ctx, values)
+    except Refused:
+        raise
+    except (ops.OpError, registry.RegistryError, ValueError) as e:
+        raise Refused(str(e) or type(e).__name__) from e
+
+
+def run(entry: Read | Action, ctx: Ctx, values: dict[str, str], preview: bool = False) -> Any:
+    """`perform`, as JSON-ready data: what the API and the CLI answer."""
+    return encode(perform(entry, ctx, values, preview))
+
+
+def fields_of(sent: dict[str, Any]) -> dict[str, str]:
+    """A JSON body as an action's fields: text and numbers as text, true as "on" and false as "" (a box ticked or
+    not), null as absent. A list or an object is refused: no field takes one."""
+    out: dict[str, str] = {}
+    for key, value in sent.items():
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            out[key] = "on" if value else ""
+        elif isinstance(value, (str, int, float)):
+            out[key] = str(value)
+        else:
+            raise Refused(f"{key}: give text, a number or true/false")
+    return out
+
+
+def allowed(scope: Scope, needs: Scope) -> bool:
+    """A token's scope against what a read or action needs: act includes read; machine only its own reports."""
+    return scope == needs or (scope == "act" and needs == "read")
+
+
+def body_json(data: Any) -> str:
+    return json.dumps({"api": VERSION, "data": data}, ensure_ascii=False, separators=(",", ":"))
+
+
+def error_json(e: Refused) -> str:
+    return json.dumps({"api": VERSION, "error": {"code": e.code, "message": str(e)}}, ensure_ascii=False)
+
+
+CLI_GET = "factory engine get PATH [key=value …]"  # every read
+CLI_DO = "factory engine do ACTION [key=value …] [--preview]"  # every action

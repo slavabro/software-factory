@@ -512,7 +512,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
     def test_a_flow_run_confirms_and_says_it_would_stop_at_once_while_spend_is_off(self):
         self.sign_in()
         install.set_setting("unattended", False)
-        status, headers, _ = self.post("flow-run", repo="local/demo", process="qa")
+        status, headers, _ = self.post("flow-run", project="local/demo", process="qa")
         self.assertEqual(status, 303)
         status, _, confirm = self.get(headers["location"])
         self.assertEqual(status, 200)
@@ -521,7 +521,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertIn('data-state="paused"><svg', confirm)
         install.set_setting("unattended", True)
         self.assertNotIn("would stop at once", self.get(headers["location"])[2])
-        self.assertEqual(self.get("/confirm?action=flow-run&repo=local/demo&process=nobody")[0], 404)
+        self.assertEqual(self.get("/confirm?action=flow-run&project=local/demo&process=nobody")[0], 404)
 
     def test_a_change_the_engine_cant_take_is_a_page_with_the_reason(self):
         self.sign_in()
@@ -741,9 +741,9 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
                 projects = await self.page("/projects")
                 self.assertIn('data-state="paused"', projects)  # its flow's schedule
-                self.assertIn("/flow?repo=local%2Fdemo&amp;process=qa", projects)
+                self.assertIn("/flow?project=local%2Fdemo&amp;process=qa", projects)
 
-                flow = await self.page("/flow?repo=local/demo&process=qa")
+                flow = await self.page("/flow?project=local/demo&process=qa")
                 self.assertIn("Schedule paused", flow)
                 self.assertIn(schedules.NEW_FLOW_NOTE, flow)
                 self.assertIn('action="/act/resume"', flow)
@@ -816,7 +816,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertIn("qa · T-9", confirm)
         self.assertEqual(settings_mod.load().repos, (entry,))  # nothing changed yet
 
-        page = await asyncio.to_thread(self.follow, "remove-repo", entry=entry, repo="local/demo", confirmed="yes")
+        page = await asyncio.to_thread(self.follow, "remove-repo", entry=entry, project="local/demo", confirmed="yes")
         self.assertEqual(settings_mod.load().repos, ())
         self.assertEqual((await ops.snapshot(self.client, settings_mod.load())).schedules, ())
         self.assertIn("<span>Removed</span>", page)
