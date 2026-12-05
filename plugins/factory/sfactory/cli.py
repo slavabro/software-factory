@@ -108,7 +108,7 @@ def show_rules(name: str) -> int:
 
 def show_brief(args: argparse.Namespace) -> int:
     """`factory brief RUN`: built from the run's checkout when it is there (and kept), else as it was kept when the
-    run started waiting (an engine run's worktree is gone by then)."""
+    run started waiting (an engine run's worktree is gone by then; a light run never had one, only its own folder)."""
     from . import brief, flow, runlog
 
     run = runlog.get(args.run)
@@ -121,7 +121,7 @@ def show_brief(args: argparse.Namespace) -> int:
         return 1
     found = None
     root = Path(run.root)
-    if root.is_dir():
+    if (root / ".git").exists():
         try:
             cfg = config_mod.load(root)
             with flow.at_ref(root, f"origin/{cfg.default_branch}") as project:

@@ -175,6 +175,18 @@ class Brief(unittest.TestCase):
         self.assertEqual(sent_back.returncode, 0, sent_back.stderr)  # only Approve needs the boxes
         self.assertEqual(runlog.get(run.id).steps[-1].step, "approve")
 
+    def test_a_run_with_no_checkout_shows_the_brief_kept_when_it_started_waiting(self):
+        run = self.waiting_run()
+        with flow.at_ref(self.repo, "origin/main") as p:
+            brief.save(brief.build(p, run, "approve", write=False, records=None))
+        folder = self.base / "light-run"  # a light run's own folder: no checkout in it
+        folder.mkdir()
+        runlog.set_root(run.id, str(folder))
+        done = subprocess.run([str(ROOT / "home/bin/factory"), "brief", run.id], cwd=self.base, capture_output=True,
+                              text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Approve · Ship · shop", done.stdout)
+
     def test_unticked_boxes(self):
         with flow.at_ref(self.repo, "origin/main") as p:
             self.assertEqual(brief.unticked(p, "ship", "approve", "approved", {0}), ["No rule of the repository is broken"])
