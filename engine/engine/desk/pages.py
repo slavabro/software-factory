@@ -2653,8 +2653,16 @@ def preview_rows(preview: dict[str, Any]) -> str:
 
 
 CONFIRM_INPUTS = {  # what a person gives with their yes, on the confirm page
-    "production-pause": '<label class="field">Why<input type="text" name="reason" required maxlength="200" '
-                        'placeholder="e.g. a migration is being checked"></label>',
+    "production-pause": '<label class="field wide">Why (whoever resumes it reads this)<input type="text" '
+                        'name="reason" required maxlength="200" placeholder="e.g. a migration is being checked">'
+                        '</label>',
+}
+CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the action's own words below it
+    "production-deploy": "Release {version} into {environment}?",
+    "production-approve": "Go on to wave {wave} in {environment}?",
+    "production-rollback": "Roll {instance} back?",
+    "production-pause": "Pause {instance}?",
+    "production-resume": "Resume {instance}?",
 }
 
 
@@ -2662,8 +2670,12 @@ def confirm_preview(settings: EngineSettings, says: str, action: str, preview: d
                     form: str, back: str) -> str:
     """A change shown before it is made, from its own preview: what it does, then what it would change, then what the
     person gives with their yes (CONFIRM_INPUTS)."""
-    body = f"<p>{e(says.capitalize())}.</p>" + preview_rows(preview)
-    return confirm_page(settings, says.capitalize() + "?", body, action, fields, "Yes, do it", form, back,
+    body = f"<p>{e(says[0].upper() + says[1:])}.</p>" + preview_rows(preview)
+    try:
+        title = CONFIRM_TITLES[action].format(**fields)
+    except (KeyError, IndexError):
+        title = says[0].upper() + says[1:] + "?"
+    return confirm_page(settings, title, body, action, fields, "Yes, do it", form, back,
                         CONFIRM_INPUTS.get(action, ""))
 
 
