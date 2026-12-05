@@ -2,7 +2,8 @@
 /factory:run). A thin durable loop over the same state machine as a session (sfactory/flow.py `advance`, in the
 flow_next activity), so what runs next (retries, a person's answer, the end) has one owner:
 
-    flow_start (spend switch, budgets, a run in the run log) → prepare_worktree → loop:
+    flow_start (spend switch for flows with agents, budgets, a run in the run log) → prepare_worktree (not for a
+    light flow, which no step needs the code for) → loop:
         agent step:  flow_begin (cost cap, `before` actions) → run_agent_session (its prompt and model) → flow_end
         script step: flow_exec (its commands; then what it announces starts the flows listening)
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
@@ -67,14 +68,15 @@ class FlowWorkflow:
             if not started.ok or started.paths is None:
                 return FlowResult(state="skipped", summary=started.reason)
             self.run_id = started.run_id
-            self.state = "preparing"
-            prepared = await workflow.execute_activity(
-                "prepare_worktree", StepInput(repo=ref.repo, paths=started.paths), result_type=StepResult,
-                start_to_close_timeout=timedelta(minutes=35), heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
-                cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-                summary="fresh worktree and the repo's setup")
-            if not prepared.ok:
-                return FlowResult(state="failed", run_id=self.run_id, summary=prepared.message)
+            if started.checkout:  # a light flow (no step needs the code) starts at once, with no worktree
+                self.state = "preparing"
+                prepared = await workflow.execute_activity(
+                    "prepare_worktree", StepInput(repo=ref.repo, paths=started.paths), result_type=StepResult,
+                    start_to_close_timeout=timedelta(minutes=35), heartbeat_timeout=HEARTBEAT_TIMEOUT,
+                    retry_policy=SHORT, cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                    summary="fresh worktree and the repo's setup")
+                if not prepared.ok:
+                    return FlowResult(state="failed", run_id=self.run_id, summary=prepared.message)
         step_in = FlowStepInput(ref=ref, run_id=self.run_id)
         if inp.trigger == "answer" and inp.answer_step:
             await self._state("flow_answer", step_in.model_copy(update={"step": inp.answer_step,

@@ -7,9 +7,11 @@
                                            wasted tokens and repeated work in agent sessions, factory runs and the
                                            app's own model calls ([efficiency] in .factory.toml)
     factory efficiency show SESSION [--json]  one session's tool calls: names, paths, sizes, costs (no content)
-    factory task ...                       the task system (`factory task --help`); with [tasks] system = "commands"
-                                           only `new --title T --body-file F [--priority P]` and `exists QUERY`,
-                                           which run the repo's [tasks] new / exists with every value quoted
+    factory task ...                       the project's tasks (`factory task --help`): in its tracker when it has
+                                           .factory/tasks.toml (board, show, new, run, change, drop, sync, check,
+                                           setup, migrate, step); else its task files, or with [tasks] system =
+                                           "commands" only `new --title T --body-file F [--priority P]` and
+                                           `exists QUERY`, which run the repo's [tasks] new / exists
     factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory step open-pr [--branch B] [--title T] [--body-file F] [--draft]
@@ -30,6 +32,8 @@
     factory engine ...                     the factory engine: install, upgrade, status, flow run … (`factory engine --help`)
     factory cost ...                       agent spend by department, agent, task, repo, session or model; budgets;
                                            the costs page (`factory cost --help`, sfactory/cost.py)
+    factory rules [NAME]                   the engineering rules every system the factory builds follows
+                                           (plugins/factory/rules/; NAME picks one file, e.g. `engineering`)
 
 Every command takes --repo PATH (default: the git root of the current directory).
 """
@@ -45,7 +49,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import config as config_mod
-from . import deprecations, efficiency, engine, runner, sdlc, specs, tasks, upgrade
+from . import deprecations, efficiency, engine, runner, sdlc, specs, taskfiles, upgrade
 
 
 def _root(path: Path | None) -> Path:
@@ -60,8 +64,12 @@ def task(argv: list[str], repo: Path | None) -> int:
         i = argv.index("--repo")
         repo, argv = Path(argv[i + 1]), argv[:i] + argv[i + 2:]
     cfg = config_mod.load(_root(repo))
-    if cfg.tasks_system == "factory":
-        return tasks.main(argv, cfg.root)
+    from .tasks import cli as tasks_cli
+
+    if argv[:1] == ["step"] or tasks_cli.uses_tracker(cfg):  # the tracker (docs/designs/backlog.md)
+        return tasks_cli.main(argv, cfg)
+    if cfg.tasks_system == "factory":  # the task files, until the project moves to a tracker (F-77)
+        return taskfiles.main(argv, cfg.root)
     ap = argparse.ArgumentParser(prog="factory task", description="file or find a task with the repo's [tasks] commands")
     sub = ap.add_subparsers(dest="action", required=True)
     tn = sub.add_parser("new")
@@ -80,6 +88,22 @@ def task(argv: list[str], repo: Path | None) -> int:
     for k, v in values.items():
         cmd = cmd.replace("{" + k + "}", shlex.quote(v))
     return subprocess.run(cmd, shell=True, cwd=cfg.root).returncode
+
+
+RULES = Path(__file__).resolve().parents[1] / "rules"
+
+
+def show_rules(name: str) -> int:
+    """`factory rules [NAME]`: the factory's rules files, so a project's skills read them from their one owner."""
+    files = sorted(RULES.glob("*.md"))
+    if name:
+        files = [f for f in files if f.stem == name]
+        if not files:
+            known = ", ".join(f.stem for f in sorted(RULES.glob("*.md")))
+            print(f"factory rules: no rules named {name!r} (known: {known})", file=sys.stderr)
+            return 1
+    print("\n\n".join(f.read_text().rstrip() for f in files))
+    return 0
 
 
 def show_brief(args: argparse.Namespace) -> int:
@@ -240,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
         from .ci import cli as ci_cli
 
         return ci_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[:1] == ["rules"]:  # the factory's own files: no repo needed
+        return show_rules(argv[1] if len(argv) > 1 else "")
     if argv[:1] == ["engine"]:  # machine-wide, not per repo: it takes its own --repo options
         return engine.main(argv[1:])
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend

@@ -1,0 +1,211 @@
+"""The tracker port's conformance suite (docs/designs/backlog.md, section 4): one contract, run against every adapter
+the factory ships. An adapter that passes it plugs in; a new one adds a class here, against a stand-in of its
+tracker (tests/tracker_standins.py)."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from sfactory.tasks import port  # noqa: E402
+from sfactory.tasks.model import Change, Draft  # noqa: E402
+from sfactory.tasks.port import NotFound, Refused  # noqa: E402
+from sfactory.tasks.providers import memory  # noqa: E402
+from sfactory.tasks.providers.github import GitHubTracker  # noqa: E402
+from sfactory.tasks.settings import Kind, TaskSettings  # noqa: E402
+from tracker_standins import COMMANDS_SCRIPT, FakeGitHub, FakeJira, serve_jira  # noqa: E402
+
+KINDS = (Kind("feature", "engineering"), Kind("bug", "quality"))
+
+
+def settings(kind: str, **tracker: object) -> TaskSettings:
+    return TaskSettings(path="tasks.toml", tracker_kind=kind, tracker=tracker, kinds=KINDS, order=("Now", "M1"))
+
+
+class Contract:
+    """What every adapter must do. A subclass gives `make()` and `setUp` state."""
+
+    def make(self) -> port.Tracker:
+        raise NotImplementedError
+
+    def test_declares_known_capabilities_and_its_settings_hold(self):
+        t = self.make()
+        self.assertLessEqual(set(t.can), set(port.CAPABILITIES))
+        self.assertIn("create", t.can)
+        self.assertEqual(t.check(), [])
+        self.assertTrue(t.where())
+
+    def test_a_created_task_reads_back_with_every_field(self):
+        t = self.make()
+        made = t.create(Draft(title="Feeds", body="Keep the board current.", kind="feature", bucket="M1",
+                              priority="P1", size="M", marker="F-81"))
+        self.assertTrue(made.key)
+        got = t.get(made.key)
+        for name in ("title", "body", "kind", "bucket", "priority", "size", "status", "marker"):
+            self.assertEqual(getattr(got, name), getattr(made, name), name)
+        self.assertEqual((got.title, got.body, got.kind, got.bucket, got.priority, got.size, got.status, got.marker),
+                         ("Feeds", "Keep the board current.", "feature", "M1", "P1", "M", "open", "F-81"))
+        self.assertTrue(got.url and got.created and got.updated)
+        self.assertEqual(got.closed, "")
+
+    def test_fields_change_and_a_bucket_clears(self):
+        t = self.make()
+        key = t.create(Draft(title="Old", kind="bug", bucket="Now", priority="P2")).key
+        t.update(key, Change({"title": "New", "kind": "feature", "priority": "P0", "size": "S"}))
+        got = t.get(key)
+        self.assertEqual((got.title, got.kind, got.priority, got.size, got.bucket), ("New", "feature", "P0", "S", "Now"))
+        t.update(key, Change({"bucket": "", "priority": ""}))
+        got = t.get(key)
+        self.assertEqual((got.bucket, got.priority, got.kind), ("", "", "feature"))
+
+    def test_status_moves_through_all_four_and_back(self):
+        t = self.make()
+        key = t.create(Draft(title="Move me", kind="feature")).key
+        self.assertEqual(t.update(key, Change({"status": "in_progress"})).status, "in_progress")
+        done = t.update(key, Change({"status": "done"}))
+        self.assertEqual((done.status, bool(done.closed)), ("done", True))
+        self.assertEqual(t.update(key, Change({"status": "open"})).closed, "")
+        self.assertEqual(t.update(key, Change({"status": "dropped"})).status, "dropped")
+        self.assertEqual(t.get(key).status, "dropped")
+
+    def test_every_task_is_listed_open_or_closed(self):
+        t = self.make()
+        a = t.create(Draft(title="A")).key
+        b = t.create(Draft(title="B", status="done")).key
+        c = t.create(Draft(title="C")).key
+        self.assertEqual({x.key: x.status for x in t.tasks() if x.key in (a, b, c)},
+                         {a: "open", b: "done", c: "open"})
+
+    def test_changes_from_nothing_and_from_a_cursor(self):
+        t = self.make()
+        a = t.create(Draft(title="A")).key
+        b = t.create(Draft(title="B")).key
+        first, cursor = t.changes("")
+        self.assertLessEqual({a, b}, {x.key for x in first})
+        t.update(b, Change({"title": "B2"}))
+        later, cursor2 = t.changes(cursor)
+        self.assertIn(b, {x.key for x in later})
+        self.assertEqual(next(x for x in later if x.key == b).title, "B2")
+        self.assertNotEqual(cursor2, "")
+
+    def test_parent_and_blocked_by_are_kept_and_removed(self):
+        t = self.make()
+        if not {"parent", "blocked_by"} <= t.can:
+            self.skipTest("links not supported")
+        parent = t.create(Draft(title="Parent")).key
+        blocker = t.create(Draft(title="Blocker")).key
+        child = t.create(Draft(title="Child", parent=parent, blocked_by=(blocker,))).key
+        got = t.get(child)
+        self.assertEqual((got.parent, got.blocked_by), (parent, (blocker,)))
+        t.update(child, Change({"parent": "", "blocked_by": ()}))
+        got = t.get(child)
+        self.assertEqual((got.parent, got.blocked_by), ("", ()))
+        with self.assertRaises(Refused):
+            t.update(child, Change({"blocked_by": (child,)}))
+
+    def test_bad_values_are_refused_and_a_missing_task_is_not_found(self):
+        t = self.make()
+        with self.assertRaises(Refused):
+            t.create(Draft(title="x", priority="P9"))
+        with self.assertRaises(Refused):
+            t.create(Draft(title="x", kind="unknown"))
+        with self.assertRaises(Refused):
+            t.create(Draft(title=" "))
+        key = t.create(Draft(title="x")).key
+        with self.assertRaises(Refused):
+            t.update(key, Change({"key": "9"}))
+        with self.assertRaises(NotFound):
+            t.get("424242")
+
+    def test_setup_is_idempotent_and_the_plan_has_its_buckets(self):
+        t = self.make()
+        if "setup" in t.can:
+            t.setup()
+            self.assertEqual(t.setup(), [])
+            self.assertLessEqual({"Now", "M1"}, {b.name for b in t.buckets()})
+
+    def test_a_pr_names_the_task_by_its_key(self):
+        t = self.make()
+        key = t.create(Draft(title="x")).key
+        self.assertIn(key, t.reference(key, closing=True))
+
+
+class MemoryTracker(Contract, unittest.TestCase):
+    def setUp(self):
+        memory.BOARDS.clear()
+
+    def make(self):
+        return port.open_tracker(settings("memory", board=self.id()), Path("."))
+
+
+class GitHubIssues(Contract, unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeGitHub()
+
+    def make(self):
+        return GitHubTracker(settings("github", repo="o/r"), Path("."), (self.fake.rest, self.fake.graphql))
+
+    def test_status_is_native_state_and_a_label(self):
+        t = self.make()
+        key = t.create(Draft(title="x", kind="feature", status="in_progress")).key
+        issue = self.fake.issues[int(key)]
+        self.assertEqual((issue["state"], sorted(issue["labels"])), ("OPEN", ["kind:feature", "status:in-progress"]))
+        t.update(key, Change({"status": "dropped"}))
+        self.assertEqual((issue["state"], issue["stateReason"], issue["labels"]), ("CLOSED", "NOT_PLANNED", ["kind:feature"]))
+        self.assertEqual(t.reference(key, closing=True), f"Closes #{key}")
+
+    def test_labels_it_does_not_map_are_kept_and_shown(self):
+        t = self.make()
+        key = t.create(Draft(title="x", kind="bug")).key
+        self.fake.issues[int(key)]["labels"].append("good first issue")
+        t.update(key, Change({"kind": "feature"}))
+        self.assertEqual(sorted(self.fake.issues[int(key)]["labels"]), ["good first issue", "kind:feature"])
+        self.assertEqual(t.get(key).extra["labels"], ["good first issue"])
+
+    def test_a_mapping_outside_its_vocabulary_is_named(self):
+        bad = TaskSettings(path="t", tracker_kind="github", tracker={"repo": "o/r"}, map={"bucket": "label:b:", "x": "y"})
+        problems = GitHubTracker(bad, Path("."), (self.fake.rest, self.fake.graphql)).check()
+        self.assertEqual(len(problems), 2)
+
+
+class Jira(Contract, unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeJira()
+        self.server = serve_jira(self.fake)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        os.environ["TEST_JIRA_USER"], os.environ["TEST_JIRA_TOKEN"] = "me@example.com", "secret"
+
+    def make(self):
+        return port.open_tracker(settings("jira", url=f"http://127.0.0.1:{self.server.server_port}", project="FO",
+                                          user_env="TEST_JIRA_USER", token_env="TEST_JIRA_TOKEN"), Path("."))
+
+    def tearDown(self):
+        os.environ.pop("TEST_JIRA_USER", None)
+        os.environ.pop("TEST_JIRA_TOKEN", None)
+
+
+class Commands(Contract, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        script = Path(self.tmp.name) / "tracker.py"
+        script.write_text(COMMANDS_SCRIPT)
+        db = Path(self.tmp.name) / "db.json"
+        self.commands = {op: f"{sys.executable} {script} {op} {db}"
+                         for op in ("tasks", "get", "create", "update", "changes", "buckets", "setup")}
+
+    def make(self):
+        return port.open_tracker(settings("commands", commands=self.commands, can=["parent", "blocked_by"]),
+                                 Path(self.tmp.name))
+
+
+if __name__ == "__main__":
+    unittest.main()

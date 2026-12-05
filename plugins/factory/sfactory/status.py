@@ -14,6 +14,8 @@ States:
     current · draining · drained               a build: new runs go to it; open runs finish on it; nothing left
     queued · passed · cancelled · stuck        a CI job or pipeline (with running, failed, skipped); stuck: nothing
                                                will take it (sfactory/ci)
+    blocked · waiting                          a task: waits on another; its run waits for a person (with running,
+                                               stopped: sfactory/board.py)
     unknown                                    not known (a read failed, a state not seen before)
 """
 
@@ -39,6 +41,8 @@ _PAUSE = _CIRCLE + '<path d="M10 15V9"/><path d="M14 15V9"/>'
 _STOP = _CIRCLE + '<path d="M9 9h6v6H9Z"/>'
 _DOT = _CIRCLE + '<circle cx="12" cy="12" r="3"/>'
 _HOURGLASS = '<path d="M6 2h12"/><path d="M6 22h12"/><path d="M7 2v4l5 6 5-6V2"/><path d="M7 22v-4l5-6 5 6v4"/>'
+_BAN = _CIRCLE + '<path d="m4.9 4.9 14.2 14.2"/>'
+_DIAMOND = '<path d="M12 2.5 21.5 12 12 21.5 2.5 12Z"/>'
 _QUESTION =_CIRCLE + '<path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>'
 
 
@@ -73,6 +77,8 @@ STATUSES: dict[str, Status] = {s.key: s for s in (
     Status("passed", "Passed", "✓", NEUTRAL, _CHECK),
     Status("cancelled", "Cancelled", "■", NEUTRAL, _STOP),
     Status("stuck", "Stuck", "!", NEGATIVE, _TRIANGLE),
+    Status("blocked", "Blocked", "⊘", ATTENTION, _BAN),  # a task waiting on another (docs/designs/backlog.md)
+    Status("waiting", "Waits for you", "◆", ATTENTION, _DIAMOND),  # a run at a person's decision
     Status("unknown", "Unknown", "?", NEUTRAL, _QUESTION),
 )}
 

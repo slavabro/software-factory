@@ -101,6 +101,37 @@ A **reading** is a value plus where it came from, when it was read, and why the 
   where in the JSON the parts are, timeout, which machine probes it). When the prober isn't the control plane, it is
   that machine's work, pulled through the API. No product's health format is in factory code.
 
+**Feeds: push, pull and reconcile.** Polling alone is not the best practice; it is the fallback. The practice for
+keeping a copy of another system current is **push, with pull to reconcile**: the system calls back when something
+changes (a webhook), and a periodic read catches what a callback lost, delayed or reordered, since callbacks are
+delivered at least once and in no promised order. Pull alone is right only where nothing can call in, as on a home
+machine with no public address (D-36).
+
+A **feed** is how a reading learns of changes from any outside source (a tracker's tasks, GitHub's PRs and CI runs,
+deployments), declared with its reader. Asked by the principal on 2026-12-05 ("is it best practice? … part of some
+general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
+
+| Part | What it does |
+|---|---|
+| **pull** | the provider's `changes(since)` on an interval, from an opaque cursor kept with the reading |
+| **push** | a webhook route on the API (`/api/v1/hooks/<provider>`), its signature checked, which applies the change or marks the reading due now; on only when the control plane has a public URL ([fleet.md](fleet.md) §4) |
+| **reconcile** | a full read on a slower interval, which corrects whatever push and pull missed |
+| **delivery** | every change has a stable id; applying one twice changes nothing; events fire once (as `sfactory/events.py` does today) |
+
+- **Configurable, in one place:** each provider's reader declares its defaults (GitHub Issues: pull every 60 s with
+  conditional requests, so an unchanged answer costs no rate limit; reconcile hourly; push when available). The
+  control plane's settings override them per provider or per project; they are shown and changed on the Desk, the
+  CLI and the API like any setting, and logged. A project's repo never holds them: how often to look is the
+  installation's concern, not the rulebook's.
+- **Run in Temporal:** a feed is a `FeedWorkflow`, one per project and source (an entity workflow that waits for a
+  push signal or its pull timer, writes the projection and the cursor in one transaction, and continues as new to
+  keep its history small), so it is durable, visible and retried like every flow, without a workflow per reading.
+  Designed with the backlog ([backlog.md](backlog.md) §6).
+- **Seen on the Desk:** each feed's mode (push and pull, or pull only, and why), its last change and its lag, through
+  `ui.reading`.
+- **One mechanism for all:** GitHub's PR and CI events (`sfactory/events.py`, poll only today) move onto the same
+  feeds, so a flow's `event:` triggers and the board learn of changes the same way.
+
 **On the Desk:**
 
 - **Ages:** every reading is shown through one component, `ui.reading(value_html, reading)`. It adds "read 20 s

@@ -10,7 +10,7 @@ import os
 import time
 import unittest
 
-from engine import api, cli, ops, tokens
+from engine import api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
 from engine.factory import install
@@ -33,6 +33,11 @@ class TableTest(unittest.TestCase):
         changes = {name for name, f in vars(ops).items() if inspect.isfunction(f) and f.__module__ == ops.__name__
                    and not name.startswith("_") and "who" in inspect.signature(f).parameters} - internal
         self.assertEqual({n for n in changes if not re.search(rf"\bops\.{n}\b", source)}, set())
+        tasks = {name for name, f in vars(backlog).items() if inspect.isfunction(f)
+                 and f.__module__ == backlog.__name__ and not name.startswith("_")
+                 and "who" in inspect.signature(f).parameters}
+        self.assertEqual(tasks, {"act", "poke", "settings_save"})
+        self.assertEqual({n for n in tasks if not re.search(rf"\bbacklog\.{n}\b", source)}, set())
 
     def test_paths_take_any_forges_ids_and_previews_have_their_own(self):
         entry, values, preview = api.match("GET", "/projects/git.example.com/team/sub/app/ci")

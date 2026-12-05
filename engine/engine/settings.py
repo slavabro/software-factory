@@ -13,6 +13,10 @@ public_url = "https://desk.example.ts.net"  # the Desk's address as people and m
                           # http://localhost:<listen port>. Host and Origin checks accept exactly this.
 network_encrypts = false  # true: the network between devices encrypts (Tailscale, WireGuard), so plain http beyond
                           # loopback is allowed. How devices reach this machine is the network's business.
+
+[feeds."owner/repo"]      # a project's task feed (docs/designs/backlog.md §6), when not the defaults below
+pull_seconds = 60         # read what changed this often
+reconcile_seconds = 3600  # read everything this often
 ```
 
 The file is machine-written (`sfactory/engine.py`'s settings writer: install, the CLI and the desk), so it keeps no
@@ -55,8 +59,9 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts",
+    "network_encrypts", "feeds",
 }
+FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 
 
@@ -93,7 +98,10 @@ class EngineSettings:
     listen: str = "127.0.0.1:8245"
     public_url: str = ""
     network_encrypts: bool = False
+    feeds: dict[str, dict[str, int]] = field(default_factory=dict)  # project id -> its feed's intervals
     state: Path = field(default_factory=default_state)
+    feed_pull_seconds: int = 60  # a feed's defaults (not keys of the file)
+    feed_reconcile_seconds: int = 3600
 
     @property
     def listen_host(self) -> str:
@@ -162,6 +170,11 @@ def load(path: Path | None = None) -> EngineSettings:
         raise ValueError(f"{path}: unknown key(s) {', '.join(sorted(unknown))} (known: {', '.join(sorted(KEYS))})")
     if "repos" in raw:
         raw["repos"] = tuple(str(r) for r in raw["repos"])
+    for project, feed in raw.get("feeds", {}).items():
+        if not isinstance(feed, dict) or set(feed) - FEED_KEYS or not all(
+                isinstance(v, int) and not isinstance(v, bool) and v >= 10 for v in feed.values()):
+            raise ValueError(f"{path}: [feeds.\"{project}\"]: pull_seconds and reconcile_seconds, whole seconds of at "
+                             "least 10")
     if "machine" in raw and not MACHINE_ID.fullmatch(str(raw["machine"])):
         raise ValueError(f"{path}: machine = {raw['machine']!r}: a fleet id is lowercase letters, digits and hyphens")
     if "listen" in raw:

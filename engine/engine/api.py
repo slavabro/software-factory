@@ -20,7 +20,8 @@ from typing import Any, Literal, TypeVar
 
 from temporalio.client import Client
 
-from engine import ops, registry
+from engine import backlog, ops, registry
+from engine.factory import board as factory_board
 from engine.factory import identity as factory_identity
 from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
@@ -231,6 +232,39 @@ def _fleet_set(ctx: Ctx, f: dict[str, str]) -> Any:
     return ops.fleet_set(ctx.settings, machine, f.get("label") or None, roles, who=ctx.who)
 
 
+
+# ---- a project's tasks (docs/designs/backlog.md): every action runs the flow bound to it --------------------------
+
+def _task_given(f: dict[str, str]) -> dict[str, str]:
+    """An action's inputs: the fields named `in.<input>` (the Desk's form, the CLI's k=v, the API's body)."""
+    return {k[3:]: v for k, v in f.items() if k.startswith("in.")}
+
+
+def _task_plan(ctx: Ctx, f: dict[str, str]) -> backlog.Plan:
+    project, [act] = _project(ctx, f), _need(f, "act")
+    return backlog.plan(ctx.settings, project, act, f.get("task", ""), f.get("flow", ""), _task_given(f))
+
+
+def _task_act(ctx: Ctx, f: dict[str, str]) -> Any:
+    checked = _task_plan(ctx, f)
+    if checked.refused:
+        raise Refused(checked.refused, 409, "refused")
+    return ctx.on_engine(lambda c: backlog.act(c, ctx.settings, checked.project, checked.action, f.get("task", ""),
+                                               f.get("flow", ""), _task_given(f), who=ctx.who))
+
+
+def _settings_form(f: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in f.items() if k not in ("project", "back")}
+
+
+def _task(ctx: Ctx, p: dict[str, str]) -> Any:
+    project, [key] = _project(ctx, p), _need(p, "key")
+    card = backlog.board(ctx.settings, project, factory_board.Filters(days=3650)).board.card(key)
+    if card is None:
+        raise Refused(f"no task {key} in {project}'s board", 404, "not-found")
+    return factory_board.card_json(card)
+
+
 P = Field("project", "the project's repository id, e.g. owner/repo")
 FLOW = Field("process", "the flow's id, e.g. feature-delivery")
 STEP = Field("step", "the step's id in the flow")
@@ -301,6 +335,22 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("fleet-set", "/machines/set", "a machine's label or roles", _fleet_set,
            (Field("machine", "the machine's fleet id"), Field("label", "its label", False),
             Field("roles", "roles, comma-separated", False))),
+    Action("task-act", "/projects/{project}/tasks/actions/{act}",
+           "a task action (task.create, task.start, task.update, task.drop, …): starts the flow bound to it",
+           _task_act, (P, Field("act", "the catalog's action, e.g. task.start"),
+                       Field("task", "the task's key, for an action on a task", False),
+                       Field("flow", "run this flow instead of the bound one (Run ▸)", False),
+                       Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
+           preview=_task_plan),
+    Action("task-sync", "/projects/{project}/tasks/sync", "the project's feed reads its tracker now",
+           lambda ctx, f: ctx.on_engine(lambda c: backlog.poke(c, ctx.settings, _project(ctx, f), bool(f.get("full")),
+                                                               who=ctx.who)),
+           (P, Field("full", "read everything, not only what changed", False))),
+    Action("tasks-settings", "/projects/{project}/settings/tasks",
+           "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
+           lambda ctx, f: backlog.settings_save(ctx.settings, _project(ctx, f), _settings_form(f), who=ctx.who),
+           (P,), preview=lambda ctx, f: dict(zip(("now", "after"), backlog.settings_preview(
+               ctx.settings, _project(ctx, f), _settings_form(f))))),
 )}
 
 
@@ -369,6 +419,15 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
          lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),
     Read("actions", "/actions", "every change made, by whom", lambda ctx, p: ops.read_actions(ctx.settings)[-200:]),
+    Read("backlog", "/projects/{project}/backlog",
+         "a project's backlog: every task where it sits (view, lane and the filters as parameters)",
+         lambda ctx, p: factory_board.board_json(backlog.board(ctx.settings, _project(ctx, p),
+                                                               factory_board.Filters.parse(p)).board)),
+    Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs",
+         _task),
+    Read("tasks-settings", "/projects/{project}/settings/tasks",
+         "where the project's tasks live, how they map, the check and the feed",
+         lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p))),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 

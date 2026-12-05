@@ -174,6 +174,16 @@ def set_root(run_id: str, root: str) -> None:
         con.close()
 
 
+def set_task(run_id: str, task: str) -> None:
+    """The task a run works on, once it has one (a run that created its task names it then)."""
+    con = connect()
+    try:
+        con.execute("UPDATE runs SET task=? WHERE id=?", (task, run_id))
+        con.commit()
+    finally:
+        con.close()
+
+
 def begin(run_id: str, step: str, model: str = "") -> StepRow:
     run = _need(run_id)
     if run.ended:

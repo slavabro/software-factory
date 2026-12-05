@@ -1,0 +1,6 @@
+kind = "script"
+name = "Move the tasks"
+does = "Makes each task of the move job's file in the tracker, then links parents and dependencies; a task already moved is skipped, so a rerun goes on."
+run = ["factory task step move"]
+runs_in = ["session", "engine"]
+checkout = false

@@ -23,3 +23,5 @@ Improvements that don't block.
 What could go wrong that the design doesn't name.
 
 - [ ] Every "must change" is addressed or answered
+- [ ] The design builds its generic base (interface and contract tests) before the first implementation
+- [ ] Each layer keeps its duty: rules in the model, SQL only in the store, outside calls only in providers, actions only in the service

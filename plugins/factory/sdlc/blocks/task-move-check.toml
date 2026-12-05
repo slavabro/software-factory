@@ -1,0 +1,6 @@
+kind = "script"
+name = "Check the move"
+does = "Reads the move job's file and says what it would make in the tracker: each task, then its links; nothing is written."
+run = ["factory task step move-check"]
+runs_in = ["session", "engine"]
+checkout = false

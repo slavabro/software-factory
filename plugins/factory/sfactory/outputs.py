@@ -247,6 +247,20 @@ def read_result(out: Path) -> tuple[str, list[dict[str, str]], str]:
                                     for x in links][:MAX_LINKS], problem
 
 
+def read_events(out: Path) -> list[dict[str, Any]]:
+    """The events a script step left in its result file for the runner to deliver once it is ok: `events`, each
+    {"event": "source.what", "data": {name: text}}. What isn't that shape is left out."""
+    path = result_path(out)
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        return []
+    found = data.get("events", []) if isinstance(data, dict) else []
+    return [{"event": e["event"], "data": {str(k): str(v) for k, v in (e.get("data") or {}).items()}}
+            for e in found if isinstance(e, dict) and isinstance(e.get("event"), str)
+            and re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+", e["event"]) and isinstance(e.get("data", {}), dict)]
+
+
 def kept_file(run_id: str, seq: int, name: str) -> Path | None:
     """A kept file of a recorded step attempt, by its name; None when there is no such file (never a path outside
     the step's folder)."""

@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import api, ops, registry, settings as settings_mod, tokens
+from engine import api, backlog, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import install, runlog, status
 from engine.settings import DEPLOYMENT, EngineSettings
@@ -205,6 +205,54 @@ async def cmd_emit(client: Client, settings: EngineSettings, a: argparse.Namespa
     return 0
 
 
+def plan_lines(p: backlog.Plan) -> list[str]:
+    """An action's preview, in words: what it acts on, the flow it runs and its steps, or why it can't."""
+    on = f"task {p.task.key} {p.task.title}" if p.task else p.project
+    who = f"{p.flow_name}" + (" (the factory's default)" if p.flow_factory else "") + (
+        f", {p.flow_department}" if p.flow_department else "")
+    lines = [f"{p.action_name} on {on}: runs {who}", "  steps: " + " → ".join(p.steps)]
+    lines += [f"  {k}: {v}" for k, v in p.given.items() if v]
+    lines.append("  " + ("starts at once (no step needs the code)" if p.light else "in a fresh worktree")
+                 + (", runs agents" if p.spends else ", spends nothing"))
+    if p.refused:
+        lines.append(f"  can't run: {p.refused}")
+    return lines
+
+
+async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    """`factory engine task plan|act|sync`: what `factory task new|run|change|drop|sync` call (sfactory/tasks/cli.py),
+    through the one table (engine/api.py) as `factory engine do task-act|task-sync` is, said in words."""
+    loop = asyncio.get_running_loop()
+
+    def on_engine(op: Any) -> Any:
+        return asyncio.run_coroutine_threadsafe(op(client), loop).result()
+
+    ctx = api.Ctx(settings, "cli", on_engine)
+    fields = {"project": a.project}
+    try:
+        if a.task_action == "sync":
+            print(await asyncio.to_thread(api.perform, api.ACTIONS["task-sync"], ctx,
+                                          fields | ({"full": "on"} if a.full else {})))
+            return 0
+        fields |= {"act": a.action, "task": a.task, "flow": a.flow}
+        fields |= {f"in.{k}": v for k, v in _pairs(a.input).items()}
+        entry = api.ACTIONS["task-act"]
+        if a.task_action == "plan" or a.preview:
+            p = await asyncio.to_thread(api.perform, entry, ctx, fields, True)
+            print(json.dumps(api.encode(p)) if a.json else "\n".join(plan_lines(p)))
+            return 0 if p.ok else 1
+        done = await asyncio.to_thread(api.perform, entry, ctx, fields)
+    except api.Refused as e:
+        print(api.error_json(e) if a.json else f"factory engine task: {e}", file=sys.stdout if a.json else sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps({"ok": True, "workflow": done.workflow_id, "flow": done.plan.flow}))
+    else:
+        print("\n".join(plan_lines(done.plan)))
+        print(f"started: {done.workflow_id}")
+    return 0
+
+
 def _pairs(items: list[str]) -> dict[str, str]:
     out = {}
     for item in items:
@@ -318,6 +366,20 @@ def parser() -> argparse.ArgumentParser:
     em.add_argument("event")
     em.add_argument("--repo", help="only this repo's flows (default: every repo)")
     em.add_argument("--data", help="JSON object of strings")
+    tk = sub.add_parser("task", help="act on a project's tasks: each action runs its flow (docs/designs/backlog.md)")
+    ts = tk.add_subparsers(dest="task_action", required=True)
+    for name, text in (("plan", "what an action would run, nothing started"), ("act", "run an action's flow")):
+        t = ts.add_parser(name, help=text)
+        t.add_argument("--project", required=True, help="owner/repo")
+        t.add_argument("--action", required=True, help="a catalog action: task.create, task.start, …")
+        t.add_argument("--task", default="", help="the task's key, for an action on a task")
+        t.add_argument("--flow", default="", help="run this flow instead of the one bound to the action")
+        t.add_argument("--input", action="append", default=[], metavar="NAME=VALUE")
+        t.add_argument("--preview", action="store_true", help=argparse.SUPPRESS)
+        t.add_argument("--json", action="store_true")
+    sy = ts.add_parser("sync", help="the project's feed reads its tracker now")
+    sy.add_argument("--project", required=True)
+    sy.add_argument("--full", action="store_true", help="read everything, not only what changed")
     ft = sub.add_parser("fleet", help="the machines the factory runs on, and their roles")
     fs2 = ft.add_subparsers(dest="fleet_action")
     fset = fs2.add_parser("set", help="a machine's label or roles (the only facts about it that are chosen)")
@@ -350,7 +412,7 @@ def parser() -> argparse.ArgumentParser:
 COMMANDS: dict[str, Command] = {
     "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
     "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained, "repo": cmd_repo,
-    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "get": cmd_table, "do": cmd_table,
+    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "get": cmd_table, "do": cmd_table,
 }
 
 

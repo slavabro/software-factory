@@ -7,8 +7,9 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 ## Rules
 
 1. **Foundation first, no technical debt.** Build the right base before what stands on it, the way it is meant
-   to end up: no stopgap that is planned to be replaced, no "for now" version. If the base a task needs is
-   missing, building that base is the task. The same rule holds for every product the factory builds.
+   to end up: no stopgap, no "for now" version; the generic interface and its contract tests before the first
+   implementation; each layer keeps its duty. These are the engineering rules every system the factory builds
+   follows: `plugins/factory/rules/engineering.md` (`factory rules`).
 2. **Portable.** Python 3.11+ standard library only (`runtime/` and `engine/` are the exceptions: Temporal code with its own dependencies and CI job); POSIX `sh` for scripts; no absolute home paths (use `~` or
    resolve from the script). Everything must run on a fresh laptop after `install.sh` and in GitHub Actions.
 3. **Generic.** A project-specific rule belongs in that project's `.skillcheck.toml` or skills, not in a check here.
@@ -19,6 +20,9 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 6. **Red-green safe.** No red-vs-green as the only signal in any output (the user is red-green colour-deficient).
 7. **No AI attribution** in commits, PRs or files.
 8. **Land through a PR**; CI (`.github/workflows/ci.yml`) must be green.
+9. **Every change is a flow run in Temporal.** A face never changes state itself: the service checks and previews,
+   then starts the flow bound to the action; reads come from projections flows keep current. The business logic is
+   in the flows departments write; code supplies the parts (engineering rules §4).
 
 ## Check before you push
 

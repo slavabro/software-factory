@@ -1,0 +1,5 @@
+kind = "script"
+name = "Name the task in the PR"
+does = "Adds the tracker's closing reference for the run's task to the run's PR, so merging it closes the task."
+run = ["factory task step name-in-pr"]
+runs_in = ["session", "engine"]

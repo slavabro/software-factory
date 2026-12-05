@@ -1,0 +1,261 @@
+"""A project's tasks, end to end in the engine (docs/designs/backlog.md): actions start the factory's light flows
+against a real local Temporal server, the real worker and activities, and a stand-in tracker the project's own
+commands keep in a file (the `commands` adapter, so the steps' subprocesses share it). A new task is created; Run ▸
+starts Review, the card sits in its stage and waits for a person; the answer settles it to Done. The feed reads a
+change made in the tracker itself. The Desk shows the board, the details, the confirm page, the form and the
+settings, all from the same service."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest import mock
+
+from temporalio.client import Client
+
+from factory_runtime.temporal import data_converter
+from factory_runtime.testing import local_env
+from engine import api, backlog, ops
+from engine.cli import COMMANDS, parser
+from engine.factory import board as factory_board
+from engine.factory import install
+from engine.factory import tasks_store
+from engine.settings import NAMESPACE, EngineSettings
+from engine.worker import make_worker
+from tests.repo_fixture import git
+from tests.test_desk import Isolated, Served
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from tracker_standins import COMMANDS_SCRIPT  # noqa: E402
+
+PROJECT = "local/demo"
+OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup")
+
+
+def make_backlog_repo(base: Path) -> Path:
+    origin, repo = base / "origin.git", base / "demo"
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
+    git("init", "-q", "-b", "main", str(repo), cwd=base)
+    for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        git("config", key, value, cwd=repo)
+    script, db = base / "tracker.py", base / "tracker.json"
+    script.write_text(COMMANDS_SCRIPT)
+    commands = "\n".join(f'{op} = {json.dumps(f"{sys.executable} {script} {op} {db}")}' for op in OPS)
+    (repo / ".factory.toml").write_text('\n[agent]\ncommand = ["true"]\n')
+    (repo / ".factory/processes").mkdir(parents=True)
+    (repo / ".factory/processes/qa.json").write_text(json.dumps({
+        "name": "QA", "runs_in": ["engine"], "triggers": [{"manual": True}],
+        "steps": [{"id": "check", "block": "factory:verify"}]}))
+    (repo / ".factory/tasks.toml").write_text(f'''
+[tracker]
+kind = "commands"
+name = "Stand-in"
+can = ["parent", "blocked_by"]
+
+[tracker.commands]
+{commands}
+
+[buckets]
+order = ["Now", "M1"]
+
+[[kinds]]
+id = "feature"
+department = "engineering"
+''')
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
+    git("remote", "add", "origin", str(origin), cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    return repo
+
+
+class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
+    async def asyncSetUp(self):
+        self.base = self.isolate(self).resolve()
+        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.addAsyncCleanup(self.env.shutdown)
+        self.client: Client = self.env.client
+        self.repo = make_backlog_repo(self.base)
+        install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "factory").symlink_to(ROOT / "home" / "bin" / "factory")  # what the task blocks run
+        env = mock.patch.dict(os.environ, {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}", "FACTORY_ENGINE_CONFIG": str(install.SETTINGS),
+            "FACTORY_ENGINE_STATE": str(self.base / "state"), "FACTORY_RUNS_DB": str(self.base / "runs.db"),
+            "FACTORY_TASKS_DB": str(self.base / "tasks.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True)
+        self.build = f"test-{uuid.uuid4().hex[:8]}"
+        self.worker = make_worker(self.client, self.settings, build=self.build)
+
+    async def current(self) -> None:
+        args = parser().parse_args(["set-current", "--build-id", self.build])
+        for _ in range(50):
+            try:
+                await COMMANDS["set-current"](self.client, self.settings, args)
+                return
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.2)
+        self.fail("the worker's build never became current")
+
+    async def result(self, workflow_id: str) -> dict:
+        res = await asyncio.wait_for(self.client.get_workflow_handle(workflow_id).result(), timeout=120)
+        return res.model_dump() if hasattr(res, "model_dump") else dict(res)
+
+    def card(self, key: str):
+        return backlog.board(self.settings, PROJECT, factory_board.Filters(days=365)).board.card(key)
+
+    async def test_a_task_is_created_reviewed_and_settled_by_flows_and_the_desk_shows_each_step(self):
+        refused = backlog.plan(self.settings, PROJECT, "task.create", given={"kind": "feature"})
+        self.assertEqual(refused.refused, "Title is required")
+        self.assertTrue(refused.light and not refused.spends)
+        self.assertEqual((refused.flow, refused.steps), ("task-apply", ("Apply the change to the tracker",)))
+        with self.assertRaisesRegex(ops.OpError, "no action `task.fly`"):
+            backlog.plan(self.settings, PROJECT, "task.fly")
+        async with self.worker:
+            await self.current()
+            made = await backlog.act(self.client, self.settings, PROJECT, "task.create",
+                                     given={"title": "Feeds push and pull", "kind": "feature", "bucket": "M1"})
+            done = await self.result(made.workflow_id)
+            self.assertEqual(done["state"], "ok", done)
+            [task] = tasks_store.TaskStore().tasks(PROJECT)
+            self.assertEqual((task.title, task.kind, task.bucket, task.status), ("Feeds push and pull", "feature",
+                                                                                  "M1", "open"))
+            self.assertEqual(self.card(task.key).column, "open")
+            # Run ▸ Review, from the CLI through the one table (engine/api.py): a light flow (no worktree), the card
+            # in its stage, waiting for a person
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = await COMMANDS["task"](self.client, self.settings, parser().parse_args(
+                    ["task", "act", "--project", PROJECT, "--action", "task.start", "--task", task.key, "--json"]))
+            self.assertEqual(code, 0, out.getvalue())
+            waiting = await self.result(json.loads(out.getvalue())["workflow"])
+            self.assertEqual(waiting["state"], "waiting", waiting)
+            c = self.card(task.key)
+            self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:review:0", True, "Review"))
+            self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "in_progress")
+            again = backlog.plan(self.settings, PROJECT, "task.start", task.key)
+            self.assertIn("one run on a task at a time", again.refused)
+            # the API's reads and an action's preview: the same service, as JSON
+            ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"))
+            entry, values, _ = api.match("GET", f"/projects/{PROJECT}/backlog")
+            shown = api.run(entry, ctx, values | {"view": "list"})
+            self.assertIn(task.key, json.dumps(shown))
+            entry, values, _ = api.match("GET", f"/projects/{PROJECT}/tasks/{task.key}")
+            self.assertEqual(api.run(entry, ctx, values)["title"], "Feeds push and pull")
+            entry, values, preview = api.match("POST", f"/projects/{PROJECT}/tasks/actions/task.start/preview")
+            said = api.run(entry, ctx, values | {"task": task.key}, preview)
+            self.assertIn("one run on a task at a time", said["refused"])
+            with self.assertRaises(api.Refused):
+                api.perform(api.ACTIONS["task-act"], ctx, {"project": PROJECT, "act": "task.start", "task": task.key})
+            entry, values, _ = api.match("GET", f"/projects/{PROJECT}/settings/tasks")
+            self.assertEqual(api.run(entry, ctx, values)["project"], PROJECT)
+            # the Desk: the board, its details expanded, Run's confirm page, the new-task form, the settings
+            self.serve(self, self.settings)
+            self.sign_in()
+            status, _, page = self.get(f"/backlog?project={PROJECT}")
+            self.assertEqual(status, 200, page)
+            self.assertIn("Feeds push and pull", page)
+            self.assertIn("Review flow", page)
+            self.assertIn("Waits for you", page)
+            status, _, page = self.get(f"/backlog?project={PROJECT}&task={task.key}&expand=1")
+            self.assertEqual(status, 200, page)
+            self.assertIn('class="drawer is-open wide"', page)
+            self.assertIn("Answer it in the inbox", page)
+            for view in ("list", "plan"):
+                self.assertEqual(self.get(f"/backlog?project={PROJECT}&view={view}")[0], 200)
+            status, _, page = self.get(f"/confirm?action=task-act&project={PROJECT}&act=task.create&in.title=x")
+            self.assertEqual(status, 200, page)
+            self.assertIn("It runs <strong>Apply a task change</strong>, the factory&rsquo;s default", page)
+            self.assertEqual(self.get(f"/backlog/new?project={PROJECT}")[0], 200)
+            status, _, page = self.get(f"/backlog/settings?project={PROJECT}")
+            self.assertEqual(status, 200, page)
+            self.assertIn("Stand-in", page)
+            self.assertEqual(self.get("/backlog")[0], 200)
+            # the answer settles it
+            answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "review", "approved")
+            self.assertEqual((await self.result(answered))["state"], "ok")
+            self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "done")
+            self.assertEqual(self.card(task.key).column, "done")
+
+    async def test_the_feed_reads_a_change_made_in_the_tracker_itself(self):
+        script, db = self.base / "tracker.py", self.base / "tracker.json"
+
+        def tracker(op: str, req: dict) -> dict:
+            out = subprocess.run([sys.executable, str(script), op, str(db)], input=json.dumps(req), text=True,
+                                 capture_output=True, check=True)
+            return json.loads(out.stdout or "{}")
+
+        key = tracker("create", {"draft": {"title": "Made outside", "status": "open"}})["key"]
+        async with self.worker:
+            await self.current()
+            self.assertEqual(await backlog.ensure_feeds(self.client, self.settings), [f"feed {PROJECT}: started"])
+            self.assertEqual(await backlog.ensure_feeds(self.client, self.settings), [])  # running: left running
+            store = tasks_store.TaskStore()
+            for _ in range(100):
+                if store.get(PROJECT, key):
+                    break
+                await asyncio.sleep(0.2)
+            self.assertEqual(store.get(PROJECT, key).title, "Made outside")
+            tracker("update", {"key": key, "change": {"status": "done"}})
+            await backlog.poke(self.client, self.settings, PROJECT)
+            for _ in range(100):
+                if store.get(PROJECT, key).status == "done":
+                    break
+                await asyncio.sleep(0.2)
+            self.assertEqual(store.get(PROJECT, key).status, "done")
+            self.assertEqual(store.feed(PROJECT).error, "")
+
+
+class SettingsFormTest(unittest.TestCase):
+    """The Tasks settings page's form, written back as tasks.toml: what the form can't show is kept."""
+
+    def test_a_change_keeps_tables_lists_and_kind_names_and_reads_back_the_same(self):
+        from engine.factory import tasks_settings
+        now = tasks_settings.parse('''
+[tracker]
+kind = "commands"
+name = "Ours"
+can = ["parent"]
+
+[tracker.commands]
+tasks = "./tasks list"
+
+[buckets]
+order = ["M1, the first", "M2"]
+
+[[kinds]]
+id = "feature"
+department = "engineering"
+name = "Feature"
+''', "tasks.toml")
+        view = backlog.SettingsView("o/r", ".factory/tasks.toml", True, ("commands", "github"), now, "", "",
+                                    frozenset(), (), None, 60, 3600)
+        made = backlog.settings_from_form(view, {"tracker_kind": "commands", "tracker.name": "Renamed",
+                                                 "kinds": "feature: engineering: Feature\nbug: quality",
+                                                 "order": "M1, the first\nM2\nM3", "parked": "Later"})
+        self.assertEqual(dict(made.tracker), {"can": ["parent"], "commands": {"tasks": "./tasks list"},
+                                              "name": "Renamed"})
+        self.assertEqual(made.order, ("M1, the first", "M2", "M3"))
+        self.assertEqual([(k.id, k.department, k.name) for k in made.kinds],
+                         [("feature", "engineering", "Feature"), ("bug", "quality", "")])
+        again = tasks_settings.parse(backlog.render_settings(made), "tasks.toml")
+        self.assertEqual((dict(again.tracker), again.order, again.kinds), (dict(made.tracker), made.order, made.kinds))
+        other = backlog.settings_from_form(view, {"tracker_kind": "github", "tracker.repo": "o/r"})
+        self.assertEqual(dict(other.tracker), {"repo": "o/r"})  # another source starts from its own options
+
+
+if __name__ == "__main__":
+    unittest.main()
