@@ -28,6 +28,7 @@ import os
 import plistlib
 import secrets
 import shutil
+import re
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,26 @@ def state_dir() -> Path:
     """Logs, worktrees, team notebooks, deploy logs (FACTORY_ENGINE_STATE overrides, read at each call); the one
     owner of its default, engine/settings.py reads it here."""
     return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
+
+
+def default_machine() -> str:
+    """This machine's fleet id when engine.toml names none (docs/designs/fleet.md): its host name as a fleet id
+    (lowercase, hyphens). macOS's local host name first: its DHCP host name can be the network's, not the machine's."""
+    name = ""
+    try:
+        got = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=2)
+        name = got.stdout.strip() if got.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        pass
+    name = name or os.uname().nodename.split(".")[0]
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40].strip("-")
+    return slug or "machine"
+
+
+def machine_id(path: Path | None = None) -> str:
+    """This machine's fleet id: engine.toml `machine`, else its default. What a page or record calls this machine."""
+    value = settings(path).get("machine")
+    return str(value) if value else default_machine()
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:

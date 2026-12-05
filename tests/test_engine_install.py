@@ -89,9 +89,9 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(engine.settings(), {"repos": ["~/b"], "unattended": False})  # a refused change writes nothing
 
     def test_set_a_key_and_odd_strings_round_trip(self):
-        engine.set_setting("desk_port", 9000)
+        engine.set_setting("server_port", 9000)
         engine.set_setting("server_host", 'C:\\a "quoted"\nhost')
-        self.assertEqual(engine.settings(), {"desk_port": 9000, "server_host": 'C:\\a "quoted"\nhost'})
+        self.assertEqual(engine.settings(), {"server_port": 9000, "server_host": 'C:\\a "quoted"\nhost'})
         with self.assertRaises(TypeError):
             engine.set_setting("ratio", 0.5)  # type: ignore[arg-type]
         self.assertNotIn("ratio", engine.settings())

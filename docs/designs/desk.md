@@ -52,7 +52,7 @@ onto them, so the desk and the CLI share one owner per action:
 - **One settings writer** in `sfactory/engine.py`. It sits on the stdlib side so install can use it too. It can add or
   remove a repo and set a key, and writes atomically (temp file, then rename). It does not keep comments: the file is
   machine-written, and the reference lives in `engine/engine/settings.py`. `write_settings` goes, and install, the CLI
-  and the desk all call this writer. It adds one key, `desk_port` (default 8245), which only a person sets: every
+  and the desk all call this writer. Keys only a person sets (`listen`, `public_url`, `network_encrypts`, `machine`; fleet.md §4): every
   build refuses keys it doesn't know, so nothing the factory writes by itself adds a key while older builds still run.
   Machine state that isn't a setting (`current`, `source`) lives in the share dir, next to the builds.
 - **One action log**: `state/actions.jsonl`, one line per change (time, who: `cli` or `desk`, action, target,

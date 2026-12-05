@@ -6,20 +6,27 @@ repos = ["~/Dev/FamilyOffice", "~/Dev/software-factory"]   # repos whose flows t
 server_port = 7243        # host port of the engine's own Temporal server (container port stays 7233)
 ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)
-time_zone = "Asia/Jerusalem"  # flows' cron schedules are in this zone; default: this machine's
-desk_port = 8245          # the Factory Desk's port on 127.0.0.1 (docs/designs/desk.md)
+time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
+machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
+listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
+public_url = "https://desk.example.ts.net"  # the Desk's address as people and machines reach it; default
+                          # http://localhost:<listen port>. Host and Origin checks accept exactly this.
+network_encrypts = false  # true: the network between devices encrypts (Tailscale, WireGuard), so plain http beyond
+                          # loopback is allowed. How devices reach this machine is the network's business.
 ```
 
 The file is machine-written (`sfactory/engine.py`'s settings writer: install, the CLI and the desk), so it keeps no
 comments: this docstring is its reference. Every build reads it and refuses keys it doesn't know, and old builds keep
-running while their runs drain, so nothing the factory writes by itself adds a new key: a new key (like `desk_port`)
+running while their runs drain, so nothing the factory writes by itself adds a new key: a new key (like `listen`)
 is set by hand, and only once every build still installed knows it. Machine state that isn't a setting (the current
 build, the checkout it came from) lives next to the builds in the share dir instead.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,8 +53,19 @@ NAMESPACE = "factory"
 TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
-    "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "desk_port",
+    "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
+    "network_encrypts",
 }
+MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
+
+
+def _loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def local_time_zone() -> str:
@@ -70,8 +88,33 @@ class EngineSettings:
     ui_port: int = 8243
     unattended: bool = True
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
-    desk_port: int = 8245
+    machine: str = field(default_factory=install.default_machine)
+    listen: str = "127.0.0.1:8245"
+    public_url: str = ""
+    network_encrypts: bool = False
     state: Path = field(default_factory=default_state)
+
+    @property
+    def listen_host(self) -> str:
+        return self.listen.rpartition(":")[0].strip("[]") or "127.0.0.1"
+
+    @property
+    def listen_port(self) -> int:
+        return int(self.listen.rpartition(":")[2])
+
+    @property
+    def desk_url(self) -> str:
+        """The Desk's address as people and machines reach it, without a trailing slash."""
+        return (self.public_url or f"http://localhost:{self.listen_port}").rstrip("/")
+
+    def address_problem(self) -> str | None:
+        """Why the Desk must not listen as set, or None: beyond loopback over plain http, the token would cross the
+        network in clear text unless the network encrypts."""
+        if _loopback(self.listen_host) or self.desk_url.startswith("https://") or self.network_encrypts:
+            return None
+        return (f"listen = {self.listen!r} is reachable beyond this machine but public_url is plain http: set an https "
+                "public_url, or network_encrypts = true when the network between devices encrypts (Tailscale, "
+                "WireGuard)")
 
     @property
     def temporal(self) -> TemporalSettings:
@@ -91,4 +134,13 @@ def load(path: Path | None = None) -> EngineSettings:
         raise ValueError(f"{path}: unknown key(s) {', '.join(sorted(unknown))} (known: {', '.join(sorted(KEYS))})")
     if "repos" in raw:
         raw["repos"] = tuple(str(r) for r in raw["repos"])
+    if "machine" in raw and not MACHINE_ID.fullmatch(str(raw["machine"])):
+        raise ValueError(f"{path}: machine = {raw['machine']!r}: a fleet id is lowercase letters, digits and hyphens")
+    if "listen" in raw:
+        host, sep, port = str(raw["listen"]).rpartition(":")
+        if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+            raise ValueError(f"{path}: listen = {raw['listen']!r}: give host:port, e.g. 127.0.0.1:8245")
+    if "public_url" in raw and not re.fullmatch(r"https?://[^/\s]+/?", str(raw["public_url"])):
+        raise ValueError(f"{path}: public_url = {raw['public_url']!r}: give the Desk's address, e.g. "
+                         "https://desk.example.ts.net (no path)")
     return EngineSettings(**raw)

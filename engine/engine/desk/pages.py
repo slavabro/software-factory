@@ -151,7 +151,7 @@ def health(live: Live) -> tuple[str, str, str]:
         return "degraded", "Engine degraded", f"the engine's state could not be read ({live.error})"
     build = snap.current_build
     if build is None:
-        return "degraded", "Engine degraded", "no build is deployed on this machine (factory engine install)"
+        return "degraded", "Engine degraded", f"no build is deployed on {ops.here(snap.settings).label} (factory engine install)"
     view = next((b for b in snap.builds if b.build_id == build), None)
     if view is None or view.server is None or not view.server.current:
         return "degraded", "Engine degraded", f"build {build} is not the server's current build"
@@ -633,8 +633,8 @@ def unread(reason: str) -> str:
     return f'{mark("unknown")} <span class="note">could not be read: {e(reason)}</span>'
 
 
-def add_repo_form(form: str) -> str:
-    field = ('<label class="field">Path of its checkout on this machine'
+def add_repo_form(form: str, machine: str) -> str:
+    field = (f'<label class="field">Path of its checkout on {e(machine)}'
              '<input type="text" name="path" required placeholder="~/Dev/project" autocomplete="off"></label>')
     return part("Add a repo", '<p class="note">Its default branch must have a .factory.toml. Its flows\' schedules '
                 'start paused until each has run once by hand.</p>' + post_form("add-repo", {}, "Add the repo", form, field))
@@ -643,7 +643,7 @@ def add_repo_form(form: str) -> str:
 def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
              pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "") -> str:
     snap = live.snap
-    adding = add_repo_form(form) if form else ""
+    adding = add_repo_form(form, ops.here(settings).label) if form else ""
     if snap is None:
         rows = "".join(f"<li><code>{e(r)}</code></li>" for r in settings.repos)
         body = (notice + unreachable(live) + f'<section><h2>Repos in engine.toml</h2><ul class="plain">{rows}</ul>'
@@ -796,7 +796,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         ("Namespace", f"<code>{e(NAMESPACE)}</code>"),
         ("Temporal UI", link(ui_url(settings), f"localhost:{settings.ui_port}", external=True)),
         ("Repos", "".join(f"<div><code>{e(r)}</code></div>" for r in settings.repos) or "none"),
-        ("Desk", f"127.0.0.1:{settings.desk_port}"),
+        ("Desk", f"<code>{e(settings.desk_url)}</code> (listens on <code>{e(settings.listen)}</code>)"),
         ("Settings file", f"<code>{e(install.home_form(install.SETTINGS))}</code>"),
     ])
     upkeep = facts([("Leftover test servers", sweeps_html(ops.test_server_sweeps(settings), settings))])
@@ -1450,7 +1450,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                    "Under each step, what it left: its commit (one per step, its files sorted by kind) and the files "
                    "it kept.")
     body = body.replace("</div><section>", f" {explain}</div><section>", 1)
-    if run.get("executor") == "engine":  # its agent sessions' output stays on this machine, in the run's log
+    if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
         body += f'<p>{link("/log?" + urlencode({"run": run["id"]}), "The run’s log")}</p>'
     return layout(f"Run · {run['task'] or run['id']}", "/projects", settings, None, body, crumbs)
 
@@ -1891,7 +1891,7 @@ def costs_page(settings: EngineSettings, view: ops.CostsView) -> str:
     else:
         meters = part("Budgets", empty("No budgets set. They live in <code>[[budgets]]</code> of a repo's "
                                        ".factory.toml or the user file (factory cost budgets)."))
-    explain = info("Every agent session on this machine, priced at API list rates (on a subscription that is plan "
+    explain = info(f"Every agent session on {e(ops.here(settings).label)}, priced at API list rates (on a subscription that is plan "
                    "usage, not a bill), attributed to departments by the org model. The same numbers as "
                    "<code>factory cost</code>.")
     body = (lede(f"{finding} {explain}") + strip(stat_items) + part("Per day", day_chart(view.by_day)) + meters

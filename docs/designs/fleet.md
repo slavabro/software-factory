@@ -83,18 +83,23 @@ name that matches no job.
 
 ## 4. Connectivity: URLs only
 
-Each machine's `engine.toml` holds the final set of keys. Greenfield: they replace today's keys in one step, with no
-migration.
+Each machine's `engine.toml` holds these keys (built 2026-12-05 but `control_plane_url`, which comes with joining).
+Their defaults are what one machine needs, so none is written until a person sets it, and an older build that is
+still draining never meets a key it doesn't know.
 
 | Key | On | What it is |
 |---|---|---|
+| `machine` | every machine | this machine's fleet id (default: its host name as an id) |
 | `control_plane_url` | every machine | the control plane's API as *this* machine reaches it: `http://127.0.0.1:8245` on the control plane itself; `https://desk.<tailnet>` or a LAN or Cloudflare private address elsewhere |
 | `listen` | the control plane | where its API and Desk listen: `127.0.0.1:8245` by default (only this machine), or an interface the principal's network exposes. Replaces `desk_port`. |
 | `public_url` | the control plane | the address people and machines use. The Host and Origin checks accept exactly this; every link the Desk builds uses it; the Desk cookie is `Secure` when it is `https`. |
 | `network_encrypts` | the control plane | `false` by default. Listening beyond loopback over plain `http` is refused unless this is `true`, which the principal sets for a network that encrypts itself (Tailscale, WireGuard). This keeps encryption the network's job without letting a token cross a LAN in clear text by accident. |
-| `temporal` | the control plane | the engine's own Temporal, loopback only (today's `server_host`/`server_port`) |
+| `server_host`, `server_port` | the control plane | the engine's own Temporal, loopback only |
+| `time_zone` | the control plane | the company's time zone: schedules and "today" on the Desk |
 
-`repos` leaves `engine.toml` for the registry, and checkouts become `[checkouts] "<owner>/<repo>" = "<path>"`.
+`repos` stays as it is: the checkouts on *this* machine, each a local binding whose project id is read from it
+(sfactory/identity.py). A record is stamped with its machine when it leaves the machine (the factory agent's reports,
+§5), not in each local store: everything in a machine's own stores is that machine's.
 
 Every machine connects *out* to `control_plane_url`. Only the control plane accepts connections, and only on
 `listen`. Today nothing changes: one machine, every URL local. The mini PC joins once whatever network the principal
