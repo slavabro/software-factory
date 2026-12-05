@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import io
 import tempfile
+import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from engine import cli, ops, registry
@@ -41,13 +43,44 @@ class RegistryTest(unittest.TestCase):
         with self.assertRaises(ops.OpError):
             ops.fleet_set(self.settings, "nowhere", label="x")
 
-    def test_exactly_one_machine_is_the_control_plane(self):
+    def test_the_control_plane_is_the_machine_that_holds_the_registry(self):
         ops.fleet(self.settings)
         self.add("minipc", ["ci"])
-        ops.fleet_set(self.settings, "minipc", roles=["control-plane", "ci"])
-        roles = {m.id: m.roles for m in ops.fleet(self.settings)}
-        self.assertEqual(roles, {"minipc": ("control-plane", "ci"), "home-mbp": ("agents",)})
-        self.assertEqual([m.id for m in ops.fleet(self.settings)], ["minipc", "home-mbp"])  # the control plane first
+        with self.assertRaises(ops.OpError) as caught:
+            ops.fleet_set(self.settings, "minipc", roles=["control-plane", "ci"])  # it moves with the registry itself
+        self.assertIn("export", str(caught.exception))
+        self.assertEqual([m.id for m in ops.fleet(self.settings)], ["home-mbp", "minipc"])  # the control plane first
+
+    def test_a_new_id_for_this_machine_keeps_its_place_label_and_history(self):
+        ops.fleet_set(self.settings, "home-mbp", label="Home MacBook Pro")
+        renamed = replace(self.settings, machine="studio")
+        self.assertEqual([(m.id, m.label, m.roles) for m in ops.fleet(renamed)],
+                         [("studio", "Home MacBook Pro", ("control-plane", "agents"))])
+
+    def test_pages_reading_it_at_once_register_this_machine_once(self):
+        errors: list[BaseException] = []
+
+        def read() -> None:
+            try:
+                ops.here(self.settings)
+                ops.fleet(self.settings)
+            except BaseException as e:  # noqa: BLE001 — collected for the assertion
+                errors.append(e)
+
+        threads = [threading.Thread(target=read) for _ in range(16)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual((errors, len(ops.fleet(self.settings))), ([], 1))
+
+    def test_a_registry_that_cant_be_read_still_names_this_machine(self):
+        (self.settings.state / "registry.db").write_text("not a database")
+        self.assertEqual(ops.here(self.settings).id, "home-mbp")
+
+    def test_nothing_changed_is_nothing_logged(self):
+        ops.fleet_set(self.settings, "home-mbp", label="home-mbp")
+        self.assertEqual(ops.read_actions(self.settings), [])
 
     def test_the_cli_lists_each_machine_with_what_its_roles_mean(self):
         out = io.StringIO()
@@ -55,7 +88,7 @@ class RegistryTest(unittest.TestCase):
             cli.cmd_fleet(self.settings, cli.parser().parse_args(["fleet"]))
             cli.cmd_fleet(self.settings, cli.parser().parse_args(["fleet", "set", "home-mbp", "--label", "Home Mac"]))
         text = out.getvalue()
-        self.assertIn("home-mbp  [home-mbp]  (this machine)", text)
+        self.assertIn("home-mbp  [home-mbp]  (here)", text)
         self.assertIn("control-plane: runs the schedules, the Desk and the API", text)
         self.assertIn("home-mbp: label 'home-mbp' → 'Home Mac'", text)
 

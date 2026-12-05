@@ -28,6 +28,7 @@ import ipaddress
 import os
 import re
 import tomllib
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,7 +111,12 @@ class EngineSettings:
     def address_problem(self) -> str | None:
         """Why the Desk must not listen as set, or None: beyond loopback over plain http, the token would cross the
         network in clear text unless the network encrypts."""
-        if _loopback(self.listen_host) or self.desk_url.startswith("https://") or self.network_encrypts:
+        if _loopback(self.listen_host):
+            return None
+        if not self.public_url:
+            return (f"listen = {self.listen!r} is reachable beyond this machine: set public_url to the address people "
+                    "and machines reach the Desk at (the only host it answers besides loopback)")
+        if self.desk_url.startswith("https://") or self.network_encrypts:
             return None
         return (f"listen = {self.listen!r} is reachable beyond this machine but public_url is plain http: set an https "
                 "public_url, or network_encrypts = true when the network between devices encrypts (Tailscale, "
@@ -122,6 +128,28 @@ class EngineSettings:
 
     def repo_paths(self) -> list[Path]:
         return [Path(r).expanduser().resolve() for r in self.repos]
+
+
+def public_url(raw: str, path: Path | str = "engine.toml") -> str:
+    """The Desk's public address as a browser sends it back: scheme and host lowercase, no default port, no path, no
+    user, never a loopback name (loopback is always served)."""
+    parts = urlsplit(raw.strip())
+    try:
+        port_given = parts.port
+    except ValueError:
+        port_given = -1
+    bad = (parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password
+           or parts.path not in ("", "/") or parts.query or parts.fragment or port_given == -1)
+    if bad:
+        raise ValueError(f"{path}: public_url = {raw!r}: give the Desk's address, e.g. https://desk.example.ts.net "
+                         "(no path, no user)")
+    host = str(parts.hostname)
+    if _loopback(host):
+        raise ValueError(f"{path}: public_url = {raw!r}: loopback is always served; public_url is the address "
+                         "other devices use")
+    default = {"http": 80, "https": 443}[parts.scheme]
+    port = f":{port_given}" if port_given and port_given != default else ""
+    return f"{parts.scheme}://{host}{port}"
 
 
 def load(path: Path | None = None) -> EngineSettings:
@@ -138,9 +166,8 @@ def load(path: Path | None = None) -> EngineSettings:
         raise ValueError(f"{path}: machine = {raw['machine']!r}: a fleet id is lowercase letters, digits and hyphens")
     if "listen" in raw:
         host, sep, port = str(raw["listen"]).rpartition(":")
-        if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
-            raise ValueError(f"{path}: listen = {raw['listen']!r}: give host:port, e.g. 127.0.0.1:8245")
-    if "public_url" in raw and not re.fullmatch(r"https?://[^/\s]+/?", str(raw["public_url"])):
-        raise ValueError(f"{path}: public_url = {raw['public_url']!r}: give the Desk's address, e.g. "
-                         "https://desk.example.ts.net (no path)")
+        if not sep or not host or ":" in host or "[" in host or not port.isdigit() or not 0 < int(port) < 65536:
+            raise ValueError(f"{path}: listen = {raw['listen']!r}: give an IPv4 host:port, e.g. 127.0.0.1:8245")
+    if "public_url" in raw:
+        raw["public_url"] = public_url(str(raw["public_url"]), path)
     return EngineSettings(**raw)

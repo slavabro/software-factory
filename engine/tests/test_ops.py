@@ -273,6 +273,9 @@ class SettingsKeysTest(unittest.TestCase):
         self.assertEqual(moved.desk_url, "http://localhost:9000")  # follows the port it listens on
         public = self.load('listen = "0.0.0.0:8245"\npublic_url = "https://desk.example.ts.net/"\n')
         self.assertEqual(public.desk_url, "https://desk.example.ts.net")
+        said = self.load('public_url = "HTTPS://Desk.Example.TS.net:443/"\n')
+        self.assertEqual(said.desk_url, "https://desk.example.ts.net")  # as a browser sends it back: else locked out
+        self.assertEqual(self.load('public_url = "http://desk.lan:8245"\n').desk_url, "http://desk.lan:8245")
         self.assertIsNone(public.address_problem())  # https: the token never crosses the network in clear text
 
     def test_plain_http_beyond_loopback_needs_a_network_that_encrypts(self):
@@ -280,12 +283,15 @@ class SettingsKeysTest(unittest.TestCase):
         self.assertIn("network_encrypts", lan.address_problem() or "")
         tailnet = self.load('listen = "100.64.0.7:8245"\npublic_url = "http://desk.tail:8245"\nnetwork_encrypts = true\n')
         self.assertIsNone(tailnet.address_problem())
-        self.assertIsNone(self.load('listen = "[::1]:8245"\n').address_problem())  # loopback either way
+        self.assertIn("public_url", self.load('listen = "0.0.0.0:8245"\nnetwork_encrypts = true\n').address_problem() or "")
 
     def test_addresses_and_the_machine_id_are_checked_when_read(self):
         for text, words in (('listen = "8245"\n', "host:port"), ('listen = "x:99999"\n', "host:port"),
                             ('public_url = "desk.example"\n', "public_url"),
                             ('public_url = "https://desk.example/sub"\n', "no path"),
+                            ('public_url = "https://me@desk.example"\n', "no user"),
+                            ('public_url = "https://localhost:8245"\n', "loopback"),
+                            ('listen = "[::1]:8245"\n', "IPv4"),
                             ('machine = "Home Mac"\n', "fleet id"), ('desk_port = 8245\n', "unknown key")):
             with self.assertRaises(ValueError) as caught:
                 self.load(text)

@@ -419,6 +419,9 @@ def fleet_set(settings: EngineSettings, machine_id: str, label: str | None = Non
         before, after = registry.set_machine(settings, machine_id, label, roles)
     except registry.RegistryError as e:
         raise OpError(str(e)) from e
+    if before == after:  # nothing changed: nothing logged
+        state = {"label": after.label, "roles": list(after.roles)}
+        return Change(datetime.now(timezone.utc).isoformat(timespec="seconds"), who, "fleet-set", machine_id, state, state)
     return log_action(settings, who, "fleet-set", machine_id, {"label": before.label, "roles": list(before.roles)},
                       {"label": after.label, "roles": list(after.roles)})
 

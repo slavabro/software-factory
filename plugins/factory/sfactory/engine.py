@@ -22,6 +22,7 @@ Standard library only: everything Temporal is in the engine's virtualenv.
 from __future__ import annotations
 
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -93,6 +94,7 @@ def state_dir() -> Path:
     return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
 
 
+@functools.cache
 def default_machine() -> str:
     """This machine's fleet id when engine.toml names none (docs/designs/fleet.md): its host name as a fleet id
     (lowercase, hyphens). macOS's local host name first: its DHCP host name can be the network's, not the machine's."""

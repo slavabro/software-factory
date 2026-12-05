@@ -129,7 +129,7 @@ A joined machine runs the **factory agent** (a small service like today's worker
 | Runs | every machine's runs, each with its machine |
 | The Desk | `listen` and `public_url`, with the same checks; usable from a phone wherever the network allows |
 | Links | built from `public_url`. Temporal's UI is not linked from off the control plane: the Desk shows what the UI showed. |
-| Time zone | the registry's company time zone; a machine's own zone only until one is set |
+| Time zone | the control plane's `engine.toml` `time_zone`: the company's, for schedules and "today" |
 | Schedules | run on the `control-plane` machine (F-06 becomes a role) |
 | CI | the pool names its machines (`[ci.targets.pool] machines = ["minipc"]`); runners are named `<machine>-<n>`; the CI pages show each machine and its load |
 | Engine | every machine's factory build and health; "Upgrade" per machine, as work its agent pulls |

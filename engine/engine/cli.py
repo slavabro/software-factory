@@ -216,7 +216,7 @@ def cmd_fleet(settings: EngineSettings, a: argparse.Namespace) -> int:
         print(f"{a.machine}: " + ("; ".join(said) or "unchanged"))
         return 0
     for m in ops.fleet(settings):
-        here = "  (this machine)" if m.id == settings.machine else ""
+        here = "  (here)" if m.id == settings.machine else ""
         print(f"{m.label}  [{m.id}]{here}")
         for role in m.roles:
             print(f"    {role}: {registry.ROLES[role]}")
