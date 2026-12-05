@@ -14,7 +14,7 @@ says where it is; its result is the same, ended."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
@@ -142,6 +142,9 @@ class RolloutWorkflow:
             failed = [k for k, c in checks.items() if c.outcome == "failed"]
             if failed:
                 raise Stop("failed", f"wave {n}: {', '.join(failed)} failed to deploy {inp.version[:12]}")
+            replaced = [k for k, c in checks.items() if c.outcome == "superseded"]
+            if replaced:
+                raise Stop("stopped", f"wave {n}: {', '.join(replaced)} got another release before this one ran")
             if all(c.outcome == "deployed" for c in checks.values()):
                 return
             if workflow.now() >= deadline:
@@ -151,19 +154,29 @@ class RolloutWorkflow:
             await workflow.sleep(POLL)
 
     async def _soak(self, inp: RolloutInput, n: int, asked: dict[str, str], minutes: int) -> None:
-        """Every instance healthy (or without a health check) for `minutes` in a row, still running the release."""
+        """Every instance healthy (or without a health check) for `minutes` in a row, counted from a healthy read,
+        and still running the release."""
         if minutes <= 0:
             return
         soak = timedelta(minutes=minutes)
-        healthy_since = workflow.now()
         deadline = workflow.now() + soak + DEPLOY_WITHIN
-        while workflow.now() - healthy_since < soak:
-            if workflow.now() >= deadline:
-                raise Stop("stopped", f"wave {n}: did not stay healthy for {minutes} min in a row")
-            await workflow.sleep(POLL)
+        healthy_since: datetime | None = None
+        while True:
             checks = {k: await self._check(inp, n, k, rid) for k, rid in asked.items()}
             gone = [k for k, c in checks.items() if c.outcome != "deployed"]
             if gone:
                 raise Stop("stopped", f"wave {n}: {', '.join(gone)} no longer runs {inp.version[:12]} (rolled back?)")
-            if any(c.health not in ("healthy", "unchecked") for c in checks.values()):
-                healthy_since = workflow.now()  # the soak starts again from the next healthy read
+            unwell = {k: c.health for k, c in checks.items() if c.health not in ("healthy", "unchecked")}
+            if unwell:
+                healthy_since = None  # the soak starts again from the next healthy read
+            elif healthy_since is None:
+                healthy_since = workflow.now()
+            if healthy_since is not None and workflow.now() - healthy_since >= soak:
+                return
+            if workflow.now() >= deadline:
+                which = ", ".join(f"{k} {h}" for k, h in unwell.items())
+                if unwell and all(h == "unknown" for h in unwell.values()):
+                    raise Stop("stopped", f"wave {n}: its health can't be read ({which})")
+                raise Stop("stopped", f"wave {n}: did not stay healthy for {minutes} min in a row"
+                                      + (f" ({which})" if which else ""))
+            await workflow.sleep(POLL)

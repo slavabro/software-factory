@@ -138,6 +138,11 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.serve(self)
         self.sign_in()
 
+    def engine_answers(self):
+        """The Desk's engine calls run their op with no client (rollout_run is patched): no Temporal server here."""
+        from engine.desk import server
+        return mock.patch.object(server.Desk, "on_engine", lambda desk, settings, op, *a: asyncio.run(op(None)))
+
     def view(self, key: str):
         [p] = production.read(self.settings, Readings(background=False)).products
         return next(v for v in p.instances if v.instance.key == key)
@@ -186,6 +191,32 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Asks you again before", page)
         self.assertIn("30 min", page)
 
+    def test_the_page_keeps_the_last_rollout_beside_the_release_button(self):
+        from engine.models import RolloutProgress
+
+        async def ended(client, project, env):
+            return RolloutProgress(version="abc1234def", by="desk", outcome="failed", doing="ended",
+                                   says="wave 2: production/eu failed to deploy abc1234def")
+
+        with mock.patch.object(production, "rollout_run", ended), self.engine_answers():
+            page = self.get("/production/project?project=local/demo")[2]
+        self.assertIn("Last rollout", page)
+        self.assertIn("production/eu failed to deploy", page)
+        self.assertIn("Release…", page)  # nothing runs: a release may start
+
+    def test_a_running_rollout_hides_the_release_button_and_a_waiting_one_offers_its_yes(self):
+        from engine.models import RolloutProgress
+
+        async def waiting(client, project, env):
+            return RolloutProgress(version="abc1234def", by="desk", doing="waiting", wave=2, waves=2,
+                                   since="2026-12-05T10:00:00+00:00")
+
+        with mock.patch.object(production, "rollout_run", waiting), self.engine_answers():
+            page = self.get("/production/project?project=local/demo")[2]
+        self.assertIn("Waits for you", page)
+        self.assertIn("Yes to wave 2…", page)
+        self.assertNotIn("Release…", page)
+
     def test_a_second_rollout_through_an_environment_is_refused_while_one_runs(self):
         from temporalio.exceptions import WorkflowAlreadyStartedError
 
@@ -201,9 +232,13 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
             raise gh.GhError("GitHub said: Resource not accessible by integration (HTTP 403)")
 
         self.record.set_paused = refuse
-        status, _, body = self.post("production-pause", project="local/demo", instance="production/eu", reason="x")
-        self.assertIn("Resource not accessible", body)
-        self.assertNotEqual(status, 500)
+        _, _, body = self.post("production-pause", project="local/demo", instance="production/eu", reason="x")
+        self.assertIn("Resource not accessible", body)  # the Desk says it in its words
+        ctx = api.Ctx(self.settings, "test", lambda op: None, None, Readings(background=False))
+        with self.assertRaises(api.Refused) as caught:
+            api.perform(api.ACTIONS["production-pause"], ctx,
+                        {"project": "local/demo", "instance": "production/eu", "reason": "x"})
+        self.assertEqual(caught.exception.status, 502)  # the API: GitHub, upstream, refused
 
     def test_a_deployer_that_polls_is_refused_deploys_and_rollbacks_but_may_be_paused(self):
         from engine.factory import deploy_settings
@@ -212,3 +247,57 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
             with self.assertRaisesRegex(production.ProductionError, "acts on no request"):
                 production.asks(self.record, polls, what)
         production.asks(self.record, polls, "pause")
+
+
+class RolloutLineTest(unittest.TestCase):
+    """An environment's rollout on the product page (pages.rollout_run_html): where it is, or how it ended."""
+
+    def line(self, form: str = "f", **kw) -> str:
+        from engine.desk import pages
+        from engine.models import RolloutProgress
+        from engine.readings import Reading
+        run = Reading(value=RolloutProgress(version="abc1234def5678", by="desk", **kw))
+        return pages.rollout_run_html(run, settings_mod.EngineSettings(), "acme/app", "production", form)
+
+    def test_an_ended_rollout_says_how_with_a_word_and_a_shape(self):
+        html = self.line(outcome="stopped", doing="ended", says="wave 2: production/eu was paused (checking)")
+        self.assertIn("Last rollout", html)
+        self.assertIn("Stopped", html)
+        self.assertIn("production/eu was paused", html)
+
+    def test_a_wave_waiting_for_a_yes_says_so_and_offers_it_inside_its_live_line(self):
+        html = self.line(outcome="running", doing="waiting", wave=2, waves=3, since="2026-12-05T10:00:00+00:00")
+        self.assertIn("Waits for you", html)
+        self.assertIn("wave 2 of 3", html)
+        self.assertIn("Yes to wave 2…", html)
+        self.assertNotIn("Yes to wave", self.line("", outcome="running", doing="waiting", wave=2, waves=3))
+
+
+class RolloutRunTest(unittest.TestCase):
+    """rollout_run: a run as a page shows it, in each state the engine can be in."""
+
+    def run_of(self, status, **handle):
+        from temporalio.client import WorkflowExecutionStatus  # noqa: F401
+        h = mock.MagicMock()
+        h.describe = mock.AsyncMock(return_value=mock.Mock(status=status))
+        h.query = mock.AsyncMock(**handle.get("query", {"side_effect": RuntimeError("no worker")}))
+        h.result = mock.AsyncMock(**handle.get("result", {}))
+        client = mock.Mock(get_workflow_handle=mock.Mock(return_value=h))
+        return asyncio.run(production.rollout_run(client, "acme/app", "production"))
+
+    def test_each_state_is_said_in_words(self):
+        from temporalio.client import WorkflowExecutionStatus as W
+        from engine.models import RolloutProgress
+        going = RolloutProgress(version="v1", by="desk", doing="soaking")
+        self.assertEqual(self.run_of(W.RUNNING, query={"return_value": going}).doing, "soaking")
+        done = RolloutProgress(version="v1", by="desk", outcome="done", doing="ended")
+        self.assertEqual(self.run_of(W.COMPLETED, result={"return_value": done}).outcome, "done")
+        stopped = self.run_of(W.TERMINATED)
+        self.assertEqual((stopped.outcome, stopped.says), ("stopped", "it was stopped by hand on the engine"))
+
+    def test_none_when_it_never_had_one(self):
+        from temporalio.service import RPCError, RPCStatusCode
+        h = mock.MagicMock()
+        h.describe = mock.AsyncMock(side_effect=RPCError("not found", RPCStatusCode.NOT_FOUND, b""))
+        client = mock.Mock(get_workflow_handle=mock.Mock(return_value=h))
+        self.assertIsNone(asyncio.run(production.rollout_run(client, "acme/app", "production")))

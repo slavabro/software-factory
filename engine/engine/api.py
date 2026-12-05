@@ -291,6 +291,14 @@ def _prod(fn: Callable[..., Any]) -> Callable[..., Any]:
     return run
 
 
+def _approve_preview(ctx: Ctx, f: dict[str, str]) -> dict[str, Any]:
+    env, wave = _need(f, "environment")[0], int(_need(f, "wave")[0])
+    run = ctx.on_engine(lambda c: production.waits_for_yes(c, _project(ctx, f), env, wave))
+    return {"environment": env, "release": run.version[:12], "wave": f"{wave} of {run.waves}",
+            "then": "its instances are asked for the release, then must stay healthy for "
+                    f"{run.soak_minutes} min"}
+
+
 def _runs(ctx: Ctx) -> Callable[[str, str], Any]:
     """An environment's rollout run, read on the engine (production.rollout_run)."""
     return lambda project, env: ctx.on_engine(lambda c: production.rollout_run(c, project, env))
@@ -417,8 +425,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            _prod(lambda ctx, f: ctx.on_engine(lambda c: production.approve(
                c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], int(_need(f, "wave")[0]), ctx.who))),
            (P, Field("environment", "e.g. production"), Field("wave", "the wave it waits at, from 1")),
-           preview=lambda ctx, f: {"environment": f.get("environment", ""), "wave": f.get("wave", ""),
-                                   "then": "its instances are asked for the release, then soak"}),
+           preview=_prod(lambda ctx, f: _approve_preview(ctx, f))),
     Action("production-rollback", "/projects/{project}/production/rollback",
            "ask an instance's deployer to go back to the release it ran before",
            _prod(lambda ctx, f: production.rollback(ctx.settings, ctx.readings, _project(ctx, f),

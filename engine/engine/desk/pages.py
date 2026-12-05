@@ -2581,17 +2581,14 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         gate = "every release that passes CI" if env.gate == "auto" else "asks you before each release"
         release = ""
         run = p.rollouts.get(env.name)
-        if run is not None:
-            release += live_region(f"rollout-{env.name}", readings.every(run), rollout_run_html(run, settings))
-            r = run.value
-            if form and r is not None and r.outcome == "running" and r.doing == "waiting":
-                release += actions(confirm_button("production-approve", {"project": p.project, "environment": env.name,
-                                                                         "wave": str(r.wave)}, f"Yes to wave {r.wave}…"))
+        if run is not None:  # a button and no field: it may change with the rollout (ui.live)
+            release += live_region(f"rollout-{env.name}", readings.every(run),
+                                   rollout_run_html(run, settings, p.project, env.name, form))
         if form and p.deploy.deployer == "requests" and not (run and run.value and run.value.outcome == "running"):
             field = ('<label class="field">Release<input type="text" name="version" required '
                      'placeholder="a commit or a tag"></label>')
-            release = actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name},
-                                             "Release…", inputs=field))
+            release += actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name},
+                                              "Release…", inputs=field))
         body += part(f"{env.name.capitalize()}", f'<p class="note">Gate: {e(gate)} · replay check: '
                      f'{e(env.replay_check)}</p>' + table([Col("Instance", phone=False), Col("Runs on"), Col("Address"),
                                                            Col("Release"), Col("Health"), Col("")], rows) + release)
@@ -2661,19 +2658,21 @@ def confirm_preview(settings: EngineSettings, says: str, action: str, preview: d
     return confirm_page(settings, says.capitalize() + "?", body, action, fields, "Yes, do it", form, back)
 
 
-ROLLOUT_RUN_MARK = {"running": ("running", "Rolling out"), "done": ("done", "Rolled out"),
-                    "failed": ("failed", "Failed"), "stopped": ("stopped", "Stopped")}
+ROLLOUT_RUN_MARK = {"running": ("running", "Rolling out"), "waiting": ("waiting", "Waits for you"),
+                    "done": ("done", "Rolled out"), "failed": ("failed", "Failed"), "stopped": ("stopped", "Stopped")}
 
 
-def rollout_run_html(run: Any, settings: EngineSettings) -> str:
+def rollout_run_html(run: Any, settings: EngineSettings, project: str = "", environment: str = "", form: str = "") -> str:
     """An environment's rollout as a line: where a running one is (its wave, what it does, since when), or how the
-    last one ended. A reading; "" when it never had one."""
+    last one ended; with `form`, the yes a waiting wave needs. A reading; "" when it never had one."""
     if run.error and run.value is None:
-        return f'<p class="note">{mark("unknown", "Unknown")} its rollout can\'t be read: {e(run.error)}</p>'
+        why = run.error.split(" (")[0]  # the words, not the transport's details
+        return f'<p class="note">{mark("unknown", "Unknown")} its rollout can\'t be read: {e(why)}</p>'
     r = run.value
     if r is None:
         return ""
-    icon, word = ROLLOUT_RUN_MARK.get(r.outcome, ROLLOUT_RUN_MARK["stopped"])
+    waiting = r.outcome == "running" and r.doing == "waiting"
+    icon, word = ROLLOUT_RUN_MARK["waiting" if waiting else r.outcome if r.outcome in ROLLOUT_RUN_MARK else "stopped"]
     release = f"<strong>{e(r.version[:7])}</strong>" if r.version else ""
     if r.outcome == "running":
         wave = f"wave {r.wave} of {r.waves}" if r.waves else ""
@@ -2685,7 +2684,10 @@ def rollout_run_html(run: Any, settings: EngineSettings) -> str:
         line = f"{mark(icon, word)} {release} — {e(', '.join(x for x in (wave, doing) if x))}{e(since)}"
     else:
         line = f"Last rollout: {mark(icon, word)} {release} — {e(r.says)}"
-    return f"<p>{line}</p>"
+    yes = (actions(confirm_button("production-approve", {"project": project, "environment": environment,
+                                                         "wave": str(r.wave)}, f"Yes to wave {r.wave}…"))
+           if waiting and form else "")
+    return f"<p>{line}</p>{yes}"
 
 
 def instance_actions(project: str, v: Any, deployer: str, form: str) -> str:

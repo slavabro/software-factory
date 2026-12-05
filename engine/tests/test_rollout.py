@@ -22,8 +22,10 @@ class World:
     stays unhealthy, `paused` is paused, `undone` is rolled back after it deployed, `unaskable` can't be asked."""
 
     def __init__(self, bad: str = "", sick: str = "", paused: str = "", undone: str = "", unaskable: str = "",
-                 asks: bool = False, soak: int = 30) -> None:
+                 asks: bool = False, soak: int = 30, replaced: str = "", blip: str = "", unknown: str = "") -> None:
         self.asked: list[str] = []
+        self.attempts: dict[str, int] = {}
+        self.replaced, self.blip, self.unknown = replaced, blip, unknown
         self.reads: dict[str, int] = {}
         self.ended: list[RolloutProgress] = []
         self.bad, self.sick, self.paused, self.undone, self.unaskable = bad, sick, paused, undone, unaskable
@@ -38,6 +40,7 @@ class World:
 
         @activity.defn(name="production_request")
         async def request(project: str, key: str, version: str, by: str) -> str:
+            self.attempts[key] = self.attempts.get(key, 0) + 1
             if key == self.unaskable:
                 raise ApplicationError("GitHub said: Resource not accessible (HTTP 403)", non_retryable=True)
             self.asked.append(key)
@@ -47,6 +50,12 @@ class World:
         async def check(project: str, key: str, rollout: str) -> RolloutCheck:
             assert rollout == f"id-{key}"
             self.reads[key] = self.reads.get(key, 0) + 1
+            if key == self.blip and self.reads[key] == 1:
+                raise RuntimeError("GitHub: 502 Bad Gateway")  # a blip: read again, never asked again
+            if key == self.replaced:
+                return RolloutCheck(outcome="superseded", health="healthy")
+            if key == self.unknown and self.reads[key] > 1:
+                return RolloutCheck(outcome="deployed", health="unknown")
             if key == self.bad:
                 return RolloutCheck(outcome="failed", health="healthy")
             outcome = "deployed" if self.reads[key] > 1 else "running"
@@ -121,6 +130,29 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         got = await self.roll(world)
         self.assertEqual(got.outcome, "stopped")
         self.assertIn("Resource not accessible", got.says)
+        self.assertEqual(world.attempts["production/internal"], 1)  # a request is never retried
+
+    async def test_a_read_that_blips_is_read_again_and_the_instance_is_never_asked_twice(self):
+        world = World(blip="production/internal")
+        got = await self.roll(world)
+        self.assertEqual(got.outcome, "done")
+        self.assertEqual(world.attempts["production/internal"], 1)
+
+    async def test_an_instance_given_another_release_first_stops_it_at_once(self):
+        got = await self.roll(World(replaced="production/internal"))
+        self.assertEqual(got.outcome, "stopped")
+        self.assertIn("got another release before this one ran", got.says)
+
+    async def test_a_health_that_cant_be_read_is_said_as_such(self):
+        got = await self.roll(World(unknown="production/internal"))
+        self.assertEqual(got.outcome, "stopped")
+        self.assertIn("its health can't be read (production/internal unknown)", got.says)
+
+    async def test_a_wave_with_no_yes_within_a_week_stops(self):
+        handle = await self.start(World(asks=True))
+        got = await handle.result()
+        self.assertEqual(got.outcome, "stopped")
+        self.assertIn("had no yes within 7 days", got.says)
 
     async def test_a_wave_whose_gate_asks_waits_for_a_yes_to_that_wave(self):
         world = World(asks=True)

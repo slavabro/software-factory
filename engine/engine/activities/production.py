@@ -59,7 +59,14 @@ class ProductionActivities:
                 production.asks(record, deploy, "deploy")
             except production.ProductionError as e:
                 raise ApplicationError(str(e), non_retryable=True) from None
-            return str(record.request(root, _instance(deploy, key).record_name, version, False, by)["id"])
+            inst = _instance(deploy, key)
+            paused = record.paused(root, inst.record_name)
+            if paused:
+                raise ApplicationError(f"{key} is paused ({paused})", non_retryable=True)
+            made = record.request(root, inst.record_name, version, False, by)
+            if not made.get("id"):
+                raise ApplicationError(f"the record made no deployment for {key}: {made}", non_retryable=True)
+            return str(made["id"])
         return await asyncio.to_thread(ask)
 
     @activity.defn(name="production_check")

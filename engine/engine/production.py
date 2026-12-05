@@ -7,8 +7,9 @@ runs (D-4), so software-factory shows on the same page the same way.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from collections.abc import Callable
@@ -166,19 +167,26 @@ def asks(record: Any, deploy: Any, what: str) -> None:
                               '(deployer = "polls"): deploys and rollbacks need deployer = "requests"')
 
 
-def deploy_preview(settings: EngineSettings, readings: Readings, project: str, environment: str,
-                   version: str) -> dict[str, Any]:
-    _, deploy, record = setup(settings, project)
+def releasable(settings: EngineSettings, project: str, environment: str) -> Any:
+    """The environment a release may go into: its deployer takes requests and no instance of it is paused, read
+    fresh from the record (a kept reading may be a minute old). Else refused, saying why."""
+    root, deploy, record = setup(settings, project)
     asks(record, deploy, "deploy")
     env = next((e for e in deploy.environments if e.name == environment), None)
     if env is None:
         raise ProductionError(f"no environment {environment!r}")
-    view = product(settings, readings, project)
-    views = [v for v in (view.instances if view else ()) if v.instance.environment == environment]
-    paused = {v.instance.key: v.paused.value for v in views if v.paused is not None and v.paused.value}
+    paused = {i.key: why for i in env.instances if (why := record.paused(root, i.record_name))}
     if paused:
         raise ProductionError("paused, so its deployer would act on nothing: "
                               + "; ".join(f"{k} ({why})" for k, why in paused.items()) + ". Resume it first.")
+    return env
+
+
+def deploy_preview(settings: EngineSettings, readings: Readings, project: str, environment: str,
+                   version: str) -> dict[str, Any]:
+    env = releasable(settings, project, environment)
+    view = product(settings, readings, project)
+    views = [v for v in (view.instances if view else ()) if v.instance.environment == environment]
     asking = [i.name for i in env.instances if i.gate == "ask"]
     return {"environment": environment, "release": version,
             "now": {v.instance.key: (v.running.release if v.running else "nothing") for v in views},
@@ -191,11 +199,10 @@ async def deploy(client: Any, settings: EngineSettings, project: str, environmen
     """Start the release's rollout through the environment, wave by wave (workflows/rollout.py); logged."""
     from engine.models import RolloutInput
     from engine.settings import TASK_QUEUE
-    _, deploy_set, record = setup(settings, project)
-    asks(record, deploy_set, "deploy")
     from temporalio.exceptions import WorkflowAlreadyStartedError
 
     from engine.workflows.rollout import rollout_id
+    await asyncio.to_thread(releasable, settings, project, environment)  # GitHub, off the engine's loop
     wid = rollout_id(project, environment)
     try:
         await client.start_workflow("RolloutWorkflow", RolloutInput(project=project, environment=environment,
@@ -248,27 +255,42 @@ async def rollout_run(client: Any, project: str, environment: str) -> Any:
     from engine.models import RolloutProgress
     from engine.workflows.rollout import rollout_id
     handle = client.get_workflow_handle(rollout_id(project, environment))
+    quick = timedelta(seconds=5)  # a page waits on this read: never on an engine that is down or a worker that is away
     try:
-        desc = await handle.describe()
+        desc = await handle.describe(rpc_timeout=quick)
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
             return None
         raise
     if desc.status == WorkflowExecutionStatus.RUNNING:
-        return await handle.query("progress", result_type=RolloutProgress)
+        return await handle.query("progress", result_type=RolloutProgress, rpc_timeout=quick)
     if desc.status == WorkflowExecutionStatus.COMPLETED:
-        return await handle.result(result_type=RolloutProgress)
-    ended = (desc.status.name if desc.status else "ended").lower().replace("_", " ")
-    return RolloutProgress(version="", by="", outcome="stopped", doing="ended", says=f"the run was {ended}")
+        return await handle.result(result_type=RolloutProgress, rpc_timeout=quick)
+    said = {WorkflowExecutionStatus.TERMINATED: "it was stopped by hand on the engine",
+            WorkflowExecutionStatus.CANCELED: "it was cancelled",
+            WorkflowExecutionStatus.TIMED_OUT: "it ran out of time",
+            WorkflowExecutionStatus.FAILED: "the engine failed running it"}.get(desc.status, "it ended")
+    version = ""
+    try:
+        version = (await handle.query("progress", result_type=RolloutProgress, rpc_timeout=quick)).version
+    except Exception:  # noqa: BLE001 — the release is extra; what happened is said either way
+        pass
+    return RolloutProgress(version=version, by="", outcome="stopped", doing="ended", says=said)
+
+
+async def waits_for_yes(client: Any, project: str, environment: str, wave: int) -> Any:
+    """The rollout through the environment, when it waits for a yes to `wave`; else refused, saying so."""
+    run = await rollout_run(client, project, environment)
+    if run is None or run.outcome != "running" or run.doing != "waiting" or run.wave != wave:
+        raise ProductionError(f"no rollout through {environment} waits for a yes to wave {wave}")
+    return run
 
 
 async def approve(client: Any, settings: EngineSettings, project: str, environment: str, wave: int,
                   who: str) -> dict[str, Any]:
     """A person's yes to the wave a rollout waits at; logged."""
     from engine.workflows.rollout import rollout_id
-    run = await rollout_run(client, project, environment)
-    if run is None or run.outcome != "running" or run.doing != "waiting" or run.wave != wave:
-        raise ProductionError(f"no rollout through {environment} waits for a yes to wave {wave}")
+    run = await waits_for_yes(client, project, environment, wave)
     await client.get_workflow_handle(rollout_id(project, environment)).signal("approve", wave)
     ops.log_action(settings, who, "production-approve", f"{project}/{environment}", run.version, f"wave {wave}")
     return {"environment": environment, "wave": wave, "release": run.version}

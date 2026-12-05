@@ -222,15 +222,17 @@ class Desk:
             future.cancel()
             raise TimeoutError(f"the engine's {what} took longer than {timeout:.0f} s") from None
 
-    def on_engine(self, settings: EngineSettings, op: Callable[[Client], Coroutine[Any, Any, T]]) -> T:
-        """An action on the Temporal loop; EngineDown when the server can't be reached."""
+    def on_engine(self, settings: EngineSettings, op: Callable[[Client], Coroutine[Any, Any, T]],
+                  timeout: float = ACTION_TIMEOUT, what: str = "change") -> T:
+        """An action on the Temporal loop (or a read, given READ_TIMEOUT); EngineDown when the server can't be
+        reached."""
         async def run() -> T:
             try:
                 client = await self._client(settings)
             except Exception as e:  # noqa: BLE001 — down or refusing: the error page says so
                 raise EngineDown(f"the engine's Temporal server is not answering ({_short(e)})") from None
             return await op(client)
-        return self._on_loop(run(), ACTION_TIMEOUT, "change")
+        return self._on_loop(run(), timeout, what)
 
     async def _client(self, settings: EngineSettings) -> Client:
         client = await asyncio.wait_for(get_client(settings.temporal), CONNECT_TIMEOUT)
@@ -478,7 +480,7 @@ class Desk:
                                                  (args.get("step", ""), refused) if refused else None, read))
         if path in ("/production", "/production/project"):
             prod = production.read(settings, self.readings, lambda project, env: self.on_engine(
-                settings, lambda c: production.rollout_run(c, project, env)))
+                settings, lambda c: production.rollout_run(c, project, env), READ_TIMEOUT, "reads"))
             machines = {m.id: m.label for m in ops.fleet(settings)}
             if path == "/production":
                 return Response(200, pages.production_page(settings, prod, machines))
@@ -670,7 +672,7 @@ class Desk:
                 shown = api.perform(prod_action, api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op),
                                                  None, self.readings), fields, preview=True)
             except api.Refused as e:
-                return Response(409, pages.error_page(settings, "Production", str(e), back))
+                return Response(e.status, pages.error_page(settings, "Production", str(e), back))
             return Response(200, pages.confirm_preview(settings, prod_action.says, action, shown, fields, form, back))
         if action == "fleet-remove":
             machine = registry.get(settings, args.get("machine", ""))
