@@ -1982,8 +1982,8 @@ def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: 
     repo = next((r for r in snap.repos if r.entry == entry), None)
     project = repo.project if repo else ""
     name = repo.label if repo else Path(entry).name
-    gone = [s for s in snap.schedules if s.project_id == project]
-    open_ = [r for r in runlog.open_runs() if r.project == project]
+    gone = [f.schedule for f in repo.flows] if repo else []
+    open_ = [r for r in runlog.open_runs() if project and r.project == project]
     scheds = "".join(f"<li><code>{e(s.schedule_id)}</code></li>" for s in gone) or "<li>none</li>"
     runs = "".join(f"<li>{e(r.process)} · {e(r.task or r.id)}</li>" for r in open_) or "<li>none</li>"
     body = (f"<p>Remove <code>{e(entry)}</code> from the engine's repos. Its checkout and its history stay as they "

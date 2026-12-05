@@ -401,10 +401,11 @@ class FlowScheduleTest(unittest.TestCase):
         from engine import schedules
         settings = settings_mod.EngineSettings(time_zone="UTC")
         sid = "schedule/demo/flow-nightly-check-1"
-        found = ops.flow_schedules("demo", {sid: ops.ScheduleView(sid, "demo", "flow-nightly-check-1", True,
-                                                                  schedules.NEW_FLOW_NOTE, None),
-                                            "schedule/demo/qa": ops.ScheduleView("schedule/demo/qa", "demo", "qa",
-                                                                                 False, "", None)})
+        found = ops.flow_schedules("/r/demo", {
+            sid: ops.ScheduleView(sid, "demo", "flow-nightly-check-1", True, schedules.NEW_FLOW_NOTE, None, "/r/demo"),
+            "schedule/demo/qa": ops.ScheduleView("schedule/demo/qa", "demo", "qa", False, "", None, "/r/demo"),
+            "schedule/other/flow-x-0": ops.ScheduleView("schedule/other/flow-x-0", "other", "flow-x-0", False, "", None,
+                                                        "/r/other")})  # another checkout's: not this repo's
         self.assertEqual([(f.process, f.index) for f in found], [("nightly-check", 1)])  # a dash in the id is fine
         repo = ops.RepoView("/r/demo", "/r/demo", "demo", flows=found)
         snap = ops.EngineSnapshot(settings, (repo,), (), (), "b1")

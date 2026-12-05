@@ -72,6 +72,8 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         await self.client.get_schedule_handle(SID).describe()  # still there, named by the checkout it runs in
         snap = await ops.snapshot(self.client, self.settings)
         self.assertEqual([(r.project, r.label, r.key) for r in snap.repos], [("", "demo", str(self.repo))])
+        self.assertEqual([f.schedule.schedule_id for f in snap.repos[0].flows], [SID])  # still shown, still its own
+        self.assertEqual(await ops.flow_schedule_ids(self.client, str(self.repo), "qa"), [SID])  # can be paused
 
     async def test_a_snapshot_shows_the_repos_their_flows_schedules_and_the_builds(self):
         await ops.reconcile(self.client, self.settings)

@@ -285,19 +285,29 @@ async def ensure_test_server_sweep(client: Client) -> str:
     return f"created {SWEEP_SCHEDULE} (leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min)"
 
 
-async def checkout_of(client: Client, sid: str) -> str | None:
-    """The checkout a flow schedule starts its runs in, as the schedule itself holds it (its FlowInput); None when it
-    can't be told (not one of ours, or made by a build with another input)."""
+UNKNOWN = "?"  # a schedule whose checkout couldn't be read: never deleted for it
+
+
+def checkout_in(client: Client, schedule: Schedule) -> str:
+    """The checkout a flow schedule starts its runs in, as the schedule itself holds it (its FlowInput's repo): the
+    one owner of which repo a schedule is, whatever its id says. UNKNOWN when it can't be told."""
+    action = schedule.action
+    if not isinstance(action, ScheduleActionStartWorkflow) or not action.args:
+        return UNKNOWN
+    raw = action.args[0]
     try:
-        action = (await client.get_schedule_handle(sid).describe()).schedule.action
-        if not isinstance(action, ScheduleActionStartWorkflow) or not action.args:
-            return None
-        raw = action.args[0]
         got = (client.data_converter.payload_converter.from_payloads([raw], [FlowInput])[0]
                if isinstance(raw, Payload) else raw)
-        return got.ref.repo if isinstance(got, FlowInput) else None
-    except Exception:  # noqa: BLE001 — unreadable: treat as not one of a broken repo's
-        return None
+    except Exception:  # noqa: BLE001 — another build's input: can't be told
+        return UNKNOWN
+    return got.ref.repo if isinstance(got, FlowInput) else UNKNOWN
+
+
+async def checkout_of(client: Client, sid: str) -> str:
+    try:
+        return checkout_in(client, (await client.get_schedule_handle(sid).describe()).schedule)
+    except RPCError:
+        return UNKNOWN
 
 
 async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
@@ -328,8 +338,9 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
         except RPCError as e:  # e.g. a cron the server refuses: report it, carry on with the rest
             report.append(f"could not set {sid} ({w.cron}): {e.message}")
     for sid in sorted(have - set(want.schedules)):
-        if await checkout_of(client, sid) in want.unreadable:
-            continue  # its repo can't be read now: its schedules stay as they are until it can
+        checkout = await checkout_of(client, sid)
+        if checkout in want.unreadable or (checkout == UNKNOWN and want.unreadable):
+            continue  # its repo can't be read now (or which repo it is can't be told): it stays until it can
         await client.get_schedule_handle(sid).delete()
         report.append(f"deleted {sid} (no longer in config)")
     if made := await ensure_event_poll(client, want.github):

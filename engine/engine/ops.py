@@ -78,6 +78,7 @@ class ScheduleView:
     paused: bool
     note: str
     next_run: datetime | None
+    checkout: str = ""  # the checkout its runs start in, as the schedule holds it (schedules.checkout_in)
 
 
 @dataclass(frozen=True)
@@ -109,14 +110,17 @@ class RepoView:
         return self.project or self.entry
 
 
-def flow_schedules(name: str, scheduled: dict[str, ScheduleView]) -> tuple[FlowSchedule, ...]:
-    """A repo's flow schedules (`schedule/<repo>/flow-<process>-<index>`, FlowRef.schedule_id)."""
-    prefix, out = f"{schedules.PREFIX}{name}/flow-", []
+def flow_schedules(root: str, scheduled: dict[str, ScheduleView]) -> tuple[FlowSchedule, ...]:
+    """The flow schedules that start their runs in the checkout at `root`, as each schedule holds it, so a repo that
+    can't be read (its checkout gone) still has them (`schedule/<project>/flow-<process>-<index>`, FlowRef)."""
+    out = []
     for sid, view in sorted(scheduled.items()):
-        if sid.startswith(prefix):
-            process, _, index = sid[len(prefix):].rpartition("-")
-            if process and index.isdigit():
-                out.append(FlowSchedule(name, process, int(index), view))
+        if view.checkout != root:
+            continue
+        project, _, rest = sid.removeprefix(schedules.PREFIX).rpartition("/flow-")
+        process, _, index = rest.rpartition("-")
+        if project and process and index.isdigit():
+            out.append(FlowSchedule(project, process, int(index), view))
     return tuple(out)
 
 
@@ -241,13 +245,13 @@ def _committed(repo: str, fetch: bool) -> tuple[Path, str, Any]:
             raise OpError(f"{root}: {e}") from e
     found = schedules.read_committed(root)
     if found.problem is not None:
-        raise OpError(f"{found.project}: {found.problem}")
+        raise OpError(f"{found.project or root.name}: {found.problem}")
     return root, found.project, found.cfg
 
 
 def _repo_view(settings: EngineSettings, entry: str, scheduled: dict[str, ScheduleView]) -> RepoView:
     repo = schedules.read_committed(Path(entry))  # never raises: one repo's problem must not fail the page
-    return RepoView(entry, str(repo.root), repo.project, repo.problem, flow_schedules(repo.project, scheduled),
+    return RepoView(entry, str(repo.root), repo.project, repo.problem, flow_schedules(str(repo.root), scheduled),
                     {pid: str(proc.get("name", pid)) for pid, proc in sorted(repo.processes.items())})
 
 
@@ -266,7 +270,8 @@ async def schedule_views(client: Client) -> list[ScheduleView]:
         state = desc.schedule.state
         repo, name = split_id(sid)
         nxt = desc.info.next_action_times[0] if desc.info.next_action_times else None
-        out.append(ScheduleView(sid, repo, name, state.paused, state.note or "", nxt))
+        out.append(ScheduleView(sid, repo, name, state.paused, state.note or "", nxt,
+                                schedules.checkout_in(client, desc.schedule)))
     return out
 
 
@@ -354,10 +359,10 @@ async def _schedule_state(client: Client, schedule_id: str) -> dict[str, Any]:
 
 
 async def flow_schedule_ids(client: Client, repo: str, process: str) -> list[str]:
-    """Every Temporal Schedule of a flow of the repo at `repo` (a path or a configured repo's name)."""
-    name = schedules.read_committed(Path(repo)).project  # a broken repo's schedules can still be paused or resumed
+    """Every Temporal Schedule of a flow of the repo whose checkout is at `repo`."""
+    root = str(Path(repo).expanduser().resolve())  # by the checkout: a broken repo's can still be paused or resumed
     views = {s.schedule_id: s for s in await schedule_views(client)}
-    return [f.schedule.schedule_id for f in flow_schedules(name, views) if f.process == process]
+    return [f.schedule.schedule_id for f in flow_schedules(root, views) if f.process == process]
 
 
 async def pause(client: Client, settings: EngineSettings, schedule_id: str, note: str | None = None,
@@ -1552,9 +1557,9 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
 # ---- CI (sfactory/ci): every project's CI, and where it runs --------------------------------------------------------
 
 def ci_projects(settings: EngineSettings) -> list[tuple[Path, str]]:
-    """(checkout, name) of every project the engine serves, in engine.toml's order: each shows its CI, opted in or
-    not."""
-    return [(root, schedules.read_committed(root).project) for root in settings.repo_paths()]
+    """(checkout, project id) of every project the engine serves, in engine.toml's order: each shows its CI, opted in
+    or not. A checkout that is gone has no CI to show (its card on Projects says why)."""
+    return [(root, project) for root in settings.repo_paths() if (project := schedules.read_committed(root).project)]
 
 
 def ci_root(settings: EngineSettings, project_id: str) -> Path:
