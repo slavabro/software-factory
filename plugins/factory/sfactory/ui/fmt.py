@@ -80,6 +80,14 @@ def share(part: float, whole: float) -> str:
     return "<1%" if 0 < pct < 1 else f"{pct:.0f}%"
 
 
+def clip(text: str, chars: int) -> str:
+    """Text at most `chars` long, cut at a word and marked with an ellipsis; whole when it fits."""
+    if len(text) <= chars:
+        return text
+    cut = text[: chars - 1]
+    return (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" ,;:([") + "…"
+
+
 def commit(sha: str | None) -> str:
     """A commit as people quote it: seven characters."""
     return sha[:7] if sha else DASH

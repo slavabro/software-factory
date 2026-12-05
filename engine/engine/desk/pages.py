@@ -2486,7 +2486,7 @@ def release_html(view: Any) -> str:
     if r is None:
         return '<span class="note">nothing deployed yet</span>'
     code = f" <code>{e(r.version[:7])}</code>" if r.pr else ""
-    title = f'<div class="note">{e(r.title[:70])}</div>' if r.title else ""
+    title = f'<div class="note">{e(ui_fmt.clip(r.title, 70))}</div>' if r.title else ""
     since = (f' <span class="note">since {e(ui_fmt.ago(time.time() - datetime.fromisoformat(r.ended).timestamp()))}'
              '</span>' if r.ended else "")
     return f"<strong>{e(r.release)}</strong>{code}{since}{title}"
@@ -2599,7 +2599,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     for v in p.instances:
         for r in (v.rollouts.value or []):
             history.append([when(datetime.fromisoformat(r.started), settings), f"<strong>{e(r.release)}</strong>"
-                            + (f'<div class="note">{e(r.title[:70])}</div>' if r.title else ""),
+                            + (f'<div class="note">{e(ui_fmt.clip(r.title, 70))}</div>' if r.title else ""),
                             e(v.instance.key) if len(p.instances) > 1 else "", rollout_progress(r), took(r.took())])
     cols = [Col("Started"), Col("Release", phone=False)] + ([Col("Instance")] if len(p.instances) > 1 else []) + \
         [Col("Outcome"), Col("Took", num=True)]

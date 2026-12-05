@@ -61,6 +61,13 @@ class DesignSystemTest(unittest.TestCase):
         self.assertEqual(fmt.usd(0.001), "<$0.01")  # plain text; a page escapes it (pages.usd, ci_pages.duration)
         self.assertEqual(ui.e(fmt.usd(0.001)), "&lt;$0.01")
 
+    def test_long_text_is_clipped_at_a_word_and_says_so(self):
+        title = "chore: declare production for the factory ([deploy]); pin software-factory 980b8bd"
+        clipped = fmt.clip(title, 70)
+        self.assertTrue(clipped.endswith("pin…"), clipped)
+        self.assertLessEqual(len(clipped), 70)
+        self.assertEqual(fmt.clip("short", 70), "short")
+
 
 if __name__ == "__main__":
     unittest.main()

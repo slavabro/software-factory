@@ -121,6 +121,27 @@ class HealthTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}/health"
 
+    def test_an_untrusted_certificate_is_down_saying_so_and_https_uses_the_shared_trust(self):
+        import ssl
+        import urllib.error
+        from unittest import mock
+
+        from sfactory import tls
+        from sfactory.deploy import health
+
+        seen = {}
+
+        def refuse(req, timeout, context):
+            seen["context"] = context
+            raise urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))
+
+        with mock.patch.object(health.urllib.request, "urlopen", side_effect=refuse):
+            got = health.probe(settings.HealthProbe("https://app.example/health"))
+        self.assertEqual(got.state, "down")
+        self.assertIn("certificate isn't trusted", got.says)
+        self.assertIs(seen["context"], tls.context())
+        self.assertTrue(tls.context().get_ca_certs())  # some authority is trusted, even on a Python shipped with none
+
     def test_health_is_read_from_the_products_own_words(self):
         ok = health.probe(settings.HealthProbe(self.serve(200, {"status": "healthy", "services": {
             "database": {"status": "connected"}, "worker": {"status": "connected"}}}), parts="services"))

@@ -9,44 +9,21 @@ from __future__ import annotations
 
 import json
 import re
-import ssl
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable
+
+from . import tls
 
 Fetch = Callable[[str], dict]
 UA = {"User-Agent": "software-factory-upgrade-scout"}
 GITHUB_RE = re.compile(r"github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?].*)?$")
 
 
-CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
-
-
-def _ssl_context() -> ssl.SSLContext:
-    """Some Pythons (python.org macOS builds) ship without a CA store: use certifi or the system bundle."""
-    try:
-        import certifi  # optional
-
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:
-        pass
-    ctx = ssl.create_default_context()
-    if not ctx.get_ca_certs():
-        for path in CA_FILES:
-            if Path(path).is_file():
-                return ssl.create_default_context(cafile=path)
-    return ctx
-
-
-_CTX = None
-
-
 def fetch_json(url: str) -> dict:
-    global _CTX
-    _CTX = _CTX or _ssl_context()
     req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=20, context=_CTX) as resp:  # noqa: S310 — fixed https registry URLs
+    with urllib.request.urlopen(req, timeout=20, context=tls.context()) as resp:  # noqa: S310 — fixed https registry URLs
         return json.loads(resp.read().decode())
 
 
