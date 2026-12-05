@@ -106,18 +106,44 @@ def value_html(value: Any) -> str:
     return e(json.dumps(value, default=str))
 
 
+INLINE = re.compile(r"`(?P<code>[^`\n]+)`|\*\*(?P<strong>[^*\n]+)\*\*"
+                    r"|\[(?P<label>[^\]\n]+)\]\((?P<href>https?://[^)\s]+)\)|(?P<url>https?://[^\s<>\"'()]+)")
+LIST_ITEM = re.compile(r"^\s*(?:[-*]|\d+\.)\s+")
+HEADING = re.compile(r"^#{1,6}\s+")
+
+
+def inline_html(text: str) -> str:
+    """A line of a tracker's text with the markup trackers share made plain: `code`, **strong**, [links](https://…)
+    and bare links. Everything else is shown as written, escaped."""
+    out, last = [], 0
+    for m in INLINE.finditer(text):
+        out.append(e(text[last:m.start()]))
+        if m.group("code") is not None:
+            out.append(f"<code>{e(m.group('code'))}</code>")
+        elif m.group("strong") is not None:
+            out.append(f"<strong>{e(m.group('strong'))}</strong>")
+        elif m.group("href") is not None:
+            out.append(link(m.group("href"), m.group("label"), external=True))
+        else:
+            out.append(link(m.group("url"), m.group("url"), external=True))
+        last = m.end()
+    out.append(e(text[last:]))
+    return "".join(out)
+
+
 def text_html(text: str) -> str:
-    """A task's body as its paragraphs, with its links live (the tracker's markup is shown as written)."""
+    """A task's body: paragraphs, headings and lists, with inline markup and links live (inline_html)."""
     if not text.strip():
         return empty("No description in the tracker.")
-    def para(chunk: str) -> str:
-        out, last = [], 0
-        for m in URL.finditer(chunk):
-            out += [e(chunk[last:m.start()]), link(m.group(0), m.group(0), external=True)]
-            last = m.end()
-        out.append(e(chunk[last:]))
-        return "<p>" + "".join(out).replace("\n", "<br>") + "</p>"
-    return '<div class="body-text">' + "".join(para(c) for c in re.split(r"\n\s*\n", text.strip())) + "</div>"
+
+    def block(chunk: str) -> str:
+        lines = chunk.splitlines()
+        if all(LIST_ITEM.match(line) for line in lines):
+            return "<ul>" + "".join(f"<li>{inline_html(LIST_ITEM.sub('', line, count=1))}</li>" for line in lines) + "</ul>"
+        if len(lines) == 1 and HEADING.match(lines[0]):
+            return f"<h4>{inline_html(HEADING.sub('', lines[0], count=1))}</h4>"
+        return "<p>" + "<br>".join(inline_html(line) for line in lines) + "</p>"
+    return '<div class="body-text">' + "".join(block(c) for c in re.split(r"\n\s*\n", text.strip())) + "</div>"
 
 
 # ---- the board's parts -------------------------------------------------------------------------------------------
@@ -628,15 +654,18 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
                            for k in (ts.kinds if ts else ()))
     order_text = "\n".join(ts.order) if ts else ""
     parked_text = "\n".join(ts.parked) if ts else ""
+
+    def fit(text: str) -> int:  # every line shows, with one to add
+        return max(4, text.count("\n") + 2)
     rows += [f'<div class="setting wide"><label for="s-kinds">Kinds of task, each with its department</label>'
-             f'<textarea id="s-kinds" name="kinds" rows="6">{e(kinds_text)}</textarea><span class="help">one per '
+             f'<textarea id="s-kinds" name="kinds" rows="{fit(kinds_text)}">{e(kinds_text)}</textarea><span class="help">one per '
              'line, <code>kind: department</code> or <code>kind: department: Name</code>; a kind&rsquo;s department '
              "runs its flows</span></div>",
              f'<div class="setting"><label for="s-order">The plan&rsquo;s buckets, in order</label><textarea '
-             f'id="s-order" name="order" rows="6">{e(order_text)}</textarea><span class="help">one per line: '
+             f'id="s-order" name="order" rows="{fit(order_text)}">{e(order_text)}</textarea><span class="help">one per line: '
              "milestones, releases</span></div>",
              f'<div class="setting"><label for="s-parked">Parked buckets</label><textarea id="s-parked" '
-             f'name="parked" rows="6">{e(parked_text)}</textarea><span class="help">one per line: not the plan (an '
+             f'name="parked" rows="{fit(order_text)}">{e(parked_text)}</textarea><span class="help">one per line: not the plan (an '
              "icebox)</span></div>",
              f'<div class="setting wide"><label for="s-designs">Where a task&rsquo;s design goes</label><input '
              f'type="text" id="s-designs" name="designs" value="{e(ts.designs if ts else "")}"><span class="help">'
@@ -820,6 +849,9 @@ margin:22px 0 6px}
 .drawer.wide .drawer-body-grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:0 32px}
 .body-text{font-size:15px;line-height:1.55;max-width:72ch;overflow-wrap:anywhere}
 .body-text p{margin:0 0 10px}
+.body-text ul{margin:0 0 10px;padding-left:20px}.body-text li{margin:0 0 4px}
+.body-text h4{font-size:15px;margin:14px 0 6px}
+.body-text code{font-family:var(--mono);font-size:13px;background:var(--track);padding:0 3px;border-radius:3px}
 .act-inputs{margin:14px 0 4px}
 form.new-task{margin-top:10px}
 @media (max-width:700px){

@@ -257,5 +257,23 @@ name = "Feature"
         self.assertEqual(dict(other.tracker), {"repo": "o/r"})  # another source starts from its own options
 
 
+
+class BodyTextTest(unittest.TestCase):
+    """A task's body as the tracker wrote it: its common markup made plain, everything else escaped."""
+
+    def test_markup_links_and_escaping(self):
+        from engine.desk.backlog_pages import text_html
+        shown = text_html("## Goal\n\n**Why:** run `factory task migrate` <now>, see [the design](https://e.x/d) or "
+                          "https://e.x/a\n\n- one\n- **two**\n\n[local](docs/x.md) and javascript:alert(1)")
+        self.assertIn("<h4>Goal</h4>", shown)
+        self.assertIn("<strong>Why:</strong> run <code>factory task migrate</code> &lt;now&gt;", shown)
+        self.assertIn('href="https://e.x/d"', shown)
+        self.assertIn('href="https://e.x/a"', shown)
+        self.assertIn("<ul><li>one</li><li><strong>two</strong></li></ul>", shown)
+        self.assertIn("[local](docs/x.md)", shown)  # only web links become links
+        self.assertNotIn('href="docs', shown)
+        self.assertNotIn('href="javascript', shown)
+
+
 if __name__ == "__main__":
     unittest.main()
