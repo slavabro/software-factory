@@ -18,7 +18,8 @@ from urllib.parse import urlencode
 from engine import ops, schedules
 from engine import settings as settings_mod
 from engine.desk import pages
-from engine.desk.repos import PR, Read
+from engine.desk.repos import PR
+from engine.readings import Reading
 from engine.factory import flow as factory_flow
 from engine.factory import install, runlog
 from engine.factory import sdlc as factory_sdlc
@@ -266,7 +267,7 @@ class FlowRenderTest(unittest.TestCase):
 
     def test_an_open_pr_replaces_the_menu_and_no_form_means_read_only(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        prs = Read((PR(7, "t", "https://x/7", "factory/sdlc-feature-build-model-20261129-1", False),), 0.0)
+        prs = Reading((PR(7, "t", "https://x/7", "factory/sdlc-feature-build-model-20261129-1", False),), 0.0)
         html = pages.flow_page(settings, view(), prs, form="tok")
         self.assertIn("change open", html)
         self.assertIn("PR #7", html)
@@ -410,7 +411,7 @@ class FlowScheduleTest(unittest.TestCase):
         repo = ops.RepoView("/r/demo", "/r/demo", "demo", flows=found)
         snap = ops.EngineSnapshot(settings, (repo,), (), (), "b1")
         html = pages.needs_you(snap, form="tok")
-        self.assertIn("demo · nightly-check</a></strong> is paused until its first run by hand", html)
+        self.assertIn("demo · nightly-check</a></strong> waits for a first run by hand", html)
         self.assertIn("flow-run", html)  # Run once now…, through its confirm page
         self.assertIn('name="schedule" value="schedule/demo/flow-nightly-check-1"', html)
         line = pages.schedule_words(list(found), settings, "tok")

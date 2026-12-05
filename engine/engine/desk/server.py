@@ -52,7 +52,7 @@ from engine import ops, schedules
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import ci_pages, pages, repos
-from engine.desk.kept import Kept
+from engine.readings import Readings
 from engine.factory import flow as factory_flow
 from engine.factory import install, outputs, runlog
 from engine.models import FlowRef
@@ -62,8 +62,6 @@ T = TypeVar("T")
 
 CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
-CI_FRESH = 30  # seconds before a project's CI is read again behind the pages
-FLOW_FRESH = 120  # seconds before a flow's usage, or the costs view, is read again behind the pages
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
 BODY_LIMIT = 16 * 1024  # bytes a form may have
 NOTE_CHARS = 300  # a pause or resume note
@@ -191,11 +189,8 @@ class Desk:
     def __init__(self, load_settings: Callable[[], EngineSettings] = settings_mod.load,
                  github: repos.GitHub | None = None, background: bool = True) -> None:
         self.load_settings = load_settings
-        self.github = github or repos.GitHub(background=background)
-        # the slow reads (every transcript), kept and refreshed behind the pages: a flow's usage by (repo, process)
-        self._usage: Kept[factory_flow.Usage] = Kept(FLOW_FRESH, background=background)
-        self._costs: Kept[ops.CostsView] = Kept(FLOW_FRESH, background=background)
-        self._ci: Kept[Any] = Kept(CI_FRESH, CI_FRESH, background=background)  # a project's CI snapshot, by name
+        self.readings = Readings(background)  # every live read, kept and refreshed behind the pages (readings.py)
+        self.github = github or repos.GitHub(self.readings)
         self._flows_lock = threading.Lock()
         self._refused: dict[tuple[str, str, str], str] = {}  # a draft change refused: shown once, in its panel
         self.loop = asyncio.new_event_loop()
@@ -264,20 +259,20 @@ class Desk:
     def flow(self, settings: EngineSettings, project_id: str, process: str) -> ops.FlowView:
         """A process as merged, with its draft, and its spend worked out from its kept usage (only a flow's first page
         waits for its transcripts; a change to the draft never reads them again)."""
-        got = self._usage.get((project_id, process), lambda: ops.flow_usage(settings, project_id, process))
+        got = self.readings.get("flow.usage", (project_id, process), lambda: ops.flow_usage(settings, project_id, process))
         if got.value is None:
             raise ops.OpError(got.error)
         return ops.flow_view(settings, project_id, process, usage=got.value)
 
     def costs(self, settings: EngineSettings) -> ops.CostsView:
-        got = self._costs.get("costs", lambda: ops.costs_view(settings))
+        got = self.readings.get("costs", "costs", lambda: ops.costs_view(settings))
         if got.value is None:
             raise ops.OpError(got.error)
         return got.value
 
     def ci(self, settings: EngineSettings, project_id: str) -> Any:
         """A project's CI, kept and read again behind the pages."""
-        return self._ci.get(project_id, partial(ops.ci_snapshot, settings, project_id))
+        return self.readings.get("ci.snapshot", project_id, partial(ops.ci_snapshot, settings, project_id))
 
     def ci_all(self, settings: EngineSettings) -> list[tuple[str, Any]]:
         """Every project's CI at once, so the page waits for the slowest project, not the sum."""
@@ -293,13 +288,14 @@ class Desk:
             settings = self.load_settings()
         except Exception:  # noqa: BLE001 — a broken engine.toml is the pages' to say
             return
-        self._costs.refresh("costs", lambda: ops.costs_view(settings))
+        self.readings.of("costs").refresh("costs", lambda: ops.costs_view(settings))
         for _, name in ops.ci_projects(settings):
-            self._ci.refresh(name, partial(ops.ci_snapshot, settings, name))
+            self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             for process in repo.processes:
-                self._usage.refresh((repo.project, process), partial(ops.flow_usage, settings, repo.project, process))
+                self.readings.of("flow.usage").refresh((repo.project, process),
+                                                       partial(ops.flow_usage, settings, repo.project, process))
 
     def waiting(self) -> list[dict[str, Any]]:
         try:
@@ -452,14 +448,15 @@ class Desk:
                     refused = self._refused.pop((view.project_id, view.process, args.get("step", "")), "")
                 if refused and not args.get("step"):
                     notice = pages.notice("failed", "Not added", refused)
+            read = self.readings.of("flow.usage").peek((view.project_id, view.process))
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
-                                                 (args.get("step", ""), refused) if refused else None))
+                                                 (args.get("step", ""), refused) if refused else None, read))
         if path == "/costs":
             try:
                 spend = self.costs(settings)
             except Exception as e:  # noqa: BLE001 — the reason, never a traceback
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
-            return Response(200, pages.costs_page(settings, spend))
+            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek("costs")))
         if path in ("/ci", "/ci/project", "/ci/pipeline"):
             return self.ci_page(path, args, settings, form)
         if path == "/runs":
@@ -565,7 +562,7 @@ class Desk:
             name = args.get("repo", "")
             if name not in {n for _, n in ops.ci_projects(settings)}:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
-            return Response(200, ci_pages.confirm_ci_use(settings, name, self._ci.peek(name).value,
+            return Response(200, ci_pages.confirm_ci_use(settings, name, self.readings.of("ci.snapshot").peek(name).value,
                                                          args.get("order", ""), form))
         if action == "deploy":
             plan = ops.deploy_plan(settings)
@@ -650,7 +647,7 @@ class Desk:
                 ops.ci_use(settings, name, order, who="desk")
             else:
                 ops.ci_tick(settings, name, who="desk")
-            self._ci.reread(name, partial(ops.ci_snapshot, settings, name))
+            self.readings.of("ci.snapshot").reread(name, partial(ops.ci_snapshot, settings, name))
             return ci_pages.project_url(name) + "&" + urlencode({"done": action})
         if action == "deploy":
             return pages.deploy_url(ops.start_deploy(settings, who="desk").deploy_id)
@@ -767,9 +764,14 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
                 resp = refused(500, f"Factory Desk: this page failed: {_short(e)}\n")
         body = resp.body if isinstance(resp.body, bytes) else resp.body.encode()
+        if self.command == "GET" and resp.status == 200 and resp.content_type.startswith("text/html"):
+            tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'  # a live region asks again: unchanged costs nothing
+            resp.headers["ETag"] = tag
+            if self.headers.get("If-None-Match") == tag:
+                resp, body = Response(304, b"", resp.content_type, {"ETag": tag}), b""
         self.send_response(resp.status)
-        for key, value in {**HEADERS, **resp.headers, "Content-Type": resp.content_type,
-                           "Content-Length": str(len(body))}.items():
+        sized = {} if resp.status == 304 else {"Content-Type": resp.content_type, "Content-Length": str(len(body))}
+        for key, value in {**HEADERS, **resp.headers, **sized}.items():
             self.send_header(key, value)
         self.end_headers()
         try:

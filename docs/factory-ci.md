@@ -108,7 +108,7 @@ access to the repo; reading runners needs admin, as GitHub requires).
 
 - **CI** (in the menu): every project the engine serves — where its CI runs and whether that is healthy, its order,
   what is stuck, its own runners online, a link to its Settings — then the newest runs across projects. Each run's
-  **Progress** names its stages in order with their state, `Checks ✓ → Tests ▶ running → ◆ CI OK`: a stage that passed
+  **Progress** names its stages in order with their state, `Checks ✓ → Tests ▶ running → CI OK ◆`: a stage that passed
   shows its shape, any other says its state in a word too.
 - **A project's CI**: the finding first, then where CI runs (its targets and their health, and the order as buttons
   that switch it at once, live), its **Settings**, what is stuck with what to do, its runs and its runners.

@@ -99,8 +99,9 @@ def mark(key: str, word: str | None = None) -> str:
 # both through sfactory/ui/html.py CSS. Tones are amber and crimson, which stay apart for red-green colour deficiency,
 # and each always comes with its shape and word.
 MARK_CSS = """
-.mark{display:inline-flex;align-items:center;gap:4px;font-size:12px}
-.mark svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mark{white-space:nowrap}
+.mark svg{width:1em;height:1em;vertical-align:-0.15em;margin-right:.3em;fill:none;stroke:currentColor;stroke-width:2;
+stroke-linecap:round;stroke-linejoin:round}
 .mark.neutral{color:var(--muted)}.mark.info{color:var(--ink)}.mark.attention{color:var(--warn)}
 .mark.negative{color:var(--danger);font-weight:600}
 """

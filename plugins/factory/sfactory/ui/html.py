@@ -22,7 +22,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from .. import status
-from . import tokens
+from . import fmt, tokens
 
 
 def e(value: object) -> str:
@@ -119,6 +119,46 @@ def empty(text: str, how: str = "") -> str:
     return f'<p class="empty">{text}{" " + how if how else ""}</p>'
 
 
+def reading(value_html: str, age: float | None, error: str = "", stale: bool = False, source: str = "",
+            quiet: bool = False) -> str:
+    """A live value with how current it is, the one way (engine/readings.py): "read 2 min ago" in the note's ink;
+    "! Stale" with the age when its reader says it is too old; "Not current" with the reason when the last try failed
+    (the last good value still shown). Never read and failing: the reason alone. `quiet`: a value in a table, whose
+    section says once when it was read (as_of): only stale or failed values say anything."""
+    src = f" from {e(source)}" if source else ""
+    if age is None:
+        return f'{mark("unknown", "Couldn’t read")} <span class="note">{e(error or "not read yet")}</span>'
+    when = fmt.ago(age)
+    if quiet and (error or stale):  # in a table: the shape and its word; the section's as_of says why, once
+        return f'{value_html} <span class="reading">{mark("unknown", "Not current") if error else mark("degraded", "Stale")}</span>'
+    if error:
+        return (f'{value_html} <span class="reading">{mark("unknown", "Not current")} '
+                f'<span class="note">read {e(when)}{src}; the last try failed: {e(error)}</span></span>')
+    if stale:
+        return f'{value_html} <span class="reading">{mark("degraded", "Stale")} <span class="note">read {e(when)}{src}</span></span>'
+    return value_html if quiet else f'{value_html} <span class="reading note">read {e(when)}{src}</span>'
+
+
+def as_of(age: float | None, source: str, error: str = "", stale: bool = False) -> str:
+    """When a section's live values were read, once, under its heading (the oldest of them): "Read from GitHub 2 min
+    ago." A failed or stale read says so in words and a shape."""
+    if age is None:
+        return f'<p class="as-of">{mark("unknown", "Couldn’t read")} <span class="note">{e(source)}: {e(error or "not read yet")}</span></p>'
+    when = fmt.ago(age)
+    if error:
+        return (f'<p class="as-of">{mark("unknown", "Not current")} <span class="note">read from {e(source)} {e(when)}; '
+                f'the last try failed: {e(error)}</span></p>')
+    if stale:
+        return f'<p class="as-of">{mark("degraded", "Stale")} <span class="note">read from {e(source)} {e(when)}</span></p>'
+    return f'<p class="as-of note">Read from {e(source)} {e(when)}.</p>'
+
+
+def live(region: str, every: float, body: str) -> str:
+    """A part of a page kept current while it is open: desk.js reads the page again every `every` seconds (while the
+    tab is visible) and puts this region's new HTML in place. Read-only parts only: never a form being filled."""
+    return f'<div class="live" id="live-{e(region)}" data-live data-every="{int(every)}">{body}</div>'
+
+
 # ---- the stylesheet ----------------------------------------------------------------------------------------------
 
 CSS: str = tokens.css_vars() + """
@@ -130,6 +170,8 @@ h1{font-family:var(--serif);font-size:var(--size-title);font-weight:600;margin:2
 h2{font-size:17px;margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 h3{font-size:14px;margin:14px 0 4px}
 .note{color:var(--muted);font-size:var(--size-note)}
+.reading{white-space:normal}
+.as-of{margin:-6px 0 12px}
 .lede{font-family:var(--serif);font-size:var(--size-finding);line-height:1.45;max-width:62ch;margin:4px 0 18px;
 text-wrap:pretty}
 section.part{margin:var(--space-l) 0;padding-top:var(--space-m);border-top:1px solid var(--border)}
