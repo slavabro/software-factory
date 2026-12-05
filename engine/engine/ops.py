@@ -1550,6 +1550,7 @@ class CostsView:
     by_model: list[tuple[str, dict[str, Any]]]
     by_task: list[tuple[str, dict[str, Any]]]  # "project · task"
     meters: list[dict[str, Any]]
+    project_names: dict[str, str] = field(default_factory=dict)  # each project as a page names it (identity.labels)
 
 
 def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
@@ -1572,12 +1573,14 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
         return [(name or "—", t.as_dict()) for name, t in cost.group(records, by)[:limit]]
 
     tasks = [r for r in records if r.task and r.task != factory_usage.NO_TASK]
+    shown_as = factory_identity.labels({r.project for r in records})
     return CostsView(
         days=days, total=cost.total(records).as_dict(), today=per_day[now.strftime("%Y-%m-%d")],
         by_day=sorted(per_day.items()),
         by_department=[(names.get(n, n), t) for n, t in grouped("department")], by_project=grouped("project"),
-        by_model=grouped("model"), by_task=[(name, t.as_dict()) for name, t in
-                                           cost.group(tasks, lambda r: f"{r.project} · {r.task}")[:10]],
+        by_model=grouped("model"), by_task=[(name, t.as_dict()) for name, t in cost.group(
+            tasks, lambda r: f"{shown_as.get(r.project, r.project)} · {r.task}")[:10]],
+        project_names=shown_as,
         meters=[{"label": m.label, "window": m.window, "state": m.state, "word": m.word, "shape": m.shape,
                  "used": m.figure(m.used), "limit": m.figure(m.limit), "pct": m.pct, "hard": m.hard} for m in found])
 

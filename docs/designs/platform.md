@@ -79,7 +79,7 @@ A **reading** is a value plus where it came from, when it was read, and why the 
 - **One store,** `state/readings.db` (SQLite) on the control plane. It survives restarts, so "silent for 2 days" is
   known after a reboot. Each key keeps its latest reading; short histories (health, load) are kept for a week for
   sparklines.
-- **A reader is declared once,** in one registry (`engine/readings/readers.py`):
+- **A reader is declared once,** in one table (`engine/readings.py` `READERS`):
   - its key pattern (`instance.health:<id>`, `machine.report:<id>`, `ci.snapshot:<project>`, `github.prs:<project>`);
   - its fetch function, or "reported" for facts that machines push;
   - `fresh` (seconds until it is read again), `retry` (after a failure) and `stale` (when a page must call it stale).
@@ -137,12 +137,14 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
   ago", becomes "! Stale, read 6 min ago" past `stale`, and adds "couldn't read: <reason>" when the last try failed.
   No page computes an age itself.
 - **Live regions:**
-  - A region marked `data-live="<path>"` is refreshed in place by one small script (`desk.js`) while the page is
-    visible.
-  - The script asks for the region's HTML fragment, sending what it has (`If-None-Match`), at the reader's `fresh`
-    interval. It backs off on errors and pauses while the tab is hidden.
-  - Short polls, not server-sent events: the threaded server would hold a thread for each open stream.
-  - No page writes its own script, and every page still works without JavaScript.
+  - A read-only region of a page (`ui.live`: a finding, a table; never a form or a button, so nothing moves under a
+    click) is kept current by one small script (`desk.js`) while the page is visible.
+  - The script reads the page again, sending its last ETag (`If-None-Match`), as often as the freshest reader on it
+    (`readings.every`), and puts each region's new HTML in place. A page is rendered from kept readings, so reading
+    it again costs a render, not a read; an unchanged page is a 304.
+  - One refresh at a time; it backs off when the Desk doesn't answer and pauses while the tab is hidden. A region
+    holding the focus is left alone (and the page is asked for again next time).
+  - Every page still works without JavaScript.
 - desk.md's "not real time" and its `localhost`-only Host check are superseded by this document and fleet.md §4.
 
 ## 6. Build order (for all three designs)
@@ -157,16 +159,19 @@ Each step is one or more PRs, each landing with its own review and green CI.
      `repos` stays the checkouts on this machine, and `time_zone` the company's;
    - pages that name the machine instead of "this machine". Records are stamped with their machine when they leave
      it (the factory agent's reports, step 4).
-2. **Readings:**
-   - the store, the reader registry and the watcher loop;
-   - `Kept` folded in;
-   - `ui.reading`;
-   - every Desk page's reads moved onto readers.
+2. **Readings**, built 2026-12-05:
+   - `engine/readings.py`: the readers table (source, fresh, stale, retry, declared once), `Reading` with its age
+     and staleness, `Stamped` for a source that keeps its own time; `desk/kept.py` folded in;
+   - `ui.reading` (a value with how current it is; quiet in tables), `ui.as_of` (once per section), `ui.live`
+     (a read-only region kept current by desk.js, unchanged pages answered with 304);
+   - every Desk read on readers: GitHub, CI, flow spend, costs.
+
+   The persisted store and the watcher loop arrive with their first watched reader (machines' reports, step 4,
+   the first user of `Stamped`; instances' health, step 5): nothing is built before something needs it.
 3. **The API:**
    - the route table, view types with `to_json`, tokens and scopes, preview and act, idempotency;
    - every existing read and action on it (projects, flows, runs, decisions, CI, costs, engine);
-   - the coverage test;
-   - live regions.
+   - the coverage test.
 4. **The CLI through the API** from any machine, joining, the factory agent and the Fleet page (fleet.md §5).
 5. **Production, read-only** (deployments.md):
    - the model with environments, instances, places, services and waves;

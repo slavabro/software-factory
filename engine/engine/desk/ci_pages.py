@@ -13,8 +13,10 @@ from itertools import permutations
 from typing import Any, TypeAlias
 from urllib.parse import urlencode
 
-from engine.desk.kept import Read
-from engine.desk.pages import (Col, actions, ago, project_label, confirm_button, confirm_page, details, e, empty, info, layout, lede,
+from engine import readings
+from engine.readings import Reading
+from engine.desk.pages import shown as with_age
+from engine.desk.pages import (Col, actions, ago, as_of, live_region, project_label, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
 from engine.factory import ci_model, ci_view, ci_words, ui_fmt
 from engine.settings import EngineSettings
@@ -52,7 +54,7 @@ def duration(seconds: float | None) -> str:
 
 
 def progress(view: View | None) -> str:
-    """The run's stages in order, each by its name with its state's shape: `Checks ✓ → Tests ▶ running → ◆ CI OK ✓`.
+    """The run's stages in order, each by its name with its state's shape: `Checks ✓ → Tests ▶ running → CI OK ◆` (the gate last, its diamond after its name so the state's shape stands alone).
     A stage that passed shows its shape; any other says its state in a word too."""
     if view is None:
         return '<span class="note">—</span>'
@@ -61,7 +63,7 @@ def progress(view: View | None) -> str:
     steps = []
     for st in view.stages:
         key = STATE_KEY[st.state]
-        name = ("◆ " + (st.checks[0].name if len(st.checks) == 1 else st.name)) if st.gate else st.name
+        name = ((st.checks[0].name if len(st.checks) == 1 else st.name) + " ◆") if st.gate else st.name
         word = "" if st.state is State.PASSED else f" {ci_words.words.status(key).word.lower()}"
         steps.append(f'<span class="step{" gate" if st.gate else ""}" data-state="{e(key)}">{mark(key, name + word)}'
                      "</span>")
@@ -111,16 +113,15 @@ def shown(snap: Snapshot) -> list[Pipeline]:
 
 # ---- every project ---------------------------------------------------------------------------------------------------
 
-def ci_page(settings: EngineSettings, rows: list[tuple[str, Read[Snapshot]]], now: float) -> str:
+def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]], now: float) -> str:
     """Every project's CI: where it runs and why, its order, what is stuck; then the newest runs across them."""
     projects, pipes, healthy, stuck = [], [], 0, 0
     for name, read in rows:
         snap = read.value
         if snap is None:
-            projects.append([link(project_url(name), project_label(name)), mark("unknown") + f' <span class="note">'
-                             f'{e(read.error or "not read yet")}</span>', "", "", ""])
+            projects.append([link(project_url(name), project_label(name)), with_age(read, "").strip(), "", "", ""])
             continue
-        stale = f' <span class="note">(last read {e(ago(read.age()))}: {e(read.error)})</span>' if read.error else ""
+        stale = with_age(read, "", quiet=True)
         h = snap.health.get(snap.current)
         healthy += bool(h and h.ok)
         stuck += len(snap.stuck)
@@ -136,10 +137,11 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Read[Snapshot]]], no
     pipes.sort(key=lambda x: x[2].created or 0.0, reverse=True)
     said = (f"{plural(len(rows), 'project')}, CI on a healthy target for {healthy}; "
             + (f"{plural(stuck, 'job')} stuck." if stuck else "nothing is stuck."))
-    body = lede(e(said)) + table([Col("Project", phone=False), Col("Runs on"), Col("Order"), Col("Stuck"),
-                                  Col("Own runners online", num=True)], projects)
+    body = lede(e(said)) + as_of(*(read for _, read in rows)) + table(
+        [Col("Project", phone=False), Col("Runs on"), Col("Order"), Col("Stuck"), Col("Own runners online", num=True)],
+        projects)
     body += part("Runs", pipelines_table(pipes[:ALL_SHOWN], now, with_project=True), info(PIPELINES_INFO))
-    return layout("CI", "/ci", settings, None, body)
+    return layout("CI", "/ci", settings, None, live_region("ci", readings.every(*(r for _, r in rows)), body))
 
 
 def pipelines_table(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with_project: bool = False) -> str:
@@ -167,38 +169,39 @@ def orders(targets: list[str]) -> list[tuple[str, ...]]:
     return [p for p in out if len(p) in (1, len(targets))]
 
 
-def ci_project_page(settings: EngineSettings, name: str, read: Read[Snapshot], form: str, note: str,
+def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot], form: str, note: str,
                     now: float) -> str:
     crumbs = f'<p class="crumbs">{link("/ci", "CI")} ›</p>'
-    snap = read.value
-    if snap is None:
-        body = f'<p class="alert">{mark("unknown")} {e(read.error or "not read yet")}</p>'
-        return layout(f"{project_label(name)} · CI", "/ci", settings, None, body, crumbs)
-    stale = (f'<p class="alert">{mark("unknown", "Not current")} the last read failed {e(ago(read.age()))}: '
-             f"{e(read.error)}</p>" if read.error else "")
+    snap, often = read.value, readings.every(read)
+    if snap is None:  # nothing read yet: the page keeps asking, and shows the CI once it is read
+        return layout(f"{project_label(name)} · CI", "/ci", settings, None, live_region("ci-now", often, as_of(read)),
+                      crumbs)
     note_line = f'<p class="alert">{mark("unknown", "Note")} {e(snap.error)}</p>' if snap.error else ""
-    body = note + stale + note_line + lede(finding(snap))
-    body += targets_section(snap, name, form)
-    body += settings_section(snap, name, form)
+    body = note + live_region("ci-now", often, note_line + lede(finding(snap)) + as_of(read))
+    body += targets_section(snap, name, form, often)
+    body += settings_section(snap, name, form)  # forms are never in a live region: nothing moves under a click
     if snap.stuck:
         body += stuck_section(snap, name, form)
-    body += part("Runs", pipelines_table([(name, snap, p) for p in shown(snap)[:SHOWN]], now))
+    rest = part("Runs", pipelines_table([(name, snap, p) for p in shown(snap)[:SHOWN]], now))
     if snap.runners:
-        body += part("Own runners", table(
+        rest += part("Own runners", table(
             [Col("Runner", phone=False), Col("State"), Col("Now"), Col("Labels")],
             [[f"<code>{e(r.name)}</code>", mark("passed", "Online") if r.online else mark("stuck", "Offline"),
               "busy" if r.busy else "idle", f'<span class="note">{e(", ".join(r.labels))}</span>'] for r in snap.runners]))
     if snap.moves:
         items = "".join(f"<li><span class=\"note\">{e(m.get('at', ''))} · {e(m.get('who', ''))}</span> "
                         f"{e(ci_words.move_words(m))}</li>" for m in snap.moves)
-        body += part("Changes", f'<ul class="plain">{items}</ul>')
-    body += mechanics([("CI system", e(snap.provider)),
+        rest += part("Changes", f'<ul class="plain">{items}</ul>')
+    rest += mechanics([("CI system", e(snap.provider)),
                        ("Gate", e(snap.gate) if snap.gate else "none named ([ci] gate)"),
                        ("Order from", "the Desk (live)" if snap.order_source == "live" else ".factory.toml")])
+    body += live_region("ci-runs", often, rest)
     return layout(f"{project_label(name)} · CI", "/ci", settings, None, body, crumbs)
 
 
-def targets_section(snap: Snapshot, name: str, form: str) -> str:
+def targets_section(snap: Snapshot, name: str, form: str, every: float) -> str:
+    """Where CI runs: the targets' table kept current (a live region); the order's buttons outside it, so nothing
+    moves under a click."""
     rows = []
     for tname, t in snap.targets.items():
         labels = t.label or " / ".join(dict.fromkeys(t.light + t.heavy))
@@ -234,7 +237,7 @@ def targets_section(snap: Snapshot, name: str, form: str) -> str:
         choose = (f'<h3>The order {why}</h3>{actions("", *buttons)}'
                   '<p class="note">Also <code>factory ci use pool,hosted</code> in the project\'s checkout.</p>')
     tbl = table([Col("Target", phone=False), Col("Order"), Col("Health")], rows)
-    return part("Where CI runs", tbl + choose)
+    return part("Where CI runs", live_region("ci-targets", every, tbl) + choose)
 
 
 SETTINGS_INFO = ("Saved as one PR to the project's .factory.toml ([ci]), which applies once you merge it; the order "

@@ -20,12 +20,9 @@ from typing import Any, TypeVar
 
 from engine.factory import config
 
-from .kept import Kept
-from .kept import Read as Read  # the pages' type for a kept read
+from engine.readings import Reading, Readings
 
 GH_TIMEOUT = 15  # seconds a `gh` call may take
-FRESH = 600  # a good read is kept this long
-RETRY = 60  # a failed read is tried again after this long
 GIT_TIMEOUT = 10
 FACTORY_BRANCH = "factory/"  # the branches factory runs push (sfactory/guard.py holds runs to them)
 PIN_ERE = r"software-factory(\.git)?(@|/archive/)[0-9a-f]{7,40}"  # for git grep -E
@@ -59,8 +56,8 @@ class PR:
 
 @dataclass(frozen=True)
 class RepoGitHub:
-    ci: Read[CI]
-    prs: Read[tuple[PR, ...]]
+    ci: Reading[CI]
+    prs: Reading[tuple[PR, ...]]
 
 
 def run_gh(root: Path, *args: str) -> Any:
@@ -139,13 +136,14 @@ def factory_pins(root: Path) -> tuple[str, ...] | None:
 
 
 class GitHub:
-    """The per-repo `gh` reads, kept and refreshed behind the pages (kept.py), shared by the desk's request threads."""
+    """The per-repo `gh` reads, kept and refreshed behind the pages (engine/readings.py: `github.ci`, `github.prs`),
+    shared by the desk's request threads."""
 
-    def __init__(self, fresh: float = FRESH, retry: float = RETRY, background: bool = True) -> None:
-        self._kept: Kept[Any] = Kept(fresh, retry, background)
+    def __init__(self, readings: Readings | None = None, background: bool = True) -> None:
+        self._readings = readings or Readings(background)
         self._fetchers: dict[tuple[str, str], Callable[[], Any]] = {}
 
-    def _get(self, root: Path, kind: str, fetch: Callable[[Path], T]) -> Read[T]:
+    def _get(self, root: Path, kind: str, fetch: Callable[[Path], T]) -> Reading[T]:
         key = (str(root), kind)
 
         def read() -> T:
@@ -157,14 +155,14 @@ class GitHub:
                 raise GhError(f"could not read: {e}"[:200]) from e
 
         self._fetchers[key] = read
-        got: Read[T] = self._kept.get(key, read)
+        got: Reading[T] = self._readings.get(f"github.{kind}", key, read)
         return got
 
     def forget(self, root: Path) -> None:
         """Read a repo's GitHub again behind the pages (after a change opened a PR there)."""
         for key, read in list(self._fetchers.items()):
             if key[0] == str(root):
-                self._kept.refresh(key, read)
+                self._readings.of(f"github.{key[1]}").refresh(key, read)
 
     def repo(self, root: Path) -> RepoGitHub:
         return RepoGitHub(self._get(root, "ci", read_ci), self._get(root, "prs", read_prs))

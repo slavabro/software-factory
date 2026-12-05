@@ -35,6 +35,7 @@ from engine.desk import pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, make_server
+from engine.readings import Kept, Reader, Readings
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
@@ -108,8 +109,8 @@ class RenderTest(unittest.TestCase):
     def test_agent_written_text_renders_escaped(self):
         live = pages.Live(snapshot((schedule(True, note=SCRIPT),)), pollers={"b1": NOW})
         runs = [flow_run("failed", task=SCRIPT), flow_run(None, task=SCRIPT, event=SCRIPT)]
-        gh = repos.RepoGitHub(repos.Read(repos.CI("failing", "abc", "https://x/1", (SCRIPT,)), 1.0),
-                              repos.Read((repos.PR(7, SCRIPT, "https://x/7", "factory/qa/x", False),), 1.0))
+        gh = repos.RepoGitHub(repos.Reading(repos.CI("failing", "abc", "https://x/1", (SCRIPT,)), 1.0),
+                              repos.Reading((repos.PR(7, SCRIPT, "https://x/7", "factory/qa/x", False),), 1.0))
         for html in (pages.overview(self.settings, live, {"/r/demo": gh}, {}, "f", runs=runs),
                      pages.projects(self.settings, live, {"/r/demo": gh}, {}),
                      pages.runs_page(self.settings, runs),
@@ -138,19 +139,22 @@ class RenderTest(unittest.TestCase):
         failing = schedule(True, note="paused after 3 failed runs in a row; last: run qa-1", process="upgrade")
         html = pages.needs_you(snapshot((new, failing)), "f")
         self.assertIn("demo · qa", html)
-        self.assertIn("until its first run by hand", html)
+        self.assertIn("waits for a first run by hand", html)
         self.assertIn("demo · upgrade", html)
         self.assertIn("paused after 3 failed runs in a row; last: run qa-1", html)
         self.assertIn("Nothing needs you", pages.needs_you(snapshot((schedule(False),))))
 
     def test_a_gh_failure_reads_unknown_with_the_reason_and_the_last_value(self):
-        never = pages.ci_mark(repos.Read(error="gh failed: no network"))
+        never = pages.ci_mark(repos.Reading(error="gh failed: no network"))
         self.assertIn('data-state="unknown"', never)
         self.assertIn("gh failed: no network", never)
-        stale = pages.ci_mark(repos.Read(repos.CI("passing"), time.time() - 1500, "gh took longer than 15 s"))
-        self.assertIn('data-state="unknown"', stale)
-        self.assertIn("last: passing, 25 min ago", stale)
-        self.assertIn('data-state="unknown"', pages.prs_html(repos.Read(error="gh failed")))
+        failed = repos.Reading(repos.CI("passing"), time.time() - 1500, "gh took longer than 15 s")
+        self.assertNotIn("15 s", pages.ci_mark(failed))  # in a table: the shape and word; the section says why once
+        stale = pages.ci_mark(failed, quiet=False)
+        self.assertIn("Passing", stale)  # the last good value, still shown
+        self.assertIn("Not current", stale)
+        self.assertIn("read 25 min ago; the last try failed: gh took longer than 15 s", stale)
+        self.assertIn('data-state="unknown"', pages.prs_html(repos.Reading(error="gh failed")))
 
     def test_what_started_a_run_and_the_schedule_in_words(self):
         self.assertIn("engine · pr.merged", pages.flow_runs_html([flow_run(event="pr.merged")], self.settings))
@@ -165,8 +169,7 @@ class KeptTest(unittest.TestCase):
     """A page waits only for a read it has never made; after that it gets the last answer at once."""
 
     def test_only_the_first_read_waits_and_a_stale_one_is_refreshed_behind_the_page(self):
-        from engine.desk.kept import Kept
-        kept: Kept[int] = Kept(fresh=0)  # every read is stale at once
+        kept: Kept[int] = Kept(Reader("t", "a test", fresh=0, stale=60))  # every read is due again at once
         calls, gate = [], threading.Event()
 
         def fetch() -> int:
@@ -188,8 +191,7 @@ class KeptTest(unittest.TestCase):
         self.assertEqual((kept.peek("k").value, len(calls)), (2, 2))
 
     def test_a_failed_refresh_keeps_the_last_answer_with_why(self):
-        from engine.desk.kept import Kept
-        kept: Kept[str] = Kept(fresh=0, background=False)
+        kept: Kept[str] = Kept(Reader("t", "a test", fresh=0, stale=60), background=False)
         self.assertEqual(kept.get("k", lambda: "good").value, "good")
 
         def broken() -> str:
@@ -217,7 +219,8 @@ class GitHubReadTest(unittest.TestCase):
         self.assertEqual(repos.ci_from_runs([]).state, "none")
 
     def test_a_failed_read_keeps_the_last_value_and_is_cached(self):
-        gh = repos.GitHub(fresh=0, retry=3600, background=False)
+        quick = {k: Reader(k, "GitHub", fresh=0, stale=60, retry=3600) for k in ("github.ci", "github.prs")}
+        gh = repos.GitHub(Readings(background=False, readers=quick))
         with mock.patch.object(repos, "run_gh", return_value=[]), \
              mock.patch.object(repos, "default_branch", return_value="main"):
             first = gh.repo(self.root)
@@ -292,7 +295,8 @@ class Served:
         self.cookie = ""
 
     def get(self, target: str, host: str | None = None, cookie: str | None = None, method: str = "GET",
-            origin: str | None = None, body: bytes = b"") -> tuple[int, dict[str, str], str]:
+            origin: str | None = None, body: bytes = b"", headers: dict[str, str] | None = None,
+            ) -> tuple[int, dict[str, str], str]:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         conn.putrequest(method, target, skip_host=True)
         conn.putheader("Host", host or f"localhost:{self.port}")
@@ -300,6 +304,8 @@ class Served:
             conn.putheader("Cookie", cookie if cookie is not None else self.cookie)
         if origin is not None:
             conn.putheader("Origin", origin)
+        for key, value in (headers or {}).items():
+            conn.putheader(key, value)
         if method == "POST":
             conn.putheader("Content-Type", "application/x-www-form-urlencoded")
             conn.putheader("Content-Length", str(len(body)))
@@ -729,7 +735,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                 overview = await self.page("/")
                 self.assertIn("<span>Engine running</span>", overview)
                 self.assertIn("demo · qa", overview)  # needs you: new, paused until a first run by hand
-                self.assertIn("until its first run by hand", overview)
+                self.assertIn("waits for a first run by hand", overview)
                 self.assertIn('data-state="done"', overview)  # recent runs, from the run log
                 self.assertIn("gh failed: no network", overview)  # CI and PRs unknown, the page still renders
 

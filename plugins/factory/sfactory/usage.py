@@ -460,7 +460,8 @@ def _where(con: sqlite3.Connection, cwds: Iterable[str]) -> dict[str, Where]:
     new = [(c, resolve_repo(c)) for c in set(cwds) - set(known)]
     con.executemany("INSERT OR REPLACE INTO repos VALUES(?,?,?,?)", [(c, w.repo, w.capability, w.root) for c, w in new])
     known.update(new)
-    return known
+    same = identity.canonical({w.repo for w in known.values()})
+    return {c: Where(same.get(w.repo, w.repo), w.capability, w.root) for c, w in known.items()}
 
 
 def known_projects(db: Path | None = None) -> dict[str, str | None]:
