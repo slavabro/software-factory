@@ -848,30 +848,30 @@ body:has(.bview) .wrap{max-width:min(1760px,calc(100vw - 48px))}
 body:has(.pgrid) .wrap{max-width:min(1440px,calc(100vw - 48px))}
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin-top:8px;
 align-items:start}
-.pcard{display:grid;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px 14px;
+.pcard{display:grid;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;
 box-shadow:0 1px 2px var(--shadow)}
 .pcard:hover{border-color:var(--ink)}
 .pcard.waits{border-left:3px solid var(--warn)}
-.pcard h2{margin:0;font-family:var(--serif);font-size:19px;font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+.pcard h2{margin:0;font-family:var(--serif);font-size:var(--size-finding);font-weight:600;line-height:1.25;overflow-wrap:anywhere}
 .pcard h2 a{color:var(--fg);text-decoration:none}
 .pcard h2 a:hover,.pcard h2 a:focus-visible{text-decoration:underline}
 .pcard p{margin:0}
 .phead{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
-.phead .note{font-size:12px;white-space:nowrap}
+.phead .note{font-size:var(--size-label);white-space:nowrap}
 .psource{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pclamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
-.pline{font-size:13px;overflow-wrap:anywhere}
+.pline{font-size:var(--size-note);overflow-wrap:anywhere}
 .pline a{color:var(--fg)}
 .pfigs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--border);
 border-bottom:1px solid var(--border);padding:6px 0}
 .pfig{display:grid;gap:0;padding-right:6px}
 .pfig+.pfig{padding-left:8px;border-left:1px solid var(--border)}
-.pnum{font-family:var(--serif);font-size:20px;line-height:1.2;font-variant-numeric:tabular-nums}
+.pnum{font-family:var(--serif);font-size:var(--size-finding);line-height:1.2;font-variant-numeric:tabular-nums}
 .pnum a{color:inherit;text-decoration:none}
 .pnum a:hover,.pnum a:focus-visible{text-decoration:underline}
-.plabel{font-size:12px;color:var(--muted);line-height:1.25}
+.plabel{font-size:var(--size-label);color:var(--muted);line-height:1.25}
 .pfig.zero .pnum{color:var(--muted)}
-.pways{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
+.pways{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:var(--size-note)}
 .bhead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:6px 0 8px}
 .btools{margin-left:auto;display:flex;gap:10px;align-items:center}
 a.button{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border-radius:var(--radius);background:var(--fg);
