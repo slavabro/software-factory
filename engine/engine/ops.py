@@ -1563,6 +1563,23 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
     return out
 
 
+def flow_step_names(settings: EngineSettings, project: str) -> dict[str, dict[str, str]]:
+    """Every flow of the project as merged on its default branch: process id → {step id → the step's name}, a
+    parallel step's steps included (factory_flow.plan, as open_flow_runs names a run's step). A process that can't be
+    planned is left out; a project the engine doesn't serve is an OpError."""
+    root = next((root for root, name in flow_acts.repo_refs(settings) if name == project), None)
+    if root is None:
+        raise OpError(f"no repo the engine serves is project {project}")
+    out: dict[str, dict[str, str]] = {}
+    with flow_acts.merged(FlowRef(repo=str(root), project_id=project, process="")) as merged:
+        for pid in merged.processes:
+            try:
+                out[pid] = {str(x["id"]): str(x["name"]) for x in factory_flow.plan(merged, pid)}
+            except Exception:  # noqa: BLE001 — a process that can't be planned keeps its ids, said by the page
+                continue
+    return out
+
+
 ANSWERED_DAYS = 7  # how far back the Inbox lists what was answered
 
 

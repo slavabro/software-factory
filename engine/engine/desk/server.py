@@ -345,6 +345,7 @@ class Desk:
         for _, name in ops.ci_projects(settings):
             self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
             self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
+            self.readings.of("flow.steps").refresh(name, partial(ops.flow_step_names, settings, name))
         self.readings.of("production").refresh("all", partial(self.production_read, settings))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
@@ -378,6 +379,8 @@ class Desk:
             runs=runs, runs_error=runs_error,
             running={name: self.readings.ask("flow.runs", name, partial(ops.open_flow_runs, settings, name))
                      for name in projects},  # each project's open runs, named, as the production console reads them
+            steps={name: self.readings.ask("flow.steps", name, partial(ops.flow_step_names, settings, name))
+                   for name in projects},  # each flow's step names, read behind the page
             ci={name: self.readings.ask("ci.snapshot", name, partial(ops.ci_snapshot, settings, name))
                 for name in projects},  # the engine's projects (ops.ci_projects, without reading each repo again)
             costs=self.readings.ask("costs", "costs", lambda: ops.costs_view(settings)),

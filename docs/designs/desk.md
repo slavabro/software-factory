@@ -159,7 +159,7 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
   state without the page that owns that change.
 - **Reads**: every slow read is a reading (platform.md §5) kept behind the page and made as the Desk starts (`warm`):
   CI and PRs, each project's CI snapshot (its queue, stuck jobs, runners), production with each environment's next
-  release decided (its rollout runs read from the engine, behind the page), the costs, each project's backlog counts. The Overview never waits for one it has not got
+  release decided (its rollout runs read from the engine, behind the page), the costs, each project's backlog counts (with its tasks' titles, which name a run on a task), each project's flows' step names (`flow.steps`: Time per step names steps, never ids; "—" with why while they can't be read). The Overview never waits for one it has not got
   yet (`Kept.ask`): that window says "Reading…" and fills in when its live region is read again; each project's open
   runs are a reading too. The run log's 14 days and the action log are local files. A read that fails says "Couldn't
   read" with its reason where its figure would be, never a zero; a part read from only some projects says "N of M

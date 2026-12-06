@@ -81,6 +81,7 @@ class Reads:
     runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last TREND_DAYS, newest first
     runs_error: str = ""  # why the run log couldn't be read ("" when it could): its runs are unknown, never none
     running: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its open runs (ops.FlowRunNow), named
+    steps: dict[str, Reading[Any]] = field(default_factory=dict)  # project → process → step id → name (ops.flow_step_names)
     ci: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its CI snapshot (sfactory/ci/model.py)
     costs: Reading[Any] | None = None  # ops.CostsView
     production: Reading[Any] | None = None  # production.Production
@@ -154,6 +155,34 @@ def flow_name(r: Reads, project: str, process: str) -> str:
     snap = r.live.snap
     repo = next((x for x in snap.repos if x.project == project), None) if snap else None
     return str(repo.processes.get(process, process)) if repo else process
+
+
+def task_titles(r: Reads) -> dict[tuple[str, str], str]:
+    """(project, task key) → the task's title, from the boards read so far."""
+    return {(p, k): t for p, read in r.backlog.items() if isinstance(read.value, Tasks)
+            for k, t in read.value.titles.items()}
+
+
+def step_name(r: Reads, project: str, process: str, step: str) -> str | None:
+    """A step as its flow names it; None while its project's flows aren't read (or couldn't be): never its id."""
+    read = r.steps.get(project)
+    names = read.value if read is not None else None
+    if names is None:
+        return None
+    return str(names.get(process, {}).get(step) or step)
+
+
+def names_note(r: Reads, projects: list[str]) -> str:
+    """Why a step shows "—": its project's flows couldn't be read (and why), are being read, or aren't served here."""
+    reads = [r.steps.get(p) for p in projects]
+    failed = next((x.error for x in reads if x is not None and x.value is None and x.error), "")
+    if failed:
+        return f'<p class="note">— : the step names couldn’t be read: {e(failed)}</p>'
+    if any(x is not None and x.value is None for x in reads):
+        return f'<p class="note">— : {mark("queued", "Reading…")} the step names</p>'
+    if any(x is None for x in reads):
+        return '<p class="note">— : a project the engine doesn’t serve here, so its step names aren’t read</p>'
+    return ""
 
 
 def several_projects(r: Reads) -> bool:
@@ -541,8 +570,8 @@ def flow_html(r: Reads) -> str:
     rail = str(ui.rail([ui.Stage(s.name, s.href, s.figure, s.note, " ".join(
         x for x in (s.stuck, mark("bottleneck") if s is longest else "") if x)) for s in found],
         "Where work is now, from the backlog to production"))
-    failed = [s.name.lower() for s in found if s.failed]
-    said = (f"Work has waited longest at {longest.name.lower()}: {age(longest.oldest)}." if longest
+    failed = [s.name for s in found if s.failed]
+    said = (f"Work has waited longest at {longest.name}: {age(longest.oldest)}." if longest
             else "Nothing is waiting where it could be read." if failed else "Nothing is waiting anywhere.")
     if failed:
         said += f" Couldn’t read {', '.join(failed)}."
@@ -602,7 +631,7 @@ def waiting_part(r: Reads, settings: EngineSettings, form: str) -> str:
         return ""
     more = len(r.waiting) - WAITING_SHOWN
     rest = f'<p>{link(pages.INBOX, plural(more, "more decision") + " in the Inbox")}</p>' if more > 0 else ""
-    return inbox_html(r.waiting[:WAITING_SHOWN], settings, form) + rest
+    return inbox_html(r.waiting[:WAITING_SHOWN], settings, form, titles=task_titles(r)) + rest
 
 
 def needs_html(broken: list[Problem]) -> str:
@@ -754,7 +783,7 @@ def projects_html(r: Reads, settings: EngineSettings) -> str:
                         Col("Release"), Col("Production"), Col("Flows"), Col("Tasks")], rows,
                        empty_text="No repos yet: add one on Projects.", foot=foot if rows else None))
     return (f'<section class="part"><h2>{link("/projects", "Projects")}</h2><p class="note">{e(census(r))}</p>'
-            + live_region("projects", readings.every(*reads), (as_of(*reads) if reads else "") + tbl) + "</section>")
+            + live_region("projects", readings.every(*reads), (as_of(*reads, now=r.now) if reads else "") + tbl) + "</section>")
 
 
 # ---- the trends: small charts of the last 14 days -----------------------------------------------------------------
@@ -848,7 +877,7 @@ def spend_trend(r: Reads) -> str:
         budget = '<span class="note">No budgets set: they live in <code>[[budgets]]</code> (Costs says how).</span>'
     fact = usd(c.today) + (f' <span class="note">today · a usual day {usd(usual)}</span>' if usual is not None
                            else ' <span class="note">today</span>')
-    return tile("Spend per day", "/costs", chart + key + f"<p>{budget}</p>" + as_of(read), fact=fact)
+    return tile("Spend per day", "/costs", chart + key + f"<p>{budget}</p>" + as_of(read, now=r.now), fact=fact)
 
 
 def ci_trend(r: Reads) -> str:
@@ -859,7 +888,7 @@ def ci_trend(r: Reads) -> str:
     reads = list(r.ci.values())
     if (got := unread(reads)) is not None:
         return tile("CI minutes per run", "/ci", f"<p>{got[0]} <span class=\"note\">{got[1]}</span></p>"
-                    if got[1] else as_of(*reads))
+                    if got[1] else as_of(*reads, now=r.now))
     pipes = sorted((p for snap in snapshots(r) for p in snap.pipelines if p.state in ("passed", "failed")
                     and p.took() is not None), key=lambda p: p.created or 0)[-CI_SHOWN:]
     if len(pipes) < FEW:
@@ -878,7 +907,7 @@ def ci_trend(r: Reads) -> str:
             f'{plural(failed, "run")} failed of {len(pipes)}.</p>')
     fact = (f'{ui_fmt.duration(usual)} <span class="note">a usual run · the newest {len(pipes)}</span>'
             if usual is not None else "—")
-    return tile("CI minutes per run", "/ci", chart + key + note + as_of(*reads), fact=fact)
+    return tile("CI minutes per run", "/ci", chart + key + note + as_of(*reads, now=r.now), fact=fact)
 
 
 def steps_trend(r: Reads) -> str:
@@ -901,14 +930,18 @@ def steps_trend(r: Reads) -> str:
     for (project, process, step), took in spent.items():
         note = (f"{ui_fmt.share(sum(took), whole)} · {plural(len(took), 'time')}"
                 + (" · one still open" if (project, process, step) in open_steps else ""))
-        rows.append((f'{e(step)} <span class="note">{e(flow_name(r, project, process))}</span>', sum(took), e(note)))
+        named = step_name(r, project, process, step)
+        rows.append((f'{e(named or "—")} <span class="note">{e(flow_name(r, project, process))}</span>', sum(took),
+                     e(note)))
     rows.sort(key=lambda x: -x[1])
-    step = max(spent, key=lambda k: sum(spent[k]))[2]
-    fact = f'{e(step)} <span class="note">took the most, {e(str(ui_fmt.share(rows[0][1], whole)))}</span>'
+    project, process, step = max(spent, key=lambda k: sum(spent[k]))
+    top = step_name(r, project, process, step)
+    fact = f'{e(top or "—")} <span class="note">took the most, {e(str(ui_fmt.share(rows[0][1], whole)))}</span>'
     few = (f'<p class="note">From {plural(len(r.runs), "run")}: too few to say what is usual.</p>'
            if len(r.runs) < FEW else "")
+    names = names_note(r, sorted({p for p, _, _ in spent}))
     return tile("Time per step", "/runs", str(ui.shares(rows[:STEPS_SHOWN], f"Share of flow time per step, the last "
-                                                        f"{TREND_DAYS} days")) + few, fact=fact)
+                                                        f"{TREND_DAYS} days")) + names + few, fact=fact)
 
 
 # ---- the windows --------------------------------------------------------------------------------------------------
@@ -978,7 +1011,8 @@ def planned_windows(r: Reads) -> list[str]:
 
 def page(settings: EngineSettings, r: Reads, form: str = "", notice: str = "") -> str:
     broken = problems(r, settings, form)
-    slow = [x for x in (r.costs, r.production, *r.ci.values(), *r.backlog.values(), *r.running.values()) if x]
+    slow = [x for x in (r.costs, r.production, *r.ci.values(), *r.backlog.values(), *r.running.values(),
+                                *r.steps.values()) if x]
     every = readings.every(*slow)
     head = live_region("now", every, lede(e(finding(r, settings, broken))) + vitals(r, settings, broken, form))
     flow = live_region("flow", every, flow_html(r))

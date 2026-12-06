@@ -24,6 +24,7 @@ from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
 from engine.factory import deploy_policy, identity, install, outputs, runlog, sdlc, status, ui, ui_fmt
+from engine.factory import targets as factory_targets
 from engine.settings import NAMESPACE, EngineSettings
 
 RECENT_RUNS = 20  # on the runs page
@@ -98,12 +99,13 @@ def shown(read: Reading[Any], value_html: str, quiet: bool = False) -> str:
     return str(ui.reading(value_html, read.age(), read.error, read.stale(), read.source, quiet))
 
 
-def as_of(*reads: Reading[Any]) -> str:
-    """When a section's live values were read: the one that says the most (failed, then stale, then oldest)."""
+def as_of(*reads: Reading[Any], now: float | None = None) -> str:
+    """When a section's live values were read: the one that says the most (failed, then stale, then oldest), its age
+    taken at `now` (the page's own moment; the clock when None)."""
     if not reads:
         return ""
-    worst = max(reads, key=lambda r: (r.read_at is None, bool(r.error), r.stale(), r.age() or 0.0))
-    return str(ui.as_of(worst.age(), worst.source, worst.error, worst.stale()))
+    worst = max(reads, key=lambda r: (r.read_at is None, bool(r.error), r.stale(now), r.age(now) or 0.0))
+    return str(ui.as_of(worst.age(now), worst.source, worst.error, worst.stale(now)))
 
 
 def live_region(region: str, every: float, body: str) -> str:
@@ -439,16 +441,30 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
 OUTCOME_LABELS = {"approved": "Approve", "changes": "Ask for changes", "rejected": "Reject", "timeout": "Let it lapse"}
 
 
-def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str = "", linked: bool = True) -> str:
+def subject_html(project: str, target: str, subject: str, title: str = "") -> str:
+    """What a run is on, as a page names it: a task by its title (else "#12" while it isn't read), linked to the task
+    on its Backlog; anything else by its target's display."""
+    tgt = factory_targets.BY_KEY.get(target)
+    words = title or (str(tgt.display(subject)) if tgt else subject)
+    if target == "task" and subject:
+        return link("/backlog?" + urlencode({"project": project, "task": subject}), words)
+    return e(words)
+
+
+def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str = "", linked: bool = True,
+               titles: dict[tuple[str, str], str] | None = None) -> str:
     """Waiting for you: every decision a flow run waits for, oldest first, each with what it takes to decide and its
-    answers as buttons (one click; the run goes on at once). A run in a developer's session is answered there."""
+    answers as buttons (one click; the run goes on at once). A run in a developer's session is answered there.
+    `titles`: (project, task key) → the task's title, where the page has read them."""
     if not items:
         return ""  # the page's finding says nothing waits
     rows = ""
     for i in items:
         since = since_words(i.get("since"))
+        on = (" · " + subject_html(i["project"], i.get("target", ""), i["subject"],
+                                   (titles or {}).get((i["project"], i["subject"]), ""))) if i.get("subject") else ""
         head = (f'<div class="row"><strong>{e(i["step_name"])}</strong> <span class="note">· {e(i["name"])} · '
-                f'{e(i["project"])}{" · " + e(i["subject"]) if i.get("subject") else ""} · waiting {e(since)}</span></div>')
+                f'{e(project_label(i["project"]))}{on} · waiting {e(since)}</span></div>')
         shows = f'<p class="note">{e(i["shows"])}</p>' if i.get("shows") else ""
         brief_link = link(decide_url(i["run"], i["step"]), "Review and approve…" if i.get("boxes") else "Open the brief")
         if i.get("executor") != "engine":
