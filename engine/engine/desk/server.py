@@ -547,12 +547,18 @@ class Desk:
 
     @staticmethod
     def project_backlog(settings: EngineSettings, project_id: str) -> backlog_pages.ProjectBacklog:
-        if not backlog.has_tracker(settings, project_id):
-            return backlog_pages.ProjectBacklog(project_id, None)
         try:
-            return backlog_pages.ProjectBacklog(project_id, backlog.board(settings, project_id, factory_board.Filters()))
-        except ops.OpError as err:
-            return backlog_pages.ProjectBacklog(project_id, None, str(err))
+            return backlog_pages.ProjectBacklog(project_id, backlog.board_if_any(settings, project_id,
+                                                                                 factory_board.Filters()))
+        except Exception as err:  # noqa: BLE001 — one project that can't be read shows why; the others still show
+            return backlog_pages.ProjectBacklog(project_id, None, str(err) or type(err).__name__)
+
+    def backlogs(self, settings: EngineSettings, names: list[str]) -> list[backlog_pages.ProjectBacklog]:
+        """Every project's backlog at once, so the page waits for the slowest project, not the sum."""
+        if not names:
+            return []
+        with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
+            return list(pool.map(lambda n: self.project_backlog(settings, n), names))
 
     def backlog_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
         """A project's backlog (board, list, plan, a task's details), its new-task form, its Tasks settings; with no
@@ -560,8 +566,7 @@ class Desk:
         project_id = args.get("project", "")
         known = [name for _, name in flow_acts.repo_refs(settings)]
         if path == "/backlog" and not project_id:
-            return Response(200, backlog_pages.backlog_index(settings, [self.project_backlog(settings, p)
-                                                                         for p in known]))
+            return Response(200, backlog_pages.backlog_index(settings, self.backlogs(settings, known)))
         if project_id not in known:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
         if path == "/backlog" and not backlog.has_tracker(settings, project_id):

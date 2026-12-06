@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 from engine.backlog import BoardView, Plan, SettingsView, runnable
 from engine.desk.pages import flow_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
-                               link, mark, mechanics, notice, part, plural, post_form, project_label, strip, table)
+                               link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import board as factory_board
 from engine.factory import tasks_port
 from engine.settings import EngineSettings
@@ -522,7 +522,7 @@ def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, arg
     new = f'<a class="button" href="{e(new_url(project_id))}">+ New task</a>' if can_create else ""
     head = (f'<div class="bhead">{views_html(b, project_id)}<div class="btools">{new}</div></div>'
             f'{freshness(b, project_id, form, view)}{filters_html(b, project_id)}')
-    problems = "".join(f'<p class="alert">{mark("failed", "Can&rsquo;t read")} {e(p)}</p>' for p in b.problems)
+    problems = "".join(f'<p class="alert">{mark("failed", "Can’t read")} {e(p)}</p>' for p in b.problems)
     body = {"board": lambda: board_html(view, b, project_id), "list": lambda: list_html(view, b, project_id),
             "plan": lambda: plan_html(b, project_id)}[b.filters.view]()
     drawer = ""
@@ -560,102 +560,97 @@ def read_age(b: Board) -> str:
     return f"read {ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())}"
 
 
-def open_by_column(b: Board) -> list[tuple[Any, int]]:
-    """The board's columns that hold open tasks, in the board's order, with how many."""
-    n: dict[str, int] = {}
-    for c in b.cards:
-        if not c.task.is_closed:
-            n[c.column] = n.get(c.column, 0) + 1
-    return [(col, n[col.id]) for col in b.columns if n.get(col.id)]
-
-
-def next_lanes(b: Board, most: int = 4) -> list[tuple[Any, int]]:
-    """The lanes (milestones by default) with open tasks, in the board's order, parked ones last and left out."""
-    out = []
+def next_lane(b: Board) -> tuple[Any, int] | None:
+    """The first lane (milestone, by default) in the board's order that has open tasks, and how many; parked ones
+    don't count."""
     for lane in b.lanes:
         if lane.note == "parked":
             continue
         n = sum(1 for cards in lane.cards.values() for c in cards if not c.task.is_closed)
         if n:
-            out.append((lane, n))
-    return out[:most]
+            return lane, n
+    return None
 
 
-def project_summary(pb: ProjectBacklog) -> str:
-    """One project on the Backlog page: what is open and where, what comes next, the way in."""
+def figure(label: str, n: int, href: str) -> str:
+    value = f'<a href="{e(href)}">{n}</a>' if n and href else str(n)
+    return f'<div class="pfig{" zero" if not n else ""}"><span class="pnum">{value}</span><span class="plabel">{e(label)}</span></div>'
+
+
+def project_card(pb: ProjectBacklog) -> str:
+    """One project, compact enough for a dozen side by side: its figures, what comes next, the ways in. The name
+    opens the board; every other way is quiet (it repeats on every card)."""
     name, p = project_label(pb.project), pb.project
     settings_link = link(settings_url(p), "Tasks settings")
     if pb.view is None:
-        if pb.problem:
-            body = (f'<p>{mark("failed", "Can&rsquo;t read")} {e(pb.problem)}</p>'
-                    f'<div class="pways">{settings_link}</div>')
-        else:
-            body = ('<p class="pnone">Its tasks aren&rsquo;t in a tracker yet. Choose where they live and the board '
-                    'reads them from there.</p>'
-                    f'<div class="pways"><a class="button" href="{e(settings_url(p))}">Choose a tracker</a></div>')
-        return f'<section class="psum"><h2>{e(name)}</h2>{body}</section>'
+        said = (f'{mark("failed", "Can’t read")} <span class="note" title="{e(pb.problem)}">{e(pb.problem)}</span>'
+                if pb.problem else
+                '<span class="note">No tracker yet</span>')
+        way = settings_link if pb.problem else link(settings_url(p), "Choose a tracker")
+        return (f'<article class="pcard bare"><h2>{e(name)}</h2><p class="pline pclamp">{said}</p>'
+                f'<p class="pways">{way}</p></article>')
     b = pb.view.board
     n = b.counts
-    where = link(b.link, b.source, external=True) if b.link else e(b.source or "its tracker")
-    waits = n["waits"]
-    figures = strip([
-        ("Open", f'<a href="{e(backlog_url(p))}">{n["open"]}</a>', e(f"of {b.total}") if b.total else ""),
-        ("Waits for you", f'<a href="/#inbox">{waits}</a>' if waits else "0", "in the inbox" if waits else ""),
-        ("In a flow", f'<a href="{e(backlog_url(p, {"in_flow": "1"}))}">{n["in_flow"]}</a>' if n["in_flow"] else "0",
-         ""),
-        ("Blocked", f'<a href="{e(backlog_url(p, {"blocked": "1"}))}">{n["blocked"]}</a>' if n["blocked"] else "0",
-         ""),
-    ])
-    spread = open_by_column(b)
-    widest = max((k for _, k in spread), default=0)
-    columns = "".join(
-        f'<li><a href="{e(backlog_url(p, {"column": col.id}))}">'
-        f'{e(f"{col.group} flow · {col.name}" if col.group else col.name)}</a>'
-        f'<span class="pbar" aria-hidden="true"><svg viewBox="0 0 100 6" preserveAspectRatio="none">'
-        f'<rect width="{100 * k / widest:.1f}" height="6"/></svg></span><span class="num">{k}</span></li>'
-        for col, k in spread)
-    lanes = "".join(
-        f'<li><a href="{e(backlog_url(p, {"bucket": lane.id}))}">{e(lane.name)}</a>'
-        f'<span class="note">{e(lane.note)}</span><span class="num">{k}</span></li>' for lane, k in next_lanes(b))
-    lane_word = {"bucket": "Next milestones", "department": "Departments", "kind": "Kinds",
-                 "priority": "Priorities"}.get(b.filters.lanes, "")
-    parts = ""
-    if columns:
-        parts += f'<div class="ppart"><h3>Where the open work is</h3><ul class="pspread">{columns}</ul></div>'
-    if lanes and lane_word:
-        parts += f'<div class="ppart"><h3>{lane_word}</h3><ul class="plist">{lanes}</ul></div>'
+    source = e(b.source or "its tracker")
+    problems = "".join(f'<p class="pline pclamp" title="{e(x)}">{mark("failed", "Can’t read")} '
+                       f'<span class="note">{e(x)}</span></p>'
+                       for x in b.problems)
+    figures = (figure("open", n["open"], backlog_url(p)) + figure("need you", n["waits"], "/inbox")
+               + figure("in a flow", n["in_flow"], backlog_url(p, {"in_flow": "1"}))
+               + figure("blocked", n["blocked"], backlog_url(p, {"blocked": "1"})))
+    nxt = next_lane(b) if b.filters.lanes == "bucket" else None
+    upcoming = (f'<p class="pline"><span class="note">Next</span> '
+                f'<a href="{e(backlog_url(p, {"bucket": nxt[0].id}))}">{e(nxt[0].name)}</a>'
+                f' <span class="note">{nxt[1]} open{e(" · " + nxt[0].note) if nxt[0].note else ""}</span></p>'
+                if nxt else "")
     if not b.total:
-        parts = f'<p class="pnone">No tasks in {e(b.source or "its tracker")} yet.</p>'
-    problems = "".join(f'<p>{mark("failed", "Can&rsquo;t read")} {e(x)}</p>' for x in b.problems)
-    ways = (f'<div class="pways"><a class="button" href="{e(backlog_url(p))}">Open the board</a>'
-            f'{link(backlog_url(p, {"view": "plan"}), "Plan")}{link(backlog_url(p, {"view": "list"}), "List")}'
-            f'{settings_link}</div>')
-    return (f'<section class="psum"><h2>{link(backlog_url(p), name)}</h2>'
-            f'<p class="psource">{where} · {e(read_age(b))}</p>{problems}{figures}'
-            f'<div class="pparts">{parts}</div>{ways}</section>')
+        upcoming = f'<p class="pline"><span class="note">No tasks in {source} yet</span></p>'
+    ways = (f'<p class="pways">{link(backlog_url(p, {"view": "plan"}), "Plan")}'
+            f'{link(backlog_url(p, {"view": "list"}), "List")}{settings_link}</p>')
+    return (f'<article class="pcard{" waits" if n["waits"] else ""}">'
+            f'<div class="phead"><h2><a href="{e(backlog_url(p))}">{e(name)}</a></h2>'
+            f'<span class="note">{e(read_age(b))}</span></div>'
+            f'<p class="pline psource note" title="{e(b.source)}">'
+            f'{link(b.link, b.source, external=True) if b.link else source}</p>'
+            f'{problems}<div class="pfigs">{figures}</div>{upcoming}{ways}</article>')
 
 
 def index_finding(projects: list[ProjectBacklog]) -> str:
+    """What the page shows, in one sentence however many projects there are."""
+    boards = [pb for pb in projects if pb.view is not None]
+    bare = [pb for pb in projects if pb.view is None and not pb.problem]
+    broken = [pb for pb in projects if pb.problem]
     said = []
-    for pb in projects:
-        if pb.view is None:
-            continue
-        n = pb.view.board.counts
-        waits = f", {n['waits']} {'waits' if n['waits'] == 1 else 'wait'} for you" if n["waits"] else ""
-        said.append(f"{e(project_label(pb.project))} has {plural(n['open'], 'open task')}{waits}")
-    bare = [project_label(pb.project) for pb in projects if pb.view is None and not pb.problem]
+    if len(boards) == 1:
+        n = boards[0].view.board.counts  # type: ignore[union-attr]
+        said.append(f"{e(project_label(boards[0].project))} has {plural(n['open'], 'open task')}")
+    elif boards:
+        total = sum(pb.view.board.counts["open"] for pb in boards)  # type: ignore[union-attr]
+        said.append(f"{plural(total, 'open task')} across {len(boards)} projects")
+    waiting = [pb for pb in boards if pb.view.board.counts["waits"]]  # type: ignore[union-attr]
+    if waiting:
+        k = sum(pb.view.board.counts["waits"] for pb in waiting)  # type: ignore[union-attr]
+        where = "" if len(boards) == 1 else " (" + e(", ".join(project_label(pb.project) for pb in waiting[:3])) + (
+            f" and {len(waiting) - 3} more" if len(waiting) > 3 else "") + ")"
+        said.append(f'<a href="/inbox">{k} {"waits" if k == 1 else "wait"} for you</a>{where}')
     if bare:
-        said.append(f"{e(', '.join(bare))} {'keeps' if len(bare) == 1 else 'keep'} no tracker yet")
+        said.append(f"{e(project_label(bare[0].project))} keeps no tracker yet" if len(bare) == 1 else
+                    f"{len(bare)} projects keep no tracker yet")
+    if broken:
+        said.append(f"{plural(len(broken), 'project')} can&rsquo;t be read")
     return lede("; ".join(said) + "." if said else "The engine serves no project yet.")
 
 
 def backlog_index(settings: EngineSettings, projects: list[ProjectBacklog]) -> str:
-    """Every project of the engine: its backlog at a glance (what is open, where, what comes next), or how to give it
-    one. The ones with a board first."""
-    ordered = sorted(projects, key=lambda pb: (pb.view is None, project_label(pb.project).lower()))
-    body = "".join(project_summary(pb) for pb in ordered)
+    """Every project of the engine as a compact card, those with a board first (the ones waiting for you leading),
+    then those that can't be read, then those with no tracker yet; by name within each."""
+    def order(pb: ProjectBacklog) -> tuple[int, int, str]:
+        waits = pb.view.board.counts["waits"] if pb.view is not None else 0
+        return (0 if pb.view is not None else 1 if pb.problem else 2, -waits, project_label(pb.project).lower())
+    ordered = sorted(projects, key=order)
+    cards = "".join(project_card(pb) for pb in ordered)
     return layout("Backlog", "/backlog", settings, None,
-                  index_finding(ordered) + (f'<div class="pgrid">{body}</div>' if body else ""))
+                  index_finding(ordered) + (f'<div class="pgrid">{cards}</div>' if cards else ""))
 
 
 def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
@@ -850,33 +845,33 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
 MAX_COLUMNS = 24
 STYLE = """
 body:has(.bview) .wrap{max-width:min(1760px,calc(100vw - 48px))}
-.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,480px),1fr));gap:8px 48px;margin-top:8px}
-.psum{border-top:1px solid var(--border);padding:16px 0 24px;display:flex;flex-direction:column;gap:12px}
-.psum h2{margin:0;font-family:var(--serif);font-size:24px;font-weight:600}
-.psum h2 a{color:var(--fg);text-decoration:none}
-.psum h2 a:hover,.psum h2 a:focus-visible{text-decoration:underline}
-.psum h3{margin:0 0 6px;font-size:12px;font-weight:600;color:var(--muted);text-transform:none}
-.psum p{margin:0}
-.psource{font-size:13px;color:var(--muted)}
-.psum .stats{margin:0;grid-template-columns:repeat(4,minmax(0,1fr))}
-.psum .stat{padding:10px 12px 10px 0}
-.psum .stat+.stat{padding-left:12px}
-.psum .stat .value a{color:inherit;text-decoration:none}
-.psum .stat .value a:hover,.psum .stat .value a:focus-visible{text-decoration:underline}
-.pparts{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px 32px}
-.pspread,.plist{list-style:none;margin:0;padding:0}
-.pspread li{display:grid;grid-template-columns:minmax(0,1fr) 48px 32px;align-items:center;gap:10px;padding:4px 0;
-border-bottom:1px solid var(--border);font-size:14px}
-.plist li{display:grid;grid-template-columns:minmax(0,1fr) auto 32px;align-items:baseline;gap:10px;padding:4px 0;
-border-bottom:1px solid var(--border);font-size:14px}
-.pspread a,.plist a{color:var(--fg);text-decoration:none}
-.pspread a:hover,.pspread a:focus-visible,.plist a:hover,.plist a:focus-visible{text-decoration:underline}
-.pspread .num,.plist .num{text-align:right;font-variant-numeric:tabular-nums}
-.plist .note{font-size:12px}
-.pbar svg{width:48px;height:6px;display:block}
-.pbar rect{fill:var(--ink)}
-.pways{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin-top:4px}
-.pnone{color:var(--muted)}
+body:has(.pgrid) .wrap{max-width:min(1440px,calc(100vw - 48px))}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin-top:8px;
+align-items:start}
+.pcard{display:grid;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px 14px;
+box-shadow:0 1px 2px var(--shadow)}
+.pcard:hover{border-color:var(--ink)}
+.pcard.waits{border-left:3px solid var(--warn)}
+.pcard h2{margin:0;font-family:var(--serif);font-size:19px;font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+.pcard h2 a{color:var(--fg);text-decoration:none}
+.pcard h2 a:hover,.pcard h2 a:focus-visible{text-decoration:underline}
+.pcard p{margin:0}
+.phead{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.phead .note{font-size:12px;white-space:nowrap}
+.psource{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pclamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.pline{font-size:13px;overflow-wrap:anywhere}
+.pline a{color:var(--fg)}
+.pfigs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--border);
+border-bottom:1px solid var(--border);padding:6px 0}
+.pfig{display:grid;gap:0;padding-right:6px}
+.pfig+.pfig{padding-left:8px;border-left:1px solid var(--border)}
+.pnum{font-family:var(--serif);font-size:20px;line-height:1.2;font-variant-numeric:tabular-nums}
+.pnum a{color:inherit;text-decoration:none}
+.pnum a:hover,.pnum a:focus-visible{text-decoration:underline}
+.plabel{font-size:12px;color:var(--muted);line-height:1.25}
+.pfig.zero .pnum{color:var(--muted)}
+.pways{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
 .bhead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:6px 0 8px}
 .btools{margin-left:auto;display:flex;gap:10px;align-items:center}
 a.button{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border-radius:8px;background:var(--fg);
@@ -1002,8 +997,6 @@ form.new-task{margin-top:10px}
 .kanban{--colw:78vw;max-height:none;scroll-snap-type:x mandatory}
 .col,.colhead{scroll-snap-align:start}
 .btools{margin-left:0}
-.psum .stats{grid-template-columns:1fr 1fr}
-.psum .stat,.psum .stat+.stat{padding:8px 8px 8px 0}
 form.bfilters input[type=search]{min-width:0;flex:1 1 100%;max-width:none}
 }
 @media (prefers-reduced-motion:reduce){.col,details.lane>summary::before{transition:none}}
