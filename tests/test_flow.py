@@ -112,7 +112,8 @@ class PlanTests(Base):
         self.assertEqual(design["before"][0]["script"], "scripts/ready.sh")
         self.assertEqual(verify["commands"], ["test -f built"])  # from .factory.toml [verify]
         self.assertEqual(approve["asks"], "always")
-        self.assertEqual(flow.stage_skills(project), {"design-task", "implement-feature"})
+        # the project's own, and the factory's incident flow's (an action flow every project has)
+        self.assertEqual(flow.stage_skills(project), {"design-task", "implement-feature", "factory:fill-template"})
 
     def test_actions_are_validated_and_their_scripts_must_exist_and_run(self):
         bad = json.loads(json.dumps(FEATURE))

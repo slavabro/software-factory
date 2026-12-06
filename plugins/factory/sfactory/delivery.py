@@ -4,6 +4,7 @@ mechanism, never a policy: where a product deploys, how its PRs merge and what i
     open_pr(cfg, run, ...)            push the run's branch and open its PR, or update the one that is open
     publish_release(cfg, run, ...)    once the run's PR has merged, create or update the release with notes
     add_to_file(root, src, target)    put a kept file at the top (below the title) or the bottom of a repo file
+    named_in(folder, run)             a file in a folder, named after the day and what the run acts on
     record_body(run)                  the run's record as a PR body: steps, commits, files by kind
 
 `factory step open-pr|publish-release|add-to-file` runs them as a flow's script step, reading the step's inputs
@@ -170,6 +171,17 @@ def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, 
 
 
 # ---- Add to a file ------------------------------------------------------------------------------------------------
+
+def named_in(folder: str, run: runlog.Run | None, today: str = "") -> str:
+    """A file in `folder` (always a folder, with or without its trailing /) for this run: `<YYYY-MM-DD>-<the run's
+    subject, else its flow>.md` (an incident report on production: docs/incidents/2026-12-06-production.md). A second
+    one that day goes at the top of the same file."""
+    import datetime as dt
+
+    day = today or dt.date.today().isoformat()
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", (run.subject or run.process) if run else "notes").strip("-") or "notes"
+    return f"{folder.rstrip('/')}/{day}-{name}.md"
+
 
 def add_to_file(root: Path, src: Path, target: str, at: str = "top") -> Path:
     """Put `src`'s text into the repo file `target` (created when missing): at the top, below a leading `# ` title,

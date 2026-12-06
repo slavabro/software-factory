@@ -10,7 +10,8 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
                  the workflow waits for it
     flow_begin   an agent step starts: the run's cost cap, then its `before` actions
     flow_end     it ends: its `after` actions when the agent succeeded
-    flow_exec    a script step's commands, then the event it announces (every flow listening starts)
+    flow_exec    a script step's commands, then the event it announces (every flow listening starts); a production
+                 block's act instead, through the deploy record, once the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
     flow_close   the run has ended: a run of failures pauses the flow's schedules
@@ -20,6 +21,7 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -29,7 +31,7 @@ from typing import Any, Iterator
 from temporalio import activity
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import factory
@@ -255,10 +257,28 @@ class FlowActivities:
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
+        loop = asyncio.get_running_loop()
+
+        def act(entry: dict[str, Any], run: Any, given: dict[str, str]) -> tuple[bool, str]:
+            """A production block, through the Production page's own functions (engine/production.py); a release
+            starts its rollout on this engine."""
+            from engine import production
+
+            who = f"flow {run.process} run {run.id} ({run.who or 'factory'})"
+
+            def roll_out(release: str) -> dict[str, Any]:
+                # a flow's request is no person's yes to the rollout's first wave: its gates still ask
+                return asyncio.run_coroutine_threadsafe(production.deploy(
+                    self.client, self.settings, run.project, run.subject, release, who, asked=False), loop).result()
+            if run.target != targets.ENVIRONMENT.key or not run.subject:
+                return False, "a production step acts on the run's environment, and this run acts on none"
+            return production.step_act(self.settings, run.project, run.subject, entry["production"], given, who,
+                                       roll_out)
+
         def go() -> dict[str, Any]:
             with merged(inp.ref) as project:
                 try:
-                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step)
+                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act)
                     return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
@@ -311,7 +331,7 @@ class FlowActivities:
             runlog.set_workflow(inp.run_id, activity.info().workflow_id)  # the run goes on in this workflow now
             with merged(inp.ref) as project:
                 try:
-                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome)
+                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             return FlowStepResult(ok=True, message=inp.outcome)
@@ -367,13 +387,16 @@ def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]
     return out
 
 
-async def start_flow(client: Client, inp: FlowInput, key: str) -> str:
-    """Start a flow run under `flow/<repo>/<process>/<key>`; the id is free to reuse once that run has closed."""
+async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = False) -> str:
+    """Start a flow run under `flow/<repo>/<process>/<key>`; the id is free to reuse once that run has closed, unless
+    `once`: then a second start under it (an event sent again) is refused by Temporal for as long as it keeps the
+    first (the namespace's retention)."""
     from engine.workflows.flow import FlowWorkflow
 
     workflow_id = f"{inp.ref.workflow_prefix}/{key}"
     await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE,
-                                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE)
+                                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once
+                                else WorkflowIDReusePolicy.ALLOW_DUPLICATE)
     return workflow_id
 
 
@@ -393,9 +416,12 @@ async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> Emit
     if inp.depth > limit:
         return EmitResult(stopped=f"{inp.event}: the chain of flows starting each other stopped at depth {limit}")
     started = []
+    key = f"{inp.event}-" + (hashlib.sha256(inp.id.encode()).hexdigest()[:16] if inp.id else uuid.uuid4().hex[:8])
     for ref, target, subject in listening_flows:
-        started.append(await start_flow(client, FlowInput(ref=ref, trigger="event", event=inp.event, data=inp.data,
-                                                          target=target, subject=subject, who=inp.who, person=inp.person,
-                                                          depth=inp.depth),
-                                        f"{inp.event}-{uuid.uuid4().hex[:8]}"))
+        flow_in = FlowInput(ref=ref, trigger="event", event=inp.event, data=inp.data, target=target, subject=subject,
+                            who=inp.who, person=inp.person, depth=inp.depth)
+        try:
+            started.append(await start_flow(client, flow_in, key, once=bool(inp.id)))
+        except WorkflowAlreadyStartedError:  # this event, sent again, already started this flow
+            started.append(f"{ref.workflow_prefix}/{key}")
     return EmitResult(started=started)

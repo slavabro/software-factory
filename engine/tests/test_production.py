@@ -705,23 +705,39 @@ class ConsoleTest(unittest.TestCase, Isolated):
         self.assertEqual(page.count('<div class="stats">'), 1)  # one strip, never a card per figure
         self.assertNotIn("style=", page)
 
-    def test_flows_on_an_environment_are_read_with_production_and_show_only_when_there_are_some(self):
+    def test_flows_on_an_environment_are_read_with_production_each_with_its_start_or_why_not(self):
         from dataclasses import replace
 
         from engine.desk import pages
         p = self.product()
-        self.assertEqual(p.flows, {"production": ()})  # none target an environment yet: read, empty
-        self.assertNotIn("Flows on this environment", self.page(p))
-        row = production.EnvironmentFlow("Restore a backup", "puts last night's backup back", "failed",
-                                         "2026-12-04T10:00:00+00:00", "/run?id=1", True, "/confirm?action=x")
-        shown = self.page(replace(p, flows={"production": (row,)}))
+        flows = p.flows["production"]
+        self.assertEqual(flows.source, "the project's flows and the run log")  # a reading: off the page path
+        self.assertEqual([(f.name, f.action, f.flow, f.runs_agents, f.touches_production, f.refused)
+                          for f in flows.value],
+                         [("Write up an incident", "environment.incident", "incident", True, True, "")])
+        shown = self.page(p)
         self.assertIn("Flows on this environment", shown)
-        self.assertIn("Restore a backup", shown)
+        self.assertIn("Write up an incident", shown)
+        self.assertIn("never run", shown)
+        self.assertIn("Runs agents", shown)
+        self.assertIn("Touches production", shown)  # a word and a shape (⚠)
+        self.assertIn('<button type="submit" class=quiet>Start…</button>', shown)
+        self.assertIn('name="act" value="environment.incident"', shown)  # to the act confirm page
+        self.assertNotIn("Start…", self.page(p, form=""))  # read only: nothing to start
+        row = production.EnvironmentFlow("Restore a backup", "puts last night's backup back", "environment.run",
+                                         "restore", last_run="r1", last_result="failed",
+                                         last_at="2026-12-04T10:00:00+00:00", runs_agents=False,
+                                         refused="restore is still running on environment production")
+        shown = self.page(replace(p, flows={"production": Reading((row,), read_at=self.now)}))
         self.assertIn("Failed", shown)  # its last run's outcome, a word and a shape
         self.assertIn("days ago", shown)
-        self.assertIn("Runs agents", shown)
-        self.assertIn("Start…", shown)
-        self.assertEqual(pages.flows_on_html(()), "")
+        self.assertIn("No agents", shown)
+        self.assertIn("Can’t start", shown)
+        self.assertIn("restore is still running on environment production", shown)  # in its place, in words
+        failed = self.page(replace(p, flows={"production": Reading(None, error="its flows can't be read: boom")}))
+        self.assertIn("Unknown", failed)  # a read that failed: unknown, never a 500
+        self.assertIn("its flows can&#x27;t be read: boom", failed)
+        self.assertEqual(pages.flows_on_html(p.project, "production", Reading((), read_at=self.now), "f"), "")
 
     def test_the_overview_names_releases_by_their_title_and_pr(self):
         from engine.desk import pages

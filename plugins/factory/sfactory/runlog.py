@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 3  # the file's name: runs.v<SCHEMA_VERSION>.db; a change to SCHEMA is a new version
+SCHEMA_VERSION = 4  # the file's name: runs.v<SCHEMA_VERSION>.db; a change to SCHEMA is a new version
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
     subject TEXT, who TEXT, session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT,
@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, pr
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
 CREATE INDEX IF NOT EXISTS runs_subject ON runs(project, target, subject);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
-    result TEXT, model TEXT, auto INTEGER DEFAULT 0, PRIMARY KEY(run, seq));
+    result TEXT, model TEXT, auto INTEGER DEFAULT 0, who TEXT NOT NULL, person INTEGER NOT NULL,
+    PRIMARY KEY(run, seq));
 CREATE TABLE IF NOT EXISTS hooks(run TEXT, seq INTEGER, phase TEXT, name TEXT, kind TEXT, code INTEGER,
     seconds REAL, ts TEXT);
 CREATE TABLE IF NOT EXISTS trust_lost(project TEXT, process TEXT, step TEXT, at TEXT, reason TEXT, run TEXT);
@@ -88,6 +89,8 @@ class StepRow:
     result: str | None = None
     model: str = ""
     auto: bool = False  # a human step that passed on its own (asks never, or trusted)
+    who: str = ""  # who answered a human step (desk, cli, token:<name>)
+    person: bool = False  # a person answered it: a person's face or token, never a script's or a flow step's
 
 
 HOLDS = {"spend": "waits for the spend switch"}  # what holds a run besides a step, and how a page says it
@@ -160,8 +163,9 @@ RUN_COLUMNS = ", ".join(RUN_FIELDS)
 def _load(con: sqlite3.Connection, row: tuple) -> Run:
     got = dict(zip(RUN_FIELDS, row))
     run = Run(**{**got, "data": json.loads(got["data"]), "person": bool(got["person"])})
-    run.steps = [StepRow(*r[:7], auto=bool(r[7])) for r in con.execute(
-        "SELECT seq, step, attempt, begun, ended, result, model, auto FROM steps WHERE run=? ORDER BY seq", (run.id,))]
+    run.steps = [StepRow(*r[:7], auto=bool(r[7]), who=r[8], person=bool(r[9])) for r in con.execute(
+        "SELECT seq, step, attempt, begun, ended, result, model, auto, who, person FROM steps WHERE run=? ORDER BY seq",
+        (run.id,))]
     return run
 
 
@@ -317,24 +321,26 @@ def begin(run_id: str, step: str, model: str = "") -> StepRow:
     row = StepRow(seq=len(run.steps) + 1, step=step, attempt=run.attempts(step) + 1, begun=now(), model=model)
     con = connect()
     try:
-        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model) VALUES(?,?,?,?,?,?,?,?)",
-                    (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model))
+        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model, who, person) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model, row.who,
+                     int(row.person)))
         con.commit()
     finally:
         con.close()
     return row
 
 
-def end(run_id: str, result: str, auto: bool = False) -> StepRow:
+def end(run_id: str, result: str, auto: bool = False, who: str = "", person: bool = False) -> StepRow:
     run = _need(run_id)
     row = run.open_step
     if row is None:
         raise RunLogError(f"no step is open in run `{run_id}`")
-    row.ended, row.result, row.auto = now(), result, auto
+    row.ended, row.result, row.auto, row.who, row.person = now(), result, auto, who, person
     con = connect()
     try:
-        con.execute("UPDATE steps SET ended=?, result=?, auto=? WHERE run=? AND seq=?",
-                    (row.ended, result, int(auto), run_id, row.seq))
+        con.execute("UPDATE steps SET ended=?, result=?, auto=?, who=?, person=? WHERE run=? AND seq=?",
+                    (row.ended, result, int(auto), who, int(person), run_id, row.seq))
         con.commit()
     finally:
         con.close()

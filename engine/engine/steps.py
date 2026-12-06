@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from engine.factory import config, runner
+from engine.factory import config, flow, runner
 from engine.models import RunPaths, StepInput
 
 NOT_OPTED_IN = "not opted in"
@@ -24,6 +24,7 @@ def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
     env.update(
         REPO=str(cfg.root), WORKTREE=paths.worktree, FACTORY_RUN=run_name, FACTORY_BRANCH=paths.branch,
         FACTORY_REPORT=runner.REPORT_REL, FACTORY_DEFAULT_BRANCH=cfg.default_branch,
+        **{flow.IN_FLOW: run_name},  # a flow step: its agent and its setup may neither answer nor act on production
     )
     return env
 

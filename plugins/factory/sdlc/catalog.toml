@@ -12,6 +12,7 @@ chain_depth = 3                               # processes starting each other th
 # What a step may touch, shown with it ("Touches production").
 [resources]
 deploy = "a command that deploys to an environment (the step names it: env)"
+production = "the run's environment, changed through its deploy record: only the factory's production blocks touch it"
 
 # Events the factory delivers. Events a script announces are known too, and a project adds its own ([sdlc] extra_events).
 [events]
@@ -27,6 +28,12 @@ deploy = "a command that deploys to an environment (the step names it: env)"
 "task.dropped" = "a project's tracker: a task dropped"
 "task.reopened" = "a project's tracker: a closed or started task open again"
 "task.changed" = "a project's tracker: a task's fields changed"
+# Production, seen by the engine's delivery control each minute (engine/watch.py): once per change, never per read.
+# Each names its `environment` (and `instance`), so a trigger `"on": "environment"` runs on it.
+"production.down" = "production: an instance's health became down"
+"production.degraded" = "production: an instance's health became degraded"
+"rollout.failed" = "production: a rollout on an instance failed, as its deploy record says"
+"release.paused" = "production: releases into an instance were paused (by a person, a flow or its deployer)"
 
 # Values a step takes when neither it nor its block sets them. An agent step's model applies in the engine; in a
 # session a step runs in the conversation unless it or its block names a model.
@@ -136,6 +143,7 @@ detail = "everything"
 # it asks for (a choice `of` kinds, buckets, priorities, sizes, or an environment's instances), which the flow's steps
 # read as $FACTORY_DATA_<NAME>, beside $FACTORY_DATA_ACTION, $FACTORY_DATA_TARGET and the subject ($FACTORY_DATA_TASK,
 # $FACTORY_DATA_ENVIRONMENT). Work on something defaults to a human Review; a record change to one step that applies it.
+# An input of type flag is a box to tick: the run's data holds "yes" when it is ticked, nothing otherwise.
 [actions."task.create"]
 name = "New task"
 does = "adds a task to the project's tracker"
@@ -188,3 +196,21 @@ on = "project"
 flow = "move-tasks"
 needs = "create"
 inputs = [{ name = "from", label = "File", type = "text", required = true, help = "a JSON file on the engine's machine: {\"tasks\": [{marker, title, body, kind, bucket, priority, size, status, parent, blocked_by}]}" }]
+
+[actions."environment.incident"]
+name = "Write up an incident"
+does = "writes an incident report from the environment's production facts (its releases, rollouts and health), asks you to approve it, then adds it to the repo as a PR; it can hold releases once you approve"
+on = "environment"
+flow = "incident"
+inputs = [
+  { name = "what", label = "What happened", type = "long", help = "what you saw and when; the report starts from it and the facts" },
+  { name = "hold_releases", label = "Hold releases", type = "flag", help = "pause releases into this environment once you approve the report" },
+  { name = "report_to", label = "Report folder", type = "text", help = "where the report goes in the repo; docs/incidents/ when left blank" },
+]
+
+# Run one of the project's flows on an environment: the Production page's Start… for a flow no other action names.
+[actions."environment.run"]
+name = "Start a flow"
+does = "starts a flow on the environment"
+on = "environment"
+flow = "incident"

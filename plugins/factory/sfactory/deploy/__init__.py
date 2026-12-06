@@ -8,4 +8,5 @@ health probes (docs/designs/deployments.md). The factory never deploys: the prod
     model.py      the types every face shows: an instance, its release, its health, its rollouts
     records.py    where rollouts are read from: GitHub Deployments, the factory engine's own deploys
     health.py     an instance's health, probed from outside
+    facts.py      an environment's facts for a reader (an incident report): releases, health, pause, rollouts
 """

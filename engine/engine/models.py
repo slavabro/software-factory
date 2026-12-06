@@ -86,6 +86,8 @@ class FlowStepInput(BaseModel):
     step: str = ""
     result: str = ""  # an agent step's ok / failed
     outcome: str = ""  # a human step's answer
+    who: str = ""  # with an answer: who gave it, and whether a person did
+    person: bool = False
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
 
 
@@ -114,6 +116,7 @@ class EmitInput(BaseModel):
     repo: str = ""  # a repo's path: only its flows; "" = every repo the engine serves
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0
+    id: str = ""  # a stable id: sent again under it, it starts each listening flow at most once ("" every time)
 
 
 class FeedRef(BaseModel):

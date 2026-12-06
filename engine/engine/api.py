@@ -173,7 +173,8 @@ def _flow_run(ctx: Ctx, f: dict[str, str]) -> Any:
 def _answer(ctx: Ctx, f: dict[str, str]) -> Any:
     run_id, step, outcome = _need(f, "run", "step", "outcome")
     ticked = {int(k[4:]) for k, v in f.items() if k.startswith("box-") and k[4:].isdigit() and v}
-    return ctx.on_engine(lambda c: ops.answer_flow(c, ctx.settings, run_id, step, outcome, who=ctx.who, ticked=ticked))
+    return ctx.on_engine(lambda c: ops.answer_flow(c, ctx.settings, run_id, step, outcome, who=ctx.who, ticked=ticked,
+                                                   person=ctx.person))
 
 
 def _add_repo(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -326,6 +327,18 @@ def _prod(fn: Callable[..., Any]) -> Callable[..., Any]:
     return run
 
 
+def _person(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """What only a person may do to production (deploy, approve, roll back, pause, resume): refused for a script's
+    token, and for the CLI inside a flow step ($FACTORY_FLOW_RUN), so a flow changes production only through its
+    production blocks and their safety rule (docs/factory-sdlc.md)."""
+    def run(ctx: Ctx, f: dict[str, str]) -> Any:
+        if not ctx.person:
+            raise Refused("only a person changes production directly: a script's token, or a flow step, can't; a flow "
+                          "does it through its production blocks", 403, "person-only")
+        return fn(ctx, f)
+    return run
+
+
 def _approve_preview(ctx: Ctx, f: dict[str, str]) -> dict[str, Any]:
     env, wave = _need(f, "environment")[0], int(_need(f, "wave")[0])
     run = ctx.on_engine(lambda c: production.waits_for_yes(c, _project(ctx, f), env, wave))
@@ -468,35 +481,36 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ops.start_deploy(ctx.settings, who=ctx.who), preview=_deploy_preview),
     Action("production-deploy", "/projects/{project}/production/deploy",
            "roll a release out through an environment, wave by wave (its deployer acts on requests)",
-           _prod(lambda ctx, f: ctx.on_engine(lambda c: production.deploy(
-               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], _need(f, "version")[0], ctx.who))),
+           _person(_prod(lambda ctx, f: ctx.on_engine(lambda c: production.deploy(
+               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], _need(f, "version")[0], ctx.who)))),
            (P, Field("environment", "e.g. production"), Field("version", "the commit or tag to deploy")),
            preview=_prod(lambda ctx, f: production.deploy_preview(ctx.settings, ctx.readings, _project(ctx, f),
                                                                   _need(f, "environment")[0], _need(f, "version")[0]))),
     Action("production-approve", "/projects/{project}/production/approve",
            "say yes to the wave a rollout waits at (an instance whose gate asks)",
-           _prod(lambda ctx, f: ctx.on_engine(lambda c: production.approve(
-               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], int(_need(f, "wave")[0]), ctx.who))),
+           _person(_prod(lambda ctx, f: ctx.on_engine(lambda c: production.approve(
+               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], int(_need(f, "wave")[0]), ctx.who)))),
            (P, Field("environment", "e.g. production"), Field("wave", "the wave it waits at, from 1")),
            preview=_prod(lambda ctx, f: _approve_preview(ctx, f))),
     Action("production-rollback", "/projects/{project}/production/rollback",
            "ask an instance's deployer to go back to the release it ran before",
-           _prod(lambda ctx, f: production.rollback(ctx.settings, ctx.readings, _project(ctx, f),
-                                                    _need(f, "instance")[0], ctx.who)), (P, INSTANCE),
+           _person(_prod(lambda ctx, f: production.rollback(ctx.settings, ctx.readings, _project(ctx, f),
+                                                            _need(f, "instance")[0], ctx.who))), (P, INSTANCE),
            preview=_prod(lambda ctx, f: production.rollback_preview(ctx.settings, ctx.readings, _project(ctx, f),
                                                                     _need(f, "instance")[0]))),
     Action("production-pause", "/projects/{project}/production/pause",
            "pause an instance: its deployer starts no rollout until it is resumed",
-           _prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0],
-                                                 _need(f, "reason")[0], ctx.who)),
+           _person(_prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0],
+                                                         _need(f, "reason")[0], ctx.who))),
            (P, INSTANCE, Field("reason", "why, for whoever resumes it")),
            preview=lambda ctx, f: {"instance": f.get("instance", ""),
                                    "then": "its deployer ships nothing there until someone resumes it"}),
     Action("production-resume", "/projects/{project}/production/resume",
            "resume a paused instance, or every paused instance of an environment",
-           _prod(lambda ctx, f: production.resume_environment(ctx.settings, _project(ctx, f), f["environment"], ctx.who)
-                 if f.get("environment") else production.pause(ctx.settings, _project(ctx, f),
-                                                                _need(f, "instance")[0], None, ctx.who)),
+           _person(_prod(lambda ctx, f: production.resume_environment(ctx.settings, _project(ctx, f),
+                                                                      f["environment"], ctx.who)
+                         if f.get("environment") else production.pause(ctx.settings, _project(ctx, f),
+                                                                        _need(f, "instance")[0], None, ctx.who))),
            (P, Field("instance", "the instance, environment/instance, e.g. production/default; or", required=False),
             Field("environment", "an environment: every paused instance of it", required=False)),
            preview=_prod(lambda ctx, f: {"environment": f["environment"],

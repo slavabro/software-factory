@@ -23,7 +23,7 @@ from engine import delivery, ops, production, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
-from engine.factory import deploy_policy, identity, install, outputs, runlog, status, ui, ui_fmt
+from engine.factory import deploy_policy, identity, install, outputs, runlog, sdlc, status, ui, ui_fmt
 from engine.settings import NAMESPACE, EngineSettings
 
 RECENT_RUNS = 20  # on the runs page
@@ -789,7 +789,9 @@ FACE_ICONS = {"agent": "◆", "script": "▸", "gate": "✋", "production": "⚠
 RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "failed": ("failed", "Failed"),
                 "changes": ("paused", "Changes asked"), "rejected": ("stopped", "Rejected"),
                 "stopped": ("stopped", "Stopped"), "timeout": ("interrupted", "No answer"),
-                "interrupted": ("interrupted", "Interrupted"), "budget": ("stopped", "Cost cap reached")}
+                "interrupted": ("interrupted", "Interrupted"), "budget": ("stopped", "Cost cap reached"),
+                "skipped": ("skipped", "Skipped")}  # a step: its `when` wasn't set
+RUN_RESULT_MARKS = {**RESULT_MARKS, "skipped": ("skipped", "Didn’t start")}  # a run: refused at its start, says why
 
 
 def face(entry: dict[str, Any]) -> str:
@@ -938,6 +940,12 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
                            f'{"the next step" if t == "next" else "stop" if t == "end" else e(names.get(t, t))}'
                            for o, t in exits.items())
         return f"Asks you to decide: {routes}."
+    when = (f' Only when the run was given <code>{e(entry["when"])}</code>; else it is skipped.'
+            if entry.get("when") else "")
+    if entry.get("production"):
+        return (f"It {e(sdlc.PRODUCTION_ACTS.get(entry['production'], entry['production']))}, through its deploy "
+                "record, as the Production page does; only in a run a person started, or once a person approved a "
+                f"step of it. It touches production.{when}")
     commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", []))
     fail = entry.get("on_fail", "stop")
     then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, up to "
@@ -946,7 +954,7 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
     touches = f' It touches {e(entry["touches"].replace("deploy: ", ""))}.' if entry.get("touches") else ""
     announce = (f'{" Then a" if commands else "A"}nnounces <code>{e(entry["announce"])}</code>: every flow that starts '
                 "on it runs." if entry.get("announce") else "")
-    return (f"Runs {commands}{then}.{touches}{announce}" if commands else announce or "Runs nothing.")
+    return (f"Runs {commands}{then}.{touches}{announce}{when}" if commands else (announce or "Runs nothing.") + when)
 
 
 def field_control(f: ops.Field, value: str, label_for: str) -> str:
@@ -2815,25 +2823,51 @@ def running_now_html(p: Any, env: Any, settings: EngineSettings, form: str, labe
     return f'<h3>Running now</h3>{line}{flows}'
 
 
-def flows_on_html(flows: Iterable[Any]) -> str:
-    """The flows a person may run on the environment (production.environment_flows): each with what it does, how its
-    last run ended and when, whether it runs agents, and its start or why it can't start. Nothing when there are
-    none."""
+def flows_on_html(project: str, environment: str, flows: Reading[Any] | None, form: str) -> str:
+    """The flows a person may run on the environment (production.environment_flows), each a row: its name and what
+    it does, how its last run here ended and when, whether it runs agents and touches production, and Start… (quiet:
+    one per row) to its action's confirm page, which shows its inputs and what it will do; or why it can't start
+    now, in its place. Read behind the page: while it is read it says so, and a read that failed is unknown, with
+    why. Nothing when no flow runs on an environment. Without a form (read only) nothing is offered to start."""
+    if flows is None:
+        return ""
+    head = "<h3>Flows on this environment</h3>"
+    if flows.value is None:
+        return head + (f'<p>{mark("unknown", "Unknown")} {e(flows.error)}</p>' if flows.error
+                       else '<p class="note">Being read…</p>')
     rows = []
-    for f in flows:
-        if f.last_outcome:
-            ended = since_words(f.last_ended) if f.last_ended else "still running"
-            outcome = f'{mark(f.last_outcome)} <span class="note">{e(ended)}</span>'
-            last = f'<a href="{e(f.last_run_url)}">{outcome}</a>' if f.last_run_url else outcome
-        else:
+    back = production_url(project) + f"#env-{environment}"
+    for f in flows.value:
+        if not f.last_run:
             last = '<span class="note">never run</span>'
-        start = link(f.start_url, "Start…") if f.start_url else f'<span class="note">{e(f.refused)}</span>'
-        rows.append([f"<strong>{e(f.name)}</strong><div class=\"note\">{e(f.does)}</div>", last,
-                     "Runs agents" if f.runs_agents else "No agents", start])
+        else:
+            key, word = (("running", "Running") if not f.last_result
+                         else RUN_RESULT_MARKS.get(f.last_result, ("unknown", f.last_result.capitalize())))
+            when_ = ("since " if not f.last_result else "") + since_words(f.last_at) + (
+                f": {f.last_says}" if f.last_result == "skipped" and f.last_says else "")
+            last = (f'<a href="{e(run_url_of(project, f.flow, f.last_run))}">{mark(key, word)}</a>'
+                    f'<div class="note">{e(when_)}</div>')
+        if f.running_run:  # one at a time: the run that keeps it back, linked, by its flow's name
+            start = (f'{mark("running", "Running here")}<div class="note">'
+                     f'{link(run_url_of(project, f.running_flow, f.running_run), f.running_name)} started '
+                     f'{e(since_words(f.running_since))}; it finishes first</div>')
+        elif f.refused:
+            start = f'{mark("stopped", "Can’t start")}<div class="note">{e(f.refused)}</div>'
+        elif not form:
+            start = ""
+        else:
+            start = confirm_button("act", {"project": project, "act": f.action, "environment": environment,
+                                           "flow": f.flow, "back": back}, "Start…", quiet=True)
+            if f.waits_for_spend:
+                start += f'<div class="note">{mark("paused", "Agents wait")} for the spend switch</div>'
+        agents = (f'<span class="face face-agent"><span aria-hidden="true">{FACE_ICONS["agent"]}</span> Runs agents'
+                  '</span>' if f.runs_agents else '<span class="note">No agents</span>')
+        prod = face({"kind": "script", "face": "production"}) if f.touches_production else '<span class="note">—</span>'
+        rows.append([f'<strong>{e(f.name)}</strong><div class="note">{e(f.does)}</div>', last, agents, prod, start])
     if not rows:
         return ""
-    return '<h3>Flows on this environment</h3>' + table([Col("Flow", phone=False), Col("Last run"), Col("Agents"),
-                                                          Col("")], rows)
+    return head + table([Col("Flow", phone=False), Col("Last run"), Col("Agents"), Col("Production"), Col("")],
+                        rows) + as_of(flows)
 
 
 def instances_html(p: Any, views: list[Any], machines: dict[str, str], form: str, labels: Labels) -> str:
@@ -2931,7 +2965,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                                                                            "environment": env.name},
                                                      "Review the release…", quiet=True, inputs=field_html)))
         body += part(env.name.capitalize(), live_region(f"env-{env.name}", every, now_html) + other
-                     + flows_on_html(p.flows.get(env.name, ()))
+                     + flows_on_html(p.project, env.name, p.flows.get(env.name), form)
                      + (instances_html(p, views, machines, form, labels) if len(views) > 1 else ""),
                      anchor=f"env-{env.name}")
     history = []
@@ -2961,6 +2995,8 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         if p.deploy.record != "factory-engine" and any(pl.machine == control_plane for pl in v.instance.places):
             findings.append(f"{v.instance.key} shares its machine with the factory's control plane and its agent "
                             "sessions: a heavy session load can slow or fail a deploy there (Fleet shows the load).")
+    from engine import watch
+    findings += watch.findings(settings, p.project)
     if findings:
         body += part("Findings", '<ul class="plain">' + "".join(f'<li>{mark("degraded", "Note")} {e(f)}</li>'
                                                                  for f in findings) + "</ul>")

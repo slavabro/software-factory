@@ -368,7 +368,7 @@ def subject_words(run: Any) -> str:
 def run_mark(run: Any) -> tuple[str, str]:
     """A run's state as a status key and its word: its result once it ended, else running."""
     if run.ended:
-        return pages.RESULT_MARKS.get(run.result or "", ("unknown", run.result or "Unknown"))
+        return pages.RUN_RESULT_MARKS.get(run.result or "", ("unknown", run.result or "Unknown"))
     if run.held:
         return ("paused", pages.runlog_holds(run.held))
     return ("running", "Running")
