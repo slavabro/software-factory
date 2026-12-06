@@ -234,6 +234,18 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Yes to wave 2…", page)
         self.assertNotIn("Release #", page)
 
+    def test_a_rollout_names_its_release_as_every_page_does_and_is_said_once(self):
+        from engine.models import RolloutProgress
+
+        async def going(client, project, env):
+            return RolloutProgress(version="4444444" * 6, by="desk", doing="soaking", wave=1, waves=2,
+                                   since="2026-12-05T10:00:00+00:00", soak_minutes=30)
+
+        with mock.patch.object(production, "rollout_run", going), self.engine_answers():
+            page = self.get("/production/project?project=local/demo")[2]
+        self.assertIn("<strong>#44</strong> — wave 1 of 2", page)  # its PR, as the releases name it
+        self.assertNotIn("Next release:", page)  # the rollout's own line says what ships
+
     def test_a_second_rollout_through_an_environment_is_refused_while_one_runs(self):
         from temporalio.exceptions import WorkflowAlreadyStartedError
 
