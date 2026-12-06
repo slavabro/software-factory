@@ -152,7 +152,7 @@ def ships_alone(deploy: Any) -> bool:
     return any(deploy_policy.alone(e.gate) for e in deploy.environments)
 
 
-def _wanted(deploy: Any) -> bool:
+def _wanted(project: str, deploy: Any) -> bool:
     return bool(production.RECORDS[deploy.record].takes_requests) and ships_alone(deploy)
 
 
@@ -185,10 +185,17 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
             continue
         try:
             due = [n for n in decide(replace(p, rollouts=await _runs(client, p))) if n.state == SHIPS]
-            if due:  # decided again on fresh reads before anything starts
-                fresh = await asyncio.to_thread(production.product, settings, Readings(background=False), p.project)
+            if due:  # decided again on fresh reads before anything starts: this product's kept reads are redone
+                for kind in ("deploy.record", "deploy.paused", "deploy.releases", "instance.health"):
+                    kept = readings.of(kind)
+                    for key in kept.keys():
+                        if key == p.project or (isinstance(key, tuple) and key[0] == p.project):
+                            kept.forget(key)
+                again = await asyncio.to_thread(production.read, settings, readings, None,
+                                                lambda project, d: project == p.project)
+                fresh = next(iter(again.products), None)
                 due = [n for n in decide(replace(fresh, rollouts=await _runs(client, fresh)))
-                       if n.state == SHIPS] if fresh is not None else []
+                       if n.state == SHIPS] if fresh is not None and not fresh.problem else []
         except Exception as e:  # noqa: BLE001 — a bad read or a bug in one product: said, the others go on
             said.append(f"{p.project}: not decided: {str(e)[:300]}")
             continue
