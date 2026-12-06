@@ -610,7 +610,8 @@ class EngineLeaveTest(unittest.TestCase):
         self.assertIn("no Docker here", said[0])
 
     def test_a_dry_run_says_everything_it_would_remove_and_removes_nothing(self):
-        with self.no_docker(), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+        with self.no_docker(), mock.patch.object(engine.sys, "platform", "darwin"), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(engine.main(["uninstall", "--dry-run"]), 0)
         said = out.getvalue()
         for what in (f"{engine.LABEL}.b1", engine.DESK_LABEL, "state", "engine.toml"):
