@@ -148,7 +148,8 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
         return Next(name, HELD, f"{label} already went out here ({how}); {then}", version, label, title, True)
     if any(v.paused is not None and v.paused.value is None for v in views):
         return Next(name, UNKNOWN, "whether it is paused can't be read", version, label, title)
-    paused = [f"{v.instance.key}: {v.paused.value}" for v in views if v.paused is not None and v.paused.value]
+    paused = [f"{v.instance.name}: {v.paused.value}" if len(views) > 1 else v.paused.value
+              for v in views if v.paused is not None and v.paused.value]
     if paused:
         return Next(name, PAUSED, f"{label} waits: paused ({'; '.join(paused)})", version, label, title)
     if deploy_policy.alone(env.gate):

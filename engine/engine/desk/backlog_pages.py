@@ -26,7 +26,7 @@ from engine.desk.pages import flow_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import board as factory_board
-from engine.factory import tasks_model, tasks_port, tasks_settings
+from engine.factory import identity, tasks_model, tasks_port, tasks_settings
 from engine.settings import EngineSettings
 
 Board = Any  # sfactory.board.Board (standard library, outside this package's type check)
@@ -65,7 +65,7 @@ def act_url(project_id: str, action: str, task: str = "", flow: str = "", given:
 
 
 def repo_file_url(project_id: str, path: str, branch: str = "main") -> str:
-    return f"https://github.com/{project_id}/blob/{branch}/{path}" if "/" in project_id else ""
+    return str(identity.web(project_id, file=path, ref=branch))
 
 
 # ---- values, generically by their type ---------------------------------------------------------------------------

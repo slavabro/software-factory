@@ -3,17 +3,34 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import os
+import re
+import time
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 from urllib.parse import urlencode
 
-from engine import api, production, registry
+from engine import api, ops, production, registry
 from engine import settings as settings_mod
 from engine.factory import install
-from engine.readings import Readings
+from engine.readings import Reading, Readings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
+
+def spent(project: str = "local/demo", this: float = 0.0, before: float = 0.0) -> ops.CostsView:
+    """A costs view: the project's agent spend over the last 7×24 hours and the 7×24 hours before."""
+    return ops.CostsView(days=30, total={}, today=0.0, by_day=[], by_department=[], by_project=[], by_model=[],
+                         by_task=[], meters=[], weeks={project: (this, before)})
+
+
+def no_transcripts(case: unittest.TestCase) -> None:
+    """The Desk's costs read from a fixed view, never this machine's own transcripts."""
+    patch = mock.patch.object(ops, "costs_view", lambda settings, days=30: spent())
+    patch.start()
+    case.addCleanup(patch.stop)
+
 
 DEPLOY = '''
 [deploy]
@@ -39,6 +56,7 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         install.CURRENT.write_text("b-new")
         registry.machines(self.settings)
         registry.set_machine(self.settings, "home-mbp", label="Home MacBook Pro")
+        no_transcripts(self)
         self.serve(self)
         self.sign_in()
 
@@ -56,8 +74,8 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         self.assertIn('data-live', page)
         status, _, page = self.get("/production/project?project=local/demo")
         self.assertEqual(status, 200)
-        self.assertIn("Production runs 2222222 on Home MacBook Pro, its health isn&#x27;t checked.", page)
-        self.assertIn("Replaced since", page)  # the older build, superseded
+        self.assertIn("Production runs <code>2222222</code> on Home MacBook Pro, its health isn&#x27;t checked.", page)
+        self.assertIn("Replaced", page)  # the older build, superseded
         self.assertNotIn("shares its machine with the factory", page)  # the engine IS the control plane's
         self.assertEqual(self.get("/production/project?project=nobody/else")[0], 404)
 
@@ -88,10 +106,13 @@ gate = "ask"
 '''
 
 
-def rollout(version: str, outcome: str, day: int, rid: str = "") -> object:
+def rollout(version: str, outcome: str, day: int, rid: str = "", says: str = "") -> object:
+    """A rollout of `version` (its commit, the digit six times over), its PR #4x by its first digit, as GitHub's
+    record keeps it."""
     from engine.factory import deploy_model
     return deploy_model.Rollout(version=version * 6, started=f"2026-12-0{day}T10:00:00+00:00", outcome=outcome,
-                                id=rid or f"{version}{day}")
+                                ended=f"2026-12-0{day}T10:05:00+00:00", id=rid or f"{version}{day}",
+                                pr=40 + int(version[0]), title=f"change {version[0]}", says=says)
 
 
 def releases(*passed: str, running: str = "") -> list:
@@ -148,6 +169,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate: self.releases})
         source.start()
         self.addCleanup(source.stop)
+        no_transcripts(self)
         self.serve(self)
         self.sign_in()
 
@@ -170,7 +192,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
     def test_pause_then_resume_from_its_row_through_the_record(self):
         page = self.get("/production/project?project=local/demo")[2]
         self.assertIn("Pause…", page)
-        self.assertIn("Roll back to 2222222…", page)
+        self.assertIn("Roll back to #42…", page)
         confirm = self.get("/confirm?" + urlencode({"action": "production-pause", "project": "local/demo",
                                                    "instance": "production/eu"}))[2]
         self.assertIn('name="reason" required', confirm)  # why, given with the yes
@@ -183,6 +205,19 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
                                                    "instance": "production/eu"}))[2]
         self.assertIn("Instance", confirm)
         self.follow("production-resume", project="local/demo", instance="production/eu", confirmed="yes")
+        self.assertEqual(self.record.pauses, {})
+
+    def test_paused_instances_resume_together_from_one_primary_action(self):
+        self.record.pauses.update({"production/eu": "checking", "production/internal": "checking too"})
+        page = self.get("/production/project?project=local/demo")[2]
+        bar = page[page.index('<div class="actions">'):]
+        self.assertIn('name="environment" value="production"', bar[:bar.index("</div>")])
+        self.assertIn('<button type="submit">Resume…</button>', bar)  # one primary, for the environment
+        confirm = self.get("/confirm?" + urlencode({"action": "production-resume", "project": "local/demo",
+                                                   "environment": "production"}))[2]
+        self.assertIn("Resume releases into production?", confirm)
+        self.assertIn("production/eu", confirm)  # what it resumes, before it does
+        self.follow("production-resume", project="local/demo", environment="production", confirmed="yes")
         self.assertEqual(self.record.pauses, {})
 
     def test_a_rollback_is_previewed_in_words_then_asked_of_the_record_by_its_commit(self):
@@ -243,8 +278,20 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
 
         with mock.patch.object(production, "rollout_run", going), self.engine_answers():
             page = self.get("/production/project?project=local/demo")[2]
-        self.assertIn("<strong>#44</strong> — wave 1 of 2", page)  # its PR, as the releases name it
+        self.assertIn("“change 4” (<strong>#44</strong>) — wave 1 of 2", page)  # its title, then its PR
         self.assertNotIn("Next release:", page)  # the rollout's own line says what ships
+
+    def test_the_api_returns_a_rollout_run_by_its_fields(self):
+        from engine.models import RolloutProgress
+
+        async def going(client, project, env):
+            return RolloutProgress(version="4444444" * 6, by="cli", doing="soaking", wave=1, waves=2)
+
+        ctx = api.Ctx(self.settings, "cli", lambda op: asyncio.run(op(None)), None, Readings(background=False))
+        with mock.patch.object(production, "rollout_run", going):
+            data = api.run(api.READS["product-production"], ctx, {"project": "local/demo"})
+        run = data["rollouts"]["production"]["value"]
+        self.assertEqual((run["outcome"], run["wave"], run["by"]), ("running", 1, "cli"))  # fields, never a repr
 
     def test_a_second_rollout_through_an_environment_is_refused_while_one_runs(self):
         from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -288,7 +335,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(said(self.product("auto")), [("ships", "#44 ships by itself within a minute")])
         self.record.pauses["production/eu"] = "checking"
         self.assertEqual(said(self.product("auto")),
-                         [("paused", "#44 waits: paused (production/eu: checking)")])
+                         [("paused", "#44 waits: paused (eu: checking)")])
         self.record.pauses.clear()
         going = RolloutProgress(version="4444444" * 6, by="desk", doing="soaking", wave=1, waves=2)
         self.assertEqual(said(self.product("auto", going)), [("rolling", "#44 is rolling out")])
@@ -432,6 +479,252 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertIn("nothing to change", refused[2])
 
 
+VISIBLE_COMMIT = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def visible(page: str) -> str:
+    """The text a person reads, outside links (whose target may be a commit) and the folded technical details."""
+    page = re.sub(r"<details\b.*?</details>", " ", page, flags=re.S)
+    page = re.sub(r"<a\b[^>]*>.*?</a>", " ", page, flags=re.S)
+    page = re.sub(r"<(script|style)\b.*?</\1>", " ", page, flags=re.S)
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", page)).split())
+
+
+class ConsoleTest(unittest.TestCase, Isolated):
+    """One product's Production page as a console (pages.product_production_page): per environment, a strip of
+    where it stands, one primary action by its state, what runs now, and the flows that run on it."""
+
+    def setUp(self):
+        self.isolate(self)
+        self.repo, _, tmp = make_repo("true", ASKED.replace('[deploy.environments.production.instances.eu]\n'
+                                                            'places = [{ kind = "machine", machine = "home-mbp" }]\n'
+                                                            'gate = "ask"\n', "").replace(
+            'waves = [["internal"], ["eu"]]', 'waves = [["internal"]]'))
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nmachine = "home-mbp"\n')
+        self.settings = settings_mod.load()
+        self.record = Record()
+        self.record.kept["production/internal"][0] = rollout("3333333", "deployed", 4,
+                                                             says="already running 3333333; verified")
+        patch = mock.patch.dict(production.RECORDS, {"github-deployments": self.record})
+        patch.start()
+        self.addCleanup(patch.stop)
+        from engine.factory import deploy_releases
+        self.releases = releases("4444444", "3333333", running="5555555")
+        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate: self.releases})
+        source.start()
+        self.addCleanup(source.stop)
+        self.now = time.time()
+
+    def product(self, run: object = None, health: str = "", parts: dict | None = None, **reading):
+        from dataclasses import replace
+
+        from engine import delivery, readings
+        from engine.factory import deploy_model
+        [p] = production.read(self.settings, Readings(background=False)).products
+        if health:
+            kept = {"read_at": self.now, **reading}
+            p = replace(p, instances=tuple(replace(v, health=Reading(deploy_model.Health(health, parts=parts or {}),
+                                                                     reader=readings.READERS["instance.health"],
+                                                                     **kept))
+                                           for v in p.instances))
+        p = replace(p, rollouts={"production": Reading(run)})
+        return replace(p, next=tuple(delivery.decide(p, self.now)))
+
+    def machine(self, load: float = 2.0, cores: int = 8, minutes_ago: float = 1) -> registry.Machine:
+        at = datetime.fromtimestamp(self.now - minutes_ago * 60, timezone.utc).isoformat()
+        return registry.Machine("home-mbp", "Home MacBook Pro", (), at, at, {"load": load, "cores": cores})
+
+    def page(self, p=None, form: str = "f", runs: list | None = None, **kw) -> str:
+        from engine.desk import pages
+        kw.setdefault("fleet", [self.machine()])
+        kw.setdefault("spend", Reading(spent(this=30.0, before=20.0), read_at=self.now))
+        kw.setdefault("runs_now", Reading(runs or [], read_at=self.now))
+        return pages.product_production_page(self.settings, p or self.product(), {"home-mbp": "Home MacBook Pro"},
+                                             "elsewhere", form, "", now=self.now, **kw)
+
+    def strip(self, page: str) -> str:
+        return page[page.index('<div class="stats">'):page.index('<div class="stats">') + 6000]
+
+    def deployed_minutes_ago(self, minutes: float) -> None:
+        from dataclasses import replace
+        at = datetime.fromtimestamp(self.now - minutes * 60, timezone.utc).isoformat()
+        kept = self.record.kept["production/internal"]
+        kept[0] = replace(kept[0], started=at, ended=at)
+
+    def test_serving_and_releases_are_said_apart_so_a_rollout_never_hides_a_degraded_app(self):
+        from engine.models import RolloutProgress
+        going = RolloutProgress(version="4444444" * 6, by="desk", doing="soaking", wave=1, waves=2,
+                                since="2026-12-06T11:50:00+00:00", soak_minutes=30)
+        strip = self.strip(self.page(self.product(going, "degraded", {"web": "healthy", "worker": "down"})))
+        self.assertIn("Degraded", strip)
+        self.assertIn("worker down", strip)  # the part that isn't healthy, by name
+        self.assertIn('its machine may be the cause: <a href="/fleet">Fleet</a>', strip)
+        self.assertIn("Rolling out", strip)
+        self.assertIn("wave 1 of 2", strip)
+        healthy = self.strip(self.page(self.product(None, "healthy", {"web": "healthy", "db": "healthy"})))
+        self.assertIn("Healthy", healthy)
+        self.assertIn("all 2 services healthy", healthy)
+
+    def test_a_health_read_that_failed_or_is_stale_is_unknown_with_its_last_value(self):
+        failed = self.strip(self.page(self.product(None, "healthy", error="timed out")))
+        self.assertIn("Unknown", failed)
+        self.assertIn("last: ", failed)
+        self.assertIn("Healthy", failed)  # the last good value, with its age
+        self.assertIn("timed out", failed)
+        stale = self.strip(self.page(self.product(None, "healthy", read_at=self.now - 3600)))
+        self.assertIn("Unknown", stale)
+        self.assertIn("Stale", stale)
+
+    def test_paused_releases_say_why_and_make_resume_the_one_primary_action(self):
+        self.record.pauses["production/internal"] = "a migration is being checked"
+        page = self.page()
+        self.assertIn("Releases paused", self.strip(page))
+        self.assertIn("a migration is being checked", self.strip(page))
+        self.assertIn('<button type="submit">Resume…</button>', page)  # primary: no quiet class
+        self.assertNotIn("Release #44", page)  # refused while paused: not offered
+        self.assertNotIn(">Paused<", page)  # never "Paused" alone: releases are, the app serves
+        self.assertNotIn("production/internal:", visible(page))  # the lede says why, never the instance's key
+
+    def test_the_primary_action_follows_the_state(self):
+        page = self.page()  # #44 passed CI and waits for a yes
+        self.assertIn('<button type="submit">Release #44…</button>', page)
+        self.assertIn('<button type="submit" class=quiet>Pause…</button>', page)
+        self.assertIn('<button type="submit" class=quiet>Roll back to #42…</button>', page)
+        self.record.kept["production/internal"].insert(0, rollout("4444444", "deployed", 5))
+        current = self.page()
+        self.assertIn("Up to date", self.strip(current))
+        self.assertNotIn('<button type="submit">', current.split("Release another version")[0])  # no primary
+        self.assertNotIn("<button", self.page(form=""))  # read-only without the form token
+
+    def test_a_recent_release_on_a_down_app_makes_roll_back_the_primary(self):
+        self.record.kept["production/internal"].insert(0, rollout("4444444", "deployed", 5))
+        self.deployed_minutes_ago(10)  # within the 30 min bake time: the likely cause
+        page = self.page(self.product(None, "down"))
+        self.assertIn('<button type="submit">Roll back to #43…</button>', page)
+        self.deployed_minutes_ago(120)  # long live: the cause is likely elsewhere (the machine)
+        page = self.page(self.product(None, "down"))
+        self.assertIn('<button type="submit" class=quiet>Roll back to #43…</button>', page)
+        self.assertNotIn('<button type="submit">', page.split("Release another version")[0])
+
+    def test_the_machine_is_named_with_one_word_and_fleet_owns_its_numbers(self):
+        ok = self.strip(self.page())
+        self.assertIn('<a href="/fleet">Home MacBook Pro</a>', ok)
+        self.assertIn("OK", ok)
+        self.assertNotIn("cores", ok)
+        self.assertIn("Overloaded", self.strip(self.page(fleet=[self.machine(load=12.0, cores=8)])))
+        self.assertIn("Silent for 1 h", self.strip(self.page(fleet=[self.machine(minutes_ago=75)])))
+        self.assertIn("Not in the fleet", self.strip(self.page(fleet=[])))
+
+    def test_fleet_and_production_say_a_machines_state_the_same_way(self):
+        from engine.desk import pages
+        busy = self.machine(load=12.0, cores=8)
+        self.assertEqual(pages.machine_state(busy, self.now)[:2], ("degraded", "Overloaded"))
+        self.assertIn("Overloaded", pages.machine_load(busy.report))
+        self.assertEqual(pages.machine_state(self.machine(minutes_ago=75), self.now)[1], "Silent for 1 h")
+        self.assertEqual(pages.machine_state(self.machine(), self.now)[1], "OK")
+
+    def test_agent_spend_on_the_product_this_week_against_last_week(self):
+        strip = self.strip(self.page())
+        self.assertIn('<a href="/costs">Agent spend, last 7 days</a>', strip)
+        self.assertIn("$30", strip)
+        self.assertIn("▲ 50% more than the 7 days before ($20)", strip)
+        self.assertIn("not hosting", strip)
+        less = self.strip(self.page(spend=Reading(spent(this=10.0, before=20.0), read_at=self.now)))
+        self.assertIn("▼ 50% less", less)
+        self.assertIn("Reading…", self.strip(self.page(spend=Reading())))  # never read yet: said, never $0
+
+    def test_running_now_lists_the_rollout_and_the_projects_open_flow_runs_in_words(self):
+        from engine.models import RolloutProgress
+        self.assertNotIn("Running now", self.page())  # nothing runs: no empty section
+        runs = [ops.FlowRunNow("run-1", "feature-delivery", "Feature delivery", "2.61", "Approve the design", True,
+                               "2026-12-06T11:00:00+00:00"),
+                ops.FlowRunNow("run-2", "upgrade", "Upgrade", "", "Implement", False, "2026-12-06T11:30:00+00:00")]
+        waiting = RolloutProgress(version="4444444" * 6, by="desk", doing="waiting", wave=2, waves=2,
+                                  since="2026-12-06T11:50:00+00:00")
+        page = self.page(self.product(waiting), runs=runs)
+        now = page[page.index("Running now"):]
+        self.assertIn("Yes to wave 2…", now)
+        self.assertIn("“change 4” (<strong>#44</strong>)", now)  # the release by its title, then its PR
+        self.assertIn(">Feature delivery</a>", now)
+        self.assertIn("/run?project=local%2Fdemo&amp;process=feature-delivery&amp;id=run-1", now)
+        self.assertIn("Approve the design", now)
+        self.assertIn("Waits for you", now)
+        self.assertIn("Running", now)
+        locked = self.page(runs_now=Reading(error="database is locked"))
+        self.assertIn("Open flow runs:", locked)  # a run log that can't be read says so; the page stands
+        self.assertIn("database is locked", locked)
+
+    def test_releases_lead_with_their_title_and_name_their_pr_as_a_small_link(self):
+        page = self.page()
+        self.assertIn('runs “change 3” (<strong>#43</strong>) on Home MacBook Pro', page)  # the lede
+        self.assertIn('<span class="words"><span title="change 3">change 3</span></span>', self.strip(page))
+        self.assertIn('<span title="change 2">change 2</span><div class="note"><strong>#42</strong></div>', page)
+        self.assertIn("Replaced by #43", visible(page))  # the history says by what, never "since"
+        self.assertNotIn("already running", page)  # the deployer's words only restated its outcome
+        self.record.kept["production/internal"].insert(1, rollout("3333333", "superseded", 3))  # deployed twice
+        again = visible(self.page())
+        self.assertIn("Replaced by a later rollout", again)  # the same release: never "by" itself
+        self.assertEqual(again.count("Replaced by #43"), 1)  # the rollout of #42, replaced by the first #43
+        self.record.kept["production/internal"][0] = rollout("3333333", "deployed", 4, says="smoke test took 3 tries")
+        self.assertIn('<div class="note">smoke test took 3 tries</div>', self.page())
+
+    def test_no_commit_is_shown_bare_only_as_a_link_or_a_technical_detail(self):
+        from engine.models import RolloutProgress
+        failed = RolloutProgress(version="4444444" * 6, by="desk", outcome="failed", doing="ended",
+                                 says="wave 1: production/internal failed to deploy 4444444")
+        for p in (self.product(), self.product(failed, "healthy")):
+            page = self.page(p)
+            self.assertEqual(VISIBLE_COMMIT.findall(visible(page)), [], "a commit shown as a name")
+            self.assertIn("3333333" * 6, page)  # still there: in the technical details
+        self.assertIn("failed to deploy #44", visible(self.page(self.product(failed))))  # the commit, named
+
+    def test_open_flow_runs_are_named_from_their_process_as_merged(self):
+        from engine.factory import runlog
+        self.assertEqual(ops.open_flow_runs(self.settings, "local/demo"), [])
+        run = runlog.start("local/demo", str(self.repo), "qa", task="nightly")
+        self.addCleanup(runlog.finish, run.id, "ok")  # the run log may be shared (FACTORY_RUNS_DB): leave none open
+        runlog.begin(run.id, "check")
+        other = runlog.start("other/app", "/nowhere", "qa")  # another project's: not this one's
+        self.addCleanup(runlog.finish, other.id, "ok")
+        [now] = ops.open_flow_runs(self.settings, "local/demo")
+        self.assertEqual((now.flow, now.task, now.waits_for_you), ("QA", "nightly", False))
+        self.assertTrue(now.step)  # the step by its name from the merged process
+
+    def test_the_page_is_built_phone_safe_from_the_design_system(self):
+        page = self.page(runs=[ops.FlowRunNow("r", "p", "Flow", "", "Step", False, "2026-12-06T11:00:00+00:00")])
+        self.assertEqual(page.count("<table"), page.count('<div class="scroll"><table class="t'))
+        self.assertEqual(page.count('<div class="stats">'), 1)  # one strip, never a card per figure
+        self.assertNotIn("style=", page)
+
+    def test_flows_on_an_environment_are_read_with_production_and_show_only_when_there_are_some(self):
+        from dataclasses import replace
+
+        from engine.desk import pages
+        p = self.product()
+        self.assertEqual(p.flows, {"production": ()})  # none target an environment yet: read, empty
+        self.assertNotIn("Flows on this environment", self.page(p))
+        row = production.EnvironmentFlow("Restore a backup", "puts last night's backup back", "failed",
+                                         "2026-12-04T10:00:00+00:00", "/run?id=1", True, "/confirm?action=x")
+        shown = self.page(replace(p, flows={"production": (row,)}))
+        self.assertIn("Flows on this environment", shown)
+        self.assertIn("Restore a backup", shown)
+        self.assertIn("Failed", shown)  # its last run's outcome, a word and a shape
+        self.assertIn("days ago", shown)
+        self.assertIn("Runs agents", shown)
+        self.assertIn("Start…", shown)
+        self.assertEqual(pages.flows_on_html(()), "")
+
+    def test_the_overview_names_releases_by_their_title_and_pr(self):
+        from engine.desk import pages
+        prod = production.read(self.settings, Readings(background=False))
+        page = pages.production_page(self.settings, prod, {"home-mbp": "Home MacBook Pro"})
+        self.assertIn("<strong>#43</strong>", page)
+        self.assertIn("change 3", page)
+        self.assertEqual(VISIBLE_COMMIT.findall(visible(page)), [])
+
+
 class RolloutLineTest(unittest.TestCase):
     """An environment's rollout on the product page (pages.rollout_run_html): where it is, or how it ended."""
 
@@ -440,7 +733,7 @@ class RolloutLineTest(unittest.TestCase):
         from engine.models import RolloutProgress
         from engine.readings import Reading
         run = Reading(value=RolloutProgress(version="abc1234def5678", by="desk", **kw))
-        return pages.rollout_run_html(run, settings_mod.EngineSettings(), "acme/app", "production", form)
+        return pages.rollout_run_html(run, settings_mod.EngineSettings(), "acme/app", "production", form, {})
 
     def test_an_ended_rollout_says_how_with_a_word_and_a_shape(self):
         html = self.line(outcome="stopped", doing="ended", says="wave 2: production/eu was paused (checking)")

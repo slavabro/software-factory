@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
+from pydantic import BaseModel
 from temporalio.client import Client
 
 from engine import backlog, ops, production, registry, tokens
@@ -40,12 +41,14 @@ NOTE_CHARS = 300  # a schedule's pause note: enough to say why
 # ---- the one encoder -----------------------------------------------------------------------------------------------
 
 def encode(value: Any) -> Any:
-    """Any value the service returns, as JSON-ready data: dataclasses by their fields, paths and times as text,
-    a Reading as its value with where it came from and how old it is."""
+    """Any value the service returns, as JSON-ready data: dataclasses and the engine's models by their fields, paths
+    and times as text, a Reading as its value with where it came from and how old it is."""
     if isinstance(value, Reading):
         return {"value": encode(value.value), "reading": reading_meta(value)}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {f.name: encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, BaseModel):  # the engine's own models (a rollout run): by their fields, never their repr
+        return encode(value.model_dump(mode="json"))
     if isinstance(value, dict):
         return {str(k): encode(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -453,10 +456,18 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (P, INSTANCE, Field("reason", "why, for whoever resumes it")),
            preview=lambda ctx, f: {"instance": f.get("instance", ""),
                                    "then": "its deployer ships nothing there until someone resumes it"}),
-    Action("production-resume", "/projects/{project}/production/resume", "resume a paused instance",
-           _prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0], None,
-                                                 ctx.who)), (P, INSTANCE),
-           preview=lambda ctx, f: {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"}),
+    Action("production-resume", "/projects/{project}/production/resume",
+           "resume a paused instance, or every paused instance of an environment",
+           _prod(lambda ctx, f: production.resume_environment(ctx.settings, _project(ctx, f), f["environment"], ctx.who)
+                 if f.get("environment") else production.pause(ctx.settings, _project(ctx, f),
+                                                                _need(f, "instance")[0], None, ctx.who)),
+           (P, Field("instance", "the instance, environment/instance, e.g. production/default; or", required=False),
+            Field("environment", "an environment: every paused instance of it", required=False)),
+           preview=_prod(lambda ctx, f: {"environment": f["environment"],
+                                         "instances": list(production.paused_in(ctx.settings, _project(ctx, f),
+                                                                                f["environment"])),
+                                         "resumes": "their deployer may roll out again"} if f.get("environment")
+                         else {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"})),
     Action("production-settings", "/projects/{project}/production/settings",
            "change how releases reach the product's environments (its delivery policy, in .factory.toml): opens a PR",
            _prod(lambda ctx, f: production.policy_save(ctx.settings, _project(ctx, f), _all_but_project(f),
