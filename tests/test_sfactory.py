@@ -15,8 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 
 from sfactory import config, costconfig, deprecations, guard, manifests, runner, upgrade, versions  # noqa: E402
 
-# `factory run` checks budgets first: never against the developer's own budget file.
-costconfig.USER_CONFIG = Path(tempfile.gettempdir()) / "sfactory-tests-no-user-config" / "factory.toml"
+# `factory run` checks budgets first: never against the developer's own budget file (tests/isolation.py points
+# FACTORY_USER_CONFIG at the tests' own state).
 
 
 def write(root: Path, rel: str, text: str) -> None:
