@@ -187,8 +187,8 @@ class ScheduleDefinitionTest(unittest.TestCase):
     def test_with_execution_timeout(self):
         self.assertEqual(sd(id="x", cron="0 * * * *", execution_timeout_seconds=300).execution_timeout_seconds, 300)
 
-    def test_backward_compatible(self):
-        """File-style dicts without the newer fields still parse."""
+    def test_optional_fields_default_to_none(self):
+        """A file-style dict with only the required fields parses."""
         d = sd(**{"id": "test-schedule", "cron": "0 18 * * 1-5", "paused": False})
         self.assertEqual(d.id, "test-schedule")
         self.assertIsNone(d.overlap_policy)

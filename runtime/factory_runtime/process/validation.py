@@ -7,8 +7,7 @@ What is checked, each problem naming its step:
 - the definition is a mapping with a `steps:` list; each step a mapping with a unique string `id` and a known `type`;
 - `interpreter:`, when the product lists its interpreters (`ProcessSettings.interpreters`), is one of them;
 - the keys of each step: every type's `required` keys are there, and (for a type that lists its `optional` keys)
-  nothing else but `COMMON_STEP_KEYS`; on a built-in type, a retired key (`kwargs`, `signal_name`) says what
-  replaced it (a product's own type may use those names);
+  nothing else but `COMMON_STEP_KEYS`;
 - `on_error` is `continue`; `condition` is a non-empty expression the safe evaluator accepts;
 - each type's own `check` (activity: one argument, known options; workflow: a known parent_close_policy; ...);
 - `for_each`: its `step:` is a type that may run inside one, with that type's keys (no `id`, `condition` or
@@ -30,11 +29,9 @@ from typing import Any, Iterator, Mapping
 
 from factory_runtime.process.errors import ProcessValidationError
 from factory_runtime.process.steps import (
-    BUILTIN_STEP_TYPES,
     COMMON_STEP_KEYS,
     INNER_STEP_KEYS,
     ON_ERROR_VALUES,
-    RETIRED_KEYS,
     StepType,
 )
 from factory_runtime.process.templates import (
@@ -60,21 +57,14 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(v)
 
 
-def _is_builtin(spec: StepType) -> bool:
-    return any(spec is builtin for builtin in BUILTIN_STEP_TYPES.values())
-
-
 def _key_problems(step: Mapping[str, Any], spec: StepType, common: frozenset[str]) -> list[str]:
     problems = []
-    retired = set(RETIRED_KEYS) if _is_builtin(spec) else set()
-    for key in sorted(set(step) & retired):
-        problems.append(RETIRED_KEYS[key])
     missing = sorted(spec.required - set(step))
     if missing:
         problems.append(f"missing {', '.join(f'`{k}:`' for k in missing)}")
     if spec.optional is not None:
         allowed = common | spec.required | spec.optional
-        unknown = sorted(set(step) - allowed - retired, key=str)
+        unknown = sorted(set(step) - allowed, key=str)
         if unknown:
             problems.append(f"unknown keys {unknown} (allowed: {sorted(allowed)})")
     if spec.check is not None and not missing:

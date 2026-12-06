@@ -91,7 +91,7 @@ Every usage record already carries its project and its **stage**: the last mappe
 1. **A skill that is a step in the project's processes sets the stage,** as an org-mapped skill does today. So
    FamilyOffice's past sessions of `/design-task`, `/implement-feature` … count under their steps without being
    re-run.
-2. **Runs are recorded exactly.** A run writes `start`, `step`, `end` events to its own store, `runs.db` (not the
+2. **Runs are recorded exactly.** A run writes `start`, `step`, `end` events to its own store, `runs.v<N>.db` (not the
    usage store, which is a cache rebuilt from transcripts; runs are not) (run id;
    process; step id; executor; model; result), and a turn inside a recorded run belongs to that step. Hand-run
    sessions fall back to the stage. The session runner writes these events now, and the engine writes the same

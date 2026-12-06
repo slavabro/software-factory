@@ -102,7 +102,7 @@ the loss; trust comes back through a new `trusted_since` later than it.
 
 `/factory:run PROCESS --task ID` drives a run with these commands (the session executor). Each `run` command prints
 JSON with the step it did and `next`, and exits 1 when a step or a blocking action failed or the request was refused
-(a step that isn't the run's next). Runs are recorded in `runs.v2.db` (its schema version in its name) in the factory's state folder (`sfactory/runlog.py`:
+(a step that isn't the run's next). Runs are recorded in `runs.v<N>.db` (its schema version in its name) in the factory's state folder (`sfactory/runlog.py`:
 steps with their attempts, models and results; each action's exit code and time, never its output), which
 `show --spend` joins with the usage store: a turn inside a recorded run belongs to the step open at its time, billed
 as the run says; any other turn belongs to the step whose skill is its stage; turns in the same sessions that match

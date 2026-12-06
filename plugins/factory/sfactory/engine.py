@@ -362,13 +362,15 @@ def snapshot(source: Path = FACTORY) -> tuple[str, Path]:
             raise SystemExit(f"factory engine: unpacking the build failed: {untar.stderr}")
     build = build_id(staging)
     target = BUILDS / build
+    # The latest commit this build was taken from: a later commit that changes no versioned file is the same build.
+    # A new build has it before it is a build (written into staging, then renamed), so every build has one.
     if target.exists():
         shutil.rmtree(staging)
+        write_atomic(target / COMMIT, commit + "\n")
     else:
+        (staging / COMMIT).write_text(commit + "\n")
         BUILDS.mkdir(parents=True, exist_ok=True)
         staging.rename(target)
-    # The latest commit this build was taken from: a later commit that changes no versioned file is the same build.
-    write_atomic(target / COMMIT, commit + "\n")
     return build, target
 
 
@@ -412,10 +414,9 @@ def source_head() -> tuple[str, str | None, str | None] | None:
     return source, git("rev-parse", "--verify", "HEAD^{commit}"), git("symbolic-ref", "--short", "-q", "HEAD")
 
 
-def build_commit(build: str) -> str | None:
-    """The commit a build was last snapshotted from; None for a build made before builds recorded it."""
-    path = BUILDS / build / COMMIT
-    return (path.read_text().strip() or None) if path.is_file() else None
+def build_commit(build: str) -> str:
+    """The commit an installed build was last snapshotted from."""
+    return (BUILDS / build / COMMIT).read_text().strip()
 
 
 def ensure_venv(build_dir: Path) -> Path:
@@ -940,7 +941,7 @@ def backup(to: Path | None = None) -> tuple[Path, list[str]]:
         build = current_build()
         (root / "MANIFEST.txt").write_text(
             f"machine: {machine_id()}\ntaken: {time.strftime('%Y-%m-%d %H:%M:%S %z')}\n"
-            f"build: {build or 'none'}\ncommit: {(build and build_commit(build)) or 'unknown'}\n"
+            f"build: {build or 'none'}\ncommit: {build_commit(build) if build else 'none'}\n"
             + "".join(f"- {line}\n" for line in said)
             + "restore Temporal: docker compose -p software-factory exec -T db psql -U temporal -d postgres < temporal.sql\n")
         archive = dest / f"{name}.tar.gz"

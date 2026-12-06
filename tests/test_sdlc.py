@@ -190,7 +190,7 @@ class Processes(Project):
         self.assertProblem("needs `verify` set in .factory.toml")
 
     def test_three_kinds_and_a_scripts_settings(self):
-        # check, command and event are scripts now (D-31): a block of an old kind is refused
+        # a block's kind is agent, script or human (D-31): any other is refused
         self.write(".factory/blocks/old.toml", 'kind = "check"\nname = "Old"\ndoes = "x"\nrun = ["true"]\n'
                                                'runs_in = ["session"]\n')
         self.proc("sample", process())

@@ -274,11 +274,10 @@ class RunnerAndScheduleTests(Repo):
     def test_the_run_folder_is_excluded_and_the_sdlc_folder_never_is(self):
         repo = self._origin({".factory.toml": "", ".factory/processes/p.json": "{}\n"})
         exclude = repo / ".git" / "info" / "exclude"
-        exclude.write_text("# mine\n/.factory/\n*.log\n")  # the line earlier runs wrote, beside the user's own
+        exclude.write_text("# mine\n*.log\n")  # the user's own lines
         runner.ignore_report_dir(repo)
         runner.ignore_report_dir(repo)  # idempotent
         lines = exclude.read_text().splitlines()
-        self.assertNotIn("/.factory/", lines)
         self.assertEqual(lines.count("/.factory-run/"), 1)
         self.assertIn("*.log", lines)
         (repo / ".factory" / "processes" / "q.json").write_text("{}\n")

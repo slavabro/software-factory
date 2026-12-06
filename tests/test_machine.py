@@ -13,8 +13,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import config as config_mod  # noqa: E402
 from sfactory import engine  # noqa: E402

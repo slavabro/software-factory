@@ -39,14 +39,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2  # the file's name: 2 a run's target and subject (was its task), who, its workflow, what holds it
-# (1 was `runs.db`)
+SCHEMA_VERSION = 3  # the file's name: runs.v<SCHEMA_VERSION>.db; a change to SCHEMA is a new version
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
     subject TEXT, who TEXT, session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT,
-    event TEXT DEFAULT '', data TEXT DEFAULT '{}', depth INTEGER DEFAULT 0, workflow TEXT DEFAULT '',
-    held TEXT DEFAULT '', trigger TEXT DEFAULT 'manual', person INTEGER DEFAULT 0, says TEXT DEFAULT '',
-    execution TEXT DEFAULT '');
+    event TEXT NOT NULL, data TEXT NOT NULL, depth INTEGER NOT NULL, workflow TEXT NOT NULL, held TEXT NOT NULL,
+    trigger TEXT NOT NULL, person INTEGER NOT NULL, says TEXT NOT NULL, execution TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
 CREATE INDEX IF NOT EXISTS runs_subject ON runs(project, target, subject);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
@@ -161,10 +159,7 @@ RUN_COLUMNS = ", ".join(RUN_FIELDS)
 
 def _load(con: sqlite3.Connection, row: tuple) -> Run:
     got = dict(zip(RUN_FIELDS, row))
-    run = Run(**{**got, "data": json.loads(got["data"] or "{}"), "depth": int(got["depth"] or 0),
-                 "workflow": got["workflow"] or "", "held": got["held"] or "", "trigger": got["trigger"] or "manual",
-                 "person": bool(got["person"]), "says": got["says"] or "",
-                 "execution": got["execution"] or ""})
+    run = Run(**{**got, "data": json.loads(got["data"]), "person": bool(got["person"])})
     run.steps = [StepRow(*r[:7], auto=bool(r[7])) for r in con.execute(
         "SELECT seq, step, attempt, begun, ended, result, model, auto FROM steps WHERE run=? ORDER BY seq", (run.id,))]
     return run

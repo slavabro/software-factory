@@ -174,7 +174,7 @@ def canonical_model(model: str) -> str:
 # ── The record ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 # The one usage format: what `as_row()` gives and what a product's runtime usage command prints, one JSON object per
-# line (required: ts, model). It extends the efficiency scout's runtime schema v1 with project, department and process.
+# line (required: ts, model). It is the efficiency scout's runtime schema with project added.
 USAGE_FIELDS = {
     "ts": "ISO 8601 time of the call",
     "project": "the repo (a runtime row may leave it out: the repo whose config names the command)",

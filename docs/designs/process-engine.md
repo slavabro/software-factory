@@ -47,7 +47,7 @@ commands and child ids, but not options or payloads, so replay alone is not enou
 | Moves to `factory_runtime.process` (generic) | Stays in FamilyOffice (its domain) |
 |---|---|
 | The interpreter base: step execution for `activity`, `workflow`, `pause`/`approval`, `for_each`; templates; safe conditions; retry policy builder; `get_step_results`, `resume_step` | The `decision` step (DecisionWorkflow, origins, topic supersede, outcome vocabulary, defaults activity and settings) — plugged in as a step type (section 3) |
-| Run loops: linear, conditional, parallel (and hybrid = conditional, kept for its name) | The four `@workflow.defn` classes, declared in FamilyOffice with its step types (section 3) |
+| Run loops: linear and parallel (a product's Conditional interpreter runs the linear loop) | The four `@workflow.defn` classes, declared in FamilyOffice with its step types (section 3) |
 | Loading a process file, choosing its interpreter, discovering process and schedule files (paths and globs are arguments) | `org/<dept>/processes` layout, department fallback, grounding registration, fuzzy name lookup |
 | Schedules: `ScheduleDefinition` model, building a Temporal Schedule from a process or a Python workflow, convergent sync with signature diff, retired ids, pause/resume/trigger/list/runs | Its UI models (`ScheduleCreateRequest`, `ScheduleInfo`, …), cadence wording, the run-status vocabulary of its frontend, `rerunnable`, LLM-backed schedules starting paused (a hook, below) |
 | On-demand runs: start-or-join a process run, describe how it stands (generic states) | Memo keys and `mode` values its Workflows page and support desk read (passed in by FamilyOffice) |
@@ -66,7 +66,6 @@ class ProcessWorkflowBase:                      # not a @workflow.defn; holds ha
     @workflow.update
     async def resume_step(self, step_id: str, data: Any) -> dict: ...
     async def run_linear(self, process_def, input_data, metadata) -> dict: ...   # the run loops
-    async def run_conditional(self, ...): ...
     async def run_parallel(self, ...): ...
 
 # product: FamilyOffice workflows/interpreters/__init__.py

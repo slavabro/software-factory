@@ -143,7 +143,7 @@ class BuildStatus:
 @dataclass(frozen=True)
 class BuildView:
     build_id: str
-    commit: str | None  # the commit it was snapshotted from
+    commit: str  # the commit it was snapshotted from
     current: bool  # this machine's `current` build
     server: BuildStatus | None  # None when the server could not say
 
@@ -312,7 +312,7 @@ async def build_status(client: Client, build: str) -> BuildStatus:
     )
 
 
-def _installed() -> tuple[str | None, list[tuple[str, str | None]]]:
+def _installed() -> tuple[str | None, list[tuple[str, str]]]:
     """(the current build, each installed build with its commit), from disk."""
     return install.current_build(), [(b, install.build_commit(b)) for b in install.installed_builds()]
 

@@ -42,16 +42,6 @@ COMMON_STEP_KEYS = frozenset({"id", "type", "condition", "on_error", "descriptio
 INNER_STEP_KEYS = frozenset({"type", "description"})
 ON_ERROR_VALUES = ("continue",)
 
-# Keys of the built-in types that were removed or renamed, with what to write instead (the validator's message;
-# a product's own type may use these names).
-RETIRED_KEYS: Mapping[str, str] = MappingProxyType(
-    {
-        "kwargs": "`kwargs:` was renamed `options:` (they are execute_activity options, not activity arguments)",
-        "signal_name": "`signal_name:` was removed: a pause step is resumed by `resume_step(step_id, data)` under "
-        "its own id",
-    }
-)
-
 # `options:` of an activity step: the execute_activity options a YAML step may set (timeouts in seconds).
 ACTIVITY_OPTIONS = frozenset(
     {"summary", "activity_id", "task_queue", "schedule_to_close_timeout", "schedule_to_start_timeout"}

@@ -793,6 +793,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     async def test_a_failed_secondary_read_shows_unknown_and_keeps_the_rest(self):
         await ops.reconcile(self.client, self.settings)
         (install.BUILDS / "b1").mkdir(parents=True)  # a build, so the engine page has a worker line to show
+        (install.BUILDS / "b1" / install.COMMIT).write_text("c0ffee\n")
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("offline")), \
              mock.patch.object(ops, "pollers", side_effect=RuntimeError("pollers unreadable")):
             projects = await self.page("/projects")

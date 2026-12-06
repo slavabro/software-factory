@@ -76,8 +76,8 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         install.SETTINGS.write_text('repos = []\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         self.serve(self)
-        self.read = tokens.make(self.settings, "laptop", "read")
-        self.act = tokens.make(self.settings, "script", "act")
+        self.read = tokens.make(self.settings, "laptop", "read", "person")
+        self.act = tokens.make(self.settings, "script", "act", "script")
 
     def call(self, method: str, path: str, token: str | None, body: dict | None = None, key: str = ""):
         headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -128,7 +128,7 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         status, _, out = self.call("POST", "/api/v1/machines/set", self.act, {"machine": "home-mbp", "label": "B"},
                                    key="k-2")
         self.assertEqual((status, out["error"]["code"]), (409, "conflict"))  # the key names one request
-        other = tokens.make(self.settings, "other", "act")
+        other = tokens.make(self.settings, "other", "act", "script")
         status, _, out = self.call("POST", "/api/v1/machines/set", other, {"machine": "home-mbp", "label": "B"},
                                    key="k-2")
         self.assertEqual(status, 200)  # keys are each token's own

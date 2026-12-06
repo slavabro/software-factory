@@ -210,7 +210,7 @@ def drifted(client: Client, have: Schedule, want: Schedule) -> bool:
 
 
 def described_digest(client: Client, schedule: Schedule) -> str | None:
-    """The digest a schedule on the server carries; None for one made before schedules carried it."""
+    """The digest a schedule on the server carries; None when it carries none of ours (reconcile sets it again)."""
     action = schedule.action
     raw = action.memo.get(DIGEST) if isinstance(action, ScheduleActionStartWorkflow) and action.memo else None
     if raw is None:

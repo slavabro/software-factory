@@ -20,10 +20,10 @@ process:
       type: activity
       activity: golden_echo_activity
       args: [one, two]
-    - id: old_kwargs
+    - id: unknown_key
       type: activity
       activity: golden_echo_activity
-      kwargs: {summary: old}
+      extra: {summary: old}
     - id: bad_option
       type: activity
       activity: golden_echo_activity
@@ -31,9 +31,6 @@ process:
     - id: no_activity
       type: activity
       on_error: continue
-    - id: old_signal_name
-      type: pause
-      signal_name: resume_custom
     - id: bad_policy
       type: workflow
       workflow_name: GoldenChildWorkflow
