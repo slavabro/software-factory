@@ -1,11 +1,13 @@
 """The Overview: the command center (docs/designs/desk.md, "The Overview").
 
-It answers six questions in a few seconds: is anything broken or waiting on the principal, is the engine healthy, what
-ran in the last 24 hours, what it cost, where each project stands, and what is next. Every part opens the page that
-owns its detail; what isn't built yet is a placeholder that says so and names its backlog item, never a figure.
+It answers in a few seconds: is anything broken or waiting on the principal, is the engine healthy, where work
+waits (the flow of work, from backlog to production, and the CI queue), what ran and what it cost (the trends), how
+many of everything there are and where each project stands, and what is next. Every part opens the page that owns
+its detail; what isn't built yet is a placeholder that says so and names its backlog item, never a figure.
 
 Pure, like every page module: the server reads (`Reads`), this renders. Built from the design system (sfactory/ui):
-the finding, the vitals strip, windows (`tiles`), placeholders (`planned`), tables.
+the finding, the vitals strip, the rail, the split with its card, windows (`tiles`), small charts (`bars`,
+`shares`), placeholders (`planned`), tables.
 """
 
 from __future__ import annotations
@@ -31,6 +33,12 @@ RUNS_SHOWN = 4  # the latest runs in the Runs window
 COMING_SHOWN = 5  # scheduled runs in Coming up
 USUAL_DAYS = 14  # a usual day's spend: the median of this many days before today
 DIDNT_FINISH = {"failed", "interrupted", "budget", "timeout"}  # a run's results that call for a look
+TREND_DAYS = 14  # the trends' window, and the history a step's usual is taken from
+SLOW = 2.0  # a run is slow in a step past this many times the step's usual
+FEW = 3  # a usual needs this many samples; a chart from fewer says how few
+CI_SHOWN = 20  # CI runs in the trend: the newest across projects
+STEPS_SHOWN = 6  # steps in Time per step: the ones that took the most
+RELEASE_KEYS = ("ships", "waits", "rolling", "held", "paused")  # an environment with something on its way
 HEALTH_ORDER = ("down", "unknown", "degraded", "healthy", "unchecked")  # worst first: a product reads as its worst
 
 # What is not built yet, the window it will fill and the backlog item that owns it (the factory's own tasks).
@@ -62,7 +70,9 @@ class Reads:
     github: dict[str, RepoGitHub] = field(default_factory=dict)  # repo root → main's CI and the factory's PRs
     waiting: list[dict[str, Any]] = field(default_factory=list)  # ops.inbox: decisions, oldest first
     answered_today: int = 0  # decisions answered through ops since midnight
-    runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last 48 h, newest first
+    runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last TREND_DAYS, newest first
+    open_runs: list[Any] = field(default_factory=list)  # runlog.Run not ended, oldest first (however old)
+    ci: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its CI snapshot (sfactory/ci/model.py)
     costs: Reading[Any] | None = None  # ops.CostsView
     production: Reading[Any] | None = None  # production.Production
     backlog: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its board's counts (None: no tracker)
@@ -82,6 +92,24 @@ class Reads:
 
 def _started(run: Any) -> float:
     return datetime.fromisoformat(run.started).timestamp()
+
+
+def _ts(iso: str | None) -> float | None:
+    if not iso:
+        return None
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def age(seconds: float | None) -> str:
+    return str(ui_fmt.age(seconds))
+
+
+def snapshots(r: Reads) -> list[Any]:
+    """The CI snapshots read so far, each project's."""
+    return [read.value for read in r.ci.values() if read.value is not None]
 
 
 def factory_project(r: Reads) -> str:
@@ -133,6 +161,12 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                                    f'<strong>{link("/ci/project?" + urlencode({"project": repo.project}), repo.label)}'
                                    '</strong>', e(failing), link(ci.url, "The failing run", external=True)
                                    if ci.url else ""))
+    for cs in snapshots(r):
+        for st in cs.stuck:  # a CI job that will not start by itself (sfactory/ci/policy.py)
+            where = link("/ci/project?" + urlencode({"project": cs.project}), pages.project_label(cs.project))
+            out.append(Problem("stuck", "CI job stuck",
+                               f'<strong>{where}</strong> · {e(st.pipeline.workflow)} · {e(st.job.name)}', e(st.why),
+                               f"<strong>What to do:</strong> {e(st.fix)}"))
     for p in (r.production.value.products if r.production and r.production.value else ()):
         down = [v for v in p.instances if v.health and v.health.value and v.health.value.state == "down"]
         if down:
@@ -187,6 +221,10 @@ def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
         said.append("Nothing is broken.")
     if paused:
         said.append(f"{plural(paused, 'schedule')} {'is' if paused == 1 else 'are'} paused.")
+    queue = ci_queue(r)
+    if queue.waiting:
+        said.append(f"CI: {plural(queue.waiting, 'job')} {'waits' if queue.waiting == 1 else 'wait'} for a runner, "
+                    f"the longest {age(queue.longest)}.")
     n, bad, open_ = run_counts(r.day)
     if n:
         tail = (f", {bad} didn’t finish" if bad else "") + (f", {open_} still open" if open_ else "")
@@ -231,40 +269,250 @@ def vitals(r: Reads, settings: EngineSettings, broken: list[Problem], form: str 
                      ("Engine", *engine, "/engine"), ("Unattended runs", *switch, "#actions" if form else "/engine")]))
 
 
+# ---- where work waits: the flow of work ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Queue:
+    """CI across projects now: jobs waiting for a runner and the longest wait, runs going, stuck jobs, free runners."""
+
+    waiting: int = 0
+    longest: float | None = None
+    running: int = 0
+    stuck: int = 0
+    free: int = 0  # own runners online and idle
+    online: int = 0
+
+
+def ci_queue(r: Reads) -> Queue:
+    waits: list[float] = []
+    running = stuck = free = online = 0
+    for snap in snapshots(r):
+        for pipe in snap.pipelines:
+            if pipe.state == "running":
+                running += 1
+            queued = [j for j in (pipe.jobs or ()) if j.state == "queued"]
+            if queued:
+                waits += [w for j in queued if (w := j.waited(r.now)) is not None]
+            elif pipe.state == "queued" and pipe.created is not None:  # its jobs not read: the run itself waits
+                waits.append(max(0.0, r.now - pipe.created))
+        stuck += len(snap.stuck)
+        online += sum(h.online for h in snap.health.values())
+        free += sum(max(0, h.online - h.busy) for h in snap.health.values())
+    return Queue(len(waits), max(waits, default=None), running, stuck, free, online)
+
+
+@dataclass(frozen=True)
+class Stop:
+    """One stage of the flow of work, as measured: what sits in it, its oldest item's wait (None: no age to tell)
+    and what won't move by itself (a mark), if anything."""
+
+    name: str
+    href: str
+    figure: str
+    note: str = ""
+    oldest: float | None = None
+    stuck: str = ""
+
+
+def _unit(n: int | str, unit: str) -> str:
+    return f'{n} <span class="note">{e(unit)}</span>'
+
+
+def backlog_stop(r: Reads) -> Stop:
+    reads = list(r.backlog.values())
+    counts = [x.value for x in reads if x.value is not None]
+    if not counts:
+        pending = any(x.read_at is None and not x.error for x in reads)
+        return Stop("Backlog", "/backlog", mark("queued", "Reading…") if pending else "—",
+                    "" if pending else "no project keeps its tasks in a tracker" if reads else "no project yet")
+    total = {k: sum(c.get(k, 0) for c in counts) for k in ("open", "blocked", "by_hand", "in_flow")}
+    note = ", ".join(x for x in (f"{total['blocked']} blocked" if total["blocked"] else "",
+                                 f"{total['by_hand']} by hand" if total["by_hand"] else "") if x)
+    return Stop("Backlog", "/backlog", _unit(total["open"], "open"), note or "none blocked")
+
+
+def step_usuals(runs: list[Any]) -> dict[tuple[str, str], float]:
+    """Each (process, step)'s usual time: the median of its finished attempts in the trend window, from FEW or more."""
+    took: dict[tuple[str, str], list[float]] = {}
+    for run in runs:
+        for st in run.steps:
+            b, x = _ts(st.begun), _ts(st.ended)
+            if b is not None and x is not None:
+                took.setdefault((run.process, st.step), []).append(x - b)
+    out: dict[tuple[str, str], float] = {}
+    for key, samples in took.items():
+        usual = ui_fmt.usual(samples) if len(samples) >= FEW else None
+        if usual is not None:
+            out[key] = float(usual)
+    return out
+
+
+def running_stop(r: Reads) -> Stop:
+    """Open runs that are working (not at a person's decision: those wait for you), by the step each is in."""
+    asked = {w.get("run") for w in r.waiting}
+    going = [x for x in r.open_runs if x.id not in asked]
+    if not going:
+        return Stop("Running", "/runs", "0", "no run in progress")
+    usual = step_usuals(r.runs)
+    rows = []
+    for x in going:
+        st = x.open_step
+        since = _ts(st.begun if st else x.started)
+        rows.append((st.step if st else "starting", x.process, r.now - since if since is not None else None))
+    by: dict[str, int] = {}
+    for step, _, _ in rows:
+        by[step] = by.get(step, 0) + 1
+    at = ", ".join(f"{n} at {step}" for step, n in sorted(by.items(), key=lambda i: -i[1]))
+    slow = [(step, process, t) for step, process, t in rows
+            if t is not None and (u := usual.get((process, step))) and t > SLOW * u]
+    oldest = max((t for *_, t in rows if t is not None), default=None)
+    flag = mark("degraded", f"{len(slow)} slow") if slow else ""
+    if slow:
+        step, process, t = max(slow, key=lambda x: x[2] or 0)
+        at += f"; {step} for {age(t)}, usually {age(usual[(process, step)])}"
+    return Stop("Running", "/runs", _unit(len(going), "run" if len(going) == 1 else "runs"), e(at), oldest, flag)
+
+
+def waiting_stop(r: Reads) -> Stop:
+    if not r.waiting:
+        return Stop("Waiting for you", pages.INBOX, "0", "nothing to answer")
+    since = _ts(r.waiting[0].get("since"))
+    oldest = r.now - since if since is not None else None
+    return Stop("Waiting for you", pages.INBOX, _unit(len(r.waiting), "decision" if len(r.waiting) == 1 else
+                                                     "decisions"), f"the oldest asked {age(oldest)} ago", oldest)
+
+
+def prs_stop(r: Reads) -> Stop:
+    reads = [gh.prs for gh in r.github.values()]
+    prs = [pr for read in reads for pr in (read.value or ())]
+    if not prs and any(read.read_at is None and not read.error for read in reads):
+        return Stop("Factory PRs", "/projects", mark("queued", "Reading…"))
+    if not prs:
+        return Stop("Factory PRs", "/projects", "0", "none open")
+    opened = [t for pr in prs if (t := _ts(pr.created)) is not None]
+    oldest = r.now - min(opened) if opened else None
+    drafts = sum(1 for pr in prs if pr.draft)
+    note = (f"the oldest open {age(oldest)}" if oldest is not None else "") + (f", {drafts} draft" if drafts else "")
+    return Stop("Factory PRs", "/projects", _unit(len(prs), "open"), note, oldest)
+
+
+STOPPED = "can’t tell while the engine isn’t answering"  # the projects come from the engine's snapshot
+
+
+def ci_stop(r: Reads) -> Stop:
+    if not r.ci:
+        return Stop("CI", "/ci", "—", STOPPED if r.live.snap is None else "no project runs CI through the factory")
+    if not snapshots(r):
+        return Stop("CI", "/ci", mark("queued", "Reading…"))
+    q = ci_queue(r)
+    note = ", ".join(x for x in (f"{q.running} running" if q.running else "",
+                                 f"the longest wait {age(q.longest)}" if q.waiting else "",
+                                 f"{q.free} of {q.online} own runners free" if q.online else "") if x)
+    flag = mark("stuck", f"{q.stuck} stuck") if q.stuck else ""
+    return Stop("CI", "/ci", _unit(q.waiting, "queued"), note or "nothing waits for a runner", q.longest, flag)
+
+
+def release_stop(r: Reads) -> Stop:
+    prod = r.production.value if r.production else None
+    if prod is None:
+        return Stop("Release", "/production", mark("queued", "Reading…") if r.production and not r.production.error
+                    else "—")
+    nexts = [n for p in prod.products for n in p.next]
+    by = {k: sum(1 for n in nexts if n.state == k) for k in RELEASE_KEYS}
+    moving = sum(by.values())
+    if not nexts:
+        return Stop("Release", "/production", "—", "no product decides its releases here yet")
+    words = {"ships": "ships next", "waits": "waits for you", "rolling": "rolling out", "held": "held",
+             "paused": "paused"}
+    unknown = sum(1 for n in nexts if n.state == "unknown")
+    note = ", ".join([f"{by[k]} {words[k]}" for k in RELEASE_KEYS if by[k]]
+                     + ([f"{unknown} can’t tell yet"] if unknown else [])) or "every environment up to date"
+    flag = mark("stopped", f"{by['held']} held") if by["held"] else ""
+    return Stop("Release", "/production", _unit(moving, "on the way"), note, None, flag)
+
+
+def production_stop(r: Reads) -> Stop:
+    prod = r.production.value if r.production else None
+    if prod is None:
+        return Stop("Production", "/production", mark("queued", "Reading…") if r.production and not r.production.error
+                    else "—")
+    if not prod.products:
+        return Stop("Production", "/production", "—", "no product declares its production yet")
+    states = ["unknown" if p.problem else product_health(p) for p in prod.products]
+    healthy, down = states.count("healthy"), states.count("down")
+    unchecked = states.count("unchecked")
+    note = ", ".join(x for x in (f"{unchecked} not checked" if unchecked else "",
+                                 f"{states.count('unknown')} can’t tell" if "unknown" in states else "",
+                                 f"{states.count('degraded')} degraded" if "degraded" in states else "") if x)
+    flag = mark("stopped", f"{down} down") if down else ""
+    return Stop("Production", "/production", _unit(f"{healthy} of {len(states)}", "healthy"), note, None, flag)
+
+
+def stops(r: Reads) -> list[Stop]:
+    return [backlog_stop(r), running_stop(r), waiting_stop(r), prs_stop(r), ci_stop(r), release_stop(r),
+            production_stop(r)]
+
+
+def flow_html(r: Reads) -> str:
+    """The flow of work: each stage's count and its oldest item, the stage where work waited longest marked."""
+    found = stops(r)
+    aged = [s for s in found if s.oldest is not None and s.oldest > 0]
+    longest = max(aged, key=lambda s: s.oldest or 0.0) if aged else None
+    rail = str(ui.rail([ui.Stage(s.name, s.href, s.figure, s.note, " ".join(
+        x for x in (s.stuck, mark("bottleneck") if s is longest else "") if x)) for s in found],
+        "Where work is now, from the backlog to production"))
+    said = (f"Work has waited longest at {longest.name.lower()}: {age(longest.oldest)}." if longest
+            else "Nothing is waiting anywhere.")
+    why = info("Each stage counts what sits in it now and says how long its oldest item has been there. ▽ Longest "
+               "wait marks the stage whose oldest item has waited longest; ! marks what won’t move by itself. A run "
+               "is slow in a step past twice that step’s usual (the median of the last 14 days).")
+    return (f'<section class="part" id="flow"><h2>Flow of work{why}</h2><p class="note">{e(said)}</p>{rail}'
+            "</section>")
+
+
 # ---- what you act on ----------------------------------------------------------------------------------------------
 
 def quick_actions(r: Reads, settings: EngineSettings, form: str) -> str:
-    """The changes the Overview offers, each through its own confirm page or form, as everywhere on the Desk."""
+    """The changes the Overview offers, in one card, each beside what it changes now and through its own confirm page
+    or form, as everywhere on the Desk."""
     if not form:
         return ""
     snap = r.live.snap
     flows = [(f"{repo.project}/{pid}", f"{repo.label} · {name}") for repo in (snap.repos if snap else ())
              if repo.problem is None for pid, name in repo.processes.items()]
-    run = ""
+    rows: list[tuple[str, str]] = []
     if flows:
         options = "".join(f'<option value="{e(v)}">{e(t)}</option>' for v, t in flows)
-        run = ('<form method="get" action="/confirm" class="act"><input type="hidden" name="action" value="flow-run">'
-               f'<label class="sr" for="qa-flow">Flow</label><select id="qa-flow" name="flow">{options}</select>'
-               '<button type="submit" class="quiet">Run now…</button></form>')
+        rows.append(("Run a flow", '<form method="get" action="/confirm" class="act"><input type="hidden" '
+                     'name="action" value="flow-run"><label class="sr" for="qa-flow">Flow</label>'
+                     f'<select id="qa-flow" name="flow">{options}</select>'
+                     '<button type="submit" class="quiet">Run now…</button></form>'))
     trackers = [p for p, read in r.backlog.items() if read.value is not None]
-    task = ""
     if trackers:
         options = "".join(f'<option value="{e(p)}">{e(pages.project_label(p))}</option>' for p in trackers)
-        task = ('<form method="get" action="/backlog/new" class="act">'
-                f'<label class="sr" for="qa-task">Project</label><select id="qa-task" name="project">{options}</select>'
-                '<button type="submit" class="quiet">New task…</button></form>')
-    switch = (post_form("spend-off", {}, "Turn unattended runs off", form, css="quiet") if settings.unattended
+        rows.append(("New task", '<form method="get" action="/backlog/new" class="act">'
+                     f'<label class="sr" for="qa-task">Project</label><select id="qa-task" name="project">{options}'
+                     '</select><button type="submit" class="quiet">New task…</button></form>'))
+    switch = (post_form("spend-off", {}, "Turn off", form, css="quiet") if settings.unattended
               else confirm_button("spend-on", {}, "Turn unattended runs on…", quiet=True))
+    rows.append(("Unattended runs", (mark("active", "On") if settings.unattended else mark("paused", "Off"))
+                 + f" {switch}"))
     plan = r.plan
-    deploy = (confirm_button("deploy", {}, "Deploy the engine’s newer code…", quiet=True)
-              if plan and plan.head and plan.head != plan.commit and not plan.refusal and not plan.busy else "")
+    if plan and plan.head and plan.head != plan.commit and not plan.refusal and not plan.busy:
+        rows.append(("Engine code", f'{mark("current", "Newer code")} '
+                     + confirm_button("deploy", {}, "Deploy the engine’s newer code…", quiet=True)))
+    elif plan and plan.busy:
+        rows.append(("Engine code", mark("running", "Deploying")))
+    else:
+        rows.append(("Engine code", mark("done", "Up to date")))
+    if r.waiting:
+        rows.append(("Decisions", link(pages.INBOX, f"Answer {plural(len(r.waiting), 'decision')} in the Inbox")))
     why = info("Each opens what it changes first: a run and a deploy have a confirm page, a task its form, the "
                "switch asks before it turns on. Turning it off stops runs that haven’t started a session yet.")
-    return (f'<section class="part quick" id="actions"><h2>Quick actions{why}</h2>'
-            f'{actions("", run, task, switch, deploy)}</section>')
+    return str(ui.card("Quick actions", str(ui.facts(rows)), "actions", why))
 
 
-def waiting_window(r: Reads, settings: EngineSettings, form: str) -> str:
+def waiting_part(r: Reads, settings: EngineSettings, form: str) -> str:
     """The oldest decisions, answered here with one click; the rest are one link away, on the Inbox."""
     if not r.waiting:
         return ""
@@ -322,20 +570,81 @@ def backlog_cell(r: Reads, project: str) -> str:
     return shown(read, link(url, said), quiet=True)
 
 
-def schedules_cell(repo: ops.RepoView, settings: EngineSettings) -> str:
+def flows_cell(repo: ops.RepoView) -> str:
+    n = len(repo.processes)
     if not repo.flows:
-        return f'<span class="note">{plural(len(repo.processes), "flow")}, none on a schedule</span>'
+        return f'{n} <span class="note">none on a schedule</span>' if n else "—"
     paused = sum(1 for f in repo.flows if f.schedule.paused)
-    nxt = min((f.schedule.next_run for f in repo.flows if not f.schedule.paused and f.schedule.next_run), default=None)
-    out = f"next {when(nxt, settings)}" if nxt else ""
-    if paused:
-        out += (" · " if out else "") + mark("paused", f"{paused} paused")
-    return out or "—"
+    on = len(repo.flows) - paused
+    return f'{n} <span class="note">{on} on a schedule</span>' + (f" {mark('paused', f'{paused} paused')}"
+                                                                   if paused else "")
+
+
+def ci_now_cell(r: Reads, project: str) -> str:
+    read = r.ci.get(project)
+    if read is None:
+        return "—"
+    snap = read.value
+    if snap is None:
+        return shown(read, "", quiet=True)
+    queued = sum(1 for p in snap.pipelines for j in (p.jobs or ()) if j.state == "queued")
+    running = sum(1 for p in snap.pipelines if p.state == "running")
+    said = ", ".join(x for x in (f"{queued} queued" if queued else "", f"{running} running" if running else "") if x)
+    out = mark("stuck", f"{len(snap.stuck)} stuck") + " " if snap.stuck else ""
+    url = "/ci/project?" + urlencode({"project": project})
+    return out + link(url, said or "idle")
+
+
+NEXT_ORDER = ("held", "waits", "rolling", "ships", "paused", "unknown", "current", "nothing", "elsewhere")
+
+
+def release_cell(r: Reads, project: str) -> str:
+    prod = r.production.value if r.production else None
+    if prod is None:
+        return shown(r.production, "", quiet=True) if r.production else "—"
+    p = next((x for x in prod.products if x.project == project), None)
+    if p is None or not p.next:
+        return "—"
+    n = min(p.next, key=lambda x: NEXT_ORDER.index(x.state) if x.state in NEXT_ORDER else len(NEXT_ORDER))
+    key, word = pages.NEXT_MARK.get(n.state, pages.NEXT_MARK["unknown"])
+    return f'<a href="{e(pages.production_url(project))}">{mark(key, word)}</a>'
+
+
+def prs_cell(gh: RepoGitHub | None) -> str:
+    if gh is None:
+        return "—"
+    prs = gh.prs.value
+    if prs is None:
+        return shown(gh.prs, "", quiet=True)
+    return prs_html(gh.prs) if prs else '<span class="note">none</span>'
+
+
+def census(r: Reads) -> str:
+    """How many of everything there are, in one line: projects, products and how many are healthy, flows, tasks,
+    PRs."""
+    snap = r.live.snap
+    if snap is None:
+        return ""
+    said = [plural(len(snap.repos), "project")]
+    prod = r.production.value if r.production else None
+    if prod is not None:
+        states = ["unknown" if p.problem else product_health(p) for p in prod.products]
+        said.append(f"{len(states)} in production, {states.count('healthy')} healthy" if states
+                    else "none in production yet")
+    flows = sum(len(x.processes) for x in snap.repos)
+    on = sum(1 for x in snap.repos for f in x.flows if not f.schedule.paused)
+    said.append(f"{plural(flows, 'flow')}, {on} on a schedule")
+    counts = [x.value for x in r.backlog.values() if x.value is not None]
+    if counts:
+        said.append(f"{sum(c['open'] for c in counts)} open tasks")
+    prs = [pr for gh in r.github.values() for pr in (gh.prs.value or ())]
+    said.append(plural(len(prs), "factory PR"))
+    return " · ".join(said)
 
 
 def projects_html(r: Reads, settings: EngineSettings) -> str:
-    """Every project in one row: main's CI, the factory's open PRs, production, schedules, backlog; each cell opens
-    the page that owns it."""
+    """Every project in one row with its counts, and the totals under: main's CI, CI now, the factory's open PRs,
+    the next release, production, flows, tasks; each cell opens the page that owns it."""
     snap = r.live.snap
     if snap is None:
         return pages.unreachable(r.live)
@@ -343,21 +652,34 @@ def projects_html(r: Reads, settings: EngineSettings) -> str:
     for repo in snap.repos:
         name = link("/projects#" + anchor(repo.key), repo.label)
         if repo.problem is not None:
-            rows.append([name, mark("failed", "Can’t be read"), "—", "—", schedules_cell(repo, settings), "—"])
+            rows.append([name, mark("failed", "Can’t be read"), "—", "—", "—", "—", flows_cell(repo), "—"])
             continue
         gh = r.github.get(repo.root)
-        ci = link("/ci/project?" + urlencode({"project": repo.project}), "CI") if repo.project else ""
-        rows.append([name, (ci_mark(gh.ci) if gh else "—") + f' <span class="note">· {ci}</span>',
-                     prs_html(gh.prs) if gh else "—", production_cell(r, repo.project),
-                     schedules_cell(repo, settings), backlog_cell(r, repo.project)])
-    reads = [x for gh in r.github.values() for x in (gh.ci, gh.prs)] + list(r.backlog.values())
-    tbl = table([Col("Project", phone=False), Col("Main CI"), Col("Factory PRs"), Col("Production"),
-                 Col("Schedules"), Col("Backlog")], rows, empty_text="No repos yet: add one on Projects.")
-    return (f'<section class="part"><h2>{link("/projects", "Projects")}</h2>'
+        rows.append([name, ci_mark(gh.ci) if gh else "—", ci_now_cell(r, repo.project), prs_cell(gh),
+                     release_cell(r, repo.project), production_cell(r, repo.project), flows_cell(repo),
+                     backlog_cell(r, repo.project)])
+    cis = [gh.ci.value for gh in r.github.values() if gh.ci.value is not None]
+    failing = sum(1 for c in cis if c.state == "failing")
+    q = ci_queue(r)
+    prs = [pr for gh in r.github.values() for pr in (gh.prs.value or ())]
+    rel = release_stop(r)
+    prod = production_stop(r)
+    counts = [x.value for x in r.backlog.values() if x.value is not None]
+    foot = ["All", f"{failing} failing" if failing else ("all passing" if cis else "—"),
+            ", ".join(x for x in (f"{q.waiting} queued" if q.waiting else "", f"{q.stuck} stuck" if q.stuck else "")
+                      if x) or ("idle" if r.ci else "—"),
+            str(len(prs)), rel.figure, prod.figure, str(sum(len(x.processes) for x in snap.repos)),
+            f"{sum(c['open'] for c in counts)} open" if counts else "—"]
+    reads = ([x for gh in r.github.values() for x in (gh.ci, gh.prs)] + list(r.backlog.values())
+             + list(r.ci.values()))
+    tbl = str(ui.table([Col("Project", phone=False), Col("Main CI"), Col("CI now"), Col("Factory PRs"),
+                        Col("Release"), Col("Production"), Col("Flows"), Col("Tasks")], rows,
+                       empty_text="No repos yet: add one on Projects.", foot=foot if rows else None))
+    return (f'<section class="part"><h2>{link("/projects", "Projects")}</h2><p class="note">{e(census(r))}</p>'
             + live_region("projects", readings.every(*reads), (as_of(*reads) if reads else "") + tbl) + "</section>")
 
 
-# ---- the windows --------------------------------------------------------------------------------------------------
+# ---- the trends: small charts of the last 14 days -----------------------------------------------------------------
 
 def run_mark(run: Any) -> tuple[str, str]:
     """A run's state as a status key and its word: its result once it ended, else running."""
@@ -366,31 +688,45 @@ def run_mark(run: Any) -> tuple[str, str]:
     return ("running", "Running")
 
 
-def runs_window(r: Reads, settings: EngineSettings) -> str:
-    day = r.day
-    if not day:
-        return tile("Runs, last 24 h", "/runs", empty("No flow ran in the last 24 h."), fact="0")
-    by: dict[tuple[str, str], int] = {}
-    for x in day:
-        k = run_mark(x)
-        by[k] = by.get(k, 0) + 1
-    counts = " · ".join(f"{mark(k, w)} {n}" for (k, w), n in sorted(by.items(), key=lambda i: -i[1]))
+def by_day(r: Reads, settings: EngineSettings) -> list[str]:
+    """The trend's days in the engine's time zone, oldest first, today last (ISO dates)."""
+    today = datetime.fromtimestamp(r.now, pages.zone(settings)).date()
+    return [(today - timedelta(days=i)).isoformat() for i in range(TREND_DAYS - 1, -1, -1)]
+
+
+def runs_trend(r: Reads, settings: EngineSettings) -> str:
+    days = by_day(r, settings)
+    done = {d: 0.0 for d in days}
+    bad = {d: 0.0 for d in days}
+    zone = pages.zone(settings)
+    for x in r.runs:
+        d = datetime.fromtimestamp(_started(x), zone).date().isoformat()
+        if d in done:
+            (bad if x.ended and x.result in DIDNT_FINISH else done)[d] += 1
+    total, failed = int(sum(done.values()) + sum(bad.values())), int(sum(bad.values()))
+    if not total:
+        return tile("Runs per day", "/runs", empty(f"No flow ran in the last {TREND_DAYS} days."), fact="0")
+    chart = str(ui.bars([done[d] for d in days], f"Runs per day, the last {TREND_DAYS} days, today last",
+                        hollow=[bad[d] for d in days], wide=True, now=False))
+    key = str(ui.legend(("now", "finished or still open"), ("hollow", "didn’t finish")))
     latest = "".join(f'<li>{mark(*run_mark(x))} '
                      f'{link(pages.run_url_of(x.project, x.process, x.id), key_text(x.task) if x.task else x.process)} '
                      f'<span class="note">{e(x.process)} · {e(pages.since_words(x.started))}</span></li>'
-                     for x in day[:RUNS_SHOWN])
-    return tile("Runs, last 24 h", "/runs", f'<p>{counts}</p><ul class="plain">{latest}</ul>', fact=str(len(day)))
+                     for x in r.runs[:RUNS_SHOWN - 1])
+    said = (f"{failed} didn’t finish" if failed else "all finished or still open")
+    return tile("Runs per day", "/runs", chart + key + f'<ul class="plain">{latest}</ul>',
+                fact=f'{total} <span class="note">in {TREND_DAYS} days · {said}</span>')
 
 
-def spend_window(r: Reads) -> str:
+def spend_trend(r: Reads) -> str:
     read = r.costs
     if read is None or read.value is None:
-        return tile("Spend", "/costs", f"<p>{shown(read, '')}</p>" if read else empty("Not read yet."))
+        return tile("Spend per day", "/costs", f"<p>{shown(read, '')}</p>" if read else empty("Not read yet."))
     c = read.value
     usual = spend_usual(c)
-    days = [v for _, v in c.by_day][-(USUAL_DAYS + 1):]
-    chart = str(ui.bars(days, f"Spend per day, the last {len(days)} days, today last", f"the last {len(days)} days, today darkest"))
-    week = sum(days[-7:])
+    days = [v for _, v in c.by_day][-TREND_DAYS:]
+    chart = str(ui.bars(days, f"Spend per day, the last {len(days)} days, today last", wide=True))
+    key = str(ui.legend(("now", "today"), ("", "the days before")))
     meters = c.meters
     if meters:
         worst = max(meters, key=lambda m: ("within", "approaching", "near", "over").index(m["state"])
@@ -399,35 +735,73 @@ def spend_window(r: Reads) -> str:
                   f'<span class="note">{e(worst["label"])}: {e(worst["used"])} of {e(worst["limit"])}</span>')
     else:
         budget = '<span class="note">No budgets set: they live in <code>[[budgets]]</code> (Costs says how).</span>'
-    body = (chart + f'<p class="note">{"a usual day " + usd(usual) if usual is not None else "no usual day yet"}'
-            f' · {usd(week)} in the last 7 days</p><p>{budget}</p>' + as_of(read))
-    return tile("Spend today", "/costs", body, fact=usd(c.today))
+    fact = usd(c.today) + (f' <span class="note">today · a usual day {usd(usual)}</span>' if usual is not None
+                           else ' <span class="note">today</span>')
+    return tile("Spend per day", "/costs", chart + key + f"<p>{budget}</p>" + as_of(read), fact=fact)
 
 
-def production_window(r: Reads) -> str:
-    read = r.production
-    if read is None or read.value is None:
-        return tile("Production", "/production", f"<p>{shown(read, '')}</p>" if read else empty("Not read yet."))
-    prod = read.value
+def ci_trend(r: Reads) -> str:
+    """Minutes per CI run, the newest across projects: the wait for a runner hollow on top of the run."""
+    if not r.ci:
+        return tile("CI minutes per run", "/ci", empty(STOPPED[0].upper() + STOPPED[1:] + "." if r.live.snap is None
+                                                       else "No project runs CI through the factory."))
+    snaps = snapshots(r)
+    if not snaps:
+        reads = list(r.ci.values())
+        return tile("CI minutes per run", "/ci", as_of(*reads))
+    pipes = sorted((p for snap in snaps for p in snap.pipelines if p.state in ("passed", "failed")
+                    and p.took() is not None), key=lambda p: p.created or 0)[-CI_SHOWN:]
+    if len(pipes) < FEW:
+        return tile("CI minutes per run", "/ci", empty(f"{plural(len(pipes), 'finished run')} so far: too few to "
+                                                       "draw."))
+    waited = [max((w for j in (p.jobs or ()) if (w := j.waited(r.now)) is not None), default=0.0) for p in pipes]
+    ran = [max(0.0, (p.took() or 0.0) - w) / 60 for p, w in zip(pipes, waited)]
+    wait = [w / 60 for w in waited]
+    usual = ui_fmt.usual([(p.took() or 0.0) for p in pipes])
+    chart = str(ui.bars(ran, f"Minutes per CI run, the newest {len(pipes)} across projects", hollow=wait, wide=True,
+                        now=False))
+    key = str(ui.legend(("now", "running"), ("hollow", "waiting for a runner")))
+    longest = max(pipes, key=lambda p: p.took() or 0.0)
+    failed = sum(1 for p in pipes if p.state == "failed")
+    note = (f'<p class="note">The longest: {e(longest.workflow)}, {e(str(ui_fmt.duration(longest.took())))}. '
+            f'{plural(failed, "run")} failed of {len(pipes)}.</p>')
+    fact = (f'{ui_fmt.duration(usual)} <span class="note">a usual run · the newest {len(pipes)}</span>'
+            if usual is not None else "—")
+    return tile("CI minutes per run", "/ci", chart + key + note + as_of(*r.ci.values()), fact=fact)
+
+
+def steps_trend(r: Reads) -> str:
+    """Where flow time went in the trend window: each (process, step)'s share of the time runs spent in steps, open
+    steps counted to now (a step waiting for a decision is time too)."""
+    spent: dict[tuple[str, str], list[float]] = {}
+    runs = {x.id: x for x in r.runs}
+    for x in r.open_runs:
+        runs.setdefault(x.id, x)
+    for x in runs.values():
+        for st in x.steps:
+            b = _ts(st.begun)
+            end = _ts(st.ended) if st.ended else (r.now if not x.ended else None)
+            if b is not None and end is not None:
+                spent.setdefault((x.process, st.step), []).append(max(0.0, end - b))
+    whole = sum(sum(v) for v in spent.values())
+    if not whole:
+        return tile("Time per step", "/runs", empty(f"No step ran in the last {TREND_DAYS} days."))
+    open_steps = {(x.process, x.open_step.step) for x in runs.values() if not x.ended and x.open_step}
     rows = []
-    worst = "unchecked"
-    for p in prod.products:
-        state = "unknown" if p.problem else product_health(p)
-        worst = min(worst, state, key=HEALTH_ORDER.index)
-        key, word = (("unknown", "Can’t be read") if p.problem else ("unknown", "Not checked") if state == "unchecked"
-                     else pages.HEALTH_MARK.get(state, pages.HEALTH_MARK["unknown"]))
-        release = next((v.running.release for v in p.instances if v.running is not None), "")
-        rows.append(f'<li>{mark(key, word)} {link(pages.production_url(p.project), p.label)}'
-                    + (f' <span class="note">runs {e(release)}</span>' if release else "") + "</li>")
-    if not rows:
-        return tile("Production", "/production", empty("No product declares its production yet."))
-    undeclared = (f'<p class="note">Not declared: {e(", ".join(pages.project_label(x) for x in prod.undeclared))}'
-                  "</p>" if prod.undeclared else "")
-    fact = {"down": "Down", "unknown": "Can’t tell", "degraded": "Degraded", "healthy": "Healthy",
-            "unchecked": "Not checked"}[worst]
-    return tile("Production", "/production", f'<ul class="plain">{"".join(rows)}</ul>{undeclared}' + as_of(read),
-                fact=e(fact))
+    for (process, step), took in spent.items():
+        note = (f"{ui_fmt.share(sum(took), whole)} · {plural(len(took), 'time')}"
+                + (" · one still open" if (process, step) in open_steps else ""))
+        rows.append((f'{e(step)} <span class="note">{e(process)}</span>', sum(took), e(note)))
+    rows.sort(key=lambda x: -x[1])
+    step = max(spent, key=lambda k: sum(spent[k]))[1]
+    fact = f'{e(step)} <span class="note">took the most, {e(str(ui_fmt.share(rows[0][1], whole)))}</span>'
+    few = (f'<p class="note">From {plural(len(runs), "run")}: too few to say what is usual.</p>'
+           if len(runs) < FEW else "")
+    return tile("Time per step", "/runs", str(ui.shares(rows[:STEPS_SHOWN], f"Share of flow time per step, the last "
+                                                        f"{TREND_DAYS} days")) + few, fact=fact)
 
+
+# ---- the windows --------------------------------------------------------------------------------------------------
 
 def engine_window(r: Reads, settings: EngineSettings) -> str:
     key, word, why = pages.health(r.live)
@@ -455,11 +829,11 @@ def engine_window(r: Reads, settings: EngineSettings) -> str:
     return tile("Engine", "/engine", "".join(lines), fact=mark(key, word.removeprefix("Engine ").capitalize()))
 
 
-def coming_window(r: Reads, settings: EngineSettings) -> str:
+def coming_html(r: Reads, settings: EngineSettings) -> str:
     """What runs next on its own: the next scheduled runs, soonest first, and what is paused."""
     snap = r.live.snap
     if snap is None:
-        return tile("Coming up", "/projects", pages.unreachable(r.live))
+        return pages.part("Coming up", pages.unreachable(r.live))
     flows = [(repo, fs) for repo in snap.repos for fs in repo.flows]
     upcoming = sorted(((repo, fs) for repo, fs in flows if not fs.schedule.paused and fs.schedule.next_run),
                       key=lambda x: x[1].schedule.next_run or datetime.max.replace(tzinfo=timezone.utc))
@@ -469,11 +843,9 @@ def coming_window(r: Reads, settings: EngineSettings) -> str:
                     for repo, fs in upcoming[:COMING_SHOWN])
     items += "".join(f'<li>{mark("paused")} {link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
                      "</li>" for repo, fs in paused)
-    if not items:
-        return tile("Coming up", "/projects", empty("Nothing on a schedule: flows start by hand or on events."))
-    nxt = upcoming[0][1].schedule.next_run if upcoming else None
-    fact = when(nxt, settings) if nxt else mark("paused", "All paused")
-    return tile("Coming up", "/projects", f'<ul class="plain">{items}</ul>', fact=fact)
+    body = (f'<ul class="plain">{items}</ul>' if items
+            else empty("Nothing on a schedule: flows start by hand or on events."))
+    return f'<section class="part" id="coming"><h2>{link("/projects", "Coming up")}</h2>{body}</section>'
 
 
 def machines_window(r: Reads, settings: EngineSettings) -> str:
@@ -496,13 +868,16 @@ def planned_windows(r: Reads) -> list[str]:
 
 def page(settings: EngineSettings, r: Reads, form: str = "", notice: str = "") -> str:
     broken = problems(r, settings, form)
-    every = readings.every(*(x for x in (r.costs, r.production) if x))
+    slow = [x for x in (r.costs, r.production, *r.ci.values(), *r.backlog.values()) if x]
+    every = readings.every(*slow)
     head = live_region("now", every, lede(e(finding(r, settings, broken))) + vitals(r, settings, broken, form))
-    windows = live_region("windows", every, str(ui.tiles(
-        runs_window(r, settings), spend_window(r), production_window(r), engine_window(r, settings),
-        coming_window(r, settings), machines_window(r, settings), *planned_windows(r))))
-    body = (notice + head + quick_actions(r, settings, form) + waiting_window(r, settings, form) + needs_html(broken)
-            + projects_html(r, settings) + windows)
+    flow = live_region("flow", every, flow_html(r))
+    main = waiting_part(r, settings, form) + needs_html(broken)
+    side = quick_actions(r, settings, form) + coming_html(r, settings)
+    trends = live_region("trends", every, '<section class="part" id="trends"><h2>Last 14 days</h2>' + str(ui.tiles(
+        runs_trend(r, settings), spend_trend(r), ci_trend(r), steps_trend(r), two=True)) + "</section>")
+    windows = str(ui.tiles(engine_window(r, settings), machines_window(r, settings), *planned_windows(r)))
+    body = (notice + head + flow + str(ui.split(main, side)) + trends + projects_html(r, settings) + windows)
     return layout("Overview", "/", settings, r.live, body)
 
 
@@ -512,5 +887,6 @@ def answered_today(answered: list[dict[str, Any]], settings: EngineSettings) -> 
     return sum(1 for a in answered if datetime.fromisoformat(a["time"]) >= midnight)
 
 
-def since_48h() -> datetime:
-    return datetime.now(timezone.utc) - timedelta(days=2)
+def since_trend() -> datetime:
+    """Where the run log is read from: the trend window (the last 24 h and the 24 h before are inside it)."""
+    return datetime.now(timezone.utc) - timedelta(days=TREND_DAYS)

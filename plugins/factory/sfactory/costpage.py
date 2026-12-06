@@ -533,8 +533,6 @@ h3.label{margin:0 0 8px}
 border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
 .strip .stat{background:var(--card);padding:16px 20px}
 .strip.divided{border:0;border-radius:0;margin-top:12px}
-.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:24px;margin:0 0 16px}
-.card>.caption{margin-bottom:16px}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 40px}
 .budget{margin:0 0 16px}
 .budget-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;align-items:baseline}
@@ -560,7 +558,7 @@ th.num{text-align:right}
 .chart .axis{fill:var(--muted);font-size:var(--size-label);font-family:var(--sans)}
 .chart .pace{stroke:var(--muted);stroke-width:1;stroke-dasharray:5 4}
 @media (max-width:900px){.strip{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}}
-@media (max-width:560px){.strip{grid-template-columns:1fr}.card{padding:16px}.share,.share-h{display:none}
+@media (max-width:560px){.strip{grid-template-columns:1fr}.share,.share-h{display:none}
 .budget-row{flex-wrap:wrap}.budget-row .meter{flex-basis:100%}.caption,.provenance{overflow-wrap:anywhere}}
 """
 

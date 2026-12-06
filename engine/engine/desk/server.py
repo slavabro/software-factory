@@ -283,9 +283,14 @@ class Desk:
             return pages.Live(None, _short(e))
 
     def repo_reads(self, live: pages.Live) -> tuple[dict[str, repos.RepoGitHub], dict[str, tuple[str, ...] | None]]:
-        roots = ([Path(r.root) for r in live.snap.repos if r.problem is None or r.problem.kind != "checkout"]
-                 if live.snap else [])  # a broken config still has its CI, PRs and pin to show
+        roots = self.repo_roots(live)
         return self.github.repos(roots), {str(r): repos.factory_pins(r) for r in roots}
+
+    @staticmethod
+    def repo_roots(live: pages.Live) -> list[Path]:
+        """The checkouts whose GitHub is read: a broken config still has its CI, PRs and pin to show."""
+        return ([Path(r.root) for r in live.snap.repos if r.problem is None or r.problem.kind != "checkout"]
+                if live.snap else [])
 
     def flow(self, settings: EngineSettings, project_id: str, process: str) -> ops.FlowView:
         """A process as merged, with its draft, and its spend worked out from its kept usage (only a flow's first page
@@ -337,7 +342,7 @@ class Desk:
         for _, name in ops.ci_projects(settings):
             self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
             self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
-        self.readings.of("production").refresh("all", lambda: production.read(settings, self.readings))
+        self.readings.of("production").refresh("all", partial(self.production_read, settings))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             for process in repo.processes:
@@ -346,10 +351,16 @@ class Desk:
 
 
 
+    def production_read(self, settings: EngineSettings) -> production.Production:
+        """Every product's production with each environment's next release decided (delivery.decide), which needs
+        its rollout runs from the engine: read behind the pages, never by a request."""
+        return production.read(settings, self.readings, lambda project, env: self.on_engine(
+            settings, lambda c: production.rollout_run(c, project, env), READ_TIMEOUT, "reads"))
+
     def overview_reads(self, settings: EngineSettings) -> overview.Reads:
         """Everything the Overview shows, each slow read kept behind the page (readings)."""
         live = self.live(settings)
-        github, _ = self.repo_reads(live)
+        github = self.github.repos(self.repo_roots(live))  # not the pins: the Overview doesn't show them
         projects = [r.project for r in live.snap.repos if r.project] if live.snap else []
         try:
             answered = ops.answered(settings, days=1)
@@ -357,9 +368,11 @@ class Desk:
             answered = []
         return overview.Reads(
             live=live, github=github, waiting=self.waiting(), answered_today=overview.answered_today(answered, settings),
-            runs=runlog.started_since(overview.since_48h()),
+            runs=runlog.started_since(overview.since_trend()), open_runs=runlog.open_runs(),
+            ci={name: self.readings.ask("ci.snapshot", name, partial(ops.ci_snapshot, settings, name))
+                for name in projects},  # the engine's projects (ops.ci_projects, without reading each repo again)
             costs=self.readings.ask("costs", "costs", lambda: ops.costs_view(settings)),
-            production=self.readings.ask("production", "all", lambda: production.read(settings, self.readings)),
+            production=self.readings.ask("production", "all", partial(self.production_read, settings)),
             backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name))
                      for name in projects},
             machines=ops.fleet(settings), plan=ops.deploy_plan(settings), now=time.time())

@@ -52,6 +52,7 @@ class PR:
     url: str
     branch: str
     draft: bool
+    created: str = ""  # when it was opened (ISO 8601), for how long it has waited
 
 
 @dataclass(frozen=True)
@@ -101,11 +102,11 @@ def read_ci(root: Path) -> CI:
 
 def read_prs(root: Path) -> tuple[PR, ...]:
     rows = run_gh(root, "pr", "list", "--state", "open", "--limit", "100",
-                  "--json", "number,title,url,headRefName,isDraft")
+                  "--json", "number,title,url,headRefName,isDraft,createdAt")
     if not isinstance(rows, list):
         raise GhError("gh returned no list of PRs")
     return tuple(PR(int(r["number"]), str(r.get("title", "")), str(r.get("url", "")), str(r["headRefName"]),
-                    bool(r.get("isDraft"))) for r in rows if str(r.get("headRefName", "")).startswith(FACTORY_BRANCH))
+                    bool(r.get("isDraft")), str(r.get("createdAt") or "")) for r in rows if str(r.get("headRefName", "")).startswith(FACTORY_BRANCH))
 
 
 def factory_pins(root: Path) -> tuple[str, ...] | None:
