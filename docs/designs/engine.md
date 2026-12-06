@@ -28,7 +28,9 @@ history. The factory changes a product only through pull requests; it never talk
 Not `temporal server start-dev`: it keeps no history, and a product's dev script may stop every `start-dev` on the
 machine (FamilyOffice's `start_all.sh` does). Only host ports change, never the container's; ports and versions are
 settings in `~/.config/software-factory`. `factory engine install | start | stop | status | upgrade` manages the
-set, and `status` names any port already taken. The standard-library `factory` CLI never imports the engine: for
+set, and `status` names any port already taken. `factory engine backup` keeps one archive (Temporal's databases, the
+state, `engine.toml`; never a token) and `uninstall` removes every piece of the set after one; leaving a machine is
+[machines.md](machines.md). The standard-library `factory` CLI never imports the engine: for
 engine commands it runs the engine's own virtualenv (`<venv>/bin/python -m engine.cli …`), which uses
 `factory_runtime`.
 

@@ -164,6 +164,50 @@ The product's deployer acts on the deployments it is sent, and only ships a comm
 passed; it reports each step as a status, honours a pause by reading its environment's variable
 `FACTORY_DEPLOY_PAUSED` before a rollout, and sets it for its own pauses (docs/designs/deployments.md §4).
 
+## Setting up and leaving a machine (`[machine]`)
+
+What the project is on a machine, per role (`production`, `dev`): where its checkout lives, the secrets it needs and
+its pieces. `factory machine setup | teardown` runs the factory's stages in order and each piece by its kind
+([designs/machines.md](designs/machines.md)); `factory sdlc check` validates the section.
+
+```toml
+[machine.production]
+checkout = "~/MyApp-prod"          # where its clone lives on a machine (~/… or absolute)
+secrets = [".env.prod"]            # required in the checkout before anything starts; never in a backup
+pieces = ["stack", "db", "host", "own"]   # setup order; teardown runs the reverse (default: the tables' names, sorted)
+skip = []                          # stages turned off for this part: pause, backup, stop, remove, check, start, resume …
+
+[machine.production.stack]
+kind = "compose"                   # up -d --wait on start; down (volumes kept) on stop
+file = "infra/docker-compose.prod.yml"
+project = "myapp-prod"
+env_file = ".env.prod"
+build = false
+wait_seconds = 600                 # start fails when it is not healthy by then (a container that keeps restarting)
+
+[machine.production.db]
+kind = "postgres"                  # a dump before anything stops (pg_dump -Fc, or pg_dumpall without a database)
+compose = "stack"
+service = "db"
+user = "myapp"
+database = "myapp"
+
+[machine.production.host]
+kind = "host-service"              # launchd or systemd jobs: a copy kept, then stopped and deleted on teardown
+labels = ["com.myapp.*"]
+
+[machine.production.own]
+kind = "commands"                  # the project's own commands, per stage, in its checkout
+install = []
+start = ["make smoke", "make deploy-install"]
+backup = ["make backup"]
+stop = ["make deploy-uninstall"]
+remove = []
+```
+
+A production part also pauses its `[deploy]` record before teardown and resumes it at the end of setup, for the
+instances whose `places` name this machine; setup refuses production on a machine they don't name.
+
 ## Capability specs (`[specs]`)
 
 One file per capability, `<dir>/<capability>.md` (`CLAUDE.md` and `README.md` there are the folder's own notes):
@@ -372,13 +416,17 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 | `factory cost org [--json]` | the org as resolved: each department and the skills, subagent types and capabilities it owns |
 | `factory cost check --capability C` | exit 1 with the reason when a hard budget stops this repo's C runs |
 | `factory ci status [--json]` · `pipeline ID` · `use pool,hosted\|default` · `tick` · `init` · `check` | the repo's CI ([factory-ci.md](factory-ci.md)): where it runs and why, each target's health, runners, pipelines as stages, what is stuck; set the live order; one pass of CI control; write the router workflow; check that every job follows it |
+| `factory machine show` · `setup PART …` · `teardown [PART …]` · `adopt PART` · `resume PART` (`--dry-run`) | set this machine up for the parts it hosts, or leave it: the factory's stages in order, each project's `[machine]` pieces |
+| `factory engine backup [--to DIR]` · `uninstall [--dry-run] [--no-backup]` | one archive of the engine (Temporal's databases, the state, `engine.toml`, never a token); remove every engine service, container, volume, build, state and config file, after a backup |
 | `factory engine install --repo PATH` | the engine runs this repo's flows: each flow's `schedule:` trigger becomes a Temporal Schedule (in the engine's time zone, `engine.toml` `time_zone`, default the machine's), paused until its first run by hand |
 | `factory engine flow run` · `status` · `pause` · `resume` · `emit` · `inbox` | run a flow now, see schedules and recent flow runs, pause or resume a flow's schedules (`--repo R --flow P`), send an event, see what waits for you ([engine/README.md](../engine/README.md)) |
 
 ## Moving to another machine or runner
 
-- **Another laptop:** clone software-factory, `install.sh`, then `factory engine install --repo <path>` on the one
-  machine that should run the schedules (the home machine, F-06).
+- **Another machine:** clone software-factory and run `install.sh`, then `factory machine setup` with the parts it
+  should host: `factory --role control-plane` on the one that runs the schedules and the Desk, `factory --role member
+  --join URL --as ID --code CODE` elsewhere, and each project's `<owner>/<repo>:production` or `:dev`. Leaving a
+  machine is `factory machine teardown` there ([designs/machines.md](designs/machines.md)).
 - **Another agent client:** change `[agent] command` (e.g. a different CLI agent that takes a prompt).
 - **CI or a cloud box instead of a laptop:** run `factory run upgrade --repo .` from that environment's scheduler; it
   needs git push rights, `gh` auth and the agent's credentials there.

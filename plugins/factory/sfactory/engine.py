@@ -9,6 +9,10 @@ The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always 
     factory engine install [--repo PATH …]   server up, deploy this checkout's build, schedules from config
     factory engine upgrade                    deploy this checkout's build if it is new; retire drained builds
     factory engine start | stop               the containers, the workers and the desk
+    factory engine backup [--to DIR]          one archive: Temporal's databases, the state, engine.toml
+    factory engine uninstall [--dry-run] [--to DIR] [--no-backup]
+                                              leave this machine clean: a backup, then every service, container,
+                                              volume, build, state and config file of the engine is removed
     factory engine flow run|answer|untrust | inbox | emit | pause | resume | reconcile | status
                    | spend on|off | repo add|remove PATH | set-current | drained | build-id | desk [--open]
                                               the engine's own commands (engine/engine/cli.py, on engine/ops.py)
@@ -30,14 +34,16 @@ import plistlib
 import secrets
 import shutil
 import re
+import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
@@ -292,10 +298,14 @@ def compose_file() -> Path:
     return frozen if frozen and frozen.is_file() else FACTORY / COMPOSE
 
 
-def compose(*args: str, check: bool = True, file: Path | None = None) -> subprocess.CompletedProcess:
+def _compose_call(args: tuple[str, ...], file: Path | None) -> tuple[list[str], dict]:
     s = settings()
     env = dict(os.environ, ENGINE_SERVER_PORT=str(s.get("server_port", 7243)), ENGINE_UI_PORT=str(s.get("ui_port", 8243)))
-    cmd = ["docker", "compose", "-p", PROJECT, "--env-file", str(ENV_FILE), "-f", str(file or compose_file()), *args]
+    return ["docker", "compose", "-p", PROJECT, "--env-file", str(ENV_FILE), "-f", str(file or compose_file()), *args], env
+
+
+def compose(*args: str, check: bool = True, file: Path | None = None) -> subprocess.CompletedProcess:
+    cmd, env = _compose_call(args, file)
     proc = _run(cmd, env=env, capture_output=True)
     if check and proc.returncode:
         raise SystemExit(f"factory engine: `{' '.join(cmd[2:])}` failed:\n{(proc.stderr or proc.stdout).strip()[-2000:]}")
@@ -853,7 +863,194 @@ def install(repos: list[str]) -> int:
     return 0
 
 
-HOST_COMMANDS = ("install", "upgrade", "start", "stop", "build-id")
+# ---- leaving a machine: backup and uninstall --------------------------------------------------------------------
+
+STATE_SKIP = {"worktrees"}  # a run's worktree is a checkout of its branch: its work lives in git, not in a backup
+SQLITE = (".db", ".db-wal", ".db-shm")
+
+
+def backups_dir() -> Path:
+    """Where backups go by default: beside the engine's own directory, so `uninstall` (which removes that) keeps them."""
+    return SHARE.parent / "backups"
+
+
+def _copy_state(src: Path, dst: Path) -> None:
+    """The state directory without worktrees; each SQLite store through SQLite's own backup, so a store the worker or
+    the desk is writing is copied consistent."""
+    shutil.copytree(src, dst, symlinks=True,
+                    ignore=lambda d, names: [n for n in names if (Path(d) == src and n in STATE_SKIP) or n.endswith(SQLITE)])
+    for db in src.rglob("*.db"):
+        if STATE_SKIP & set(db.relative_to(src).parts):
+            continue
+        target = dst / db.relative_to(src)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as source, closing(sqlite3.connect(target)) as copy:
+            source.backup(copy)
+
+
+def _dump_temporal(out: Path) -> str:
+    """Temporal's databases (pg_dumpall) into `out`; what was done, in words. Starts the database alone when it is
+    stopped, and stops it again after."""
+    if not shutil.which("docker"):
+        return "no Docker here: Temporal's databases not dumped"
+    if not compose("ps", "-a", "--quiet", "db", check=False).stdout.strip():
+        return "no engine database on this machine: nothing to dump"
+    was_running = bool(compose("ps", "--status", "running", "--quiet", "db", check=False).stdout.strip())
+    if not was_running:
+        compose("up", "-d", "--wait", "db")
+    try:
+        cmd, env = _compose_call(("exec", "-T", "db", "pg_dumpall", "-U", "temporal", "--clean", "--if-exists"), None)
+        with open(out, "w") as f:
+            proc = subprocess.run(cmd, env=env, stdout=f, stderr=subprocess.PIPE, text=True)
+        if proc.returncode:
+            raise SystemExit(f"factory engine: dumping Temporal's databases failed:\n{proc.stderr.strip()[-2000:]}")
+    finally:
+        if not was_running:
+            compose("stop", "db", check=False)
+    return f"Temporal's databases ({out.stat().st_size // 1024} KiB)"
+
+
+def backup(to: Path | None = None) -> tuple[Path, list[str]]:
+    """One archive of what this machine's engine holds: Temporal's databases, the state directory (action log,
+    registry, run log, readings; not worktrees), the workers' logs and engine.toml. Never a secret: engine.env, the
+    desk token and machine or API tokens stay out (a new install makes its own). The archive and its directory are
+    the owner's alone (0600, 0700). Returns the archive and what is in it, in words."""
+    dest = (to or backups_dir()).expanduser()
+    if not dest.is_dir():  # a folder it makes is the owner's alone; one that exists keeps its mode
+        dest.mkdir(parents=True)
+        dest.chmod(0o700)
+    name = f"engine-{machine_id()}-{time.strftime('%Y%m%d-%H%M%S')}"
+    said = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / name
+        root.mkdir()
+        said.append(_dump_temporal(root / "temporal.sql"))
+        dump = root / "temporal.sql"
+        if dump.exists() and not dump.stat().st_size:
+            dump.unlink()
+        if state_dir().is_dir():
+            _copy_state(state_dir(), root / "state")
+            said.append(f"the state directory {home_form(state_dir())} (without worktrees)")
+        if (SHARE / "logs").is_dir():
+            shutil.copytree(SHARE / "logs", root / "logs")
+            said.append("the workers' logs")
+        if SETTINGS.is_file():
+            shutil.copy2(SETTINGS, root / "engine.toml")
+            said.append("engine.toml")
+        build = current_build()
+        (root / "MANIFEST.txt").write_text(
+            f"machine: {machine_id()}\ntaken: {time.strftime('%Y-%m-%d %H:%M:%S %z')}\n"
+            f"build: {build or 'none'}\ncommit: {(build and build_commit(build)) or 'unknown'}\n"
+            + "".join(f"- {line}\n" for line in said)
+            + "restore Temporal: docker compose -p software-factory exec -T db psql -U temporal -d postgres < temporal.sql\n")
+        archive = dest / f"{name}.tar.gz"
+        fd = os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
+            tar.add(root, arcname=name)
+    return archive, said
+
+
+def unsaved_worktrees() -> list[str]:
+    """The engine's worktrees with work that exists nowhere else: uncommitted changes, or commits on no remote. A
+    directory git no longer knows as a worktree (its repository moved or pruned it) has nothing git could keep."""
+    root = state_dir() / "worktrees"
+    found = []
+    for git_file in sorted(root.glob("**/.git")) if root.is_dir() else []:
+        tree = git_file.parent
+        status = _run(["git", "-C", str(tree), "status", "--porcelain"], capture_output=True)
+        if status.returncode:
+            continue
+        ahead = _run(["git", "-C", str(tree), "rev-list", "--count", "HEAD", "--not", "--remotes"], capture_output=True)
+        if status.stdout.strip() or ahead.stdout.strip() not in ("", "0"):
+            found.append(home_form(tree))
+    return found
+
+
+def _engine_labels() -> list[str]:
+    """Every engine service installed here (workers of any build, the desk, the agent), from the service files."""
+    if sys.platform == "darwin":
+        files = _plist_for(LABEL).parent.glob(f"{LABEL}.*.plist")
+        return sorted(f.name[: -len(".plist")] for f in files)
+    files = _unit_for(LABEL).parent.glob(f"{LABEL}.*.service")
+    return sorted(f.name[: -len(".service")] for f in files)
+
+
+def _remove_service(label: str) -> None:
+    if sys.platform == "darwin":
+        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True)
+        _plist_for(label).unlink(missing_ok=True)
+    elif shutil.which("systemctl"):
+        _run(["systemctl", "--user", "disable", "--now", f"{label}.service"], capture_output=True)
+        _unit_for(label).unlink(missing_ok=True)
+
+
+def _uninstall_plan() -> list[tuple[str, Path | None]]:
+    """What uninstall removes, in words, with the path it deletes (None for services and containers)."""
+    plan: list[tuple[str, Path | None]] = [(f"service {label}", None) for label in _engine_labels()]
+    if shutil.which("docker") and compose("ps", "-a", "--quiet", check=False).stdout.strip():
+        plan.append((f"Docker Compose project {PROJECT}: its containers and volumes (Temporal's history)", None))
+    for path, what in ((SHARE, "builds, their virtualenvs and logs"), (state_dir(), "state: action log, registry, "
+                       "runs, readings, worktrees"), (CONFIG_DIR, "engine.toml, engine.env and every token")):
+        if path.exists():
+            plan.append((f"{home_form(path)} ({what})", path))
+    return plan
+
+
+def uninstall(dry_run: bool, to: Path | None, no_backup: bool) -> int:
+    """Leave this machine with no engine: a backup first (unless `no_backup`), then every engine service, the
+    Compose project with its volumes (the backup holds their history), the builds, the state and the config.
+    Refused while a worktree holds work that exists nowhere else. `dry_run` says what it would do and does nothing."""
+    unsaved = unsaved_worktrees()
+    if unsaved:
+        raise SystemExit("factory engine: these worktrees hold work that is on no remote; push or remove it first:\n"
+                         + "\n".join(f"  {t}" for t in unsaved))
+    plan = _uninstall_plan()
+    if not plan:
+        print("factory engine: nothing of the engine is installed here")
+        return 0
+    if dry_run:
+        print("factory engine uninstall would " + ("remove" if no_backup else
+              f"back up to {home_form((to or backups_dir()).expanduser())}, then remove") + ":")
+        for what, _ in plan:
+            print(f"  {what}")
+        return 0
+    if not no_backup:
+        archive, said = backup(to)
+        print(f"factory engine: backup {home_form(archive)}: " + "; ".join(said))
+    for label in _engine_labels():
+        _remove_service(label)
+        print(f"factory engine: removed service {label}")
+    if shutil.which("docker") and compose("ps", "-a", "--quiet", check=False).stdout.strip():
+        compose("down", "--volumes", "--remove-orphans")
+        print(f"factory engine: removed Docker Compose project {PROJECT} and its volumes")
+    for what, path in plan:
+        if path is not None:
+            shutil.rmtree(path, ignore_errors=True)
+            print(f"factory engine: removed {what}")
+    print("factory engine: uninstalled; `git worktree prune` in each repo forgets the engine's worktrees")
+    return 0
+
+
+def _options(cmd: str, rest: list[str]) -> dict[str, list[str]]:
+    """A host command's options: `--name value` for the valued ones, `--flag` for the others; anything else refused."""
+    valued = {"install": {"--repo"}, "backup": {"--to"}, "uninstall": {"--to"}}.get(cmd, set())
+    flags = {"uninstall": {"--dry-run", "--no-backup"}}.get(cmd, set())
+    got: dict[str, list[str]] = {}
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in valued and i + 1 < len(rest):
+            got.setdefault(a, []).append(rest[i + 1])
+            i += 2
+        elif a in flags:
+            got.setdefault(a, [])
+            i += 1
+        else:
+            raise SystemExit(f"factory engine {cmd} doesn't take {' '.join(rest[i:])} (factory engine --help)")
+    return got
+
+
+HOST_COMMANDS = ("install", "upgrade", "start", "stop", "backup", "uninstall", "build-id")
 
 
 def main(argv: list[str]) -> int:
@@ -865,14 +1062,21 @@ def main(argv: list[str]) -> int:
         if {"-h", "--help"} & set(rest):
             print(__doc__)
             return 0
-        extra = [a for i, a in enumerate(rest) if not (cmd == "install" and (
-            a == "--repo" and i + 1 < len(rest) or i > 0 and rest[i - 1] == "--repo"))]
-        if extra:
-            raise SystemExit(f"factory engine {cmd} doesn't take {' '.join(extra)} (factory engine --help)")
+        opts = _options(cmd, rest)
     if cmd == "install":
-        repos = [rest[i + 1] for i, a in enumerate(rest) if a == "--repo" and i + 1 < len(rest)]
         with deploy_lock("install"):
-            return install(repos)
+            return install(opts.get("--repo", []))
+    if cmd == "backup":
+        to = opts.get("--to")
+        archive, said = backup(Path(to[-1]) if to else None)
+        print(f"factory engine: backup {home_form(archive)}: " + "; ".join(said))
+        return 0
+    if cmd == "uninstall":
+        to = Path(opts["--to"][-1]) if "--to" in opts else None
+        if "--dry-run" in opts:  # it only reads: never waits on, nor blocks, a deploy
+            return uninstall(True, to, "--no-backup" in opts)
+        with deploy_lock("uninstall"):
+            return uninstall(False, to, "--no-backup" in opts)
     if cmd == "upgrade":
         with deploy_lock("upgrade"):
             server_up()

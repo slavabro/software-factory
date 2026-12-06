@@ -307,6 +307,7 @@ its result, so its link shows on the run page.
 | `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind. It refuses to push the default branch: start a session run on a branch of its own | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
 | `factory:publish-release` (Publish the release) | waits for the run's PR to merge (`wait_minutes`, 45 by default), then creates the release on the default branch, or replaces the notes of the one that exists | `notes` (required), `tag` (else the run's data `tag`: `--data tag=v1.4.0` when it starts), `wait_minutes` |
 | `factory:add-to-file` (Add to a file) | puts a kept file into a repo file, at the top (below its title and first paragraph) or the bottom; committed with the step | `file`, `to` (required), `at` |
+| `factory:machine` (Set up or leave this machine) | `factory machine setup` or `teardown` on the machine the run is on ([designs/machines.md](designs/machines.md)); runs in a session only, since it can remove the engine; `touches = "deploy"` | `direction` (required: setup or teardown), `parts` (space-separated; teardown: all it hosts when empty) |
 
 `factory sdlc init` ends every flow it builds with Open the PR. The repo's own gate merges the PR: its CI, its
 review, the tower or the principal. An agent may run `factory step open-pr` (the upgrade skill does, once per

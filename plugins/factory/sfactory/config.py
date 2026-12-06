@@ -16,6 +16,8 @@ from pathlib import Path
 from . import costconfig, identity
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
+from .machine import settings as machine_settings
+from .machine.core import MachineError
 
 CONFIG_NAME = ".factory.toml"
 
@@ -186,6 +188,7 @@ class Config:
     cost: costconfig.CostConfig = field(default_factory=costconfig.CostConfig)  # [cost] [departments.*] [[budgets]]
     ci: ci_settings.CiSettings = field(default_factory=ci_settings.CiSettings)  # [ci]: sfactory/ci/settings.py
     deploy: deploy_settings.DeploySettings = field(default_factory=deploy_settings.DeploySettings)  # [deploy]
+    machine: machine_settings.MachineSettings = field(default_factory=machine_settings.MachineSettings)  # [machine]
 
 
 class ConfigError(ValueError):
@@ -212,10 +215,10 @@ COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfa
 
 def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
-        if section in COST_SECTIONS or section in ("ci", "deploy"):
-            continue  # parse() checks them through costconfig and ci.settings
+        if section in COST_SECTIONS or section in ("ci", "deploy", "machine"):
+            continue  # parse() checks them through costconfig, ci.settings, deploy.settings and machine.settings
         if section not in SECTIONS:
-            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci", "deploy"})
+            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci", "deploy", "machine"})
             raise ConfigError(f"{path}: unknown section [{section}] (known: {', '.join(known)})")
         if not isinstance(body, dict):
             raise ConfigError(f"{path}: [{section}] must be a table")
@@ -383,5 +386,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     try:
         cfg.deploy = deploy_settings.parse(raw.get("deploy"), path)
     except deploy_settings.DeploySettingsError as exc:
+        raise ConfigError(str(exc)) from None
+    try:
+        cfg.machine = machine_settings.parse(raw.get("machine"), path)
+    except MachineError as exc:
         raise ConfigError(str(exc)) from None
     return cfg
