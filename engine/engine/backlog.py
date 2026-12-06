@@ -13,6 +13,7 @@ poked when a change should show at once (`poke`).
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import ops
 from engine.activities import flows as flow_acts
 from engine.factory import board as factory_board
+from engine.factory import org as factory_org
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
@@ -271,18 +273,28 @@ class SettingsView:
     feed: Any  # tasks_store.Feed | None
     pull_seconds: int
     reconcile_seconds: int
+    tasks: tuple[Any, ...] = ()  # the projection's tasks: what the settings are read against
+    buckets: tuple[Any, ...] = ()  # the tracker's buckets (milestones), as the feed last read them
+    departments: tuple[tuple[str, str], ...] = ()  # (id, name), the org's
+    bindings: tasks_settings.Bindings | None = None
+    start_flow: str = ""  # the flow task.start runs when no kind binds one
 
 
 def settings_view(settings: EngineSettings, project_id: str) -> SettingsView:
     _, ref = _project(settings, project_id)
+    store = tasks_store.TaskStore()
+    data = dict(tasks=tuple(store.tasks(project_id)), buckets=tuple(store.buckets(project_id)),
+                departments=tuple((d.id, d.name or d.id) for d in factory_org.load().departments))
     with flow_acts.merged(ref) as project:
         cfg = project.cfg
         path = f"{cfg.sdlc.dir}/{tasks_settings.FILE}"
+        start = str(project.catalog.actions.get("task.start", {}).get("flow", "review"))
         try:
             ts = tasks_settings.load(cfg)
+            bindings = tasks_settings.load_bindings(cfg)
         except tasks_settings.SettingsError as e:
             return SettingsView(project_id, path, True, tuple(tasks_port.kinds()), None, "", "", frozenset(), (str(e),),
-                                None, 0, 0)
+                                None, 0, 0, start_flow=start, **data)
         problems = tuple(tasks_settings.problems(cfg, project))
         where, link, can = "", "", frozenset[str]()
         if ts is not None:
@@ -293,7 +305,8 @@ def settings_view(settings: EngineSettings, project_id: str) -> SettingsView:
                 problems += (str(e),)
     pull, reconcile = feed_intervals(settings, project_id)
     return SettingsView(project_id, path, ts is not None, tuple(k for k in tasks_port.kinds() if k != "memory"), ts,
-                        where, link, can, problems, tasks_store.TaskStore().feed(project_id), pull, reconcile)
+                        where, link, can, problems, store.feed(project_id), pull, reconcile, bindings=bindings,
+                        start_flow=start, **data)
 
 
 def _toml_str(value: str) -> str:
@@ -325,29 +338,70 @@ def render_settings(ts: tasks_settings.TaskSettings) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _rows(form: dict[str, str], prefix: str) -> list[dict[str, str]]:
+    """`<prefix>.<n>.<field>` fields as rows, in n's order (the form's kind.0.id, bucket.3.place, …)."""
+    rows: dict[int, dict[str, str]] = {}
+    for key, value in form.items():
+        m = re.fullmatch(rf"{re.escape(prefix)}\.(\d+)\.(\w+)", key)
+        if m:
+            rows.setdefault(int(m.group(1)), {})[m.group(2)] = value.strip()
+    return [rows[n] for n in sorted(rows)]
+
+
 def settings_from_form(view: SettingsView, form: dict[str, str]) -> tasks_settings.TaskSettings:
-    """The settings the Tasks page's form asks for: the source, its options, the map, the plan and the kinds."""
+    """The settings a change asks for (the Tasks page's form, the CLI's or the API's fields, by the same names):
+
+    tracker_kind, tracker.<option>, map.<field>, designs
+    kind.<n>.id, kind.<n>.name, kind.<n>.department, kind.<n>.remove   one row per kind of task, in order
+    bucket.<n>.name, bucket.<n>.place (plan, parked or empty), bucket.<n>.pos   the plan's order by pos
+
+    A field left out keeps what the settings say now (kinds and buckets as a whole: no kind.* field keeps the kinds)."""
     now = view.settings
     kind = form.get("tracker_kind", now.tracker_kind if now else "github").strip()
     options: dict[str, Any] = {}
     if now is not None and now.tracker_kind == kind:  # what the form can't show (lists, tables) is kept as it is
         options = {k: v for k, v in now.tracker.items() if not isinstance(v, str)}
+        if not any(k.startswith("tracker.") for k in form):
+            options = dict(now.tracker)
     options |= {k.removeprefix("tracker."): v.strip() for k, v in form.items() if k.startswith("tracker.") and v.strip()}
-    mapping = {k.removeprefix("map."): v.strip() for k, v in form.items() if k.startswith("map.") and v.strip()}
-    kinds = []
-    for line in form.get("kinds", "").splitlines():  # `id: department` or `id: department: Name`
-        parts = [x.strip() for x in line.split(":", 2)]
-        if len(parts) >= 2 and parts[0] and parts[1]:
-            kinds.append(tasks_settings.Kind(id=parts[0], department=parts[1],
-                                             name=parts[2] if len(parts) > 2 else ""))
+    default_map = tasks_port.describe(kind).map if kind in tasks_port.kinds() else {}
+    if any(k.startswith("map.") for k in form) or now is None or now.tracker_kind != kind:
+        # the file names only what differs from the source's own default (a page shows every field, filled in)
+        mapping = {k.removeprefix("map."): v.strip() for k, v in form.items()
+                   if k.startswith("map.") and v.strip() and v.strip() != default_map.get(k.removeprefix("map."))}
+    else:
+        mapping = dict(now.map)
+    if any(k.startswith("kind.") for k in form):
+        kinds = []
+        for row in _rows(form, "kind"):
+            if row.get("remove") or not row.get("id"):
+                continue
+            if not row.get("department"):
+                if row.get("suggested"):  # a kind found in the tasks, offered: left without a department, not added
+                    continue
+                raise ops.OpError(f"the kind {row['id']} needs a department: the one that runs its flows")
+            kinds.append(tasks_settings.Kind(id=row["id"], department=row["department"], name=row.get("name", "")))
+        kinds_t = tuple(kinds)
+    else:
+        kinds_t = now.kinds if now else ()
+    if any(k.startswith("bucket.") for k in form):
+        rows = [r for r in _rows(form, "bucket") if r.get("name")]
 
-    def names(key: str) -> tuple[str, ...]:  # one per line (a bucket's name may hold a comma)
-        return tuple(n.strip() for n in form.get(key, "").splitlines() if n.strip())
-
+        def pos(i_row: tuple[int, dict[str, str]]) -> tuple[float, int]:
+            i, row = i_row
+            try:
+                return float(row.get("pos", "")), i
+            except ValueError:
+                return float("inf"), i
+        ordered = [r for _, r in sorted(enumerate(rows), key=pos)]
+        order = tuple(r["name"] for r in ordered if r.get("place") == "plan")
+        parked = tuple(r["name"] for r in ordered if r.get("place") == "parked")
+    else:
+        order, parked = (now.order, now.parked) if now else ((), ())
     made = tasks_settings.TaskSettings(path=view.path, tracker_kind=kind, tracker=options, map=mapping,
                                        designs=form.get("designs", "").strip() or (now.designs if now else
                                                                                     tasks_settings.DEFAULT_DESIGNS),
-                                       parked=names("parked"), order=names("order"), kinds=tuple(kinds))
+                                       parked=parked, order=order, kinds=kinds_t)
     try:  # the file it would write must read back as the same settings
         tasks_settings.parse(render_settings(made), view.path)
     except tasks_settings.SettingsError as e:
@@ -355,11 +409,62 @@ def settings_from_form(view: SettingsView, form: dict[str, str]) -> tasks_settin
     return made
 
 
-def settings_preview(settings: EngineSettings, project_id: str, form: dict[str, str]) -> tuple[str, str]:
-    """(the file now, the file after): what a change on the Tasks page would write, nothing written."""
+def settings_changes(before: tasks_settings.TaskSettings | None,
+                     after: tasks_settings.TaskSettings) -> list[tuple[str, str, str]]:
+    """(what, now, after) for each thing a change changes, in the page's words: the confirm page and the API's
+    preview show these, the file follows."""
+    out: list[tuple[str, str, str]] = []
+
+    def name(kind: str) -> str:
+        return tasks_port.describe(kind).name if kind in tasks_port.kinds() else kind
+    b_kind = before.tracker_kind if before else ""
+    if b_kind != after.tracker_kind:
+        out.append(("Source", name(b_kind) if b_kind else "none", name(after.tracker_kind)))
+    b_opts = dict(before.tracker) if before and b_kind == after.tracker_kind else {}
+    for key in dict.fromkeys([*b_opts, *after.tracker]):
+        old, new = b_opts.get(key, ""), after.tracker.get(key, "")
+        if old != new and (isinstance(old, str) and isinstance(new, str)):
+            out.append((f"Source: {key}", old or "—", new or "—"))
+    def effective(ts: tasks_settings.TaskSettings | None) -> dict[str, str]:  # the source's default, then the file's
+        if ts is None:
+            return {}
+        return {**(tasks_port.describe(ts.tracker_kind).map if ts.tracker_kind in tasks_port.kinds() else {}),
+                **ts.map}
+    b_map, a_map = effective(before), effective(after)
+    for key in dict.fromkeys([*b_map, *a_map]):
+        if b_map.get(key, "") != a_map.get(key, ""):
+            out.append((f"{key.replace('_', ' ').capitalize()} is read from", b_map.get(key, "") or "—",
+                        a_map.get(key, "") or "—"))
+    b_kinds = {k.id: k for k in (before.kinds if before else ())}
+    a_kinds = {k.id: k for k in after.kinds}
+
+    def kind_words(k: tasks_settings.Kind) -> str:
+        return f"{k.label} · {k.department}"
+    for kid in dict.fromkeys([*b_kinds, *a_kinds]):
+        old_k, new_k = b_kinds.get(kid), a_kinds.get(kid)
+        if old_k != new_k:
+            out.append((f"Kind {kid}", kind_words(old_k) if old_k else "—", kind_words(new_k) if new_k else "removed"))
+    if [k.id for k in (before.kinds if before else ())] != [k.id for k in after.kinds] and \
+            set(b_kinds) == set(a_kinds):
+        out.append(("Kinds' order", ", ".join(b_kinds), ", ".join(a_kinds)))
+    if (before.order if before else ()) != after.order:
+        out.append(("The plan, in order", "\n".join(before.order) if before and before.order else "—",
+                    "\n".join(after.order) or "—"))
+    if (before.parked if before else ()) != after.parked:
+        out.append(("Parked", ", ".join(before.parked) if before and before.parked else "—",
+                    ", ".join(after.parked) or "—"))
+    if (before.designs if before else tasks_settings.DEFAULT_DESIGNS) != after.designs:
+        out.append(("Designs are written to", before.designs if before else "—", after.designs))
+    return out
+
+
+def settings_preview(settings: EngineSettings, project_id: str,
+                     form: dict[str, str]) -> tuple[str, str, list[tuple[str, str, str]]]:
+    """(the file now, the file after, what changes): what a change on the Tasks page would write, nothing written."""
     view = settings_view(settings, project_id)
-    return (render_settings(view.settings) if view.settings else "",
-            render_settings(settings_from_form(view, form)))
+    made = settings_from_form(view, form)
+    return (render_settings(view.settings) if view.settings else "", render_settings(made),
+            settings_changes(view.settings, made))
 
 
 def settings_save(settings: EngineSettings, project_id: str, form: dict[str, str], who: Who = "cli") -> dict[str, str]:

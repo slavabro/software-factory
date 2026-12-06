@@ -95,10 +95,17 @@ a filtered board is a link; the same names are the CLI's flags and the API's que
 A new view (a timeline once buckets carry dates, a dependency graph) reads the same model: no new data. On a phone
 the board shows one column at a time with the columns as tabs; List and Plan keep the columns that fit.
 
-**The project's tracker is configured on the Desk:** Projects → project → Settings → Tasks shows the source (the
-tracker kind, where it is, whether it can be reached, its feed's mode and age) and its mapping, each value with where
-it came from. A change is reviewed as before → after and opened as one PR to `.factory/tasks.toml`, like every
-setting of a project (D-14).
+**The project's tracker is configured on the Desk:** Backlog → project → Tasks settings puts each setting beside
+what the tasks hold now. It shows whether the settings hold and how current the feed is, with Read now. The source
+is one choice per adapter, with its options. Each field shows where it is read from and what the tasks hold (how many
+have it, the commonest values): a field no task has is read from the wrong place. The kinds are one row each, with
+their department from the org, how many tasks each has and the flow Start runs. Kinds found in the tasks but not
+named are offered. The milestones are one row each, from the tracker: their place in the plan, after it or parked,
+with due dates and open tasks. A change is reviewed as before → after, thing by thing, and opened as one PR to
+`.factory/tasks.toml`, like every setting of a project (D-14). The Desk, the CLI and the API send the same fields
+(`tracker_kind`, `tracker.<option>`, `map.<field>`, `kind.<n>.id|name|department|remove`,
+`bucket.<n>.name|place|pos`, `designs`). A field left out keeps its value, and a mapping equal to the source's
+default isn't written.
 
 **From a chat, a terminal or an agent**, the same:
 

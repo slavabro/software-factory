@@ -719,11 +719,12 @@ class Desk:
             project_id = args.get("project", "")
             fields = {k: v for k, v in args.items() if k not in ("action", "project", "form", "confirmed")}
             try:
-                before, after = backlog.settings_preview(settings, project_id, fields)
+                before, after, changes = backlog.settings_preview(settings, project_id, fields)
             except ops.OpError as e:
                 return Response(409, pages.error_page(settings, "Tasks settings", str(e),
                                                       backlog_pages.settings_url(project_id)))
-            return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, fields, form))
+            return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
+                                                                 form))
         if action.startswith("production-"):  # its own preview, shown before it is made
             prod_action = api.ACTIONS[action]
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
