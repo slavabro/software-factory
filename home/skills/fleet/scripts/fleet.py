@@ -907,11 +907,6 @@ def cmd_done_reset(_args) -> int:
 
 def main() -> int:
     argv = sys.argv[1:]
-    # Back-compat with the first version's flags (`--watch ...`, `--name HANDLE LABEL`).
-    if argv[:1] == ["--watch"]:
-        argv = ["watch", *argv[1:]]
-    elif argv[:1] == ["--name"]:
-        argv = ["name", *argv[1:]]
     if not argv or argv[0].startswith("-"):
         argv = ["report", *argv]
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

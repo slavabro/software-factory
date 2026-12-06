@@ -494,7 +494,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(engine.snapshot(repo), (build, path))  # docs only: the same build ...
         self.assertEqual(engine.build_commit(build), head())  # ... now known to match the newer commit
         self.assertEqual(engine.build_id(path), build)  # COMMIT is not an input of the Build ID
-        self.assertIsNone(engine.build_commit("no-such-build"))
+        self.assertEqual((path / engine.COMMIT).read_text(), head() + "\n")
 
     def test_a_docs_change_is_the_same_build_and_a_runner_change_is_not(self):
         repo = self.checkout()

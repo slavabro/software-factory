@@ -93,7 +93,7 @@ POLL_SECONDS = 0.05
 WAIT_LIMIT_SECONDS = 30
 
 # Workflow-task failure messages the engine writes itself, as full-match patterns: these are kept in a golden; any
-# other message is not (module docstring). None since v0.8: a definition the engine can't run fails the run.
+# other message is not (module docstring). None: a definition the engine can't run fails the run.
 ENGINE_TASK_FAILURE_MESSAGES: tuple[str, ...] = ()
 
 # Set to 1 to write each case's recordings from the current code before comparing (`record_case`).

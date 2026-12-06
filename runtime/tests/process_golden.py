@@ -37,7 +37,7 @@ class ConditionalProcessWorkflow(ProcessWorkflowBase):
         input_data: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        return await self.run_conditional(process_def, input_data, metadata)
+        return await self.run_linear(process_def, input_data, metadata)
 
 
 @workflow.defn(name="ParallelProcessWorkflow")

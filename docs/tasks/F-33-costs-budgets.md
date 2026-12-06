@@ -66,7 +66,7 @@ input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd
 ```
 
 plus, for sessions, the raw signals it was worked out from (skill/stage, subagent type, capability, branch, cwd,
-tools, speed, geo). It extends the efficiency scout's runtime schema v1 with project, department and process.
+tools, speed, geo). It is the efficiency scout's runtime schema with project added.
 
 - **Store**: SQLite at `~/.cache/software-factory/usage.db` (stdlib `sqlite3`, WAL): files (size, mtime, offset
   read, fingerprint), turns, skill events, cwd → project, merged PRs. An unchanged transcript is not opened; a grown

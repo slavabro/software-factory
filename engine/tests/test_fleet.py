@@ -67,7 +67,7 @@ class FleetTest(unittest.TestCase, Isolated, Served):
             agent._call(self.url, "/machines/laptop/report", {"load": 1}, token)
         self.assertIn("only laptop reports for itself", str(caught.exception))
         with self.assertRaises(agent.AgentError):
-            agent._call(self.url, "/machines/minipc/report", {"load": 1}, tokens.make(self.settings, "pc", "act"))
+            agent._call(self.url, "/machines/minipc/report", {"load": 1}, tokens.make(self.settings, "pc", "act", "script"))
         ops.read_actions(self.settings)
         api.ACTIONS["fleet-remove"].run(api.Ctx(self.settings, "desk", lambda op: None), {"machine": "minipc"})
         with self.as_joiner(), self.assertRaises(agent.AgentError) as caught:
@@ -81,7 +81,7 @@ class FleetTest(unittest.TestCase, Isolated, Served):
             agent.join(self.url, "minipc", self.code())
             with self.assertRaises(agent.AgentError):  # a person's token first: the machine's may only report
                 agent.remote("get", "/machines", [])
-            agent._keep(agent.API_TOKEN, tokens.make(self.settings, "me-on-minipc", "act"))
+            agent._keep(agent.API_TOKEN, tokens.make(self.settings, "me-on-minipc", "act", "person"))
             machines = agent.remote("get", "/machines", [])
             self.assertEqual({m["id"] for m in machines}, {"home-mbp", "minipc"})
             preview = agent.remote("do", "fleet-remove", ["machine=minipc"], preview=True)
@@ -102,7 +102,7 @@ class FleetTest(unittest.TestCase, Isolated, Served):
                 agent._call(self.url, "/machines/minipc/report", bad, token)
         pages.fleet_page(self.settings, ops.fleet(self.settings), "tok", time.time())  # still renders
         with self.assertRaises(tokens.TokenError):
-            tokens.make(self.settings, "machine-minipc", "act")  # a machine's name is its own token's
+            tokens.make(self.settings, "machine-minipc", "act", "script")  # a machine's name is its own token's
 
     def test_a_token_never_crosses_a_network_in_clear_text_by_accident(self):
         with self.as_joiner():

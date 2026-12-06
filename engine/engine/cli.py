@@ -327,7 +327,7 @@ def cmd_token(settings: EngineSettings, a: argparse.Namespace) -> int:
         if a.token_action == "new":
             if not a.kind and a.scope != "machine":
                 raise SystemExit("factory engine: say whose token it is: --kind person or --kind script")
-            print(tokens.make(settings, a.name, a.scope, a.kind or "machine"))
+            print(tokens.make(settings, a.name, a.scope, "machine" if a.scope == "machine" else a.kind))
             print(f"(shown once; it can {tokens.SCOPES[a.scope]})", file=sys.stderr)
         elif a.token_action == "revoke":
             print("revoked" if tokens.revoke(settings, a.name) else f"no token named {a.name}")

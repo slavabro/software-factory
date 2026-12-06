@@ -301,13 +301,26 @@ class TokenKindTest(unittest.TestCase):
     def test_a_token_is_a_persons_or_a_scripts_and_what_it_starts_says_so(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = EngineSettings(state=Path(tmp))
-            mine, theirs = tokens.make(settings, "laptop", "act", "person"), tokens.make(settings, "ci", "act")
+            mine, theirs = tokens.make(settings, "laptop", "act", "person"), tokens.make(settings, "ci", "act", "script")
             self.assertEqual([(t.name, t.kind) for t in tokens.listed(settings)],
                              [("ci", "script"), ("laptop", "person")])
             self.assertTrue(tokens.check(settings, mine).person)
             self.assertFalse(tokens.check(settings, theirs).person)
             with self.assertRaises(tokens.TokenError):
                 tokens.make(settings, "x", "act", "robot")
+            with self.assertRaises(tokens.TokenError):
+                tokens.make(settings, "x", "act", "machine")  # a machine's kind is a joined machine's only
+
+    def test_the_store_is_named_by_its_schema_and_another_schemas_file_is_never_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = EngineSettings(state=Path(tmp))
+            other = Path(tmp) / "api.db"
+            other.write_bytes(b"not this schema's")
+            token = tokens.make(settings, "laptop", "read", "person")
+            self.assertEqual(sorted(p.name for p in Path(tmp).glob("api*.db")),
+                             ["api.db", f"api.v{tokens.SCHEMA_VERSION}.db"])
+            self.assertEqual(other.read_bytes(), b"not this schema's")
+            self.assertEqual(tokens.check(settings, token).kind, "person")
 
 
 if __name__ == "__main__":
