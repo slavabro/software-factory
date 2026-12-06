@@ -68,7 +68,7 @@ class Wanted:
     # schedules were left alone): a checkout that is gone has no id to read, and its schedules name it
     github: bool = False  # some flow listens for a GitHub event: the event reader runs
     ci: bool = False  # some project declares [ci]: CI control runs
-    delivery: bool = False  # some project's [deploy] takes requests: delivery control runs
+    delivery: bool = False  # some project's [deploy] takes requests, or a flow listens to production: delivery runs
 
 
 def fetch_default(root: Path) -> None:
@@ -155,6 +155,7 @@ def desired(settings: EngineSettings) -> Wanted:
         out.ci |= bool(repo.cfg.ci.declared)
         record = deploy_records.RECORDS.get(repo.cfg.deploy.record)
         out.delivery |= repo.cfg.deploy.declared and record is not None and "request" in record.can
+        out.delivery |= repo.cfg.deploy.declared and bool(flow.events_listened(repo.processes) & set(events.PRODUCTION_EVENTS))  # production's events
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in repo.processes[pid].get("runs_in", []):
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
@@ -273,11 +274,13 @@ DELIVERY_EVERY = timedelta(minutes=1)
 
 
 async def ensure_delivery_control(client: Client, wanted: bool | None) -> str:
-    """Delivery control every minute (engine/workflows/delivery.py), while some project's [deploy] takes requests:
-    each environment's next release ships by its gate. It starts no agent session, so the spend switch doesn't hold
-    it; a pause holds a product."""
+    """Delivery control every minute (engine/workflows/delivery.py), while some project's [deploy] takes requests or
+    some flow listens for a production event: each environment's next release ships by its gate, and production's
+    changes are sent as events (engine/watch.py). It starts no agent session, so the spend switch doesn't hold it; a
+    pause holds a product."""
     return await ensure_every(client, DELIVERY_SCHEDULE, "DeliveryControl", DELIVERY_EVERY, wanted,
-                              "delivery control every minute", "no project's [deploy] takes requests")
+                              "delivery control every minute",
+                              "no project's [deploy] takes requests, and no flow listens for a production event")
 
 
 SWEEP_SCHEDULE = "upkeep/test-servers"

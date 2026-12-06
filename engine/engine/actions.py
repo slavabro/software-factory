@@ -64,6 +64,7 @@ class Plan:
     inputs: tuple[Input, ...]
     given: dict[str, str] = field(default_factory=dict)
     refused: str = ""
+    production: tuple[str, ...] = ()  # its steps that change production (factory:production-*), in words
 
     @property
     def ok(self) -> bool:
@@ -164,16 +165,21 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
                 refused = f"{i.label} is required"
             elif value_in and i.type == "choice" and value_in not in {v for v, _ in i.options}:
                 refused = f"{i.label}: one of {', '.join(v for v, _ in i.options) or 'nothing yet'}"
+            elif value_in and i.type == "flag" and value_in != "yes":
+                refused = f"{i.label}: ticked (yes) or left out"
         if not refused and needs_port is not None and needs_port.key in opened:
             port_now = opened[needs_port.key]
             if needs not in port_now.can:
                 refused = f"{port_now.where} can't {needs_port.capabilities.get(needs, needs)}"
         light = spends = False
         steps: tuple[str, ...] = ()
+        touching: tuple[str, ...] = ()
         if process is not None:
             light = not factory_flow.needs_checkout(project, chosen)
             spends = factory_flow.has_agents(project, chosen)
-            steps = tuple(str(e["name"]) for e in factory_flow.plan(project, chosen))
+            entries = factory_flow.plan(project, chosen)
+            steps = tuple(str(e["name"]) for e in entries)
+            touching = tuple(str(e["name"]) for e in entries if e.get("face") == "production")
         if not refused and (holder := factory_runlog.busy(project_id, chosen, target.key, subject)):
             refused = str(factory_runlog.Busy(holder))
         return Plan(
@@ -181,7 +187,7 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             target_label=target.label, subject=subject, subject_title=found.title if found else "", flow=chosen,
             flow_name=str((process or {}).get("name", chosen)), flow_department=str((process or {}).get("department", "")),
             flow_factory=chosen in project.factory_flows, steps=steps, light=light, spends=spends,
-            spend_switch=settings.unattended, inputs=tuple(inputs), given=given, refused=refused)
+            spend_switch=settings.unattended, inputs=tuple(inputs), given=given, refused=refused, production=touching)
 
 
 def _takes(cfg: object, process: dict[str, object], name: str, target: str, subject: str) -> str:

@@ -10,7 +10,8 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
                  the workflow waits for it
     flow_begin   an agent step starts: the run's cost cap, then its `before` actions
     flow_end     it ends: its `after` actions when the agent succeeded
-    flow_exec    a script step's commands, then the event it announces (every flow listening starts)
+    flow_exec    a script step's commands, then the event it announces (every flow listening starts); a production
+                 block's act instead, through the deploy record, once the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
     flow_close   the run has ended: a run of failures pauses the flow's schedules
@@ -255,10 +256,27 @@ class FlowActivities:
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
+        loop = asyncio.get_running_loop()
+
+        def act(entry: dict[str, Any], run: Any, given: dict[str, str]) -> tuple[bool, str]:
+            """A production block, through the Production page's own functions (engine/production.py); a release
+            starts its rollout on this engine."""
+            from engine import production
+
+            who = f"flow {run.process} run {run.id} ({run.who or 'factory'})"
+
+            def roll_out(release: str) -> dict[str, Any]:
+                return asyncio.run_coroutine_threadsafe(production.deploy(
+                    self.client, self.settings, run.project, run.subject, release, who), loop).result()
+            if run.target != targets.ENVIRONMENT.key or not run.subject:
+                return False, "a production step acts on the run's environment, and this run acts on none"
+            return production.step_act(self.settings, run.project, run.subject, entry["production"], given, who,
+                                       roll_out)
+
         def go() -> dict[str, Any]:
             with merged(inp.ref) as project:
                 try:
-                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step)
+                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act)
                     return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None

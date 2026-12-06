@@ -188,7 +188,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
         except Exception:  # noqa: BLE001 — offline: the last fetched branch stands, as for every action
             pass
     await asyncio.gather(*(fetch(root) for root in settings.repo_paths() if root.is_dir()))
-    prod = await asyncio.to_thread(production.read, settings, readings, None, _wanted)
+    prod = await asyncio.to_thread(production.read, settings, readings, None, _wanted, False)
     said = []
     for p in prod.products:
         if p.problem:
@@ -202,7 +202,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
                         if key == p.project or (isinstance(key, tuple) and key[0] == p.project):
                             kept.forget(key)
                 again = await asyncio.to_thread(production.read, settings, readings, None,
-                                                lambda project, d: project == p.project)
+                                                lambda project, d: project == p.project, False)
                 fresh = next(iter(again.products), None)
                 due = [n for n in decide(replace(fresh, rollouts=await _runs(client, fresh)))
                        if n.state == SHIPS] if fresh is not None and not fresh.problem else []

@@ -1,0 +1,7 @@
+kind = "script"
+name = "Pause releases"
+does = "Pauses releases into the run's environment through its deploy record, as the Production page's Pause does: its deployer starts no rollout there until it is resumed, and the app keeps serving. Every instance, or the one its `instance` input names; why is its `reason` input, else the run that paused it. It runs only in a run a person started, or once a person approved a step of it."
+production = "pause"
+touches = "production"
+runs_in = ["engine"]
+checkout = false
