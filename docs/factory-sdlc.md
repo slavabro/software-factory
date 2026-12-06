@@ -31,7 +31,7 @@ factory sdlc templates                   # document templates: the factory's, ov
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
 factory sdlc init --steps a,b:opus,approve,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills, ending in open-pr
-factory step open-pr | publish-release | add-to-file   # the delivery Scripts, as a step runs them (below)
+factory step open-pr | publish-release | add-to-file | production-facts   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
@@ -59,12 +59,23 @@ code. **outside**: a file outside the folder. A product's CI runs `factory sdlc 
 
 **In the engine** (`runs_in` has `engine`), a flow runs unattended as `FlowWorkflow` (engine/workflows/flow.py): the same
 plan, state machine, actions and run log, in a fresh worktree of the default branch, each agent step its own session
-on its model (`[agent] model_args`). It starts by hand (`factory engine flow run --repo R --process P --task T`), on a
+on its model (`[agent] model_args`). It starts by hand (`factory engine flow run --repo R --process P`, with
+`--task T` or `--environment E` for a run on one, `--data NAME=VALUE` for what it is given), through a catalog action (below), on a
 `schedule:` trigger (a Temporal Schedule, created paused until the flow has run once by hand) or on an `event:`
 trigger (`factory engine emit EVENT`, a script step that announces it, or the event reader). A human step makes the run wait in the
 inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow; the answer (`factory engine flow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. `limits.budget_usd` caps what a run may spend; the
-spend switch and the hard budgets stop a run before it starts. An agent session that times out while the machine
+hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and
+waits at its next agent step ("waits for the spend switch", on the Runs page and in the run log's `held`); turned
+on, it goes on at once (or within 30 minutes, if the signal was missed). A run a schedule or an event asks for, with
+agent steps, doesn't start: the run log records it `skipped`, saying the switch was off. A decision's brief is built
+without its agent pass while the switch is off, and says so. **Every start** passes one check
+(`targets.check`): the subject exists in the project and the flow takes it; **Run once now…** runs a flow as its
+schedule would, on what that schedule names. One open run per subject (`runlog.busy`, checked as the run is
+recorded): any flow's on a task, the same flow's on an environment or the project; an event's runs are never kept
+back. An open run stops where it is with `factory engine flow stop RUN` (the run page's Stop…). The run log keeps
+who started a run, what (`trigger`: manual, schedule, event) and whether a person did (a person's API token is
+made `--kind person`). An agent session that times out while the machine
 slept ends the run `interrupted` (no verdict on the step: it neither fails nor counts). A run that had an agent step
 delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
 schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
@@ -77,6 +88,30 @@ now…** on the Desk). The factory's templates `upgrade`, `efficiency` and `skil
 `sfactory/events.py`): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
 numbers, branches, titles and links read. Each starts every flow listening for it in that repo, with its data
 (`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`).
+
+**Events from production.** While some flow listens for `production.down`, `production.degraded`, `rollout.failed`
+or `release.paused`, the engine's delivery control (every minute, `engine/watch.py`) reads that project's
+production as the Production page does and sends each change: an instance's health getting worse into down or
+degraded (not while it stays there, and not when it gets better), a rollout its deploy record says failed and that
+wasn't seen failed before (by the record's id, else its release and start), an instance's releases becoming paused
+(by a person, a flow or its deployer). The rule that keeps a change one event, never a storm:
+- each kind of reading (health, pause, rollouts) takes stock on its first good read for an instance, and is compared
+  only after: a record unreadable at first sends none of its history once it can be read; a read that failed
+  changes nothing;
+- a worse health counts once two reads in a row (two minutes) agree on it, so a flapping check sends nothing;
+- one event of a kind per instance per 30 minutes; a change within that is recorded, not sent;
+- no new event of a kind on an environment while a run an earlier one of that kind started there is open.
+
+A change the cool-down or the open-run hold kept quiet is never sent later: the design accepts that, as the
+Production page still shows it and the run already open is about it.
+
+What was seen, and each event not yet sent, is kept in the engine's state (`production-events.v1/<project>.json`,
+its format's version in its name), written whole and atomically before anything is sent. Delivery is at least once,
+deduplicated: an event that couldn't be sent is sent again next turn under the same id, and Temporal starts each
+listening flow at most once per id. A state file that can't be read is set aside, said once in the action log and
+as a finding on the product's Production page, and the next turn takes stock again. Each event names its
+`environment` and `instance` (with `health`, `was`, `says`; `release`, `version`, `says`, `url`; or `reason`), so a
+trigger `{"event": "rollout.failed", "on": "environment"}` runs on that environment; each is in the action log.
 
 **ASK or AUTO (D-7).** A human step with `asks: until-trusted` asks until the principal trusts it: the inbox shows how
 many times in a row it was approved as is, and from the catalog's `trust_after` (10) offers **Trust it**, a PR adding
@@ -91,7 +126,7 @@ the loss; trust comes back through a new `trusted_since` later than it.
 
 `/factory:run PROCESS --task ID` drives a run with these commands (the session executor). Each `run` command prints
 JSON with the step it did and `next`, and exits 1 when a step or a blocking action failed or the request was refused
-(a step that isn't the run's next). Runs are recorded in `runs.db` in the factory's state folder (`sfactory/runlog.py`:
+(a step that isn't the run's next). Runs are recorded in `runs.v<N>.db` (its schema version in its name) in the factory's state folder (`sfactory/runlog.py`:
 steps with their attempts, models and results; each action's exit code and time, never its output), which
 `show --spend` joins with the usage store: a turn inside a recorded run belongs to the step open at its time, billed
 as the run says; any other turn belongs to the step whose skill is its stage; turns in the same sessions that match
@@ -118,8 +153,9 @@ The vocabularies every other layer uses. Only what an executor runs is here: a k
 | `executors` | where a process may run: `session`, `engine` |
 | `human_outcomes` | a human step's exits |
 | `trust_after`, `max_retries`, `chain_depth` | defaults and limits |
-| `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production"), the events the factory delivers |
+| `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production": `production` only the factory's production blocks may touch), the events the factory delivers |
 | `[defaults.<kind>]` | settings a step takes when neither it nor its block sets them |
+| `[actions.<id>]` | what every face offers, each run as a flow: `name`, `does`, `on` (a target), `flow` (its default), `needs` (a capability of the port: the tracker's, the deploy record's), `inputs` |
 
 ## Blocks
 
@@ -138,6 +174,7 @@ runs_in = ["engine", "session"]
 needs = ["verify"]               # .factory.toml settings that must be set
 touches = "deploy"               # what its steps touch (its steps name their env)
 takes = ["template"]             # inputs every step of it must give
+production = "pause"             # only the factory's production blocks (below): what it does through the deploy record
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
 ```
@@ -162,11 +199,39 @@ model = "sonnet"
 ```
 
 - **Triggers:** exactly one of `event` (a catalog event, an `[sdlc] extra_events` name, or one a process emits),
-  `schedule` (five numeric cron fields, in the engine's time zone) or `manual: true` (by hand).
+  `schedule` (five numeric cron fields, in the engine's time zone) or `manual: true` (by hand); each may say what
+  it acts on with `on` (a target, below) and narrow it with that target's filter.
+- **Targets** (`sfactory/targets.py`, one registry): what a run acts on. A run keeps its target and its subject (the
+  run log's `target` and `subject`), and its steps see the subject as `$FACTORY_SUBJECT` and under the target's data
+  name.
+
+| Target | Its subject | Run data | Filter | Its port (what `needs` checks) | Its flows on the Desk |
+|--------|-------------|----------|--------|--------------------------------|-----------------------|
+| `project` (no `on`) | none | | | the one its `needs` names | |
+| `task` | a task's id | `$FACTORY_DATA_TASK` | `kinds` | the task tracker: `create`, `update`, … | Backlog |
+| `environment` | an environment in `[deploy]` | `$FACTORY_DATA_ENVIRONMENT` | `environments` | the deploy record: `request`, `pause` | Production |
+
+  `{"manual": true, "on": "task", "kinds": ["bug"]}` runs by hand on a bug; `{"manual": true, "on": "environment",
+  "environments": ["production"]}` on production; `{"event": "rollout.failed", "on": "environment"}` on the
+  environment the event's data names (an event that names none starts nothing there, and a filter lets in only the
+  subjects it names); `{"schedule": "0 6 * * 1", "on": "environment", "environments": ["staging"]}` on the one
+  environment it names (a schedule starts one run, so it names one subject; a task can't be named by its kinds).
+  Without `on`, a trigger acts on the project. One open engine run per subject at a time (by hand or on a
+  schedule); an event's runs are its own.
+- **Actions** (the catalog's `[actions.*]`, below): what the Desk, `factory engine act` and the API's
+  `POST /projects/{project}/act` offer. Each says what it acts on (`on`), its default flow, what it `needs` of its
+  port, and the inputs it asks for (`text`, `long`, a `flag` to tick, which the run's data holds as `yes`, or a
+  `choice` of `kinds`, `buckets`, `priorities` or `sizes` from the tracker, or of `instances`, the environment's, for
+  an action on an environment). `.factory/actions.toml` binds a flow of the
+  project's to an action per filter value (`[task.start] feature = "feature-delivery"`; an environment's name; `*`
+  for the rest, and the only key for an action on the project): it must take that subject (a manual trigger on the
+  target whose filter lets it in). The run's data holds `action`, `target`, the subject and the inputs. `factory sdlc
+  check` and `factory task check` check the bindings.
 - **Steps:** each has `id`, `block` and, optionally, `stage` and `description` (its name). Its kind is its block's.
   A step's `stage` starts a stage that lasts until the next step that names one; a stage starts once. A step with
-  `steps` (two or more) is a parallel group, run one after another today (at once is layer 1, F-26). No `condition`
-  key yet: `check` refuses one until an executor evaluates it.
+  `steps` (two or more) is a parallel group, run one after another today (at once is layer 1, F-26). A step's `when`
+  names the run's data that must be set for it to run (`"when": "hold_releases"`: an action's input ticked); when it
+  isn't, every executor records the step `skipped` and the run goes on to the next.
 - **Event runs** keep the event, its data (names, numbers, branches, links) and their depth in a chain of flows
   starting each other; an agent step's prompt says what started the run, and a script that announces an event
   starts the next flows one level deeper, up to the catalog's `chain_depth`.
@@ -182,7 +247,8 @@ model = "sonnet"
 order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,
 `blocking` (default true: a failure fails the step; `after` runs only when the agent succeeded) and
 `timeout_seconds` (default 600). They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
-`$FACTORY_TASK` and `$FACTORY_ATTEMPT`. A script must exist in the repo and be executable.
+`$FACTORY_TARGET`, `$FACTORY_SUBJECT` (the run's task id, environment name, or empty) and `$FACTORY_ATTEMPT`. A
+script must exist in the repo and be executable.
 
 **A model means its own context.** In a session, an agent step whose step or block names a model runs as a fresh
 subagent on it; one without runs in the conversation on its model. The engine runs every step as its own session, on
@@ -226,13 +292,14 @@ An agent or script step's `inputs` names what it is given, `{name: input}` (a na
 | `{"template": "release-notes"}` | the template, written into the step's inputs folder | it resolves (below) |
 | `{"source": "merged-prs-since-release"}` | a source made into a file when the step starts | the factory knows it (`factory sdlc sources`) |
 | `{"path": "docs/architecture.md"}` | the repo file's path in the run's checkout | it stays inside the repo |
+| `{"data": "report_to", "default": "docs/incidents"}` | the run's data of that name (an action's input, an event's data), else the default | its shape |
 
 A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text). An agent gets the same list in
 its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
 output folder, never in it. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
 start with the reason. A block's `takes` lists inputs every step of it must give.
 
-**Sources:** `task` (the run's task and the event that started it), `diff` (what the run changed so far),
+**Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
 
 **Document templates** say what a document must contain, never where it lives. A template is Markdown:
@@ -266,12 +333,80 @@ its result, so its link shows on the run page.
 | Block | What it does | Inputs |
 |---|---|---|
 | `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind. It refuses to push the default branch: start a session run on a branch of its own | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
-| `factory:publish-release` (Publish the release) | waits for the run's PR to merge (`wait_minutes`, 45 by default), then creates the release on the default branch, or replaces the notes of the one that exists | `notes` (required), `tag` (else the run's task), `wait_minutes` |
-| `factory:add-to-file` (Add to a file) | puts a kept file into a repo file, at the top (below its title and first paragraph) or the bottom; committed with the step | `file`, `to` (required), `at` |
+| `factory:publish-release` (Publish the release) | waits for the run's PR to merge (`wait_minutes`, 45 by default), then creates the release on the default branch, or replaces the notes of the one that exists | `notes` (required), `tag` (else the run's data `tag`: `--data tag=v1.4.0` when it starts), `wait_minutes` |
+| `factory:add-to-file` (Add to a file) | puts a kept file into a repo file, at the top (below its title and first paragraph) or the bottom; committed with the step; or into a folder (`into`, with or without its `/`), as `<date>-<the run's subject>.md` in it | `file` (required), `to` or `into`, `at` |
+| `factory:machine` (Set up or leave this machine) | `factory machine setup` or `teardown` on the machine the run is on ([designs/machines.md](designs/machines.md)); runs in a session only, since it can remove the engine; `touches = "deploy"` | `direction` (required: setup or teardown), `parts` (space-separated; teardown: all it hosts when empty) |
 
 `factory sdlc init` ends every flow it builds with Open the PR. The repo's own gate merges the PR: its CI, its
 review, the tower or the principal. An agent may run `factory step open-pr` (the upgrade skill does, once per
 grouped PR, with `--branch` and `--body-file`), but never `publish-release`.
+
+## Production blocks
+
+Flows are how the systems are operated, production included. A flow changes production only through the factory's
+production blocks, each acting on the run's environment through its deploy record with the same functions the
+Production page's buttons use (`engine/production.py`), logged the same way, as the flow's run:
+
+| Block | What it does | Inputs |
+|---|---|---|
+| `factory:production-pause` (Pause releases) | pauses releases into every instance, or the `instance` named: its deployer starts no rollout there until resumed; the app keeps serving | `reason`, `instance` |
+| `factory:production-resume` (Resume releases) | resumes them; nothing paused is no failure | `instance` |
+| `factory:production-request` (Release a version) | asks for a release (a commit or tag) wave by wave through the environment, as Release does: refused while it is paused or a rollout goes through it; its deployer still ships only merged code whose CI passed | `release` (required; `{"data": "release"}` for what the run was given) |
+| `factory:production-facts` (Gather production facts) | only reads: keeps the environment's releases, health, pause and recent rollouts as `facts.md` | — |
+
+Each of the first three declares `production` (what it does) and `touches = "production"`, runs no commands (the
+engine runs it itself) and runs only in the engine; the spend switch doesn't hold it, as it is no agent step. **No
+script changes production:** a project's block may neither declare `production` nor touch it, so the step that
+changes production is always one of these, marked "Touches production" wherever it shows.
+
+**The safety rule.** A production step runs only in a run a person started by hand (trigger `manual` from the Desk,
+the CLI or a person's API token), or once a person approved a human step of the run. Each answer is recorded on its
+step with who gave it and whether a person did: a self-approval (`asks: never`, a trusted step) and a script's
+token are no person's yes, and an approval through a script's token is refused outright. The engine checks it when
+the step runs (`flow.production_refusal`) and otherwise fails the step, saying why in its result; nothing is asked of
+production. A production step acts at most once per attempt: it records that it is acting before it acts, and an
+attempt run again after the engine stopped mid-step ends without acting again, saying to look at the Production
+page first.
+
+**Who counts as a person.** The trusted path for a person's approval is the Desk (signed in) or a person's API
+token; the API's production actions (deploy, approve, roll back, pause, resume) and an approval refuse a script's
+token. The CLI on the engine's machine, outside any flow, counts as a person too, so an agent session someone runs
+by hand on that machine has that person's reach.
+
+Inside a flow, two guards keep a step from answering a decision or changing production **by accident or by a prompt
+injection**:
+- `$FACTORY_FLOW_RUN` is set in every flow step: its commands, its `before`/`after` actions, its agent and its
+  setup in the engine, and a decision's brief writer. While it is there at all (even empty), the CLIs refuse to
+  answer a decision and to change production, and a run or an event the CLI starts is no person's.
+- Every agent the factory runs is denied `factory engine flow answer`, `factory sdlc run answer`,
+  `factory engine do answer`, `factory engine do production-*`, `factory engine do flow-*`, `env`, `printenv`,
+  `export`, `unset` and anything naming `FACTORY_FLOW_RUN` (`runner.FLOW_DENIED`), whatever a project's `[agent]`
+  allows: a deny wins over an allow such as `Bash(factory *)`. The brief writer gets no Bash at all: it only reads
+  and replies.
+
+They are **not a security boundary**: steps run as the user on the engine's machine and aren't sandboxed, so code a
+step writes and runs (a Makefile, a script) can get around them. `factory sdlc run answer` answers only a session's
+run; an engine run's decision is answered on the Desk or with `factory engine flow answer`. `factory sdlc check` checks what
+the files show: every trigger of a flow with a production step is on an environment, and when a schedule or an event
+can start it, a human step that always asks comes before the production step.
+
+**The incident flow** (`incident`, the factory's, on `on = "environment"`, offered by the action **Write up an
+incident** on the Production page): Gather the production facts → Write the report (Fill a template
+`incident-report`, from the facts and what started the run) → Approve the report → Hold releases
+(`factory:production-pause`, only when the action's **Hold releases** is ticked: `"when": "hold_releases"`) → Add
+the report to the repo (into the action's **Report folder**, `docs/incidents/` when blank) → Open the PR. It is bound
+to no event. A project that wants it on production's events puts its own `incident` (same id: it replaces the
+factory's) in `<dir>/processes/`, the factory's steps with more triggers; its approve step comes before the hold, so
+`check` passes it:
+
+```json
+"triggers": [{"manual": true, "on": "environment"},
+             {"event": "production.down", "on": "environment", "environments": ["production"]},
+             {"event": "rollout.failed", "on": "environment"}]
+```
+
+The spend switch still decides whether such an event's run starts (it runs an agent); a person's run starts and
+waits for it.
 
 ## What you see when you decide
 
@@ -326,7 +461,7 @@ then changes like any flow of its own:
 
 | Starter | Steps |
 |---|---|
-| `release-notes` | Write the notes (Fill a template `release-notes`, from merged PRs and commits since the last tag) → Check the notes (back once) → Approve the notes (Document review, notes.md in full) → Add to the changelog (`CHANGELOG.md`, at the top) → Open the PR → Publish the release (once merged; the tag is the run's task) |
+| `release-notes` | Write the notes (Fill a template `release-notes`, from merged PRs and commits since the last tag) → Check the notes (back once) → Approve the notes (Document review, notes.md in full) → Add to the changelog (`CHANGELOG.md`, at the top) → Open the PR → Publish the release (once merged; the tag is the run's data `tag`) |
 | `architecture-doc` | Write the architecture doc (Fill a template `architecture`, from the repo map, into `docs/architecture.md` and kept) → Check the doc (back once) → Approve the doc → Open the PR |
 | `upgrade` · `efficiency` · `skills-review` | the factory's own capabilities, as flows |
 

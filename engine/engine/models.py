@@ -48,7 +48,10 @@ class FlowRef(BaseModel):
 class FlowInput(BaseModel):
     ref: FlowRef
     run_id: str = ""  # "" starts a new run; set when an answer continues one
-    task: str = ""
+    target: str = "project"  # what the run acts on (sfactory/targets.py): project, task, environment
+    subject: str = ""  # which one: a task's id, an environment's name
+    who: str = ""  # who started it: the action log's principal; "factory" for a schedule or an event no person sent
+    person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
     trigger: Trigger = "manual"
     event: str = ""  # the event that started it, with `data`
     data: dict[str, str] = Field(default_factory=dict)
@@ -83,12 +86,21 @@ class FlowStepInput(BaseModel):
     step: str = ""
     result: str = ""  # an agent step's ok / failed
     outcome: str = ""  # a human step's answer
+    who: str = ""  # with an answer: who gave it, and whether a person did
+    person: bool = False
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
 
 
 class FlowStepResult(BaseModel):
     ok: bool
     message: str = ""
+
+
+class FlowHold(BaseModel):
+    """Whether a run may go on to its agent step now; else what holds it (a run-log HOLDS key) and its words."""
+    go: bool
+    held: str = ""
+    says: str = ""
 
 
 class FlowResult(BaseModel):
@@ -99,9 +111,12 @@ class FlowResult(BaseModel):
 
 class EmitInput(BaseModel):
     event: str
+    who: str = "factory"  # who sent it: a person (desk, cli, token:<name>) or the factory (a flow, GitHub)
+    person: bool = False
     repo: str = ""  # a repo's path: only its flows; "" = every repo the engine serves
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0
+    id: str = ""  # a stable id: sent again under it, it starts each listening flow at most once ("" every time)
 
 
 class FeedRef(BaseModel):

@@ -104,7 +104,7 @@ start them. Design: `docs/designs/process-engine.md`.
 
 | Piece | Use |
 |-------|-----|
-| `ProcessWorkflowBase` | declare each `@workflow.defn` class on it, with `@workflow.run` calling `run_linear` (`run_conditional` is the same loop under its old name) or `run_parallel`; it brings the query `get_step_results`, the update and signal `resume_step`, and `once(key, fetch)` |
+| `ProcessWorkflowBase` | declare each `@workflow.defn` class on it, with `@workflow.run` calling `run_linear` or `run_parallel`; it brings the query `get_step_results`, the update and signal `resume_step`, and `once(key, fetch)` |
 | `BUILTIN_STEP_TYPES`, `StepType`, `StepContext` | step types: `activity`, `workflow`, `pause`/`approval`, `for_each`; add your own as `{**BUILTIN_STEP_TYPES, "x": StepType(fn, for_each=True, required=…, optional=…)}` in the class's `step_types` |
 | `validate_process`, `process_problems`, `ProcessValidationError` | check a definition: every problem, each naming its step (below) |
 | `resolve_argument`, `evaluate_condition`, `safe_eval_condition` | `{{results.…}}`, `{{input.…}}`, `{{item.…}}` placeholders and `condition:` expressions |
@@ -137,7 +137,7 @@ honours it), `on_error: continue` (a failure stores None and the run goes on) an
   (start_to_close seconds, default 60),
   `heartbeat_timeout_seconds:`, `retry: {max_attempts, initial_interval_seconds, non_retryable_error_types}`
   (default 3 attempts), `options:` (execute_activity options: `summary`, `activity_id`, `task_queue`,
-  `schedule_to_close_timeout` and `schedule_to_start_timeout` in seconds; `kwargs:` is the old name and is rejected);
+  `schedule_to_close_timeout` and `schedule_to_start_timeout` in seconds);
 - `workflow`: `workflow_name:` (required), `args:` (its one argument, by the activity's rule; absent or `[]` passes
   `{}`), `workflow_id:` (placeholders filled in; default `{workflow_name}_{uuid4}`, also when it resolves to
   nothing), `task_queue:` (placeholders filled in; default the parent's), `wait_for_result:` (default true; false
@@ -195,25 +195,6 @@ steps finished so far, in the order they finished (a skipped step is absent; aft
 finished before it). A `resume_step` signal for a pause step that hasn't started waiting is kept until it does; one
 for a pause step that has finished (resumed or expired) is dropped and logged. The update is validated: only a step
 waiting now.
-
-**Since v0.8** (greenfield, docs/designs/safe-deploys.md section 0): the quirks the engine kept so running workflows
-would replay are fixed (docs/designs/process-engine.md section 7), so a run started before v0.8 may not replay; run
-the replay check in report mode before deploying and restart what it lists. Other notes: schedules start a process
-with two arguments, on-demand runs with three.
-
-**Since v0.9** (greenfield too): `ProcessSettings.step_types` is required and `load_process(path, settings)` takes the
-settings (`validate_process` / `process_problems` take `step_types` with no default); a condition its values can't
-support is false instead of failing the run; a child workflow's one-element `args:` list gives its element (it gave
-the list) and `workflow_id:` / `task_queue:` are filled in; durations of 0, two-element child `args:` and literal
-text in braces are validated as above. A run whose definition the new validator refuses fails at once; the replay
-check lists runs that no longer replay.
-
-**Since v0.10** (greenfield too): conditions short-circuit, and a comparison that can't be made (a NaN or infinite
-number included) is false on its own instead of making the whole condition false; mistyped placeholder roots
-(`{{inputs.x}}`, `{{result.a}}`, `{{Input.x}}`) are refused instead of sent as text; `load_process` checks a file
-without `interpreter:` as `settings.default_interpreter`; `\\{{` before a placeholder gives a backslash and the value,
-and the validator reads escapes as the runtime does; durations must be finite and at most 10 years, `retry:` and
-`options:` values are type-checked; a Temporal error in the run-start check fails the workflow task, not the run.
 
 **Golden runs** (`factory_runtime.testing.golden`): one harness for the runtime's recordings and a product's, so
 they normalize the same way. `GoldenHarness(fixture_dir, interpreters, workflows=…, activities=…, workflow_runner=…,

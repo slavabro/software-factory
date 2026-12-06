@@ -1,8 +1,13 @@
 """API tokens: who may read or act through /api/v1 (docs/designs/platform.md §3).
 
 Issued by the control plane, each with a name (what it is for: a laptop, a script, a machine) and a scope: `read`,
-`act` (read and act) or `machine` (only its own reports and work, step 4). Stored only as a hash in `<state>/api.db`:
-the token itself is shown once, when it is made, and never again. Every action records the token's name as who.
+`act` (read and act) or `machine` (only its own reports and work, step 4). Stored only as a hash in
+`<state>/api.v<SCHEMA_VERSION>.db`: the token itself is shown once, when it is made, and never again. Every action
+records the token's name as who. No migrations: each schema has its own file, named by its version, and nothing reads
+across versions.
+
+Each token is a person's or a script's (its `kind`, said when it is made; a machine's is a machine's): a run a
+person's token starts is a person's (the run log's `person`), which what only a person may do relies on.
 """
 
 from __future__ import annotations
@@ -16,16 +21,20 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 from engine.settings import EngineSettings
 
 SCOPES = {"read": "reads everything", "act": "reads and acts, as a person at the Desk would",
           "machine": "a joined machine: its own reports and work only"}
+KINDS = {"person": "a person's: what it starts, a person started", "script": "a script's or another system's",
+         "machine": "a joined machine's own"}
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 PREFIX = "sft_"  # recognisable in a leak scan, never a secret by itself
+SCHEMA_VERSION = 1  # the store's file name: api.v<SCHEMA_VERSION>.db
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
-                                   made_at TEXT NOT NULL, used_at TEXT);
+                                   kind TEXT NOT NULL, made_at TEXT NOT NULL, used_at TEXT);
 CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS done (token TEXT NOT NULL, key TEXT NOT NULL, action TEXT NOT NULL, asked TEXT NOT NULL,
                                  status INTEGER, body TEXT, at TEXT NOT NULL, PRIMARY KEY (token, key));
@@ -41,8 +50,13 @@ class TokenError(ValueError):
 class Token:
     name: str
     scope: str
+    kind: str  # person, script or machine (KINDS)
     made_at: str
-    used_at: str | None = None
+    used_at: str | None
+
+    @property
+    def person(self) -> bool:
+        return self.kind == "person"
 
 
 def _now() -> str:
@@ -53,12 +67,16 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def db_path(settings: EngineSettings) -> Path:
+    return settings.state / f"api.v{SCHEMA_VERSION}.db"
+
+
 @contextmanager
 def _db(settings: EngineSettings) -> Iterator[sqlite3.Connection]:
     """One connection holding the write lock from its first read (BEGIN IMMEDIATE): a read that decides a write
     (a key already claimed, a name taken) never acts on what another request changed meanwhile."""
     settings.state.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(settings.state / "api.db", timeout=10, isolation_level=None)
+    con = sqlite3.connect(db_path(settings), timeout=10, isolation_level=None)
     try:
         con.executescript(SCHEMA)
         con.execute("BEGIN IMMEDIATE")
@@ -72,25 +90,33 @@ def _db(settings: EngineSettings) -> Iterator[sqlite3.Connection]:
         con.close()
 
 
-def make(settings: EngineSettings, name: str, scope: str) -> str:
-    """A new token named `name`; returns it, the one time it is ever shown."""
+COLUMNS = "name, scope, kind, made_at, used_at"
+
+
+def make(settings: EngineSettings, name: str, scope: str, kind: str) -> str:
+    """A new token named `name`, a person's, a script's or (scope machine) a machine's (`kind`); returns it, the one
+    time it is ever shown."""
     if not NAME.fullmatch(name):
         raise TokenError(f"{name!r}: a token's name is lowercase letters, digits and hyphens")
     if scope not in SCOPES:
         raise TokenError(f"unknown scope {scope!r} (known: {', '.join(SCOPES)})")
     if (scope == "machine") != name.startswith("machine-"):  # a machine's name is reserved for its own token
         raise TokenError("machine-<id> names a joined machine's own token, and only that")
+    if kind not in KINDS:
+        raise TokenError(f"unknown kind {kind!r} (a token is a person's or a script's: person, script)")
+    if (kind == "machine") != (scope == "machine"):
+        raise TokenError("a machine's token, and only it, is of kind machine and scope machine")
     token = PREFIX + secrets.token_urlsafe(32)
     with _db(settings) as con:
         if con.execute("SELECT 1 FROM tokens WHERE name = ?", (name,)).fetchone():
             raise TokenError(f"a token named {name} exists: revoke it first")
-        con.execute("INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)", (name, _hash(token), scope, _now()))
+        con.execute("INSERT INTO tokens VALUES (?, ?, ?, ?, ?, NULL)", (name, _hash(token), scope, kind, _now()))
     return token
 
 
 def listed(settings: EngineSettings) -> list[Token]:
     with _db(settings) as con:
-        return [Token(*r) for r in con.execute("SELECT name, scope, made_at, used_at FROM tokens ORDER BY name")]
+        return [Token(*r) for r in con.execute(f"SELECT {COLUMNS} FROM tokens ORDER BY name")]
 
 
 def revoke(settings: EngineSettings, name: str) -> bool:
@@ -103,7 +129,7 @@ def check(settings: EngineSettings, token: str) -> Token | None:
     if not token.startswith(PREFIX):
         return None
     with _db(settings) as con:  # looked up by its hash: what is compared is a digest, never the token
-        row = con.execute("SELECT name, scope, made_at, used_at FROM tokens WHERE hash = ?", (_hash(token),)).fetchone()
+        row = con.execute(f"SELECT {COLUMNS} FROM tokens WHERE hash = ?", (_hash(token),)).fetchone()
         if row is None:
             return None
         con.execute("UPDATE tokens SET used_at = ? WHERE name = ?", (_now(), row[0]))
@@ -163,4 +189,4 @@ def redeem(settings: EngineSettings, code: str) -> bool:
 def machine_token(settings: EngineSettings, machine_id: str) -> str:
     """The token a joined machine reports with: scope machine, named after it."""
     revoke(settings, f"machine-{machine_id}")
-    return make(settings, f"machine-{machine_id}", "machine")
+    return make(settings, f"machine-{machine_id}", "machine", "machine")

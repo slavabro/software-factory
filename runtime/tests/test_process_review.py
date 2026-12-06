@@ -1,7 +1,6 @@
-"""What v0.9 changed after the process engine's review (runtime/README.md, "Process engine"): a product's step types
+"""The process engine's settings and validator (runtime/README.md, `factory_runtime.process`): a product's step types
 are part of its settings, a condition that can't compare is false, the validator can't crash a run, literal braces
-can be written, a workflow step resolves its id and queue, one rule for `args:`, a zero timeout is refused, and the
-retired keys belong to the built-in types only."""
+can be written, a workflow step resolves its id and queue, one rule for `args:`, and a zero timeout is refused."""
 
 import tempfile
 import unittest
@@ -271,27 +270,6 @@ class TimeoutTest(unittest.TestCase):
                 "step 'a': `heartbeat_timeout_seconds:` must be seconds (more than 0, at most 10 years)",
                 "step 'w': `execution_timeout:` must be seconds (more than 0, at most 10 years)",
                 "step 'p': `timeout:` must be seconds (more than 0, at most 10 years)",
-            ],
-        )
-
-
-class RetiredKeysTest(unittest.TestCase):
-    def test_retired_keys_belong_to_the_builtin_types(self) -> None:
-        self.assertEqual(
-            problems(
-                [
-                    {"id": "r", "type": "review", "subject": "s", "kwargs": {"a": 1}},  # its own optional key
-                    {"id": "l", "type": "loose", "kwargs": 1, "signal_name": "x"},  # keys unchecked
-                    act("a", kwargs={}),
-                    {"id": "p", "type": "pause", "signal_name": "go"},
-                ],
-                PRODUCT_TYPES,
-            ),
-            [
-                "step 'a': `kwargs:` was renamed `options:` (they are execute_activity options, not activity "
-                "arguments)",
-                "step 'p': `signal_name:` was removed: a pause step is resumed by `resume_step(step_id, data)` under "
-                "its own id",
             ],
         )
 

@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import cli, config, efficiency  # noqa: E402
@@ -384,10 +385,10 @@ class RuntimeTests(Base):
         same = {"v": 2, "ts": now, "agent": "analyst", "task": "summarise", "model": "claude-opus-4-5",
                 "input_tokens": 3000, "output_tokens": 120, "cost_usd": 0.5, "prompt_hash": "h1",
                 "department": "Investment", "process": "daily-brief"}
-        v1 = {k: v for k, v in same.items() if k not in ("v", "department", "process")}
+        unowned = {k: v for k, v in same.items() if k not in ("department", "process")}
         return ([same] * 6
                 + [{**same, "prompt_hash": "h2", "outcome": "error"}]
-                + [{**v1, "prompt_hash": "h3", "output_used": False, "task": "draft"}])
+                + [{**unowned, "prompt_hash": "h3", "output_used": False, "task": "draft"}])
 
     def test_runtime_detectors_from_the_repo_command(self):
         data = self.dir / "usage.jsonl"
@@ -401,7 +402,7 @@ class RuntimeTests(Base):
         self.assertEqual(self.found(report, "runtime-unused")[0].usd, 0.5)
         (exp,) = self.found(report, "runtime-expensive-model")
         self.assertIn("analyst / summarise (process daily-brief)", exp.what)
-        # v2 carries the app's own department through; a v1 line still reads, unassigned
+        # the app's own department is carried through; a call that names none is unassigned
         self.assertEqual((rep.department, exp.department), ("Investment", "Investment"))
         self.assertEqual(self.found(report, "runtime-unused")[0].department, "unassigned")
         self.assertIn("| Investment |", efficiency.markdown(report))

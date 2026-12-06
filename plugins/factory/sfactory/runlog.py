@@ -2,8 +2,11 @@
 deterministic commands around its steps. The one record every executor writes (a developer's session through
 `factory sdlc run …` now, the engine later); spend per step joins it with the usage records (docs/designs/flow-slice.md).
 
-    start(project, root, process, *, task, session, executor, billing, event, data, depth) -> Run
+    start(project, root, process, *, target, subject, who, session, executor, billing, event, data, depth) -> Run
     set_root(run_id, root)                      a run's checkout, once known (the engine names its worktree after the run)
+    set_subject(run_id, target, subject)        what a run acts on, once it has it (a run that made its task)
+    set_workflow(run_id, workflow) / hold(run_id, why)   the engine's workflow running it; what it waits for besides a
+                                                step ("spend": its next agent step waits for the spend switch)
     begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
     hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a script step's command
@@ -12,11 +15,17 @@ deterministic commands around its steps. The one record every executor writes (a
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
 
-Store: SQLite `runs.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
+Store: SQLite `runs.v<SCHEMA_VERSION>.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
 `$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts: runs exist only here.
 Only names, times, models, results and exit codes are kept, never a command's output; a step's outputs are kept as
 what changed (paths, kinds, line counts), its commit, its kept files' names and hashes, and its result's summary and
 links. The kept files themselves live in the output folders beside this file.
+
+A run acts on a subject of a target (sfactory/targets.py): `target` "task" and `subject` "F-12", `target`
+"environment" and `subject` "production", or `target` "project" and no subject. `who` started it: the action log's
+principal (desk, cli, token:<name>), or `factory` for a schedule or an event no person sent. No migrations: each schema has
+its own file, named by its version, so code of another schema (an older build still running the runs pinned to it, a
+session's CLI not yet upgraded) keeps its own file untouched, and nothing reads across versions.
 """
 
 from __future__ import annotations
@@ -30,13 +39,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+SCHEMA_VERSION = 4  # the file's name: runs.v<SCHEMA_VERSION>.db; a change to SCHEMA is a new version
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, task TEXT, session TEXT,
-    executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT, event TEXT DEFAULT '', data TEXT DEFAULT '{}',
-    depth INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
+    subject TEXT, who TEXT, session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT,
+    event TEXT NOT NULL, data TEXT NOT NULL, depth INTEGER NOT NULL, workflow TEXT NOT NULL, held TEXT NOT NULL,
+    trigger TEXT NOT NULL, person INTEGER NOT NULL, says TEXT NOT NULL, execution TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
+CREATE INDEX IF NOT EXISTS runs_subject ON runs(project, target, subject);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
-    result TEXT, model TEXT, auto INTEGER DEFAULT 0, PRIMARY KEY(run, seq));
+    result TEXT, model TEXT, auto INTEGER NOT NULL, who TEXT NOT NULL, person INTEGER NOT NULL,
+    PRIMARY KEY(run, seq));
 CREATE TABLE IF NOT EXISTS hooks(run TEXT, seq INTEGER, phase TEXT, name TEXT, kind TEXT, code INTEGER,
     seconds REAL, ts TEXT);
 CREATE TABLE IF NOT EXISTS trust_lost(project TEXT, process TEXT, step TEXT, at TEXT, reason TEXT, run TEXT);
@@ -54,7 +67,8 @@ class RunLogError(ValueError):
 def db_path() -> Path:
     if override := os.environ.get("FACTORY_RUNS_DB"):
         return Path(override).expanduser()
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "runs.db"
+    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
+    return state / f"runs.v{SCHEMA_VERSION}.db"
 
 
 def now() -> str:
@@ -75,6 +89,11 @@ class StepRow:
     result: str | None = None
     model: str = ""
     auto: bool = False  # a human step that passed on its own (asks never, or trusted)
+    who: str = ""  # who answered a human step (desk, cli, token:<name>)
+    person: bool = False  # a person answered it: a person's face or token, never a script's or a flow step's
+
+
+HOLDS = {"spend": "waits for the spend switch"}  # what holds a run besides a step, and how a page says it
 
 
 @dataclass
@@ -83,7 +102,9 @@ class Run:
     project: str
     root: str
     process: str
-    task: str
+    target: str  # what it acts on (sfactory/targets.py): project, task, environment
+    subject: str  # which one: a task's id, an environment's name; "" for the project
+    who: str  # who started it: desk, cli, token:<name> (the API), factory (a schedule, an event no person sent)
     session: str
     executor: str
     billing: str
@@ -93,7 +114,22 @@ class Run:
     event: str = ""
     data: dict[str, str] = field(default_factory=dict)
     depth: int = 0
+    workflow: str = ""  # the engine's workflow running it ("" for a session's run)
+    held: str = ""  # what it waits for besides a step (a HOLDS key); "" when nothing
+    trigger: str = "manual"  # what started it: manual, schedule, event
+    person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
+    says: str = ""  # why it ended without its steps (refused at its start: "the spend switch is off")
+    execution: str = ""  # the engine's workflow execution that started it (Temporal's run id): a retry finds it
     steps: list[StepRow] = field(default_factory=list)
+
+    @property
+    def about(self) -> str:
+        """What it acts on, in words: "task F-12", "environment production"; "" for the project."""
+        return f"{self.target} {self.subject}" if self.subject else ""
+
+    def on(self, target: str) -> str:
+        """Its subject when it acts on `target` ("" otherwise): `run.on("task")` is the task it works on."""
+        return self.subject if self.target == target else ""
 
     @property
     def open_step(self) -> StepRow | None:
@@ -106,9 +142,7 @@ class Run:
         return sum(s.step == step and s.result == "failed" for s in self.steps)
 
     def as_dict(self) -> dict:
-        return {k: getattr(self, k) for k in ("id", "project", "process", "task", "session", "executor", "billing",
-                                              "started", "ended", "result", "event", "data", "depth")} | {
-            "steps": [s.__dict__ for s in self.steps]}
+        return {k: getattr(self, k) for k in RUN_FIELDS if k != "root"} | {"steps": [s.__dict__ for s in self.steps]}
 
 
 def connect() -> sqlite3.Connection:
@@ -120,15 +154,19 @@ def connect() -> sqlite3.Connection:
     return con
 
 
+RUN_FIELDS = ("id", "project", "root", "process", "target", "subject", "who", "session", "executor", "billing",
+              "started", "ended", "result", "event", "data", "depth", "workflow", "held", "trigger", "person", "says", "execution")
+TRIGGERS = ("manual", "schedule", "event")
+RUN_COLUMNS = ", ".join(RUN_FIELDS)
+
+
 def _load(con: sqlite3.Connection, row: tuple) -> Run:
-    *head, data, depth = row
-    run = Run(*head, data=json.loads(data or "{}"), depth=int(depth or 0))
-    run.steps = [StepRow(*r[:7], auto=bool(r[7])) for r in con.execute(
-        "SELECT seq, step, attempt, begun, ended, result, model, auto FROM steps WHERE run=? ORDER BY seq", (run.id,))]
+    got = dict(zip(RUN_FIELDS, row))
+    run = Run(**{**got, "data": json.loads(got["data"]), "person": bool(got["person"])})
+    run.steps = [StepRow(*r[:7], auto=bool(r[7]), who=r[8], person=bool(r[9])) for r in con.execute(
+        "SELECT seq, step, attempt, begun, ended, result, model, auto, who, person FROM steps WHERE run=? ORDER BY seq",
+        (run.id,))]
     return run
-
-
-RUN_COLUMNS = "id, project, root, process, task, session, executor, billing, started, ended, result, event, data, depth"
 
 
 def get(run_id: str) -> Run | None:
@@ -147,18 +185,97 @@ def _need(run_id: str) -> Run:
     return run
 
 
-def start(project: str, root: str, process: str, *, task: str = "", session: str = "", executor: str = "session",
-          billing: str = "plan", event: str = "", data: dict[str, str] | None = None, depth: int = 0) -> Run:
-    if billing not in BILLING:
-        raise RunLogError(f"billing is one of {', '.join(BILLING)}")
-    run = Run(id=f"{process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
-              project=project, root=root, process=process, task=task, session=session, executor=executor,
-              billing=billing, started=now(), event=event, data=dict(data or {}), depth=depth)
+class Busy(RunLogError):
+    """A run on the same subject is still open: the one-at-a-time rule (`busy`) refused this one."""
+
+    def __init__(self, open_run: Run) -> None:
+        on = f" on {open_run.target} {open_run.subject}" if open_run.subject else ""
+        super().__init__(f"{open_run.process} is still running{on} ({open_run.id}): it finishes first")
+        self.run = open_run
+
+    @property
+    def stop_command(self) -> str:
+        """How to end the run that keeps this one back: an engine run in the engine, a session's in a session."""
+        return (f"factory engine flow stop {self.run.id}" if self.run.executor == "engine"
+                else f"factory sdlc run stop {self.run.id}")
+
+
+def _busy(con: sqlite3.Connection, project: str, process: str, target: str, subject: str) -> Run | None:
+    from . import targets
+
+    exclusive = targets.BY_KEY[target].exclusive if target in targets.BY_KEY else False
+    rows = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE ended IS NULL AND project=? AND target=? AND subject=? "
+                       "AND trigger != 'event' ORDER BY started", (project, target, subject)).fetchall()
+    return next((r for r in (_load(con, row) for row in rows) if exclusive or r.process == process), None)
+
+
+def busy(project: str, process: str, target: str, subject: str, trigger: str = "manual") -> Run | None:
+    """The open run that keeps this one from starting, or None: the one owner of the one-at-a-time rule. A run
+    started by an event is never kept back and never keeps one back (two merged PRs are two runs); any other waits
+    for an open one on its subject: any flow's on an exclusive target (a task), else its own flow's (an environment,
+    the project: an open incident flow never blocks another flow)."""
+    if trigger == "event":
+        return None
     con = connect()
     try:
-        con.execute(f"INSERT INTO runs({RUN_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (run.id, run.project, run.root, run.process, run.task, run.session, run.executor, run.billing,
-                     run.started, None, None, run.event, json.dumps(run.data), run.depth))
+        return _busy(con, project, process, target or "project", subject)
+    finally:
+        con.close()
+
+
+def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
+          session: str = "", executor: str = "session", billing: str = "plan", event: str = "",
+          data: dict[str, str] | None = None, depth: int = 0, workflow: str = "", trigger: str = "manual",
+          person: bool = False, execution: str = "") -> Run:
+    """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back. An
+    engine start names its workflow `execution`: started again by a retry of the same execution (an attempt that
+    died after it recorded the run), it gets that run back, never Busy on itself."""
+    if billing not in BILLING:
+        raise RunLogError(f"billing is one of {', '.join(BILLING)}")
+    if trigger not in TRIGGERS:
+        raise RunLogError(f"trigger is one of {', '.join(TRIGGERS)}")
+    run = _new(project, root, process, target=target, subject=subject, who=who, session=session, executor=executor,
+               billing=billing, event=event, data=data, depth=depth, workflow=workflow, trigger=trigger,
+               person=person, execution=execution)
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")  # the check and the insert hold the write lock together
+        if execution and (row := con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE execution=? AND ended IS NULL",
+                                             (execution,)).fetchone()):
+            con.execute("ROLLBACK")
+            return _load(con, row)  # this execution's own run, recorded by an attempt that didn't return
+        if trigger != "event" and (holder := _busy(con, project, process, run.target, subject)):
+            con.execute("ROLLBACK")
+            raise Busy(holder)
+        _insert(con, run)
+        con.execute("COMMIT")
+    finally:
+        con.close()
+    return run
+
+
+def _new(project: str, root: str, process: str, **fields: Any) -> Run:
+    fields["target"] = fields.get("target") or "project"
+    fields["data"] = dict(fields.get("data") or {})
+    return Run(id=f"{process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
+               project=project, root=root, process=process, started=now(), **fields)
+
+
+def _insert(con: sqlite3.Connection, run: Run) -> None:
+    values = {k: getattr(run, k) for k in RUN_FIELDS} | {"data": json.dumps(run.data), "person": int(run.person)}
+    con.execute(f"INSERT INTO runs({RUN_COLUMNS}) VALUES({', '.join('?' * len(RUN_FIELDS))})",
+                tuple(values[k] for k in RUN_FIELDS))
+
+
+def refused(project: str, process: str, *, target: str, subject: str, who: str, trigger: str, event: str = "",
+            data: dict[str, str] | None = None, says: str, executor: str = "engine", depth: int = 0) -> Run:
+    """A run a trigger asked for that didn't start, recorded ended `skipped` with why in words (`says`)."""
+    run = _new(project, "", process, target=target, subject=subject, who=who, session="", executor=executor,
+               billing="plan", event=event, data=data, depth=depth, trigger=trigger, person=False, says=says)
+    run.ended, run.result = run.started, "skipped"
+    con = connect()
+    try:
+        _insert(con, run)
         con.commit()
     finally:
         con.close()
@@ -166,22 +283,33 @@ def start(project: str, root: str, process: str, *, task: str = "", session: str
 
 
 def set_root(run_id: str, root: str) -> None:
+    _set(run_id, root=root)
+
+
+def _set(run_id: str, **values: str) -> None:
     con = connect()
     try:
-        con.execute("UPDATE runs SET root=? WHERE id=?", (root, run_id))
+        con.execute(f"UPDATE runs SET {', '.join(f'{k}=?' for k in values)} WHERE id=?", (*values.values(), run_id))
         con.commit()
     finally:
         con.close()
 
 
-def set_task(run_id: str, task: str) -> None:
-    """The task a run works on, once it has one (a run that created its task names it then)."""
-    con = connect()
-    try:
-        con.execute("UPDATE runs SET task=? WHERE id=?", (task, run_id))
-        con.commit()
-    finally:
-        con.close()
+def set_subject(run_id: str, target: str, subject: str) -> None:
+    """What a run acts on, once it has it (a run that created its task names it then)."""
+    _set(run_id, target=target, subject=subject)
+
+
+def set_workflow(run_id: str, workflow: str) -> None:
+    """The engine's workflow that runs it (a signal reaches the run through it)."""
+    _set(run_id, workflow=workflow)
+
+
+def hold(run_id: str, why: str) -> None:
+    """What the run waits for besides a step (a HOLDS key), or "" once nothing holds it."""
+    if why and why not in HOLDS:
+        raise RunLogError(f"a run is held by one of {', '.join(HOLDS)}")
+    _set(run_id, held=why)
 
 
 def begin(run_id: str, step: str, model: str = "") -> StepRow:
@@ -193,24 +321,26 @@ def begin(run_id: str, step: str, model: str = "") -> StepRow:
     row = StepRow(seq=len(run.steps) + 1, step=step, attempt=run.attempts(step) + 1, begun=now(), model=model)
     con = connect()
     try:
-        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model) VALUES(?,?,?,?,?,?,?,?)",
-                    (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model))
+        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model, auto, who, person) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model, int(row.auto),
+                     row.who, int(row.person)))
         con.commit()
     finally:
         con.close()
     return row
 
 
-def end(run_id: str, result: str, auto: bool = False) -> StepRow:
+def end(run_id: str, result: str, auto: bool = False, who: str = "", person: bool = False) -> StepRow:
     run = _need(run_id)
     row = run.open_step
     if row is None:
         raise RunLogError(f"no step is open in run `{run_id}`")
-    row.ended, row.result, row.auto = now(), result, auto
+    row.ended, row.result, row.auto, row.who, row.person = now(), result, auto, who, person
     con = connect()
     try:
-        con.execute("UPDATE steps SET ended=?, result=?, auto=? WHERE run=? AND seq=?",
-                    (row.ended, result, int(auto), run_id, row.seq))
+        con.execute("UPDATE steps SET ended=?, result=?, auto=?, who=?, person=? WHERE run=? AND seq=?",
+                    (row.ended, result, int(auto), who, int(person), run_id, row.seq))
         con.commit()
     finally:
         con.close()

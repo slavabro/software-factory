@@ -18,14 +18,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
+from pydantic import BaseModel
 from temporalio.client import Client
 
-from engine import backlog, ops, production, registry, tokens
+from engine import actions, backlog, ops, production, registry, tokens
 from engine.factory import board as factory_board
 from engine.factory import deploy_policy
 from engine.factory import gh as factory_gh
 from engine.readings import Readings
 from engine.factory import identity as factory_identity
+from engine.factory import targets as factory_targets
 from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
@@ -40,12 +42,14 @@ NOTE_CHARS = 300  # a schedule's pause note: enough to say why
 # ---- the one encoder -----------------------------------------------------------------------------------------------
 
 def encode(value: Any) -> Any:
-    """Any value the service returns, as JSON-ready data: dataclasses by their fields, paths and times as text,
-    a Reading as its value with where it came from and how old it is."""
+    """Any value the service returns, as JSON-ready data: dataclasses and the engine's models by their fields, paths
+    and times as text, a Reading as its value with where it came from and how old it is."""
     if isinstance(value, Reading):
         return {"value": encode(value.value), "reading": reading_meta(value)}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {f.name: encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, BaseModel):  # the engine's own models (a rollout run): by their fields, never their repr
+        return encode(value.model_dump(mode="json"))
     if isinstance(value, dict):
         return {str(k): encode(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -74,6 +78,7 @@ class Ctx:
     on_engine: Callable[[Callable[[Client], Coroutine[Any, Any, Any]]], Any]
     sent: dict[str, Any] | None = None  # the request's JSON as sent (a machine's report keeps its numbers)
     readings: Readings = field(default_factory=Readings)  # kept reads: the Desk's own (shared with its pages)
+    person: bool = True  # a person asks (the Desk, the CLI, a person's token), not a script's or a machine's token
 
 
 class Refused(Exception):
@@ -129,7 +134,15 @@ def _project(ctx: Ctx, fields: dict[str, str]) -> str:
 # ---- the actions ----------------------------------------------------------------------------------------------------
 
 def _spend(on: bool) -> Callable[[Ctx, dict[str, str]], Any]:
-    return lambda ctx, f: ops.set_unattended(ctx.settings, on, who=ctx.who)
+    def run(ctx: Ctx, f: dict[str, str]) -> Any:
+        change = ops.set_unattended(ctx.settings, on, who=ctx.who)
+        if on:  # a run held at an agent step for the switch goes on now
+            try:
+                ctx.on_engine(lambda c: ops.release_held(c))
+            except Exception:  # noqa: BLE001 — the engine not answering: each held run reads the switch within 30 min
+                pass
+        return change
+    return run
 
 
 def _schedule(pause: bool) -> Callable[[Ctx, dict[str, str]], Any]:
@@ -146,13 +159,22 @@ def _schedule(pause: bool) -> Callable[[Ctx, dict[str, str]], Any]:
 def _flow_run(ctx: Ctx, f: dict[str, str]) -> Any:
     project, (process,) = _project(ctx, f), _need(f, "process")
     root = ops.flow_root(ctx.settings, project)
-    return {"workflow": ctx.on_engine(lambda c: ops.run_flow(c, ctx.settings, str(root), process, who=ctx.who))}
+    data = {k[5:]: v for k, v in f.items() if k.startswith("data.") and v}
+    subject = subject_of(f)
+    target = next((t.key for t in factory_targets.TARGETS if t.data and f.get(t.data, "").strip()), "project")
+    schedule = f.get("schedule", "").strip()
+    if schedule and not schedule.isdigit():
+        raise Refused("schedule: the index of the flow's schedule trigger, from 0")
+    return {"workflow": ctx.on_engine(lambda c: ops.run_flow(
+        c, ctx.settings, str(root), process, target, subject, data=data, who=ctx.who, person=ctx.person,
+        schedule=int(schedule) if schedule else None))}
 
 
 def _answer(ctx: Ctx, f: dict[str, str]) -> Any:
     run_id, step, outcome = _need(f, "run", "step", "outcome")
     ticked = {int(k[4:]) for k, v in f.items() if k.startswith("box-") and k[4:].isdigit() and v}
-    return ctx.on_engine(lambda c: ops.answer_flow(c, ctx.settings, run_id, step, outcome, who=ctx.who, ticked=ticked))
+    return ctx.on_engine(lambda c: ops.answer_flow(c, ctx.settings, run_id, step, outcome, who=ctx.who, ticked=ticked,
+                                                   person=ctx.person))
 
 
 def _add_repo(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -243,7 +265,7 @@ def _emit(ctx: Ctx, f: dict[str, str]) -> Any:
     if not isinstance(data, dict):
         raise Refused("data: give a JSON object of strings")
     return ctx.on_engine(lambda c: ops.emit_event(c, ctx.settings, event, root, {k: str(v) for k, v in data.items()},
-                                                  who=ctx.who))
+                                                  who=ctx.who, person=ctx.person))
 
 
 def _fleet_code(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -305,6 +327,18 @@ def _prod(fn: Callable[..., Any]) -> Callable[..., Any]:
     return run
 
 
+def _person(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """What only a person may do to production (deploy, approve, roll back, pause, resume): refused for a script's
+    token, and for the CLI inside a flow step ($FACTORY_FLOW_RUN), so a flow changes production only through its
+    production blocks and their safety rule (docs/factory-sdlc.md)."""
+    def run(ctx: Ctx, f: dict[str, str]) -> Any:
+        if not ctx.person:
+            raise Refused("only a person changes production directly: a script's token, or a flow step, can't; a flow "
+                          "does it through its production blocks", 403, "person-only")
+        return fn(ctx, f)
+    return run
+
+
 def _approve_preview(ctx: Ctx, f: dict[str, str]) -> dict[str, Any]:
     env, wave = _need(f, "environment")[0], int(_need(f, "wave")[0])
     run = ctx.on_engine(lambda c: production.waits_for_yes(c, _project(ctx, f), env, wave))
@@ -333,24 +367,33 @@ def _fleet_set(ctx: Ctx, f: dict[str, str]) -> Any:
 
 
 
-# ---- a project's tasks (docs/designs/backlog.md): every action runs the flow bound to it --------------------------
+# ---- the catalog's actions on any target (engine/actions.py): every action runs the flow bound to it -------------
 
-def _task_given(f: dict[str, str]) -> dict[str, str]:
+def _given(f: dict[str, str]) -> dict[str, str]:
     """An action's inputs: the fields named `in.<input>` (the Desk's form, the CLI's k=v, the API's body)."""
     return {k[3:]: v for k, v in f.items() if k.startswith("in.")}
 
 
-def _task_plan(ctx: Ctx, f: dict[str, str]) -> backlog.Plan:
+def subject_of(f: dict[str, str]) -> str:
+    """The subject an action names: the field its target's data names it by (`task`, `environment`)."""
+    given = [f[t.data].strip() for t in factory_targets.TARGETS if t.data and f.get(t.data, "").strip()]
+    if len(given) > 1:
+        raise Refused("an action is on one subject: give one of " + ", ".join(
+            t.data for t in factory_targets.TARGETS if t.data))
+    return given[0] if given else ""
+
+
+def _act_plan(ctx: Ctx, f: dict[str, str]) -> actions.Plan:
     project, [act] = _project(ctx, f), _need(f, "act")
-    return backlog.plan(ctx.settings, project, act, f.get("task", ""), f.get("flow", ""), _task_given(f))
+    return actions.plan(ctx.settings, project, act, subject_of(f), f.get("flow", ""), _given(f))
 
 
-def _task_act(ctx: Ctx, f: dict[str, str]) -> Any:
-    checked = _task_plan(ctx, f)
+def _act(ctx: Ctx, f: dict[str, str]) -> Any:
+    checked = _act_plan(ctx, f)
     if checked.refused:
         raise Refused(checked.refused, 409, "refused")
-    return ctx.on_engine(lambda c: backlog.act(c, ctx.settings, checked.project, checked.action, f.get("task", ""),
-                                               f.get("flow", ""), _task_given(f), who=ctx.who))
+    return ctx.on_engine(lambda c: actions.act(c, ctx.settings, checked.project, checked.action, checked.subject,
+                                               f.get("flow", ""), _given(f), who=ctx.who, person=ctx.person))
 
 
 def _settings_form(f: dict[str, str]) -> dict[str, str]:
@@ -370,17 +413,26 @@ FLOW = Field("process", "the flow's id, e.g. feature-delivery")
 STEP = Field("step", "the step's id in the flow")
 
 ACTIONS: dict[str, Action] = {a.name: a for a in (
-    Action("spend-on", "/engine/spend/on", "turn unattended agent runs on: flows may start agent sessions",
+    Action("spend-on", "/engine/spend/on",
+           "turn unattended agent runs on: flows may start agent sessions; runs held for it go on",
            _spend(True), preview=lambda ctx, f: {"unattended": {"now": ctx.settings.unattended, "after": True}}),
-    Action("spend-off", "/engine/spend/off", "turn unattended agent runs off: no flow starts a new agent session",
+    Action("spend-off", "/engine/spend/off",
+           "turn unattended agent runs off: runs wait at their next agent step until it is on",
            _spend(False)),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
            (Field("schedule", "the schedule's id"), Field("note", "a note", False))),
-    Action("flow-run", "/projects/{project}/flows/run", "start a flow's run now", _flow_run, (P, FLOW),
+    Action("flow-run", "/projects/{project}/flows/run", "start a flow's run now", _flow_run,
+           (P, FLOW, *(Field(t.data, f"{t.names}: run it on {t.label}", False) for t in factory_targets.TARGETS
+                       if t.data),
+            Field("schedule", "run it as this schedule trigger would (its index): on that schedule's subject", False),
+            Field("data.<name>", "what the run is given, e.g. data.tag=v1.4.0", False)),
            preview=lambda ctx, f: {"starts": f"a run of {f.get('process', '')}",
                                    "spend_switch_on": ctx.settings.unattended}),
+    Action("flow-stop", "/runs/stop", "end an open run where it is: its session stops, it ends stopped",
+           lambda ctx, f: ctx.on_engine(lambda c: ops.stop_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
+           (Field("run", "the run's id"),), preview=lambda ctx, f: ops.stop_preview(ctx.settings, _need(f, "run")[0])),
     Action("answer", "/decisions/answer", "answer a decision a run waits for", _answer,
            (Field("run", "the run's id"), STEP, Field("outcome", "the answer, as the decision lists it"))),
     Action("trust-stop", "/projects/{project}/flows/trust-stop", "a trusted human step asks again, at once",
@@ -429,34 +481,43 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ops.start_deploy(ctx.settings, who=ctx.who), preview=_deploy_preview),
     Action("production-deploy", "/projects/{project}/production/deploy",
            "roll a release out through an environment, wave by wave (its deployer acts on requests)",
-           _prod(lambda ctx, f: ctx.on_engine(lambda c: production.deploy(
-               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], _need(f, "version")[0], ctx.who))),
+           _person(_prod(lambda ctx, f: ctx.on_engine(lambda c: production.deploy(
+               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], _need(f, "version")[0], ctx.who)))),
            (P, Field("environment", "e.g. production"), Field("version", "the commit or tag to deploy")),
            preview=_prod(lambda ctx, f: production.deploy_preview(ctx.settings, ctx.readings, _project(ctx, f),
                                                                   _need(f, "environment")[0], _need(f, "version")[0]))),
     Action("production-approve", "/projects/{project}/production/approve",
            "say yes to the wave a rollout waits at (an instance whose gate asks)",
-           _prod(lambda ctx, f: ctx.on_engine(lambda c: production.approve(
-               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], int(_need(f, "wave")[0]), ctx.who))),
+           _person(_prod(lambda ctx, f: ctx.on_engine(lambda c: production.approve(
+               c, ctx.settings, _project(ctx, f), _need(f, "environment")[0], int(_need(f, "wave")[0]), ctx.who)))),
            (P, Field("environment", "e.g. production"), Field("wave", "the wave it waits at, from 1")),
            preview=_prod(lambda ctx, f: _approve_preview(ctx, f))),
     Action("production-rollback", "/projects/{project}/production/rollback",
            "ask an instance's deployer to go back to the release it ran before",
-           _prod(lambda ctx, f: production.rollback(ctx.settings, ctx.readings, _project(ctx, f),
-                                                    _need(f, "instance")[0], ctx.who)), (P, INSTANCE),
+           _person(_prod(lambda ctx, f: production.rollback(ctx.settings, ctx.readings, _project(ctx, f),
+                                                            _need(f, "instance")[0], ctx.who))), (P, INSTANCE),
            preview=_prod(lambda ctx, f: production.rollback_preview(ctx.settings, ctx.readings, _project(ctx, f),
                                                                     _need(f, "instance")[0]))),
     Action("production-pause", "/projects/{project}/production/pause",
            "pause an instance: its deployer starts no rollout until it is resumed",
-           _prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0],
-                                                 _need(f, "reason")[0], ctx.who)),
+           _person(_prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0],
+                                                         _need(f, "reason")[0], ctx.who))),
            (P, INSTANCE, Field("reason", "why, for whoever resumes it")),
            preview=lambda ctx, f: {"instance": f.get("instance", ""),
                                    "then": "its deployer ships nothing there until someone resumes it"}),
-    Action("production-resume", "/projects/{project}/production/resume", "resume a paused instance",
-           _prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0], None,
-                                                 ctx.who)), (P, INSTANCE),
-           preview=lambda ctx, f: {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"}),
+    Action("production-resume", "/projects/{project}/production/resume",
+           "resume a paused instance, or every paused instance of an environment",
+           _person(_prod(lambda ctx, f: production.resume_environment(ctx.settings, _project(ctx, f),
+                                                                      f["environment"], ctx.who)
+                         if f.get("environment") else production.pause(ctx.settings, _project(ctx, f),
+                                                                        _need(f, "instance")[0], None, ctx.who))),
+           (P, Field("instance", "the instance, environment/instance, e.g. production/default; or", required=False),
+            Field("environment", "an environment: every paused instance of it", required=False)),
+           preview=_prod(lambda ctx, f: {"environment": f["environment"],
+                                         "instances": list(production.paused_in(ctx.settings, _project(ctx, f),
+                                                                                f["environment"])),
+                                         "resumes": "their deployer may roll out again"} if f.get("environment")
+                         else {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"})),
     Action("production-settings", "/projects/{project}/production/settings",
            "change how releases reach the product's environments (its delivery policy, in .factory.toml): opens a PR",
            _prod(lambda ctx, f: production.policy_save(ctx.settings, _project(ctx, f), _all_but_project(f),
@@ -473,13 +534,15 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("fleet-set", "/machines/set", "a machine's label or roles", _fleet_set,
            (Field("machine", "the machine's fleet id"), Field("label", "its label", False),
             Field("roles", "roles, comma-separated", False))),
-    Action("task-act", "/projects/{project}/tasks/actions/{act}",
-           "a task action (task.create, task.start, task.update, task.drop, …): starts the flow bound to it",
-           _task_act, (P, Field("act", "the catalog's action, e.g. task.start"),
-                       Field("task", "the task's key, for an action on a task", False),
-                       Field("flow", "run this flow instead of the bound one (Run ▸)", False),
-                       Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
-           preview=_task_plan),
+    Action("act", "/projects/{project}/act",
+           "a catalog action on the project, a task or an environment (task.create, task.start, …): starts the flow "
+           "bound to it", _act,
+           (P, Field("act", "the catalog's action, e.g. task.start"),
+            *(Field(t.data, f"{t.names}, for an action on {t.label}", False)
+              for t in factory_targets.TARGETS if t.data),
+            Field("flow", "run this flow instead of the bound one (Run ▸)", False),
+            Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
+           preview=_act_plan),
     Action("task-sync", "/projects/{project}/tasks/sync", "the project's feed reads its tracker now",
            lambda ctx, f: ctx.on_engine(lambda c: backlog.poke(c, ctx.settings, _project(ctx, f), bool(f.get("full")),
                                                                who=ctx.who)),

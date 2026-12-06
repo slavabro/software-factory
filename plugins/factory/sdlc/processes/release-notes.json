@@ -1,6 +1,6 @@
 {
   "name": "Release notes",
-  "description": "Writes a release's notes from what merged since the last one, checks every section is answered, asks you, adds them to the changelog, opens the PR and publishes the release once it merges. Start it with the tag as its task (e.g. v1.4.0).",
+  "description": "Writes a release's notes from what merged since the last one, checks every section is answered, asks you, adds them to the changelog, opens the PR and publishes the release once it merges. Start it with the release's tag as its data: `--data tag=v1.4.0`.",
   "runs_in": [
     "engine",
     "session"

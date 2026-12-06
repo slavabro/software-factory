@@ -3,11 +3,15 @@ developer's session (sfactory/flow.py, runlog.py), with the project read from it
 a run always follows what is merged (D-14). Worktrees and agent sessions are the repo activities (repo.py,
 agent.py), under `flow-<process>` in the state's worktrees and logs.
 
-    flow_start   the spend switch and budgets, then a run in the run log (its root: the run's worktree)
+    flow_start   the subject and the flow's take on it (targets.check), the spend switch for a trigger's run with
+                 agents (refused, recorded why), budgets, then a run in the run log, one per subject (runlog.busy)
     flow_next    what the run does next (flow.advance), with the prompt and model of an agent step
+    flow_hold    before an agent step: the spend switch; while it is off the run is held (the run log says so) and
+                 the workflow waits for it
     flow_begin   an agent step starts: the run's cost cap, then its `before` actions
     flow_end     it ends: its `after` actions when the agent succeeded
-    flow_exec    a script step's commands, then the event it announces (every flow listening starts)
+    flow_exec    a script step's commands, then the event it announces (every flow listening starts); a production
+                 block's act instead, through the deploy record, once the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
     flow_close   the run has ended: a run of failures pauses the flow's schedules
@@ -17,6 +21,7 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -26,7 +31,7 @@ from typing import Any, Iterator
 from temporalio import activity
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import factory
@@ -36,11 +41,12 @@ from engine.factory import config, identity
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
-from engine.factory import runlog
+from engine.factory import runlog, targets
 from engine.models import (
     EmitInput,
     EmitResult,
     FlowInput,
+    FlowHold,
     FlowNext,
     FlowRef,
     FlowStart,
@@ -76,6 +82,16 @@ def _flow_error(e: Exception) -> ApplicationError:
     return ApplicationError(str(e), type="FlowRefused", non_retryable=True)
 
 
+def started_by(run: Any) -> str:
+    """What started an event's run, for its agent's prompt (names, numbers, links only): the event and its data, all
+    but the run that sent it and the run's own subject, which opens the prompt already."""
+    if not run.event:
+        return ""
+    own = targets.BY_KEY[run.target].data if run.target in targets.BY_KEY else ""
+    given = ", ".join(f"{k} {v}" for k, v in sorted(run.data.items()) if k not in ("run", own))
+    return f"\n\nStarted by {run.event}" + (f": {given}" if given else "")
+
+
 class FlowActivities:
     def __init__(self, client: Client, settings: EngineSettings) -> None:
         self.client = client
@@ -96,21 +112,29 @@ class FlowActivities:
                     return FlowStart(ok=False, reason=f"{ref.process} doesn't run in the engine (runs_in)")
                 light = not factory_flow.needs_checkout(project, ref.process)
                 spends = factory_flow.has_agents(project, ref.process)
-            if spends and not settings_mod.load().unattended:  # only agent sessions spend (D-22)
-                return FlowStart(ok=False, reason="unattended runs are off (the spend switch)")
-            # by hand or on a schedule, one open engine run of a flow per task at a time (a scheduled run beside a
-            # manual one would do the same work twice; a run waiting for a person is open too). An event's runs are
-            # its own: two merged PRs are two runs.
-            if inp.trigger in ("manual", "schedule") and (busy := [
-                    r.id for r in runlog.open_runs() if r.project == ref.project_id and r.process == ref.process
-                    and r.executor == "engine" and r.task == inp.task and not r.event]):
-                what = f"task {inp.task}" if inp.task else "this flow"
-                return FlowStart(ok=False, reason=f"a run of {what} is still open ({busy[0]}): it finishes first")
+                try:  # the one check every start passes: the subject exists and the flow takes it
+                    targets.check(project.cfg, project.processes[ref.process], ref.process, inp.target, inp.subject,
+                                  ("event",) if inp.trigger == "event" else targets.BY_HAND)
+                except targets.TargetError as e:
+                    return FlowStart(ok=False, reason=str(e))
+            if spends and inp.trigger in ("schedule", "event") and not settings_mod.load().unattended:
+                # no one is there to turn it on: a run a trigger asks for doesn't start, and says so (D-22). A run a
+                # person started is held at its agent step instead (flow_hold).
+                said = "the spend switch is off, and this flow runs agents: it didn't start"
+                runlog.refused(ref.project_id, ref.process, target=inp.target, subject=inp.subject, who=inp.who,
+                               trigger=inp.trigger, event=inp.event, data=inp.data, says=said, depth=inp.depth)
+                return FlowStart(ok=False, reason=said)
             over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
             if over:
                 return FlowStart(ok=False, reason="budget " + "; ".join(over))
-            run = runlog.start(ref.project_id, "", ref.process, task=inp.task, session="", executor="engine",
-                               billing="plan", event=inp.event, data=inp.data, depth=inp.depth)
+            try:  # one open run per subject (runlog.busy, checked with the insert): a person's or a schedule's
+                run = runlog.start(ref.project_id, "", ref.process, target=inp.target, subject=inp.subject,
+                                   who=inp.who, session="", executor="engine", billing="plan", event=inp.event,
+                                   data=inp.data, depth=inp.depth, workflow=activity.info().workflow_id,
+                                   trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
+                                   execution=activity.info().workflow_run_id)
+            except runlog.Busy as e:
+                return FlowStart(ok=False, reason=str(e))
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
             if light:  # no worktree: its steps run in a folder of the run's own and read the repo as merged
@@ -137,10 +161,8 @@ class FlowActivities:
             prompt = model = ""
             minutes = 30
             if entry["kind"] == "agent":
-                prompt = f"/{entry['skill']} {run.task}".strip()
-                if run.event:  # what started the run, so the skill can act on it (names, numbers, links only)
-                    given = ", ".join(f"{k} {v}" for k, v in sorted(run.data.items()) if k not in ("run", "task"))
-                    prompt += f"\n\nStarted by {run.event}" + (f": {given}" if given else "")
+                prompt = f"/{entry['skill']} {run.subject}".strip()
+                prompt += started_by(run)
                 if entry.get("instructions"):
                     prompt += "\n\n" + entry["instructions"]
                 prompt += "\n\n" + factory_flow.context(project, entry, run, int(nxt["attempt"]))
@@ -148,6 +170,21 @@ class FlowActivities:
                 minutes = factory_flow.step_minutes(entry, process)
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             model=model, budget_minutes=minutes, paths=paths)
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_hold")
+    async def flow_hold(self, inp: FlowStepInput) -> FlowHold:
+        """Before an agent step: with the spend switch on the run goes on (and is no longer held); off, the run log
+        says it waits for the switch and the workflow waits (D-22: only agent sessions spend)."""
+        def go() -> FlowHold:
+            run = runlog.get(inp.run_id)
+            assert run is not None
+            on = settings_mod.load().unattended
+            want = "" if on else "spend"
+            if run.held != want:
+                runlog.hold(run.id, want)
+            return FlowHold(go=on, held=want, says="" if on else runlog.HOLDS["spend"])
 
         return await asyncio.to_thread(go)
 
@@ -220,10 +257,28 @@ class FlowActivities:
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
+        loop = asyncio.get_running_loop()
+
+        def act(entry: dict[str, Any], run: Any, given: dict[str, str]) -> tuple[bool, str]:
+            """A production block, through the Production page's own functions (engine/production.py); a release
+            starts its rollout on this engine."""
+            from engine import production
+
+            who = f"flow {run.process} run {run.id} ({run.who or 'factory'})"
+
+            def roll_out(release: str) -> dict[str, Any]:
+                # a flow's request is no person's yes to the rollout's first wave: its gates still ask
+                return asyncio.run_coroutine_threadsafe(production.deploy(
+                    self.client, self.settings, run.project, run.subject, release, who, asked=False), loop).result()
+            if run.target != targets.ENVIRONMENT.key or not run.subject:
+                return False, "a production step acts on the run's environment, and this run acts on none"
+            return production.step_act(self.settings, run.project, run.subject, entry["production"], given, who,
+                                       roll_out)
+
         def go() -> dict[str, Any]:
             with merged(inp.ref) as project:
                 try:
-                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step)
+                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act)
                     return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
@@ -234,7 +289,9 @@ class FlowActivities:
         assert run is not None
         # the step is ok: what it announces, and the events it left (a task step's task.*), start every listening
         # flow, one level deeper
-        events = ([{"event": done["announce"], "data": {"run": run.id, "task": run.task}}] if done.get("announce")
+        on = targets.BY_KEY.get(run.target)
+        subject = {on.data: run.subject} if on and on.data and run.subject else {}
+        events = ([{"event": done["announce"], "data": {"run": run.id, **subject}}] if done.get("announce")
                   else []) + list(done.get("events") or [])
         for ev in events:
             started = await emit(self.client, self.settings, EmitInput(
@@ -257,7 +314,9 @@ class FlowActivities:
             note = ""
             try:
                 with merged(inp.ref) as project:
-                    made = factory_brief.build(project, run, inp.step)
+                    on = settings_mod.load().unattended  # its written views are an agent pass: only with the switch on
+                    made = factory_brief.build(project, run, inp.step, write=on,
+                                               unwritten="" if on else factory_brief.SPEND_OFF)
                 factory_brief.save(made)
                 note = f"; its brief is kept{' (' + made['written'] + ')' if made['written'] else ''}"
             except Exception as e:  # noqa: BLE001 — the decision is still asked; the brief is built on request
@@ -269,9 +328,10 @@ class FlowActivities:
     @activity.defn(name="flow_answer")
     async def flow_answer(self, inp: FlowStepInput) -> FlowStepResult:
         def go() -> FlowStepResult:
+            runlog.set_workflow(inp.run_id, activity.info().workflow_id)  # the run goes on in this workflow now
             with merged(inp.ref) as project:
                 try:
-                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome)
+                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             return FlowStepResult(ok=True, message=inp.outcome)
@@ -327,34 +387,41 @@ def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]
     return out
 
 
-async def start_flow(client: Client, inp: FlowInput, key: str) -> str:
-    """Start a flow run under `flow/<repo>/<process>/<key>`; the id is free to reuse once that run has closed."""
+async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = False) -> str:
+    """Start a flow run under `flow/<repo>/<process>/<key>`; the id is free to reuse once that run has closed, unless
+    `once`: then a second start under it (an event sent again) is refused by Temporal for as long as it keeps the
+    first (the namespace's retention)."""
     from engine.workflows.flow import FlowWorkflow
 
     workflow_id = f"{inp.ref.workflow_prefix}/{key}"
     await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE,
-                                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE)
+                                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once
+                                else WorkflowIDReusePolicy.ALLOW_DUPLICATE)
     return workflow_id
 
 
 async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> EmitResult:
     """Start every flow that listens for `inp.event` (in `inp.repo`, or in every repo), unless the chain is too deep."""
-    def listening() -> tuple[list[tuple[FlowRef, int]], int]:
+    def listening() -> tuple[list[tuple[FlowRef, str, str]], int]:
         found, depth_limit = [], 3
         for root, name in repo_refs(settings, inp.repo):
             ref0 = FlowRef(repo=str(root), project_id=name, process="")
             with merged(ref0) as project:
                 depth_limit = project.catalog.chain_depth
-                found += [(FlowRef(repo=str(root), project_id=name, process=pid), depth_limit)
-                          for pid in factory_flow.listeners(project, inp.event)]
+                found += [(FlowRef(repo=str(root), project_id=name, process=pid), target, subject)
+                          for pid, target, subject in factory_flow.listeners(project, inp.event, inp.data)]
         return found, depth_limit
 
-    targets, limit = await asyncio.to_thread(listening)
+    listening_flows, limit = await asyncio.to_thread(listening)
     if inp.depth > limit:
         return EmitResult(stopped=f"{inp.event}: the chain of flows starting each other stopped at depth {limit}")
     started = []
-    for ref, _ in targets:
-        started.append(await start_flow(client, FlowInput(ref=ref, trigger="event", event=inp.event, data=inp.data,
-                                                          task=inp.data.get("task", ""), depth=inp.depth),
-                                        f"{inp.event}-{uuid.uuid4().hex[:8]}"))
+    key = f"{inp.event}-" + (hashlib.sha256(inp.id.encode()).hexdigest()[:16] if inp.id else uuid.uuid4().hex[:8])
+    for ref, target, subject in listening_flows:
+        flow_in = FlowInput(ref=ref, trigger="event", event=inp.event, data=inp.data, target=target, subject=subject,
+                            who=inp.who, person=inp.person, depth=inp.depth)
+        try:
+            started.append(await start_flow(client, flow_in, key, once=bool(inp.id)))
+        except WorkflowAlreadyStartedError:  # this event, sent again, already started this flow
+            started.append(f"{ref.workflow_prefix}/{key}")
     return EmitResult(started=started)

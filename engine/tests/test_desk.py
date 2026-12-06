@@ -39,6 +39,7 @@ from engine.readings import Kept, Reader, Readings
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
+from tests import STATE
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
 
 SCRIPT = "<script>alert(1)</script>"
@@ -48,7 +49,7 @@ NOW = datetime(2026, 11, 18, 9, 0, tzinfo=timezone.utc)
 
 def flow_run(result: str | None = "ok", task: str = "T-1", **kw: object) -> runlog.Run:
     fields: dict[str, object] = dict(id=f"qa-{uuid.uuid4().hex[:6]}", project="demo", root="/r/demo", process="qa",
-                                     task=task, session="", executor="engine", billing="plan",
+                                     target="task", subject=task, who="desk", session="", executor="engine", billing="plan",
                                      started=NOW.isoformat(), ended=None if result is None else NOW.isoformat(),
                                      result=result)
     fields.update(kw)
@@ -90,7 +91,7 @@ class RenderTest(unittest.TestCase):
             [answer] = ops.answered(settings)
             self.assertEqual((answer["project"], answer["process"], answer["run"], answer["step"], answer["outcome"],
                               answer["who"]), ("owner/demo", "qa", "qa-1", "approve", "approved", "desk"))
-            item = {"run": "qa-2", "project": "owner/demo", "process": "qa", "name": "QA", "task": "T-2",
+            item = {"run": "qa-2", "project": "owner/demo", "process": "qa", "name": "QA", "target": "task", "subject": "T-2",
                     "step": "approve", "step_name": "Approve", "outcomes": ["approved", "rejected"],
                     "since": NOW.isoformat(), "executor": "engine"}
             page = pages.inbox_page(settings, [item], ops.answered(settings), form="tok")
@@ -367,7 +368,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.base = self.isolate(self)
         self.repo, self.state, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')  # nothing listens
         self.settings = settings_mod.load()
         self.serve(self)
@@ -547,10 +548,10 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         status, _, confirm = self.get(headers["location"])
         self.assertEqual(status, 200)
         self.assertIn("demo · qa", confirm)
-        self.assertIn("would stop at once", confirm)
+        self.assertIn("its agent steps wait", confirm)
         self.assertIn('data-state="paused"><svg', confirm)
         install.set_setting("unattended", True)
-        self.assertNotIn("would stop at once", self.get(headers["location"])[2])
+        self.assertNotIn("its agent steps wait", self.get(headers["location"])[2])
         self.assertEqual(self.get("/confirm?action=flow-run&project=local/demo&process=nobody")[0], 404)
 
     def test_a_change_the_engine_cant_take_is_a_page_with_the_reason(self):
@@ -704,6 +705,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         log = Path(flow_paths(self.settings, FlowRef(repo=str(self.repo), project_id="local/demo", process="qa"), run.id).log)
         log.parent.mkdir(parents=True)
         log.write_text(f"the agent's log {SCRIPT}\n")
+        runlog.finish(run.id, "ok")  # one open run of a flow at a time; its log is still its own
         session = runlog.start("local/demo", str(self.repo), "qa", executor="session")
         (self.base / "secret.txt").write_text("not for the desk")
 
@@ -729,7 +731,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.isolate(self)
         self.repo, self.state, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         host, port = self.client.service_client.config.target_host.rsplit(":", 1)
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_host = "{host}"\n'
                                     f"server_port = {port}\n")
@@ -748,7 +750,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         (install.BUILDS / build).mkdir(parents=True)
         (install.BUILDS / build / install.COMMIT).write_text("c0ffee\n")
         install.CURRENT.write_text(build)
-        done = runlog.start("local/demo", str(self.repo), "qa", task="T-1", executor="engine")
+        done = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1", executor="engine")
         runlog.finish(done.id, "ok")
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("gh failed: no network")):
             async with make_worker(self.client, self.settings, build=build):
@@ -791,6 +793,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     async def test_a_failed_secondary_read_shows_unknown_and_keeps_the_rest(self):
         await ops.reconcile(self.client, self.settings)
         (install.BUILDS / "b1").mkdir(parents=True)  # a build, so the engine page has a worker line to show
+        (install.BUILDS / "b1" / install.COMMIT).write_text("c0ffee\n")
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("offline")), \
              mock.patch.object(ops, "pollers", side_effect=RuntimeError("pollers unreadable")):
             projects = await self.page("/projects")
@@ -836,7 +839,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertIn("it is not opted in: origin/main has no .factory.toml. Add one in a PR", body)
         self.assertEqual(settings_mod.load().repos, (str(self.repo),))
 
-        runlog.start("local/demo", str(self.repo), "qa", task="T-9", executor="engine")  # still open
+        runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-9", executor="engine")  # still open
         entry = str(self.repo)
         status, headers, _ = await asyncio.to_thread(self.post, "remove-repo", entry=entry)
         self.assertEqual(status, 303)

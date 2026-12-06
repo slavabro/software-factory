@@ -1,0 +1,23 @@
+{
+  "name": "Incident report",
+  "description": "Writes up an incident on an environment from its production facts, asks you to approve the report, holds releases there if you asked, then adds the report to the repo and opens its PR. Start it by hand on an environment, or bind it to production.down or rollout.failed.",
+  "runs_in": ["engine"],
+  "triggers": [{"manual": true, "on": "environment"}],
+  "steps": [
+    {"id": "facts", "block": "factory:production-facts", "stage": "Gather", "description": "Gather the production facts"},
+    {"id": "write", "block": "factory:fill-template", "stage": "Write", "description": "Write the report",
+     "makes": ["incident.md"],
+     "inputs": {"template": {"template": "incident-report"}, "facts": {"from": "facts", "file": "facts.md"},
+                "run": {"source": "task"}}},
+    {"id": "approve", "block": "factory:approve", "stage": "Decide", "description": "Approve the report",
+     "exits": {"changes": "write", "rejected": "end"},
+     "review": {"set": "document", "files": [{"from": "write", "file": "incident.md"}]}},
+    {"id": "hold", "block": "factory:production-pause", "description": "Hold releases", "when": "hold_releases",
+     "inputs": {"reason": "held for an incident: its report is being landed"}},
+    {"id": "add", "block": "factory:add-to-file", "stage": "Deliver", "description": "Add the report to the repo",
+     "inputs": {"file": {"from": "write", "file": "incident.md"},
+                "into": {"data": "report_to", "default": "docs/incidents"}}},
+    {"id": "open-pr", "block": "factory:open-pr", "description": "Open the PR",
+     "inputs": {"title": "Incident report"}}
+  ]
+}

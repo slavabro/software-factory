@@ -1,7 +1,7 @@
-"""What the process engine does since v0.8, when the quirks it kept for replay were fixed (runtime/README.md,
-docs/designs/process-engine.md section 7): placeholders inside text, conditions everywhere and failing loudly, no
-uuid4 draw per step, definition errors failing the run, `current_step`, late signals dropped, a fetch shared by
-parallel steps, and the validator. Also the plug-in contract and how a product declares its workflow classes."""
+"""What the process engine does (runtime/README.md, `factory_runtime.process`): placeholders inside text, conditions
+everywhere and failing loudly, no uuid4 draw per step, definition errors failing the run, `current_step`, late
+signals dropped, a fetch shared by parallel steps, and the validator. Also the plug-in contract and how a product
+declares its workflow classes."""
 
 import asyncio
 import contextlib
@@ -155,7 +155,7 @@ class CommandOrderTest(unittest.IsolatedAsyncioTestCase):
         process = {"steps": [act("a", condition="1 == 2"), act("b", condition="{{input.go}} == True"), act("c")]}
         for run in (
             lambda: LinearProcessWorkflow().run_linear(process, {"go": True}, None),
-            lambda: ConditionalProcessWorkflow().run_conditional(process, {"go": True}, None),
+            lambda: ConditionalProcessWorkflow().run_linear(process, {"go": True}, None),
             lambda: ParallelProcessWorkflow().run_parallel(process, {"go": True}, None),
         ):
             with recorded_workflow() as wf:
@@ -334,8 +334,7 @@ class ValidationTest(unittest.TestCase):
             self.problems(
                 [
                     {"type": "activity", "activity": "x"},
-                    act("a", kwargs={"summary": "s"}, args=[1, 2]),
-                    {"id": "p", "type": "pause", "signal_name": "go"},
+                    act("a", args=[1, 2]),
                     {"id": "c", "type": "activity", "activity": "x", "condition": ""},
                     {"id": "f", "type": "for_each", "items": [1], "step": {"type": "for_each"}},
                     act("r", args=[{"x": "{{results.later}}", "y": "{{results.r}}"}]),
@@ -344,10 +343,7 @@ class ValidationTest(unittest.TestCase):
             ),
             [
                 "step 1: needs an `id:` (text)",
-                "step 'a': `kwargs:` was renamed `options:` (they are execute_activity options, not activity arguments)",
                 "step 'a': `args:` has 2 elements; an activity takes one argument: pass a dict (or one value)",
-                "step 'p': `signal_name:` was removed: a pause step is resumed by `resume_step(step_id, data)` under "
-                "its own id",
                 "step 'c': `condition:` must be a non-empty expression",
                 "step 'f': for_each can't run an inner step of type 'for_each' (it can run: activity, workflow)",
                 "step 'r': {{results.later}}: step 'later' runs later",
@@ -475,7 +471,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         state = await handle.query("get_step_results")
         self.assertEqual(state["completed_steps"], ["p", "q"])
         self.assertIsNone(state["current_step"])
-        self.assertEqual(await handle.query("pending_resumes"), [])  # before v0.8 the late data stayed as "p"
+        self.assertEqual(await handle.query("pending_resumes"), [])  # late data for a finished step is dropped
 
 
 if __name__ == "__main__":

@@ -18,10 +18,11 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import board, config, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import bindings as bindings_mod, board, config, flow, outputs, runlog, sdlc, targets  # noqa: E402
 from sfactory.tasks import migrate, settings as ts, steps  # noqa: E402
 from sfactory.tasks.model import Change, Draft, Task, applied, change_problems, draft_problems  # noqa: E402
 from sfactory.tasks.port import Bucket, open_tracker  # noqa: E402
@@ -85,15 +86,13 @@ class Settings(unittest.TestCase):
         self.assertIn("names its `kind`", str(e.exception))
         self.assertIn("its `department`", str(e.exception))
 
-    def test_bindings_pick_a_kinds_flow_then_every_kind_then_the_default(self):
-        b = ts.parse_bindings('[task.start]\nfeature = "build"\n"*" = "triage"\n', "actions.toml")
+    def test_bindings_pick_a_values_flow_then_every_value_then_the_default(self):
+        b = bindings_mod.parse('[task.start]\nfeature = "build"\n"*" = "triage"\n[env.restart]\nproduction = "careful"\n',
+                           "actions.toml")
         self.assertEqual((b.flow("task.start", "feature", "review"), b.flow("task.start", "bug", "review"),
-                          b.flow("task.drop", "bug", "task-apply")), ("build", "triage", "task-apply"))
-
-    def test_a_flow_takes_a_task_by_its_manual_trigger(self):
-        self.assertTrue(ts.takes_task({"triggers": [{"manual": True, "tasks": {}}]}, "bug"))
-        self.assertFalse(ts.takes_task({"triggers": [{"manual": True, "tasks": {"kinds": ["feature"]}}]}, "bug"))
-        self.assertFalse(ts.takes_task({"triggers": [{"manual": True}]}, "bug"))
+                          b.flow("task.drop", "bug", "task-apply"), b.flow("env.restart", "production", "restart"),
+                          b.flow("env.restart", "staging", "restart")),
+                         ("build", "triage", "task-apply", "careful", "restart"))
 
 
 class Store(unittest.TestCase):
@@ -144,9 +143,9 @@ class Board(unittest.TestCase):
         return board.flows_of(project)
 
     def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
-             bindings: ts.Bindings | None = None) -> board.Board:
+             bindings: bindings_mod.Bindings | None = None) -> board.Board:
         return board.build("o/r", SETTINGS, tasks, [Bucket("M1", due="2027-01-31")], None, list(runs), self.flows(),
-                           bindings or ts.Bindings(), "review", filters or board.Filters(),
+                           bindings or bindings_mod.Bindings(), "review", filters or board.Filters(),
                            {"engineering": "Engineering", "quality": "Quality"}, now=self.NOW)
 
     def test_columns_are_open_the_bound_flows_stages_done_and_dropped(self):
@@ -158,7 +157,7 @@ class Board(unittest.TestCase):
 
     def test_a_run_in_flight_puts_its_card_in_its_stage_and_a_human_step_waits(self):
         with runs_db():
-            r = runlog.start("o/r", "/x", "review", task="1", executor="engine")
+            r = runlog.start("o/r", "/x", "review", target="task", subject="1", executor="engine")
             runlog.begin(r.id, "start")
             runlog.end(r.id, "ok")
             runlog.begin(r.id, "review")
@@ -174,7 +173,7 @@ class Board(unittest.TestCase):
 
     def test_a_failed_run_marks_an_open_task_stopped(self):
         with runs_db():
-            r = runlog.start("o/r", "/x", "review", task="1", executor="engine")
+            r = runlog.start("o/r", "/x", "review", target="task", subject="1", executor="engine")
             runlog.finish(r.id, "failed")
             b = self.make([task("1")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("open", "failed"))
@@ -212,7 +211,7 @@ class Board(unittest.TestCase):
 
     def test_run_menu_lists_the_kinds_flow_first(self):
         flows = self.flows()
-        out = board.runnable(SETTINGS, ts.Bindings(), flows, "feature", "review")
+        out = board.runnable(SETTINGS, bindings_mod.Bindings(), flows, "feature", "review")
         self.assertEqual((out[0][0].id, out[0][1]), ("review", True))
 
     def test_as_json_it_carries_every_field_and_where_each_card_sits(self):
@@ -266,7 +265,9 @@ class Steps(unittest.TestCase):
         run = runlog.start(self.project, str(self.repo), "task-apply")
         env = self.env(run, action="task.create", title="Feeds", kind="feature", bucket="M1", blocked_by="")
         self.assertIn("Feeds: open", steps.apply(env, self.repo))
-        key = runlog.get(run.id).task
+        got = runlog.get(run.id)
+        key = got.subject
+        self.assertEqual(got.target, "task")
         self.assertEqual(self.tracker.get(key).bucket, "M1")
         self.assertEqual(TaskStore().get(self.project, key).title, "Feeds")
         self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"],
@@ -274,7 +275,7 @@ class Steps(unittest.TestCase):
 
     def test_start_then_settle_by_the_decision(self):
         key = self.tracker.create(Draft(title="Review me", kind="bug")).key
-        run = runlog.start(self.project, str(self.repo), "review", task=key)
+        run = runlog.start(self.project, str(self.repo), "review", target="task", subject=key)
         steps.start(self.env(run), self.repo)
         self.assertEqual(self.tracker.get(key).status, "in_progress")
         runlog.begin(run.id, "review")
@@ -284,7 +285,7 @@ class Steps(unittest.TestCase):
 
     def test_change_leaves_blank_fields_and_clears_a_dash(self):
         key = self.tracker.create(Draft(title="x", bucket="Now", priority="P2")).key
-        run = runlog.start(self.project, str(self.repo), "task-apply", task=key)
+        run = runlog.start(self.project, str(self.repo), "task-apply", target="task", subject=key)
         steps.apply(self.env(run, action="task.update", title="", bucket="-", priority="P0"), self.repo)
         got = self.tracker.get(key)
         self.assertEqual((got.title, got.bucket, got.priority), ("x", "", "P0"))
@@ -293,7 +294,7 @@ class Steps(unittest.TestCase):
         from sfactory.tasks import cli as tasks_cli
         run = runlog.start(self.project, str(self.repo), "task-apply")
         steps.apply(self.env(run, action="task.create", title="Feeds", kind="feature", bucket="M1"), self.repo)
-        key = runlog.get(run.id).task
+        key = runlog.get(run.id).subject
         runlog.finish(run.id, "ok")  # while it runs, the card sits in its stage
         cfg = config.load(self.repo)
 
@@ -367,8 +368,9 @@ class Migrate(unittest.TestCase):
 class SdlcParts(unittest.TestCase):
     def test_the_catalogs_actions_and_their_default_flows_are_every_projects(self):
         project = sdlc.load(config.load(ROOT))
-        self.assertEqual(sorted(project.catalog.actions), ["task.create", "task.drop", "task.move", "task.start", "task.update"])
-        self.assertLessEqual({"review", "task-apply", "move-tasks"}, project.factory_flows)
+        self.assertEqual(sorted(project.catalog.actions), ["environment.incident", "environment.run", "task.create",
+                                                           "task.drop", "task.move", "task.start", "task.update"])
+        self.assertLessEqual({"review", "task-apply", "move-tasks", "incident"}, project.factory_flows)
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_task_flows_are_light_and_spend_nothing(self):

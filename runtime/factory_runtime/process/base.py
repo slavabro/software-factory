@@ -10,8 +10,7 @@ types, and calls one of the run loops from `@workflow.run` (the SDK inherits the
         async def run(self, process_def: dict, input_data: dict | None = None, metadata: dict | None = None) -> dict:
             return await self.run_linear(process_def, input_data, metadata)
 
-Run loops: `run_linear` (steps in order; `run_conditional` is the same loop under its old name) and `run_parallel`
-(all steps at once; a step can't read another's result). In both, a step whose `condition:` is false is skipped and
+Run loops: `run_linear` (steps in order) and `run_parallel` (all steps at once; a step can't read another's result). In both, a step whose `condition:` is false is skipped and
 absent from the results. Each returns the results by step id once every in-flight handler has finished.
 
 A run first checks its definition (validation.py, with this class's step types): one that can't run, a None
@@ -77,16 +76,6 @@ class ProcessWorkflowBase:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Every step in order; a step whose `condition:` is false is skipped (absent from the results)."""
-        return await self._run(process_def, input_data, metadata, parallel=False)
-
-    async def run_conditional(
-        self,
-        process_def: Optional[Dict[str, Any]],
-        input_data: Optional[Dict[str, Any]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """`run_linear` under the name the Conditional interpreter has always called (every loop honours
-        `condition:` since v0.8)."""
         return await self._run(process_def, input_data, metadata, parallel=False)
 
     async def run_parallel(

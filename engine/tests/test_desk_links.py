@@ -22,6 +22,7 @@ from engine import settings as settings_mod
 from engine.desk import pages, repos
 from engine.factory import flow as factory_flow, install, runlog
 from engine.settings import NAMESPACE
+from tests import STATE
 from tests.repo_fixture import PROJECT, git, make_repo
 from tests.test_desk import Isolated, Served
 
@@ -153,7 +154,7 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.isolate(self)
         self.repo, self.state, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         gate = {"name": "Gate", "runs_in": ["engine"], "triggers": [{"manual": True}],
                 "steps": [{"id": "approve", "block": "factory:approve"}]}  # a flow that waits for a person
         (self.repo / ".factory/processes/gate.json").write_text(json.dumps(gate))
@@ -165,9 +166,9 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                                     f"server_port = {port}\n")
         self.settings = settings_mod.load()
         await ops.reconcile(self.env.client, self.settings)
-        done = runlog.start(PROJECT, str(self.repo), "qa", task="T-1", executor="engine")
+        done = runlog.start(PROJECT, str(self.repo), "qa", target="task", subject="T-1", executor="engine")
         runlog.finish(done.id, "ok")
-        waits = runlog.start(PROJECT, str(self.repo), "gate", task="T-2", executor="engine")
+        waits = runlog.start(PROJECT, str(self.repo), "gate", target="task", subject="T-2", executor="engine")
         runlog.begin(waits.id, "approve")
         self.serve(self)
         await asyncio.to_thread(self.sign_in)

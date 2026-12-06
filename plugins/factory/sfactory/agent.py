@@ -191,7 +191,7 @@ def main(argv: list[str]) -> int:
     sub.add_parser("report", help="report to the control plane once")
     sub.add_parser("agent", help="report every minute (its service's command)")
     sub.add_parser("leave", help="stop this machine's agent and forget its token (remove it on the control plane)")
-    lg = sub.add_parser("login", help="keep a person's API token (factory engine token new NAME --scope act)")
+    lg = sub.add_parser("login", help="keep a person's API token (factory engine token new NAME --scope act --kind person)")
     lg.add_argument("token")
     gt = sub.add_parser("get", help="any read of the control plane, as JSON")
     gt.add_argument("path")

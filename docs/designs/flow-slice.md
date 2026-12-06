@@ -55,7 +55,7 @@ factory sdlc set feature-delivery build model=sonnet        # the same change, t
 | Resolving it | `sfactory/sdlc.py` | each step's settings and their sources; the ordered plan; validation |
 | Changing it | `sdlc.py`'s one process writer | `factory sdlc set` and the Desk both write through it |
 | Spend | `sfactory/usage.py` records, priced by its price table | every agent turn, with its project and stage |
-| Runs | `runs.db` in the factory's state folder (`sfactory/runlog.py`) | which run ran which step, when, with what result, and the actions around it |
+| Runs | `runs.v<schema>.db` in the factory's state folder (`sfactory/runlog.py`) | which run ran which step, when, with what result, and the actions around it |
 | Seeing it | the Desk's Flow page and `factory sdlc show --spend` | both read the four owners above; neither keeps state |
 
 ## 3. Clear the rulebook's folder
@@ -91,7 +91,7 @@ Every usage record already carries its project and its **stage**: the last mappe
 1. **A skill that is a step in the project's processes sets the stage,** as an org-mapped skill does today. So
    FamilyOffice's past sessions of `/design-task`, `/implement-feature` … count under their steps without being
    re-run.
-2. **Runs are recorded exactly.** A run writes `start`, `step`, `end` events to its own store, `runs.db` (not the
+2. **Runs are recorded exactly.** A run writes `start`, `step`, `end` events to its own store, `runs.v<N>.db` (not the
    usage store, which is a cache rebuilt from transcripts; runs are not) (run id;
    process; step id; executor; model; result), and a turn inside a recorded run belongs to that step. Hand-run
    sessions fall back to the stage. The session runner writes these events now, and the engine writes the same

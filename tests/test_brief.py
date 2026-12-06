@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -63,7 +64,7 @@ class Brief(unittest.TestCase):
         return sdlc.load(config.load(self.repo))
 
     def waiting_run(self):
-        run = runlog.start("shop", str(self.repo), "ship", task="2.1")
+        run = runlog.start("shop", str(self.repo), "ship", target="task", subject="2.1")
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "build")
             (self.repo / "src").mkdir()
@@ -143,6 +144,15 @@ class Brief(unittest.TestCase):
                 self.assertIn(needle, printed)
             facts = brief.build(p, run, "approve", write=False, records=None)
             self.assertIn("written when the brief is built", {v["id"]: v for v in facts["views"]}["summary"]["pending"])
+
+    def test_with_the_spend_switch_off_the_brief_is_built_without_its_agent_pass_and_says_so(self):
+        run = self.waiting_run()
+        with flow.at_ref(self.repo, "origin/main") as p:
+            made = brief.build(p, run, "approve", write=False, unwritten=brief.SPEND_OFF, records=None)
+        self.assertFalse(self.log.exists() and self.log.read_text().strip())  # no agent ran
+        self.assertEqual(made["written"], brief.SPEND_OFF)
+        self.assertEqual({v["id"]: v for v in made["views"]}["summary"]["pending"], brief.SPEND_OFF)
+        self.assertIn("blast_radius", {v["id"] for v in made["views"] if v["applies"]})  # the facts are all there
 
     def test_everything_shows_the_whole_diff_and_the_mockup(self):
         run = self.waiting_run()

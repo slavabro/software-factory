@@ -18,8 +18,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine import ops, readings, schedules
+from engine.factory import targets as factory_targets
 from engine.desk import pages
-from engine.desk.backlog_pages import key_text
 from engine.desk.pages import (Col, actions, anchor, as_of, ci_mark, confirm_button, e, empty, flow_url, inbox_html,
                                info, layout, lede, link, live_region, mark, part, plural, post_form, prs_html, shown,
                                table, usd, when)
@@ -185,8 +185,8 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                 if not fs.schedule.paused:
                     continue
                 new = fs.schedule.note == schedules.NEW_FLOW_NOTE
-                act = actions(confirm_button("flow-run", {"project": repo.project, "process": fs.process},
-                                             "Run once now…"),
+                act = actions(confirm_button("flow-run", {"project": repo.project, "process": fs.process,
+                                                          "schedule": str(fs.index)}, "Run once now…"),
                               post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form,
                                         css="secondary")) if form else ""
                 out.append(Problem("paused", "Waits for a first run by hand" if new else "Schedule paused",
@@ -681,10 +681,18 @@ def projects_html(r: Reads, settings: EngineSettings) -> str:
 
 # ---- the trends: small charts of the last 14 days -----------------------------------------------------------------
 
+def subject_words(run: Any) -> str:
+    """What a run is on, as a page names it (its target's `display`), else its flow."""
+    target = factory_targets.BY_KEY.get(run.target)
+    return str(target.display(run.subject)) if target and run.subject else str(run.process)
+
+
 def run_mark(run: Any) -> tuple[str, str]:
     """A run's state as a status key and its word: its result once it ended, else running."""
     if run.ended:
-        return pages.RESULT_MARKS.get(run.result or "", ("unknown", run.result or "Unknown"))
+        return pages.RUN_RESULT_MARKS.get(run.result or "", ("unknown", run.result or "Unknown"))
+    if run.held:
+        return ("paused", pages.runlog_holds(run.held))
     return ("running", "Running")
 
 
@@ -710,7 +718,7 @@ def runs_trend(r: Reads, settings: EngineSettings) -> str:
                         hollow=[bad[d] for d in days], wide=True, now=False))
     key = str(ui.legend(("now", "finished or still open"), ("hollow", "didn’t finish")))
     latest = "".join(f'<li>{mark(*run_mark(x))} '
-                     f'{link(pages.run_url_of(x.project, x.process, x.id), key_text(x.task) if x.task else x.process)} '
+                     f'{link(pages.run_url_of(x.project, x.process, x.id), subject_words(x))} '
                      f'<span class="note">{e(x.process)} · {e(pages.since_words(x.started))}</span></li>'
                      for x in r.runs[:RUNS_SHOWN - 1])
     said = (f"{failed} didn’t finish" if failed else "all finished or still open")

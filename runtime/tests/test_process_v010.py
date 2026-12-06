@@ -1,8 +1,8 @@
-"""What v0.10 changed after the second review of the process engine (runtime/README.md, "Since v0.10"): conditions
+"""The process engine's conditions, placeholders and values (runtime/README.md, `factory_runtime.process`): conditions
 short-circuit and a comparison that can't be made is false on its own, mistyped placeholders are refused, a file
-without `interpreter:` is checked as the default interpreter, one escape rule for the runtime and the validator, stricter
-durations and `retry:` / `options:` values, non-finite numbers in a condition, and Temporal errors pass the run-start
-check."""
+without `interpreter:` is checked as the default interpreter, one escape rule for the runtime and the validator,
+stricter durations and `retry:` / `options:` values, non-finite numbers in a condition, and Temporal errors pass the
+run-start check."""
 
 import tempfile
 import unittest

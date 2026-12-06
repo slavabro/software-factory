@@ -21,6 +21,10 @@
                                            once the run's PR merged, create or update the release with the notes
     factory step add-to-file [--file F] [--to PATH] [--at top|bottom]
                                            put a kept file at the top (below the title) or bottom of a repo file
+    factory step add-to-file [--file F] --into FOLDER
+                                           the same into a folder, as <date>-<the run's subject>.md
+    factory step production-facts [--environment E]
+                                           keep the run's environment's production facts as facts.md (read only)
                                            (each `step` option defaults to the step's input of that name)
     factory brief RUN [--step S] [--json] [--facts-only]
                                            what a waiting decision shows: its views, kept files, form (D-31)
@@ -30,6 +34,7 @@
     factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `upgrade`);
                                            scheduled and event-driven runs belong to the engine
     factory engine ...                     the factory engine: install, upgrade, status, flow run … (`factory engine --help`)
+    factory machine ...                    set up and leave this machine: setup, teardown, show (`factory machine --help`)
     factory cost ...                       agent spend by department, agent, task, repo, session or model; budgets;
                                            the costs page (`factory cost --help`, sfactory/cost.py)
     factory rules [NAME]                   the engineering rules every system the factory builds follows
@@ -150,7 +155,7 @@ def show_inbox(as_json: bool) -> int:
         return 0
     for i in items:
         where = "the engine" if i["executor"] == "engine" else "a session"
-        print(f"{i['step_name']} · {i['name']} · {i['project']}" + (f" · {i['task']}" if i["task"] else "")
+        print(f"{i['step_name']} · {i['name']} · {i['project']}" + (f" · {i['subject']}" if i["subject"] else "")
               + f" · in {where} since {i['since']}")
         print(f"  factory brief {i['run']}")
         print(f"  {i['answer'].replace('OUTCOME', ' | '.join(i['outcomes'] or ['OUTCOME']))}")
@@ -190,14 +195,29 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
                 raise delivery.DeliveryError("give the release notes: the input `notes` (a file), or --notes")
             wait = args.wait_minutes if args.wait_minutes is not None else float(given("wait_minutes") or
                                                                                    delivery.WAIT_MINUTES)
-            made = delivery.publish_release(cfg, run, args.tag or given("tag"), notes, wait_minutes=wait)
+            made = delivery.publish_release(cfg, run, args.tag or given("tag"), notes, wait_minutes=wait)  # else the run's data
             summary = f"{'Updated' if made['updated'] else 'Published'} the release {made['tag']}"
             links = [{"label": f"Release {made['tag']}", "url": made["url"]}] if made["url"] else []
+        elif args.action == "production-facts":
+            from .deploy import facts
+
+            env = args.environment or (run.subject if run and run.target == "environment" else "")
+            if not env:
+                raise delivery.DeliveryError("give the environment: run it on one, or --environment")
+            out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
+            try:
+                kept = facts.keep(cfg, env, out)
+            except facts.FactsError as e:
+                raise delivery.DeliveryError(str(e)) from None
+            summary = f"Kept {env}'s production facts in {kept.name}"
+            links = []
         else:
             src = args.file or as_file(given("file"))
-            target = args.to or given("to")
+            into = args.into or given("into")  # a folder: the file is named after the day and what the run acts on
+            target = delivery.named_in(into, run) if into else args.to or given("to")
             if src is None or not target:
-                raise delivery.DeliveryError("give the file to add (input `file`) and the repo file (input `to`)")
+                raise delivery.DeliveryError("give the file to add (input `file`) and the repo file (input `to`) or "
+                                             "the folder (input `into`)")
             path = delivery.add_to_file(cfg.root, src, target, args.at or given("at") or "top")
             summary = f"Added {src.name} to the {args.at or given('at') or 'top'} of {path.relative_to(cfg.root.resolve())}"
             links = []
@@ -272,6 +292,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import agent
 
         return agent.main(argv[1:])
+    if argv[:1] == ["machine"]:  # this machine: set up and leave it (sfactory/machine/)
+        from .machine import cli as machine_cli
+
+        return machine_cli.main(argv[1:])
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend
         from . import cost
 
@@ -312,6 +336,9 @@ def main(argv: list[str] | None = None) -> int:
     sa.add_argument("--file", type=Path)
     sa.add_argument("--to", default="")
     sa.add_argument("--at", default="")
+    sa.add_argument("--into", default="")
+    sf = st.add_parser("production-facts")
+    sf.add_argument("--environment", default="")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
     es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")
@@ -324,6 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("task", help="the task system: factory task --help")  # parsed by task() above
     sub.add_parser("sdlc", help="the repo's SDLC: factory sdlc --help")  # parsed by sdlc.main above
     sub.add_parser("fleet", help="this machine in the factory's fleet: join, report: factory fleet --help")
+    sub.add_parser("machine", help="set up and leave this machine: factory machine --help")
     sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
     rn = sub.add_parser("run")
     rn.add_argument("capability")

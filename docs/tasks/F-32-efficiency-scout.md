@@ -88,7 +88,7 @@ and the judgement from `/factory:skills-review`.
 ## Runtime usage schema (v2)
 
 One JSON object per line on stdout; `{since}` in the command is replaced by the window start (ISO 8601, shell-quoted).
-Required: `ts`, `model`. v2 adds `department` and `process`; a v1 line (without them, without `v`) is still read. A
+Required: `ts`, `model`; a call that names no `department` is unassigned. A
 line with a newer `v` than the reader knows is reported, not guessed.
 
 | Field | Type | Meaning |

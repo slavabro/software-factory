@@ -1,10 +1,7 @@
 """Golden runs pin what the built-in step types do, command by command.
 
-Where the reference comes from: the recordings in fixtures/process_golden/recorded/ were made from this runtime's
-own engine at v0.8, when the process engine's quirks were fixed (docs/designs/process-engine.md, section 7): the
-consuming product is greenfield, so the behaviour changed directly and every recording was made again from the new
-engine in the same change. (Before v0.8 they were copies of the product's recordings from before the engine moved
-here; those pinned the old behaviour and are gone.) The cases that use the product's own decision step
+Where the reference comes from: the recordings in fixtures/process_golden/recorded/ are made from this runtime's own
+engine, again in the same change whenever its behaviour changes. The cases that use the product's own decision step
 (`scope: decision`) stay in the product, which runs the same comparison against its binding. All data in them is
 synthetic.
 
@@ -74,7 +71,7 @@ class TaskFailureTest(unittest.TestCase):
         return Failure(message=message, application_failure_info=ApplicationFailureInfo(type=kind))
 
     def test_the_engine_names_no_task_failure_of_its_own(self) -> None:
-        # Since v0.8 a definition the engine can't run fails the run (ProcessDefinitionError), not the task.
+        # A definition the engine can't run fails the run (ProcessDefinitionError), not the task.
         self.assertEqual(
             task_failure(self.failure("ValueError", "Process definition is None")),
             {"type": "ValueError", "info": "application_failure_info"},

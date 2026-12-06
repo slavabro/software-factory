@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import engine  # noqa: E402
@@ -332,14 +333,26 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(engine.installed_builds(), ["b1", "b2"])
         with self.assertRaises(ValueError):
             engine.service_label("desk")
+        for build in ("b1", "b2"):
+            engine.worker_log(build).parent.mkdir(parents=True, exist_ok=True)
+            engine.worker_log(build).write_text("started\n")
         drained = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.object(engine, "engine_cli", return_value=drained):
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"), ["retired build b1 (drained)"])
+        self.assertFalse(engine.worker_log("b1").exists())  # a retired build leaves no log behind
+        self.assertTrue(engine.worker_log("b2").exists())
+        (engine.BUILDS / "b3").mkdir(parents=True)
+        engine.worker_log("b3").write_text("started\n")
+        pinned = subprocess.CompletedProcess([], 1, "", "")
+        with mock.patch.object(engine, "engine_cli", return_value=pinned):
+            self.assertEqual(engine.retire(self.tmp / "py", keep="b2"),
+                             ["build b3 still has runs pinned to it; it keeps running until they finish"])
+        self.assertTrue(engine.worker_log("b3").exists())  # a build that still runs keeps its log
         with mock.patch.object(engine, "compose"):
             engine.main(["stop"])
         workers = [c for c in calls if c[:2] == ["launchctl", "bootout"] and not c[2].endswith(".desk")]
         self.assertEqual([c[2].rpartition("/")[2] for c in workers],
-                         [f"{engine.LABEL}.b1", f"{engine.LABEL}.b2"])
+                         [f"{engine.LABEL}.b1", f"{engine.LABEL}.b2", f"{engine.LABEL}.b3"])
         self.assertTrue([c for c in calls if c[:2] == ["launchctl", "bootout"] and c[2].endswith("/" + engine.DESK_LABEL)])
 
     def test_start_starts_the_desk_on_the_current_build(self):
@@ -493,7 +506,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(engine.snapshot(repo), (build, path))  # docs only: the same build ...
         self.assertEqual(engine.build_commit(build), head())  # ... now known to match the newer commit
         self.assertEqual(engine.build_id(path), build)  # COMMIT is not an input of the Build ID
-        self.assertIsNone(engine.build_commit("no-such-build"))
+        self.assertEqual((path / engine.COMMIT).read_text(), head() + "\n")
 
     def test_a_docs_change_is_the_same_build_and_a_runner_change_is_not(self):
         repo = self.checkout()
@@ -557,6 +570,97 @@ class EngineInstallTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             engine.main(["status"])
         self.assertIn("not installed", str(caught.exception))
+
+
+class EngineLeaveTest(unittest.TestCase):
+    """`factory engine backup | uninstall`: a backup holds no secret, uninstall backs up first, never leaves a service
+    file behind, and refuses while a worktree holds work that is on no remote."""
+
+    def setUp(self):
+        EngineInstallTest.setUp(self)  # the same isolation: every path in a temp dir, no service manager
+        agents = self.tmp / "LaunchAgents"
+        for name, value in (("_plist_for", lambda label: agents / f"{label}.plist"),
+                            ("_unit_for", lambda label: self.tmp / "units" / f"{label}.service")):
+            p = mock.patch.object(engine, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.state = self.tmp / "state"
+        (self.state / "worktrees").mkdir(parents=True)
+        (self.state / "actions.jsonl").write_text("{}\n")
+        import sqlite3
+
+        with contextlib.closing(sqlite3.connect(self.state / "registry.db")) as con:
+            con.execute("CREATE TABLE machines (id TEXT)")
+            con.execute("INSERT INTO machines VALUES ('m1')")
+            con.commit()
+        engine.CONFIG_DIR.mkdir(parents=True)
+        engine.SETTINGS.write_text('machine = "m1"\n')
+        engine.ENV_FILE.write_text("ENGINE_DB_PASSWORD=secret\n")
+        engine.DESK_TOKEN.write_text("token\n")
+        (engine.BUILDS / "b1").mkdir(parents=True)
+        (engine.BUILDS / "b1" / engine.COMMIT).write_text("c0ffee\n")
+        engine.CURRENT.write_text("b1")
+        agents.mkdir()
+        for label in (f"{engine.LABEL}.b1", engine.DESK_LABEL, "com.other.app"):
+            (agents / f"{label}.plist").write_text("x")
+
+    def no_docker(self):
+        return mock.patch.object(engine.shutil, "which", lambda tool: None if tool == "docker" else "/usr/bin/" + tool)
+
+    def test_a_backup_holds_the_state_and_settings_and_never_a_secret(self):
+        import tarfile
+
+        with self.no_docker():
+            archive, said = engine.backup(self.tmp / "out")
+        self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o600)
+        with tarfile.open(archive) as tar:
+            names = [n.split("/", 1)[1] for n in tar.getnames() if "/" in n]
+            manifest = tar.extractfile(f"{archive.name[:-7]}/MANIFEST.txt").read().decode()
+        self.assertIn("state/actions.jsonl", names)
+        self.assertIn("state/registry.db", names)
+        self.assertIn("engine.toml", names)
+        self.assertFalse([n for n in names if "token" in n or n.endswith("engine.env") or n.startswith("state/worktrees")])
+        self.assertIn("machine: m1", manifest)
+        self.assertIn("no Docker here", said[0])
+
+    def test_a_dry_run_says_everything_it_would_remove_and_removes_nothing(self):
+        with self.no_docker(), mock.patch.object(engine.sys, "platform", "darwin"), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(engine.main(["uninstall", "--dry-run"]), 0)
+        said = out.getvalue()
+        for what in (f"{engine.LABEL}.b1", engine.DESK_LABEL, "state", "engine.toml"):
+            self.assertIn(what, said)
+        self.assertNotIn("com.other.app", said)
+        self.assertTrue(engine.SETTINGS.exists() and (engine.BUILDS / "b1").exists())
+
+    def test_uninstall_backs_up_first_then_leaves_no_engine_file_and_keeps_the_backups(self):
+        calls = []
+        with self.no_docker(), mock.patch.object(engine, "_run", lambda cmd, **kw: calls.append(cmd) or
+                                                  subprocess.CompletedProcess(cmd, 0, "", "")), \
+                mock.patch.object(engine.sys, "platform", "darwin"), mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(engine.main(["uninstall", "--to", str(self.tmp / "kept")]), 0)
+        self.assertEqual(len(list((self.tmp / "kept").glob("engine-m1-*.tar.gz"))), 1)
+        for gone in (engine.SHARE, self.state, engine.CONFIG_DIR):
+            self.assertFalse(gone.exists(), gone)
+        agents = sorted(p.name for p in (self.tmp / "LaunchAgents").iterdir())
+        self.assertEqual(agents, ["com.other.app.plist"])
+        self.assertIn(["launchctl", "bootout", f"gui/{os.getuid()}/{engine.DESK_LABEL}"], calls)
+
+    def test_uninstall_refuses_while_a_worktree_holds_work_on_no_remote(self):
+        tree = self.state / "worktrees" / "o~r" / "flow" / "run-1"
+        tree.mkdir(parents=True)
+        git("init", "-q", str(tree), cwd=self.tmp)
+        (tree / "f.txt").write_text("unsaved")
+        with self.no_docker(), self.assertRaises(SystemExit) as caught:
+            engine.main(["uninstall"])
+        self.assertIn("run-1", str(caught.exception))
+        self.assertTrue(engine.SETTINGS.exists())
+
+    def test_backup_and_uninstall_refuse_what_they_dont_take(self):
+        for argv in (["backup", "--yes"], ["uninstall", "--force"], ["uninstall", "--to"]):
+            with self.assertRaises(SystemExit) as caught:
+                engine.main(argv)
+            self.assertIn("doesn't take", str(caught.exception))
 
 
 if __name__ == "__main__":

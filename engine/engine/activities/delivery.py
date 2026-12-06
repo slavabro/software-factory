@@ -1,5 +1,5 @@
 """Delivery control's one activity (workflows/delivery.py): engine/delivery.py's turn, with the engine's client to
-start rollouts. Settings are read each turn: a repo added or a policy merged applies from the next minute."""
+start rollouts, then the production events it sees (engine/watch.py). Settings are read each turn: a repo added or a policy merged applies from the next minute."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from collections.abc import Callable
 from temporalio import activity
 from temporalio.client import Client
 
-from engine import delivery
+from engine import delivery, watch
 from engine import settings as settings_mod
 from engine.models import DeliveryResult
 from engine.readings import Readings
@@ -22,7 +22,9 @@ class DeliveryActivities:
 
     @activity.defn(name="delivery_control")
     async def control(self) -> DeliveryResult:
-        said = await delivery.deliver(self.client, self.load(), self.readings)
+        settings = self.load()
+        said = await delivery.deliver(self.client, settings, self.readings)
+        said += await watch.watch(self.client, settings, self.readings)  # production's changes, as events
         for line in said:
             activity.logger.info(f"delivery: {line}")
         return DeliveryResult(said=said)

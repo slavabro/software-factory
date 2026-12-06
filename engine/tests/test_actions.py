@@ -1,0 +1,328 @@
+"""A catalog action on any target, checked before anything runs (engine/actions.py `plan`): an environment's action
+against the project's [deploy] and its record, a task's against its tracker, the flow bound by the target's filter
+value, one run per subject, and the spend switch, which holds agent steps and never refuses a run. No Temporal: a
+plan starts nothing."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import asyncio
+from typing import Any
+
+from engine import actions, ops, tokens
+from engine.activities import flows as flow_acts
+from engine.factory import install, runlog, sdlc
+from engine.models import EmitInput, FlowInput, FlowRef
+from engine.settings import EngineSettings
+from tests.repo_fixture import git
+
+PROJECT = "local/demo"
+DEPLOY = """
+[deploy]
+record = "{record}"
+order = ["staging", "production"]
+
+[deploy.environments.staging.instances.default]
+places = [{{ kind = "machine", machine = "mini" }}]
+
+[deploy.environments.production.instances.eu]
+places = [{{ kind = "machine", machine = "eu-1" }}]
+
+[deploy.environments.production.instances.us]
+places = [{{ kind = "machine", machine = "us-1" }}]
+"""
+APPROVE = [{"id": "approve", "block": "factory:approve"}]
+FLOWS = {
+    "restart": {"name": "Restart", "runs_in": ["engine"], "steps": APPROVE,
+                "triggers": [{"manual": True, "on": "environment", "environments": ["production"]},
+                             {"event": "rollout.failed", "on": "environment"}]},
+    "nightly": {"name": "Nightly", "runs_in": ["engine"], "steps": APPROVE,
+                "triggers": [{"schedule": "0 6 * * 1", "on": "environment", "environments": ["staging"]}]},
+    "tidy": {"name": "Tidy", "runs_in": ["engine"], "steps": APPROVE, "triggers": [{"manual": True}]},
+    "watch": {"name": "Watch", "runs_in": ["engine"], "steps": [{"id": "look", "block": "repo:look"}],
+              "triggers": [{"event": "rollout.failed", "on": "environment"}]},
+    "careful": {"name": "Careful restart", "runs_in": ["engine"], "steps": APPROVE,
+                "triggers": [{"manual": True, "on": "environment"}]},
+    "probe": {"name": "Probe", "runs_in": ["engine"], "steps": [{"id": "look", "block": "repo:look"}],
+              "triggers": [{"manual": True, "on": "environment"}]},
+}
+ACTIONS = {  # environment actions, beside the catalog's own
+    "env.restart": {"name": "Restart", "does": "restarts it", "on": "environment", "flow": "restart",
+                    "inputs": [{"name": "instance", "label": "Instance", "type": "choice", "of": "instances"}]},
+    "env.deploy": {"name": "Deploy", "does": "asks for a release", "on": "environment", "flow": "careful",
+                   "needs": "request"},
+    "env.probe": {"name": "Probe", "does": "looks at it", "on": "environment", "flow": "probe"},
+    "proj.tidy": {"name": "Tidy", "does": "tidies the project", "on": "project", "flow": "tidy"},
+}
+
+
+def make_repo(base: Path, record: str) -> Path:
+    origin, repo = base / "origin.git", base / "demo"
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
+    git("init", "-q", "-b", "main", str(repo), cwd=base)
+    for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        git("config", key, value, cwd=repo)
+    (repo / ".factory.toml").write_text('\n[agent]\ncommand = ["true"]\n' + DEPLOY.format(record=record))
+    (repo / ".factory/processes").mkdir(parents=True)
+    for pid, process in FLOWS.items():
+        (repo / f".factory/processes/{pid}.json").write_text(json.dumps(process))
+    (repo / ".factory/blocks").mkdir()
+    (repo / ".factory/blocks/look.toml").write_text('kind = "agent"\nname = "Look"\ndoes = "Looks."\n'
+                                                    'skill = "look"\nruns_in = ["engine"]\n')
+    (repo / ".claude/skills/look").mkdir(parents=True)
+    (repo / ".claude/skills/look/SKILL.md").write_text("---\nname: look\ndescription: x\n---\n")
+    (repo / ".factory/actions.toml").write_text('[env.restart]\nstaging = "careful"\n')
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
+    git("remote", "add", "origin", str(origin), cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    return repo
+
+
+class Engine:
+    """A stand-in Temporal client: it keeps every workflow started, and every one terminated."""
+
+    def __init__(self) -> None:
+        self.started: list[tuple[str, Any]] = []
+        self.terminated: list[str] = []
+
+    async def start_workflow(self, fn: Any, inp: Any, id: str, **_: Any) -> None:  # noqa: A002
+        self.started.append((id, inp))
+
+    def get_workflow_handle(self, workflow_id: str) -> Any:
+        engine = self
+
+        class Handle:
+            async def terminate(self, reason: str = "") -> None:
+                engine.terminated.append(workflow_id)
+        return Handle()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
+                                           "FACTORY_RUNS_DB": str(self.base / "runs.db"),
+                                           "FACTORY_TASKS_DB": str(self.base / "tasks.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        real = sdlc.load_catalog
+
+        def with_env_actions(*a, **kw):  # noqa: ANN002,ANN003,ANN202
+            catalog = real(*a, **kw)
+            catalog.actions = {**catalog.actions, **ACTIONS}
+            return catalog
+        patch = mock.patch.object(sdlc, "load_catalog", with_env_actions)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def settings(self, record: str = "github-deployments", unattended: bool = True) -> EngineSettings:
+        repo = make_repo(self.base, record)
+        return EngineSettings(repos=(str(repo),), time_zone="UTC", unattended=unattended)
+
+
+class ActionPlanTest(Base):
+    def test_an_environment_action_runs_its_flow_on_a_named_environment_with_its_instances(self):
+        settings = self.settings()
+        p = actions.plan(settings, PROJECT, "env.restart", "production", given={"instance": "eu"})
+        self.assertEqual((p.refused, p.target, p.subject, p.flow), ("", "environment", "production", "restart"))
+        self.assertEqual(p.inputs[0].options, (("eu", "eu"), ("us", "us")))
+        refused = actions.plan(settings, PROJECT, "env.restart", "production", given={"instance": "default"})
+        self.assertEqual(refused.refused, "Instance: one of eu, us")
+        # bound by the environment's name: staging runs the careful flow
+        self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "staging").flow, "careful")
+        self.assertIn("acts on an environment: name it", actions.plan(settings, PROJECT, "env.restart").refused)
+
+    def test_an_environment_the_deploy_section_lacks_is_refused(self):
+        p = actions.plan(self.settings(), PROJECT, "env.restart", "qa")
+        self.assertEqual(p.refused, "local/demo's [deploy] names no environment 'qa' (it has staging, production)")
+
+    def test_a_flow_that_doesnt_take_the_environment_is_refused(self):
+        p = actions.plan(self.settings(), PROJECT, "env.restart", "staging", flow="restart")
+        self.assertIn("flow `restart` doesn't take an environment (staging)", p.refused)
+
+    def test_needs_is_checked_against_the_environments_record(self):
+        self.assertEqual(actions.plan(self.settings(), PROJECT, "env.deploy", "production").refused, "")
+
+    def test_a_record_that_takes_no_requests_refuses_what_needs_one(self):
+        p = actions.plan(self.settings(record="factory-engine"), PROJECT, "env.deploy", "production")
+        self.assertEqual(p.refused, "its deploy record (factory-engine) can't take a deploy request")
+
+    def test_a_task_action_needs_the_tracker_an_environment_action_does_not(self):
+        settings = self.settings()
+        self.assertIn("no task 7", actions.plan(settings, PROJECT, "task.start", "7").refused)
+        self.assertIn("keeps no tasks in a tracker yet",
+                      actions.plan(settings, PROJECT, "task.create", given={"title": "x"}).refused)
+        self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "production").refused, "")
+
+    def test_an_environment_keeps_back_only_the_same_flow_on_it(self):
+        settings = self.settings()
+        runlog.start(PROJECT, "/x", "careful", target="environment", subject="production", executor="engine")
+        self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "production").refused, "")  # not exclusive
+        runlog.start(PROJECT, "/x", "restart", target="environment", subject="production", executor="engine")
+        busy = actions.plan(settings, PROJECT, "env.restart", "production")
+        self.assertEqual(busy.refused, "Restart is running on production; it finishes first")
+        self.assertEqual((busy.running.process, busy.running_name), ("restart", "Restart"))
+        self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "staging").refused, "")
+
+    def test_the_spend_switch_off_holds_agent_steps_and_refuses_nothing(self):
+        settings = self.settings(unattended=False)
+        p = actions.plan(settings, PROJECT, "env.probe", "production")
+        self.assertEqual((p.refused, p.spends, p.spend_switch, p.held_for_spend), ("", True, False, True))
+        light = actions.plan(settings, PROJECT, "env.restart", "production")
+        self.assertFalse(light.held_for_spend)  # no agent step: nothing to hold
+
+    def test_the_workflow_key_is_the_subject(self):
+        p = actions.plan(self.settings(), PROJECT, "env.restart", "production")
+        self.assertEqual(actions.workflow_key(p), "environment-production")
+
+
+class StartTest(Base):
+    """Every start of a run passes the one check; a trigger's run with agents doesn't start with the switch off; an
+    open run can be stopped; an event a person sends is that person's."""
+
+    def run_flow(self, settings: EngineSettings, process: str, *args: Any, **kw: Any) -> Engine:
+        engine = Engine()
+        asyncio.run(ops.run_flow(engine, settings, settings.repos[0], process, *args, **kw))  # type: ignore[arg-type]
+        return engine
+
+    def test_a_run_by_hand_on_a_missing_environment_or_one_the_flow_doesnt_take_never_starts(self):
+        settings = self.settings()
+        with self.assertRaisesRegex(ops.OpError, "names no environment 'qa'"):
+            self.run_flow(settings, "restart", "environment", "qa")
+        with self.assertRaisesRegex(ops.OpError, "doesn't take an environment \\(staging\\)"):
+            self.run_flow(settings, "restart", "environment", "staging")
+        [(_, inp)] = self.run_flow(settings, "restart", "environment", "production", who="desk").started
+        self.assertEqual((inp.target, inp.subject, inp.who, inp.person), ("environment", "production", "desk", True))
+
+    def test_run_once_now_runs_as_its_schedule_would(self):
+        [(_, inp)] = self.run_flow(self.settings(), "nightly", schedule=0).started
+        self.assertEqual((inp.target, inp.subject, inp.trigger), ("environment", "staging", "manual"))
+        with self.assertRaisesRegex(ops.OpError, "no schedule 3"):
+            self.run_flow(self.settings_again(), "nightly", schedule=3)
+
+    def settings_again(self) -> EngineSettings:
+        return EngineSettings(repos=(str(self.base / "demo"),), time_zone="UTC")
+
+    def test_a_triggers_run_with_agents_doesnt_start_with_the_switch_off_and_says_why(self):
+        settings = self.settings()
+        install.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        install.SETTINGS.write_text("unattended = false\n")  # the tests' own engine.toml (tests/__init__.py)
+        self.addCleanup(install.SETTINGS.unlink)
+        ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="watch")
+        got = asyncio.run(flow_acts.FlowActivities(None, settings).flow_start(  # type: ignore[arg-type]
+            FlowInput(ref=ref, trigger="event", event="rollout.failed", target="environment", subject="production",
+                      who="factory")))
+        self.assertFalse(got.ok)
+        self.assertIn("the spend switch is off", got.reason)
+        [run] = runlog.runs(PROJECT, "watch")
+        self.assertEqual((run.result, run.trigger, run.subject, run.says),
+                         ("skipped", "event", "production", got.reason))
+
+    def test_an_open_run_is_stopped_where_it_is(self):
+        settings = self.settings()
+        run = runlog.start(PROJECT, "", "restart", target="environment", subject="production", executor="engine",
+                           workflow="flow/local/demo/restart/environment-production")
+        runlog.begin(run.id, "approve")
+        said = ops.stop_preview(settings, run.id)
+        self.assertEqual((said["on"], said["at"]), ("environment production", "approve"))
+        engine = Engine()
+        asyncio.run(ops.stop_run(engine, settings, run.id, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(engine.terminated, ["flow/local/demo/restart/environment-production"])
+        got = runlog.get(run.id)
+        self.assertEqual((got.result, got.steps[-1].result), ("stopped", "stopped"))
+        with self.assertRaisesRegex(ops.OpError, "has ended"):
+            ops.stop_preview(settings, run.id)
+
+    def test_an_event_a_person_sends_starts_runs_recorded_as_theirs(self):
+        settings = self.settings()
+        engine = Engine()
+        asyncio.run(flow_acts.emit(engine, settings, EmitInput(  # type: ignore[arg-type]
+            event="rollout.failed", repo=settings.repos[0], data={"environment": "production", "pr": "9"},
+            who="token:ops", person=True)))
+        got = {inp.ref.process: inp for _, inp in engine.started}
+        self.assertEqual(sorted(got), ["restart", "watch"])
+        self.assertEqual((got["watch"].who, got["watch"].person, got["watch"].subject),
+                         ("token:ops", True, "production"))
+
+
+class ConfirmTest(Base):
+    """The Desk's confirm page and its way back, for any target: the page its target names, never one target's."""
+
+    def desk(self, settings: EngineSettings) -> Any:
+        from engine.desk import repos
+        from engine.desk.server import Desk
+
+        desk = Desk(load_settings=lambda: settings, github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        return desk
+
+    def test_an_environments_and_the_projects_act_go_back_to_their_targets_pages(self):
+        from engine.desk import act_pages
+
+        settings = self.settings()
+        desk = self.desk(settings)
+        page = desk.confirm({"action": "act", "project": PROJECT, "act": "env.restart", "environment": "production"},
+                            settings, "f").body
+        self.assertIn("Restart: production?", page)
+        self.assertIn('name="environment" value="production"', page)
+        self.assertIn('value="/production/project?project=local%2Fdemo"', page)  # back: the target's page
+        page = desk.confirm({"action": "act", "project": PROJECT, "act": "proj.tidy"}, settings, "f").body
+        self.assertIn('value="/projects"', page)
+        refused = desk.confirm({"action": "act", "project": PROJECT, "act": "nope", "environment": "production"},
+                               settings, "f")
+        self.assertEqual(refused.status, 409)
+        self.assertIn("/production/project?project=local%2Fdemo", refused.body)  # the error goes back there too
+        plan = actions.plan(settings, PROJECT, "proj.tidy")
+        acted = actions.Acted(plan=plan, workflow_id="w")
+        self.assertEqual(desk.after("act", {"back": ""}, acted, settings),
+                         "/projects?" + "done=act&flow_name=Tidy&what=Tidy")  # a `?`, not a bare `&`
+        self.assertEqual(act_pages.with_query("/backlog?project=x#c", {"done": "act"}),
+                         "/backlog?project=x&done=act")
+
+
+class PromptTest(unittest.TestCase):
+    def test_what_started_an_event_run_keeps_every_subject_but_its_own(self):
+        run = runlog.Run(id="r", project=PROJECT, root="", process="watch", target="environment",
+                         subject="production", who="factory", session="", executor="engine", billing="plan",
+                         started="", event="rollout.failed", data={"environment": "production", "task": "7",
+                                                                   "run": "x"})
+        self.assertEqual(flow_acts.started_by(run), "\n\nStarted by rollout.failed: task 7")
+
+
+class TokenKindTest(unittest.TestCase):
+    def test_a_token_is_a_persons_or_a_scripts_and_what_it_starts_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = EngineSettings(state=Path(tmp))
+            mine, theirs = tokens.make(settings, "laptop", "act", "person"), tokens.make(settings, "ci", "act", "script")
+            self.assertEqual([(t.name, t.kind) for t in tokens.listed(settings)],
+                             [("ci", "script"), ("laptop", "person")])
+            self.assertTrue(tokens.check(settings, mine).person)
+            self.assertFalse(tokens.check(settings, theirs).person)
+            with self.assertRaises(tokens.TokenError):
+                tokens.make(settings, "x", "act", "robot")
+            with self.assertRaises(tokens.TokenError):
+                tokens.make(settings, "x", "act", "machine")  # a machine's kind is a joined machine's only
+
+    def test_the_store_is_named_by_its_schema_and_another_schemas_file_is_never_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = EngineSettings(state=Path(tmp))
+            other = Path(tmp) / "api.db"
+            other.write_bytes(b"not this schema's")
+            token = tokens.make(settings, "laptop", "read", "person")
+            self.assertEqual(sorted(p.name for p in Path(tmp).glob("api*.db")),
+                             ["api.db", f"api.v{tokens.SCHEMA_VERSION}.db"])
+            self.assertEqual(other.read_bytes(), b"not this schema's")
+            self.assertEqual(tokens.check(settings, token).kind, "person")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -28,7 +28,9 @@ history. The factory changes a product only through pull requests; it never talk
 Not `temporal server start-dev`: it keeps no history, and a product's dev script may stop every `start-dev` on the
 machine (FamilyOffice's `start_all.sh` does). Only host ports change, never the container's; ports and versions are
 settings in `~/.config/software-factory`. `factory engine install | start | stop | status | upgrade` manages the
-set, and `status` names any port already taken. The standard-library `factory` CLI never imports the engine: for
+set, and `status` names any port already taken. `factory engine backup` keeps one archive (Temporal's databases, the
+state, `engine.toml`; never a token) and `uninstall` removes every piece of the set after one; leaving a machine is
+[machines.md](machines.md). The standard-library `factory` CLI never imports the engine: for
 engine commands it runs the engine's own virtualenv (`<venv>/bin/python -m engine.cli …`), which uses
 `factory_runtime`.
 
@@ -66,7 +68,7 @@ engine/                        its own pyproject + lockfile: factory-runtime (..
 A thin durable loop over the same state machine a developer's session uses (`sfactory/flow.py` `advance`, read in
 the `flow_next` activity), so what runs next (retries, a person's answer, the end) has one owner. Every step reads
 the project from its default branch as fetched, so a run follows what is merged (D-14). The run itself is a row in
-the run log (`sfactory/runlog.py`, `runs.db`), not Temporal state.
+the run log (`sfactory/runlog.py`, `runs.v<schema>.db`), not Temporal state.
 
 Workflow ID `flow/<repo>/<process>/<key>`: `manual-<8 hex>` by hand, `schedule-<n>` from a schedule (Temporal
 appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` for an answer. Reuse policy
@@ -76,11 +78,12 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 
 | Step | Activity | Timeouts / retries | Safe to repeat because |
 |------|----------|--------------------|------------------------|
-| start | `flow_start` | 2 min, 3 attempts | fetches the default branch; ends the run `skipped` with the reason when the repo isn't opted in, the flow doesn't run in the engine, the spend switch is off or a hard budget is over; otherwise opens the run in the run log |
+| start | `flow_start` | 2 min, 3 attempts | fetches the default branch; ends the run `skipped` with the reason when the repo isn't opted in, the flow doesn't run in the engine or doesn't take the subject (`targets.check`), a schedule's or an event's run has agent steps and the spend switch is off (recorded in the run log with why), a hard budget is over, or an open run keeps it back (`runlog.busy`, checked with the insert); otherwise opens the run in the run log with its target, subject, who, trigger and workflow |
 | prepare | `prepare_worktree` | 35 min (the repo's own setup may take 30), heartbeats, 3 attempts, `WAIT_CANCELLATION_COMPLETED` | runs in a child process killed as a group on cancel (setup included); a complete worktree on the run's branch is reused, anything else at that path is replaced; a stale agent left in it is stopped first; a failure a retry can fix (network, a flaky setup) raises and is retried, while not opted in or an invalid config ends the run |
 | next | `flow_next` | 2 min, 3 attempts | read only: the next step (with an agent step's prompt, model and time budget) or `done` |
+| spend switch | `flow_hold` | 2 min, 3 attempts | before every agent step: reads the switch; off, the run log marks the run held (`held = "spend"`) and the workflow waits for the `spend_on` signal (`ops.release_held`, sent when the switch turns on) or reads it again every 30 minutes; on, the hold is cleared |
 | agent step | `flow_begin` → `run_agent_session` → `flow_end` | begin/end 2 min, 3 attempts; the session: start-to-close = the step's `budget_minutes` (default 30), schedule-to-close = budget + 30 min, heartbeat timeout 3 min, 2 attempts, `WAIT_CANCELLATION_COMPLETED`; non-retryable: `AgentFailed` (the agent exited non-zero), `AgentMissing` | begin checks the run's cost cap (`limits.budget_usd`) and runs `before` actions; end runs `after` actions and records the result in the run log; one session per worktree (an exclusive lock); the pidfile records pid and start time, so a stale agent is stopped and a reused pid never is |
-| check / command | `flow_exec` | 2 h, 3 attempts | each command has its own timeout |
+| check / command | `flow_exec` | 2 h, 3 attempts | each command has its own timeout; a production block runs no command: the activity checks the safety rule, then asks the deploy record through engine/production.py (a release starts its rollout on this engine, whose gates still ask); that it is acting is recorded first, so a retried attempt never acts twice, and a failure is said in the step's result |
 | event step | `flow_emit` | 2 min, 3 attempts | starts every flow listening for the event, one level deeper (section 5) |
 | human step | `flow_wait` | 2 min, 3 attempts | opens the step in the run log and the workflow ends (below); asking again changes nothing |
 | deliver | `deliver_report` | 5 min, 5 attempts, backoff | once, when the run had an agent step: collects the run's digest and sends it (`[report] with`); a report that can't be sent never changes the run's result. PRs are opened by the agent's skill through the repo's own landing |
@@ -147,6 +150,13 @@ two minutes while some flow listens for a GitHub event (and deleted when none do
 starts with the event's data; a chain of flows starting each other stops at the catalog's `chain_depth`. The events
 and their data: [factory-sdlc.md](../factory-sdlc.md).
 
+**Production events** come from delivery control (below and [deployments.md](deployments.md) §4): each minute it
+reads the products some flow listens to production for and sends `production.down`, `production.degraded`,
+`rollout.failed` and `release.paused` once per change, with what it saw and what it hasn't sent yet kept in
+`<state>/production-events.v1/` (at least once, deduplicated by each event's id: `emit` starts a listening flow once
+per id), so neither the next turn nor a restart sends one twice (`engine/watch.py`). Delivery control runs while a project's
+[deploy] takes requests or such a flow listens.
+
 **CI control** is the schedule `ci/control`, running `CiControl` every minute while some served project declares
 `[ci]` (kept when a project can't be read, deleted when none declares it): for each such project it routes CI by its
 order of targets and re-runs what is stuck ([factory-ci.md](../factory-ci.md)). It starts no agent session, so the
@@ -197,7 +207,8 @@ already ended, so it holds no build.
   failed agents; sleep detection and when a sleep excuses a timeout.
 - **Flows in the engine**, against a local Temporal server with a Pinned worker set Current: a run that waits for a
   person and goes on after the answer; a rejection; events reaching listeners and a chain stopped at its depth; the
-  spend switch off starting nothing; a merged PR read from GitHub starting its flow once; `schedule:` triggers
+  spend switch off holding a run at its agent step until it is on (and, on a time-skipping server, the signal and
+  the recheck that makes up for a missed one); a merged PR read from GitHub starting its flow once; `schedule:` triggers
   becoming schedules; three failures in a row pausing them.
 
 ## Sources

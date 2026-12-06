@@ -90,8 +90,8 @@ PRICES: list[tuple[str, Price]] = [
 DEFAULT_PRICE: Price = (3, 15, 3.75, 6, 0.30)
 CHEAPER_TIER_SAVING = 0.6  # share of cost a move one tier down saves (top tier to mid tier at list prices)
 
-# Runtime usage, one JSON object per line. Required: ts, model. Everything else defaults as shown. v2 added
-# `department` and `process`; a v1 line (without them) is still read.
+# Runtime usage, one JSON object per line. Required: ts, model. Everything else defaults as shown; a call that names
+# no department is unassigned. A line of a schema newer than this reader is refused.
 RUNTIME_SCHEMA = 2
 RUNTIME_FIELDS = {
     "v": "schema version, 2 (optional)",
@@ -99,8 +99,8 @@ RUNTIME_FIELDS = {
     "kind": "llm_call | agent_job (default llm_call)",
     "agent": "who made the call (agent, department or service name)",
     "task": "what it was for (job type, caller, workflow type)",
-    "department": "the app's own department that owns the agent (from its org declaration); v2",
-    "process": "the process or workflow the call ran in, if any; v2",
+    "department": "the app's own department that owns the agent (from its org declaration), if any",
+    "process": "the process or workflow the call ran in, if any",
     "run_id": "groups the calls of one job, session or workflow run (optional)",
     "model": "the model that answered",
     "input_tokens": "int, default 0",

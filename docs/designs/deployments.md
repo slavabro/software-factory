@@ -184,29 +184,70 @@ and the environment's deployer, watching for them, does the work and posts **sta
 The record is a provider behind an interface (`Record.read`, `Record.request`), so another forge, or the factory's
 own store for products off GitHub, can be added without touching the pages.
 
+**Flows operate production** (the principal, 2026-12-06: "the flows are the main conceptual business block for the
+systems operations"). A flow pauses, resumes or asks for a release only through the factory's production blocks
+(`factory:production-pause`, `-resume`, `-request`), which call the same functions as the page's buttons, and only in
+a run a person started or once a person approved a step of it; no script of a project's may change production
+([factory-sdlc.md](../factory-sdlc.md), Production blocks). A flow's release request is no person's yes to its first
+wave: a wave whose gate asks still waits for a person's yes, as for a release delivery control starts. A person's
+yes comes through the Desk (signed in) or a person's API token; the API's production actions refuse a script's
+token. Inside a flow, `$FACTORY_FLOW_RUN` and the agents' deny rules keep a step from answering or changing
+production by accident or by a prompt injection; they are not a security boundary, since steps run as the user,
+unsandboxed, and code a step writes and runs can get around them. The CLI on the engine's machine outside a flow
+counts as a person, so an agent session someone runs there by hand has that person's reach
+([factory-sdlc.md](../factory-sdlc.md), Who counts as a person). **Production's changes are
+events:** delivery control
+sends `production.down`, `production.degraded`, `rollout.failed` and `release.paused` once per change (debounced, with
+a cool-down, and none while the last one's run is open), each naming its environment, so a flow can start on them (`{"event": "rollout.failed", "on": "environment"}`). The factory's
+`incident` flow writes up an incident from the environment's facts, holds releases if asked once its report is
+approved, and lands the report as a PR; a project binds it to these events in its own copy. This adds no alerting:
+production stays watched by the product when the factory is down.
+
 ## 5. On the Desk
 
 - **Production** (`/production`): one sentence from the data, then one row per product and environment. When there
   are several instances they fold into the row ("5 instances: 1 on #48, 4 on #47; all healthy"), and the row opens
   to them. Columns: release and age, where it runs, health with its age, next release and what it waits for.
-- **One product** (`/production/<owner>/<repo>`), in the three layers:
+- **One product** (`/production/project?project=<owner>/<repo>`): a production console, an environment at a time.
   1. **The decision:** "Production runs #205 on Home MacBook Pro, healthy (read 20 s ago). #206 ships by itself
      within a minute."
-  2. **The meaning:**
-     - the lane: main → gate → each environment, each with its instances and the waves in progress;
-     - the instances (release, place, health);
-     - the services and their data facts;
-     - the last rollout as progress;
-     - the rollout history with its place;
-     - each environment's next release, and how releases reach it: where they come from and each policy setting
-       with what it means, changed through "Change…" (form → before → after → PR);
-     - findings.
-  3. **The mechanics,** folded: record, delivery control, record names, health checks.
+  2. **Where it stands,** one strip per environment (label, figure, note), each state a word and a shape:
+     - **Serving:** its health (Healthy, Degraded, Down, Not checked; Unknown when the read failed or is stale,
+       with the last value and its age), the services that aren't healthy, when it was read, and the app's address;
+       down or degraded points at the machine too;
+     - **Releases,** apart from Serving so "Rolling out" never hides "Degraded": Rolling out (wave n of m), Waits for
+       you, Releases paused (why; the app keeps serving), Held, Ships next, Up to date;
+     - **Running:** the release by its title, its PR a small link under it, and since when;
+     - **Machine:** one word on the fleet machine it runs on (OK, Overloaded, Silent for 5 min, Never reported: the
+       same words Fleet uses, from one function) and its name, linked to Fleet, which owns its numbers;
+     - **Agent spend, last 7 days:** the factory's agent spend on the project over the last 7×24 hours against the
+       7×24 hours before (▲/▼ and a word), linked to Costs; never its hosting.
+  3. **Its actions** in one bar under the strip, one primary by its state: "Resume…" when releases are paused (the
+     whole environment); "Roll back to #N…" when it is down or degraded and its release went live within the bake
+     time; "Release #N…" when the next release waits for a yes; else none. The rest stay quiet. With several
+     instances, each instance's pause and roll back are on its row.
+  4. **Running now,** only when something runs: the rollout (its wave, with the yes a waiting wave needs) and the
+     flow runs open on the project, each by its flow and step, "Waits for you" or "Running".
+  5. **Flows on this environment** (`ProductView.flows`, read by `production.environment_flows` as a reading behind
+     the page): every catalog action on an environment whose flow takes this one (Write up an incident), then every
+     flow of the project's that a person may run on it (a manual trigger `on = "environment"` whose filter lets it
+     in) and no action names, started through `environment.run`. Each row: its name and what it does, its last run
+     here (a word and a shape, linked to the run, and when), whether it runs agents, whether it touches production,
+     and **Start…**, quiet, to the act confirm page (its inputs and what will happen); or, in its place, why it can't
+     start now (already running, its record can't do what it needs, the flow doesn't take it), and a note when its
+     agents will wait for the spend switch. A new flow on an environment shows with no change to the page; a read
+     that fails is Unknown, with why.
+  6. Then the instances (when there are several), the rollout history, how releases reach each environment (each
+     policy setting with what it means, changed through "Change…": form → before → after → PR), the findings, and
+     the mechanics folded: the commits each instance runs, the record, delivery control, record names, addresses and
+     health checks.
 - **Machines** are the Fleet page's (fleet.md `/fleet`). This page links to them.
 - **A move** is read off the history, because each rollout keeps its place. During a cutover the instance shows two
   places, serving and warming.
-- **A release on a page** is its tag, with its PR beside it ("v2026.12.05-1 · #205"). Until a product tags releases,
-  it is its PR and commit ("#205 `a0d2903`"), and the findings say why.
+- **A release on a page** is its title, with its PR ("#205") as a small link beside it; its PR alone when its title
+  isn't known. A commit is only a link's target or a technical detail, never the name shown (a deployer's words that
+  quote a commit read with its PR, and words that only restate the outcome are dropped). A release with no PR is its
+  short commit, linked to the commit. A replaced rollout says by what.
 - **One way to draw a run:** CI runs, flow runs, rollouts and the factory's own upgrades all use one
   `ui.progress(steps)` (name, state, time, an optional gate), the "same chain everywhere" of F-69.
 

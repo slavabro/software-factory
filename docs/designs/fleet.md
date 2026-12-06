@@ -5,7 +5,7 @@ generic and scalable? rethink … from first principles", then "rethink also oth
 file] in version control? the machines should reach each other in a configurable manner … the connectivity part should
 be solved outside the system". This design sets the identities that every other part of the factory names things by.
 [platform.md](platform.md) is the service, API and readings it is built on; [deployments.md](deployments.md) builds
-on both.
+on both. Setting a machine up and taking it out of service: [machines.md](machines.md).
 
 ## 1. What is wrong today
 

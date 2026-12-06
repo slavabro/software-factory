@@ -63,7 +63,7 @@ def _label(version: str, known: dict[str, tuple[str, str]]) -> tuple[str, str]:
 def decide(p: production.ProductView, now: float | None = None) -> list[Next]:
     """Each environment's next release, in `order`. Reads only what the view holds: nothing is fetched here."""
     record = production.RECORDS[p.deploy.record]
-    if not record.takes_requests:
+    if "request" not in record.can:
         return [Next(e.name, ELSEWHERE, "the factory deploys itself, from its Engine page")
                 for e in p.deploy.environments]
     at = time.time() if now is None else now
@@ -148,7 +148,8 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
         return Next(name, HELD, f"{label} already went out here ({how}); {then}", version, label, title, True)
     if any(v.paused is not None and v.paused.value is None for v in views):
         return Next(name, UNKNOWN, "whether it is paused can't be read", version, label, title)
-    paused = [f"{v.instance.key}: {v.paused.value}" for v in views if v.paused is not None and v.paused.value]
+    paused = [f"{v.instance.name}: {v.paused.value}" if len(views) > 1 else v.paused.value
+              for v in views if v.paused is not None and v.paused.value]
     if paused:
         return Next(name, PAUSED, f"{label} waits: paused ({'; '.join(paused)})", version, label, title)
     if deploy_policy.alone(env.gate):
@@ -162,7 +163,7 @@ def ships_alone(deploy: Any) -> bool:
 
 
 def _wanted(project: str, deploy: Any) -> bool:
-    return bool(production.RECORDS[deploy.record].takes_requests) and ships_alone(deploy)
+    return bool("request" in production.RECORDS[deploy.record].can) and ships_alone(deploy)
 
 
 async def _runs(client: Any, p: production.ProductView) -> dict[str, Reading[Any]]:
@@ -187,7 +188,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
         except Exception:  # noqa: BLE001 — offline: the last fetched branch stands, as for every action
             pass
     await asyncio.gather(*(fetch(root) for root in settings.repo_paths() if root.is_dir()))
-    prod = await asyncio.to_thread(production.read, settings, readings, None, _wanted)
+    prod = await asyncio.to_thread(production.read, settings, readings, None, _wanted, False)
     said = []
     for p in prod.products:
         if p.problem:
@@ -201,7 +202,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
                         if key == p.project or (isinstance(key, tuple) and key[0] == p.project):
                             kept.forget(key)
                 again = await asyncio.to_thread(production.read, settings, readings, None,
-                                                lambda project, d: project == p.project)
+                                                lambda project, d: project == p.project, False)
                 fresh = next(iter(again.products), None)
                 due = [n for n in decide(replace(fresh, rollouts=await _runs(client, fresh)))
                        if n.state == SHIPS] if fresh is not None and not fresh.problem else []

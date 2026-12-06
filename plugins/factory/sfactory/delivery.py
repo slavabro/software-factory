@@ -4,6 +4,7 @@ mechanism, never a policy: where a product deploys, how its PRs merge and what i
     open_pr(cfg, run, ...)            push the run's branch and open its PR, or update the one that is open
     publish_release(cfg, run, ...)    once the run's PR has merged, create or update the release with notes
     add_to_file(root, src, target)    put a kept file at the top (below the title) or the bottom of a repo file
+    named_in(folder, run)             a file in a folder, named after the day and what the run acts on
     record_body(run)                  the run's record as a PR body: steps, commits, files by kind
 
 `factory step open-pr|publish-release|add-to-file` runs them as a flow's script step, reading the step's inputs
@@ -75,7 +76,7 @@ def record_body(run: runlog.Run) -> str:
             left.append("kept " + ", ".join(k["name"] for k in o["kept"]))
         attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
         rows.append(f"| {s.step}{attempt} | {s.result or 'open'} | {'; '.join(left).replace('|', '/') or '—'} |")
-    lines = [f"Run `{run.id}` of **{run.process}**" + (f" for {run.task}" if run.task else "") + ".", "",
+    lines = [f"Run `{run.id}` of **{run.process}**" + (f" for {run.subject}" if run.subject else "") + ".", "",
              "| Step | Result | What it left |", "|---|---|---|", *rows]
     if files:
         lines += ["", f"**Files** ({outputs.tally_words(list(files.values()))}):"]
@@ -114,7 +115,7 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
                    *(["--title", title] if title else [])], root)
             return {"number": found["number"], "url": found["url"], "branch": branch, "updated": True}
         if not title:
-            title = (f"{run.process}: {run.task}" if run and run.task
+            title = (f"{run.process}: {run.subject}" if run and run.subject
                      else _must(["git", "log", "-1", "--format=%s", branch], root).strip())
         made = _must([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
                       "--body-file", str(body_file), *(["--draft"] if draft else [])], root)
@@ -149,10 +150,11 @@ def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, 
                     branch: str = "", gh: str = "gh", poll: float = POLL_SECONDS, clock: Any = time) -> dict[str, Any]:
     """Once the run's PR has merged, the release `tag` on the default branch with `notes` as its text: created, or
     its notes replaced when it exists."""
-    tag = (tag or (run.task if run else "")).strip()
+    tag = (tag or (run.data.get("tag", "") if run else "")).strip()
     if not TAG.fullmatch(tag):
-        raise DeliveryError(f"`{tag}` is not a tag: give the input `tag` (e.g. v1.4.0), or start the run with it as "
-                            "its task")
+        raise DeliveryError(f"`{tag}` is not a tag: give the step's input `tag` (e.g. v1.4.0), or start the run with "
+                            "it as its data (`factory sdlc run start … --data tag=v1.4.0`, `factory engine flow run "
+                            "… --data tag=v1.4.0`)")
     if not notes.is_file():
         raise DeliveryError(f"no notes at {notes}")
     root = cfg.root
@@ -169,6 +171,17 @@ def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, 
 
 
 # ---- Add to a file ------------------------------------------------------------------------------------------------
+
+def named_in(folder: str, run: runlog.Run | None, today: str = "") -> str:
+    """A file in `folder` (always a folder, with or without its trailing /) for this run: `<YYYY-MM-DD>-<the run's
+    subject, else its flow>.md` (an incident report on production: docs/incidents/2026-12-06-production.md). A second
+    one that day goes at the top of the same file."""
+    import datetime as dt
+
+    day = today or dt.date.today().isoformat()
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", (run.subject or run.process) if run else "notes").strip("-") or "notes"
+    return f"{folder.rstrip('/')}/{day}-{name}.md"
+
 
 def add_to_file(root: Path, src: Path, target: str, at: str = "top") -> Path:
     """Put `src`'s text into the repo file `target` (created when missing): at the top, below a leading `# ` title,

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -206,10 +207,20 @@ def _prompt(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
     return (
         "You write the brief a person reads before deciding on a software change. Use only what is below; say "
         "\"Not applicable\" for anything the change doesn't touch. Plain words, short lines, no colour words.\n\n"
-        f"Task: {run.task or 'none given'} (flow {run.process})\nSteps so far:\n{steps or '- none'}\n"
+        f"Acts on: {run.about or 'the project'} (flow {run.process})\nSteps so far:\n{steps or '- none'}\n"
         f"Files: {outputs.tally_words(rec['files']) or 'none'}\n{diff}{texts}\n\n"
         "Reply with one JSON object and nothing else, with these keys (each value Markdown text):\n"
         + "\n".join(f"- {k}: {v}" for k, v in keys.items()))
+
+
+WRITER_TOOLS = ("Read", "Glob", "Grep")  # the brief writer's only tools: it reads, and replies on stdout
+
+
+def writer_env(run: runlog.Run) -> dict[str, str]:
+    """The brief writer's environment: the caller's, marked as a step of the run (flow.IN_FLOW)."""
+    from .flow import IN_FLOW
+
+    return {**os.environ, IN_FLOW: run.id}
 
 
 def _parse(reply: str) -> dict[str, Any]:
@@ -233,10 +244,13 @@ def written(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
     if path.is_file():
         return json.loads(path.read_text()), ""
     prompt = _prompt(project, run, rec, kept, form)
-    argv = runner.agent_argv(project.cfg, prompt, project.catalog.models[-1])
+    # it reads what the run left and replies with the brief: no Bash, and it runs as a step of the run, so the CLI
+    # refuses it an answer even if what it reads tells it to give one
+    argv = runner.agent_argv(project.cfg, prompt, project.catalog.models[-1], tools=list(WRITER_TOOLS),
+                              deny=("Bash",))
     try:
         done = subprocess.run(argv, cwd=run.root if Path(run.root).is_dir() else None, capture_output=True,
-                              text=True, timeout=WRITTEN_TIMEOUT)
+                              text=True, timeout=WRITTEN_TIMEOUT, env=writer_env(run))
         if done.returncode:
             return {}, f"the agent exited {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}"
         texts = _parse(done.stdout)
@@ -255,10 +269,14 @@ def answer_command(run: runlog.Run, step: str) -> str:
     return f"factory sdlc run answer {run.id} {step} OUTCOME --repo {run.root}"
 
 
+SPEND_OFF = "not written: the spend switch was off when the decision opened (its written views are an agent pass)"
+
+
 def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = True,
-          records: list[Any] | None | bool = True) -> dict[str, Any]:
-    """The brief for the decision `step` of `run`. `write=False` leaves the written views out (no agent pass);
-    `records`: the run's usage records for Cost (True: read them; None: no Cost)."""
+          records: list[Any] | None | bool = True, unwritten: str = "") -> dict[str, Any]:
+    """The brief for the decision `step` of `run`. `write=False` leaves the written views out (no agent pass), and
+    `unwritten` says why on each of them and in the brief (SPEND_OFF); `records`: the run's usage records for Cost
+    (True: read them; None: no Cost)."""
     from . import flow
 
     plan = flow.plan(project, run.process)
@@ -271,7 +289,8 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
     root = Path(run.root)
     form = templates.resolve(project.dir, review["form"]) if review["form"] else None
     wants_written = any(project.catalog.views[v]["made"] == "written" for v in review["views"]) or form is not None
-    texts, why = written(project, run, rec, kept, form) if write and wants_written else ({}, "")
+    texts, why = (written(project, run, rec, kept, form) if write and wants_written
+                  else ({}, unwritten if wants_written else ""))
     used = _records(run) if records is True and "cost" in review["views"] else (records or None)
     views = []
     for vid in review["views"]:
@@ -305,7 +324,8 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
     open_step = run.open_step
     return {
         "run": run.id, "project": run.project, "process": run.process,
-        "name": str(project.processes[run.process].get("name", run.process)), "task": run.task,
+        "name": str(project.processes[run.process].get("name", run.process)),
+        "target": run.target, "subject": run.subject,
         "executor": run.executor, "step": step, "step_name": entry["name"], "asks": entry.get("asks", "always"),
         "shows": entry.get("shows", ""), "since": open_step.begun if open_step and open_step.step == step else "",
         "set": review["set"], "set_name": review["set_name"], "detail": review["detail"], "head": rec["head"],
@@ -332,7 +352,7 @@ def load(run_id: str, step: str) -> dict[str, Any] | None:
 
 def text(brief: dict[str, Any]) -> str:
     """The brief for a terminal: the decision, each view under its group, the files in full, the form, the answer."""
-    lines = [f"{brief['step_name']} · {brief['name']} · {brief['project']}" + (f" · {brief['task']}" if brief["task"]
+    lines = [f"{brief['step_name']} · {brief['name']} · {brief['project']}" + (f" · {brief['subject']}" if brief["subject"]
                                                                                else ""),
              f"{brief['set_name']} ({brief['detail']})" + (f" · {brief['shows']}" if brief["shows"] else ""), ""]
     group = ""
@@ -405,7 +425,7 @@ def waiting() -> list[dict[str, Any]]:
             if item is None:
                 continue
             saved = {**item, "answer": answer_command(run, item["step"])}
-        found.append({k: saved.get(k) for k in ("run", "project", "process", "name", "task", "executor", "step",
+        found.append({k: saved.get(k) for k in ("run", "project", "process", "name", "target", "subject", "executor", "step",
                                                  "step_name", "since", "outcomes", "answer")}
                      | {"since": open_step.begun})
     return found

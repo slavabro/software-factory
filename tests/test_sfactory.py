@@ -10,12 +10,13 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import config, costconfig, deprecations, guard, manifests, runner, upgrade, versions  # noqa: E402
 
-# `factory run` checks budgets first: never against the developer's own budget file.
-costconfig.USER_CONFIG = Path(tempfile.gettempdir()) / "sfactory-tests-no-user-config" / "factory.toml"
+# `factory run` checks budgets first: never against the developer's own budget file (tests/isolation.py points
+# FACTORY_USER_CONFIG at the tests' own state).
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -273,11 +274,10 @@ class RunnerAndScheduleTests(Repo):
     def test_the_run_folder_is_excluded_and_the_sdlc_folder_never_is(self):
         repo = self._origin({".factory.toml": "", ".factory/processes/p.json": "{}\n"})
         exclude = repo / ".git" / "info" / "exclude"
-        exclude.write_text("# mine\n/.factory/\n*.log\n")  # the line earlier runs wrote, beside the user's own
+        exclude.write_text("# mine\n*.log\n")  # the user's own lines
         runner.ignore_report_dir(repo)
         runner.ignore_report_dir(repo)  # idempotent
         lines = exclude.read_text().splitlines()
-        self.assertNotIn("/.factory/", lines)
         self.assertEqual(lines.count("/.factory-run/"), 1)
         self.assertIn("*.log", lines)
         (repo / ".factory" / "processes" / "q.json").write_text("{}\n")

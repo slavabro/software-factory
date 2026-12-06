@@ -12,6 +12,7 @@ import unittest
 from dataclasses import fields
 from pathlib import Path
 
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import cli, config, sdlc  # noqa: E402
@@ -189,7 +190,7 @@ class Processes(Project):
         self.assertProblem("needs `verify` set in .factory.toml")
 
     def test_three_kinds_and_a_scripts_settings(self):
-        # check, command and event are scripts now (D-31): a block of an old kind is refused
+        # a block's kind is agent, script or human (D-31): any other is refused
         self.write(".factory/blocks/old.toml", 'kind = "check"\nname = "Old"\ndoes = "x"\nrun = ["true"]\n'
                                                'runs_in = ["session"]\n')
         self.proc("sample", process())
