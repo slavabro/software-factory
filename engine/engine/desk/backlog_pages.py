@@ -254,7 +254,7 @@ def board_html(view: BoardView, b: Board, project_id: str) -> str:
         toggled = [f for f in fold if f != lane.id] if lane.folded else fold + [lane.id]
         toggle_url = backlog_url(project_id, b.filters.query(fold=tuple(toggled)))
         lanes.append(
-            f'<details class="lane"{"" if lane.folded else " open"} data-lane="{e(lane.id)}" '
+            f'<details class="lane" id="{e(lane_anchor(lane.id))}"{"" if lane.folded else " open"} data-lane="{e(lane.id)}" '
             f'data-toggle="{e(toggle_url)}"><summary><span class="lname">{e(lane.name)}</span>'
             f'<span class="lcount">{e(lane.count)}</span>'
             f'{f"<span class=lnote>{e(lane.note)}</span>" if lane.note else ""}'
@@ -384,6 +384,11 @@ def views_html(b: Board, project_id: str) -> str:
         f'{" aria-current=page" if v == b.filters.view else ""}>{w}</a>' for v, w in words.items()) + "</nav>"
 
 
+def lane_anchor(lane_id: str) -> str:
+    """A lane's place on the board, so a link can open the whole board there."""
+    return "lane-" + re.sub(r"[^A-Za-z0-9_-]", "-", lane_id)
+
+
 def finding(b: Board, project_id: str) -> str:
     n = b.counts
     if not b.total:
@@ -401,6 +406,9 @@ def finding(b: Board, project_id: str) -> str:
     if n["blocked"]:
         parts.append(f"{n['blocked']} blocked")
     text = parts[0] + (": " + ", ".join(parts[1:]) if len(parts) > 1 else "") + "."
+    if b.filters.active:  # the figures are the whole backlog's; say the board below is a slice of it, and the way out
+        text += (f' This view shows {n["shown"]} of {b.total} tasks. '
+                 f'<a href="{e(backlog_url(project_id, {"view": b.filters.view}))}">Show all {b.total}</a>')
     return lede(text)
 
 
@@ -600,7 +608,7 @@ def project_card(pb: ProjectBacklog) -> str:
                + figure("blocked", n["blocked"], backlog_url(p, {"blocked": "1"})))
     nxt = next_lane(b) if b.filters.lanes == "bucket" else None
     upcoming = (f'<p class="pline"><span class="note">Next</span> '
-                f'<a href="{e(backlog_url(p, {"bucket": nxt[0].id}))}">{e(nxt[0].name)}</a>'
+                f'<a href="{e(backlog_url(p, anchor=lane_anchor(nxt[0].id)))}">{e(nxt[0].name)}</a>'
                 f' <span class="note">{nxt[1]} open{e(" · " + nxt[0].note) if nxt[0].note else ""}</span></p>'
                 if nxt else "")
     if not b.total:
@@ -913,7 +921,7 @@ border-right:1px solid var(--border);border-top:3px solid transparent}
 letter-spacing:.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px}
 .colhead .cname{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .colhead .ccount{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
-details.lane{border-bottom:1px solid var(--border)}
+details.lane{scroll-margin-top:56px;border-bottom:1px solid var(--border)}
 details.lane:last-child{border-bottom:0}
 details.lane>summary{position:sticky;left:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;
 padding:8px 12px;cursor:pointer;list-style:none;max-width:calc(100vw - 80px);box-sizing:border-box}
