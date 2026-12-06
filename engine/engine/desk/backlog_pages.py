@@ -11,9 +11,11 @@ names are the CLI's flags and the API's parameters. Every action opens a confirm
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import re
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -24,7 +26,7 @@ from engine.desk.pages import flow_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import board as factory_board
-from engine.factory import tasks_port
+from engine.factory import tasks_model, tasks_port, tasks_settings
 from engine.settings import EngineSettings
 
 Board = Any  # sfactory.board.Board (standard library, outside this package's type check)
@@ -736,114 +738,236 @@ def new_task_page(settings: EngineSettings, p: Plan, form: str) -> str:
 
 # ---- the Tasks settings page -----------------------------------------------------------------------------------
 
+TASK_FIELDS = frozenset(f.name for f in dataclasses.fields(tasks_model.Task))
+PLACES = (("plan", "In the plan"), ("", "After the plan"), ("parked", "Parked"))
+
+
+def field_reading(key: str, tasks: tuple[Any, ...], label: Mapping[str, str]) -> str:
+    """What the tasks hold for one mapped field, read from the tasks themselves (nothing assumed about the field):
+    how many have a value, and the commonest values."""
+    if not tasks:
+        return '<span class="note">no tasks read yet</span>'
+    if key in TASK_FIELDS:
+        values = [str(getattr(t, key) or "") for t in tasks]
+    elif any(t.status == key for t in tasks):  # a status the tracker keeps in this field (in progress, dropped)
+        return f"{sum(1 for t in tasks if t.status == key)} {'task' if sum(1 for t in tasks if t.status == key) == 1 else 'tasks'} now"
+    else:
+        return '<span class="note">none now</span>'
+    seen = Counter(v for v in values if v)
+    has = sum(seen.values())
+    if not has:
+        return f'{mark("unknown", "None found")} <span class="note">in {len(tasks)} tasks</span>'
+    top = ", ".join(f"{e(label.get(v, v))} {n}" for v, n in seen.most_common(4))
+    more = f' <span class="note">+{len(seen) - 4} more</span>' if len(seen) > 4 else ""
+    return (f'{has} of {len(tasks)} <span class="note">·</span> {top}{more}' if has < len(tasks) else
+            f'all {has} <span class="note">·</span> {top}{more}')
+
+
 def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | None, form: str,
                   args: Mapping[str, str]) -> str:
+    """Where a project's tasks live and how they read, each setting beside what the tasks hold now; the whole form
+    is reviewed once (before → after) and opens one PR."""
     ts = v.settings
     kind = args.get("kind", "") if args.get("kind", "") in v.kinds_known else ts.tracker_kind if ts else "github"
-    feed = v.feed
-    if ts is None:
-        finding_text = (f"{e(project_label(v.project))} keeps no tasks in a tracker yet. Choose one below: the change "
-                        f"opens a PR that adds <code>{e(v.path)}</code>.")
-    else:
-        read = f"read {e(feed.read_at[:16].replace('T', ' '))} UTC" if feed and feed.read_at else "not read yet"
-        finding_text = (f"Tasks live in <strong>{e(v.where)}</strong>, {read}; the feed reads what changed every "
-                        f"{e(v.pull_seconds)} s and everything every {e(round(v.reconcile_seconds / 60))} min.")
+    same = ts is not None and ts.tracker_kind == kind
     adapters = [(k, tasks_port.describe(k)) for k in v.kinds_known]
     chosen = dict(adapters).get(kind) or tasks_port.describe("github")
-    tracker_opts = "".join(f'<option value="{e(k)}"{" selected" if k == kind else ""}>{e(a.name)}</option>'
-                           for k, a in adapters)
-    same = ts is not None and ts.tracker_kind == kind
-    now = dict(ts.tracker) if same and ts else {}
-    mapping = {**chosen.map, **(dict(ts.map) if same and ts else {})}
-    reload = e(settings_url(v.project))
-    rows = [f'<div class="setting"><label for="s-kind">Source</label><select id="s-kind" name="tracker_kind" '
-            f'data-reload="{reload}">{tracker_opts}</select><span class="help">the tracker adapter; changing it '
-            "reads every task anew</span></div>"]
-    rows += [f'<div class="setting"><label for="s-{e(o.key)}">{e(o.label)}</label><input type="text" '
-             f'id="s-{e(o.key)}" name="tracker.{e(o.key)}" value="{e(now.get(o.key, ""))}"><span class="help">'
-             f'{e(o.help)}</span></div>' for o in chosen.options]
-    kept = [k for k, val in now.items() if not isinstance(val, str)]
-    if kept:  # lists and tables the form doesn't edit: kept as they are, said so
-        rows.append(f'<p class="help setting wide">Kept as in the file: {e(", ".join(f"[tracker] {k}" for k in kept))}.'
-                    "</p>")
-    rows += [f'<div class="setting"><label for="m-{e(k)}">{e(k.replace("_", " ").capitalize())} lives in</label>'
-             f'<input type="text" id="m-{e(k)}" name="map.{e(k)}" value="{e(val)}"></div>' for k, val in mapping.items()]
-    if chosen.map_help:
-        rows.append(f'<p class="help setting wide">{e(chosen.map_help)}</p>')
-    kinds_text = "\n".join(f"{k.id}: {k.department}" + (f": {k.name}" if k.name else "")
-                           for k in (ts.kinds if ts else ()))
-    order_text = "\n".join(ts.order) if ts else ""
-    parked_text = "\n".join(ts.parked) if ts else ""
+    tasks, feed = v.tasks, v.feed
+    name = project_label(v.project)
 
-    def fit(text: str) -> int:  # every line shows, with one to add
-        return max(4, text.count("\n") + 2)
-    rows += [f'<div class="setting wide"><label for="s-kinds">Kinds of task, each with its department</label>'
-             f'<textarea id="s-kinds" name="kinds" rows="{fit(kinds_text)}">{e(kinds_text)}</textarea><span class="help">one per '
-             'line, <code>kind: department</code> or <code>kind: department: Name</code>; a kind&rsquo;s department '
-             "runs its flows</span></div>",
-             f'<div class="setting"><label for="s-order">The plan&rsquo;s buckets, in order</label><textarea '
-             f'id="s-order" name="order" rows="{fit(order_text)}">{e(order_text)}</textarea><span class="help">one per line: '
-             "milestones, releases</span></div>",
-             f'<div class="setting"><label for="s-parked">Parked buckets</label><textarea id="s-parked" '
-             f'name="parked" rows="{fit(order_text)}">{e(parked_text)}</textarea><span class="help">one per line: not the plan (an '
-             "icebox)</span></div>",
-             f'<div class="setting wide"><label for="s-designs">Where a task&rsquo;s design goes</label><input '
-             f'type="text" id="s-designs" name="designs" value="{e(ts.designs if ts else "")}"><span class="help">'
-             "a repo path with {key} and {slug}</span></div>"]
-    source = (f'<form method="get" action="/confirm" class="settings" data-dirty>'
-              f'{hidden({"action": "tasks-settings", "project": v.project})}{"".join(rows)}'
-              f'<div class="setting wide submit"><button type="submit">Review the change</button>'
-              f'<span class="help">opens one PR to <code>{e(v.path)}</code>; it applies once merged</span></div></form>')
-    check = (f'<p>{mark("done", "The settings hold")}</p>' if not v.problems else
-             "".join(f'<p>{mark("failed", "Problem")} {e(p)}</p>' for p in v.problems))
-    feed_rows = [("Mode", "pull every " + e(v.pull_seconds) + " s, read everything every "
-                  + e(round(v.reconcile_seconds / 60)) + " min; push: off until the engine has a public address"),
-                 ("Last read", _when(feed.read_at) if feed and feed.read_at else "never"),
-                 ("Last change seen", _when(feed.changed_at) if feed and feed.changed_at else "—"),
-                 ("Last full read", _when(feed.reconciled_at) if feed and feed.reconciled_at else "—")]
+    # the finding, and how current it is
+    if ts is None:
+        finding_text = (f"{e(name)} keeps no tasks in a tracker yet. Choose where they live below: saving opens a PR "
+                        f"that adds <code>{e(v.path)}</code>, and the board reads them once it merges.")
+    else:
+        unnamed = sorted({t.kind for t in tasks if t.kind} - set(ts.kind_ids))
+        finding_text = (f"{len(tasks)} tasks come from <strong>{e(v.where or chosen.name)}</strong>."
+                        + (f" {plural(len(unnamed), 'kind')} found in them {'isn’t' if len(unnamed) == 1 else 'aren’t'}"
+                           f" named here: {e(', '.join(unnamed))}." if unnamed else ""))
+    health = (mark("done", "Settings hold") if ts is not None and not v.problems else
+              mark("failed", plural(len(v.problems), "problem")) if v.problems else mark("unknown", "Not set up"))
+    read = (f"read {e(read_age_of(feed.read_at))}" if feed and feed.read_at else "not read yet")
+    every = f"reads changes every {e(v.pull_seconds)} s, everything every {e(round(v.reconcile_seconds / 60))} min"
+    sync = ""
+    if ts is not None and form:
+        sync = (post_form("task-sync", {"project": v.project}, "Read now", form, css="quiet", busy="Reading…")
+                + post_form("task-sync", {"project": v.project, "full": "1"}, "Read everything", form, css="quiet",
+                            busy="Reading…"))
+    status = (f'<div class="bsource tstatus"><span>{health}</span><span>{read} · {every}</span>{sync}</div>'
+              if ts is not None else f'<div class="bsource tstatus"><span>{health}</span></div>')
+    problems = "".join(f'<p class="alert">{mark("failed", "Problem")} {e(x)}</p>' for x in v.problems)
     if feed and feed.error:
-        feed_rows.append(("Last failure", f'{mark("failed", "Failed")} {e(feed.error)} <span class="note">'
-                                          f'{_when(feed.error_at)}</span>'))
-    feed_actions = actions(post_form("task-sync", {"project": v.project}, "Read what changed", form, css="secondary",
-                                     busy="Reading…"),
-                           post_form("task-sync", {"project": v.project, "full": "1"}, "Read everything", form,
-                                     css="quiet", busy="Reading…")) if ts and form else ""
+        problems += (f'<p class="alert">{mark("failed", "Last read failed")} {e(feed.error)} '
+                     f'<span class="note">{_when(feed.error_at)}</span></p>')
+
+    # 1 · the source: one choice per adapter, then the chosen one's options
+    reload = e(settings_url(v.project))
+    choices = "".join(
+        f'<label class="choice"><input type="radio" name="tracker_kind" value="{e(k)}" data-reload="{reload}"'
+        f'{" checked" if k == kind else ""}><span class="cname">{e(a.name)}</span>'
+        f'<span class="note">{e(", ".join(o.label for o in a.options) or "nothing to fill in")}</span></label>'
+        for k, a in adapters)
+    now_opts = dict(ts.tracker) if same and ts else {}
+    opts = "".join(
+        f'<div class="setting"><label for="s-{e(o.key)}">{e(o.label)}</label><input type="text" id="s-{e(o.key)}" '
+        f'name="tracker.{e(o.key)}" value="{e(now_opts.get(o.key, "") if isinstance(now_opts.get(o.key, ""), str) else "")}"'
+        f'><span class="help">{e(o.help)}</span></div>' for o in chosen.options)
+    kept = [k for k, val in now_opts.items() if not isinstance(val, str)]
+    if kept:
+        opts += (f'<p class="help setting wide">Kept as the file has them: '
+                 f'{e(", ".join(f"[tracker] {k}" for k in kept))}.</p>')
+    if not same and ts is not None:
+        opts += ('<p class="help setting wide">A new source reads every task anew; the board shows them once the PR '
+                 'merges and the feed has read it.</p>')
+    source = (f'<fieldset class="choices"><legend class="sr">Source</legend>{choices}</fieldset>'
+              + (f'<div class="settings">{opts}</div>' if opts else ""))
+
+    # 2 · the fields: where each lives, beside what the tasks hold
+    mapping = {**chosen.map, **(dict(ts.map) if same and ts else {})}
+    kind_names = {k.id: k.label for k in (ts.kinds if ts else ())}
+    frows = [[f"<strong>{e(k.replace('_', ' ').capitalize())}</strong>",
+              f'<input type="text" class="mono" name="map.{e(k)}" value="{e(val)}" aria-label="{e(k)} is read from">',
+              field_reading(k, tasks, kind_names if k == "kind" else {})] for k, val in mapping.items()]
+    fields_html = (table([Col("Field", phone=False), Col("Read from"), Col("In the tasks now")], frows, cls="sedit")
+                   + (f'<p class="help">In {e(chosen.name)}: {e(chosen.map_help)}.</p>' if chosen.map_help else "")
+                   if frows else empty(f"{chosen.name} keeps every field itself: nothing to map."))
+
+    # 3 · the kinds: one row each, the department from the org, what the tasks hold and what Start runs
+    dept_names = dict(v.departments)
+    count = Counter(t.kind for t in tasks)
+    open_count = Counter(t.kind for t in tasks if not t.is_closed)
+
+    def dept_select(n: int, current: str) -> str:
+        known = list(v.departments) + ([(current, f"{current} (not in the org)")] if current and current not in dept_names else [])
+        opts_ = '<option value="">Choose…</option>' + "".join(
+            f'<option value="{e(d)}"{" selected" if d == current else ""}>{e(dn)}</option>' for d, dn in known)
+        return f'<select name="kind.{n}.department" aria-label="Department">{opts_}</select>'
+
+    def runs(kid: str) -> str:
+        flow = v.bindings.flow("task.start", kid, v.start_flow) if v.bindings else v.start_flow
+        return link(flow_url(v.project, flow), flow) if flow else '<span class="note">—</span>'
+
+    def tasks_cell(kid: str) -> str:
+        return (f'{count[kid]} <span class="note">{open_count[kid]} open</span>' if count.get(kid) else
+                '<span class="note">none yet</span>')
+    krows: list[list[str]] = []
+    n = 0
+    for k in (ts.kinds if ts else ()):
+        krows.append([f'<input type="text" class="mono" name="kind.{n}.id" value="{e(k.id)}" aria-label="Kind" required>',
+                      f'<input type="text" name="kind.{n}.name" value="{e(k.name)}" placeholder="{e(k.label)}" aria-label="Name">',
+                      dept_select(n, k.department), tasks_cell(k.id), runs(k.id),
+                      f'<label class="rm"><input type="checkbox" name="kind.{n}.remove" value="1"> Remove</label>'])
+        n += 1
+    for kid in sorted({t.kind for t in tasks if t.kind} - set(ts.kind_ids if ts else ())):
+        krows.append([f'<input type="hidden" name="kind.{n}.suggested" value="1"><input type="text" class="mono" '
+                      f'name="kind.{n}.id" value="{e(kid)}" aria-label="Kind">',
+                      f'<input type="text" name="kind.{n}.name" value="" aria-label="Name">', dept_select(n, ""),
+                      tasks_cell(kid), '<span class="note">found in the tasks: choose its department to add it</span>', ""])
+        n += 1
+    krows.append([f'<input type="text" class="mono" name="kind.{n}.id" value="" placeholder="new kind" aria-label="New kind">',
+                  f'<input type="text" name="kind.{n}.name" value="" placeholder="Name" aria-label="Name">',
+                  dept_select(n, ""), "", '<span class="note">add a kind</span>', ""])
+    kinds_html = (table([Col("Kind", phone=False), Col("Name"), Col("Department"), Col("Tasks"), Col("Start runs"),
+                         Col("")], krows, cls="sedit")
+                  + '<p class="help">A task&rsquo;s kind decides its department, and so the flow Start runs; a '
+                    'department binds its own flow per kind in <code>.factory/actions.toml</code>.</p>')
+
+    # 4 · the milestones (the tracker's buckets): the plan's order, after the plan, parked
+    buckets = {b.name: b for b in v.buckets}
+    seen = Counter(t.bucket for t in tasks if t.bucket)
+    open_b = Counter(t.bucket for t in tasks if t.bucket and not t.is_closed)
+    order = list(ts.order) if ts else []
+    parked = list(ts.parked) if ts else []
+    rest = sorted((b for b in dict.fromkeys([*buckets, *seen]) if b not in order and b not in parked),
+                  key=lambda b: (buckets[b].state == "closed" if b in buckets else False,
+                                 buckets[b].due if b in buckets and buckets[b].due else "9999", b))
+    brows: list[list[str]] = []
+    for i, (bname, place) in enumerate([*((b, "plan") for b in order), *((b, "") for b in rest),
+                                        *((b, "parked") for b in parked)]):
+        bk = buckets.get(bname)
+        state = (" <span class=\"note\">closed</span>" if bk and bk.state == "closed" else
+                 " <span class=\"note\">not in the tracker</span>" if not bk and bname not in seen else "")
+        pos = str(order.index(bname) + 1) if place == "plan" else ""
+        select = (f'<select name="bucket.{i}.place" aria-label="Where it shows">'
+                  + "".join(f'<option value="{e(val)}"{" selected" if val == place else ""}>{e(w)}</option>'
+                            for val, w in PLACES) + "</select>")
+        brows.append([f'<input type="text" inputmode="numeric" class="pos" name="bucket.{i}.pos" value="{e(pos)}" '
+                      f'aria-label="Order in the plan">',
+                      f'<input type="hidden" name="bucket.{i}.name" value="{e(bname)}">'
+                      + (link(backlog_url(v.project, anchor=lane_anchor(bname)), bname) if ts else e(bname)) + state,
+                      e(bk.due) if bk and bk.due else '<span class="note">—</span>',
+                      f'{open_b[bname]} <span class="note">of {seen[bname]}</span>' if seen.get(bname) else
+                      '<span class="note">none</span>', select])
+    plan_html = (table([Col("Order"), Col("Milestone", phone=False), Col("Due"), Col("Open tasks"),
+                        Col("On the board")], brows, cls="sedit",
+                       empty_text="The tracker has no milestones yet.")
+                 + '<p class="help">The board&rsquo;s lanes follow this: the plan by its order (1 first), then the '
+                   'others by due date, then the parked ones folded at the end.</p>')
+
+    designs = (f'<div class="settings"><div class="setting wide"><label for="s-designs">Where a task&rsquo;s design is '
+               f'written</label><input type="text" class="mono" id="s-designs" name="designs" '
+               f'value="{e(ts.designs if ts else tasks_settings.DEFAULT_DESIGNS)}"><span class="help">a path in the repo; '
+               '{key} is the task&rsquo;s key, {slug} its title in short</span></div></div>')
+    submit = ('<div class="sticky-submit"><button type="submit">Review changes…</button><span class="help">Nothing '
+              f'changes until you open the PR on the next page; it changes <code>{e(v.path)}</code> and applies once '
+              'merged.</span></div>')
+    body_form = (f'<form method="get" action="/confirm" class="settings-form" data-dirty>'
+                 f'{hidden({"action": "tasks-settings", "project": v.project})}'
+                 + part("Where the tasks live", source, info(
+                     "The tracker keeps every task: its status, plan, priority and links. The board shows a copy the "
+                     "feed keeps current; a change to a task is a flow run, never an edit here."))
+                 + part("How each field is read", fields_html, info(
+                     "Where the tracker keeps each of a task’s fields, beside what the tasks hold now: a field no "
+                     "task has is likely read from the wrong place."))
+                 + part("Kinds of task", kinds_html)
+                 + part("Milestones and the plan", plan_html)
+                 + part("Designs", designs)
+                 + submit + "</form>")
     acts = ""
     if view is not None:
         arows = []
         for aid, a in view.actions.items():
             bound = dict(view.bindings.by_action.get(aid, {}))
-            per = ", ".join(f"{k}: {link(flow_url(v.project, f), f)}" for k, f in bound.items())
-            arows.append([f"<strong>{e(a['name'])}</strong> <code>{e(aid)}</code>", e(a["does"]),
-                          link(flow_url(v.project, a["flow"]), a["flow"]), per or '<span class="note">—</span>'])
-        acts = part("Actions and their flows", table(
-            [Col("Action", phone=False), Col("Does"), Col("Default flow"), Col("Per kind")], arows)
-            + '<p class="note">A department binds its own flow per kind in <code>.factory/actions.toml</code>; '
-              "a flow that takes tasks shows in every task&rsquo;s Run ▸.</p>")
-    body = (done_notice(args, v.project) + lede(finding_text)
-            + part("Source", source, info("The tracker is the record of every task: its status, plan, priority and "
-                                          "links. The Desk shows a copy the feed keeps current; a change to a task "
-                                          "is always a flow run, never an edit here."))
-            + part("Check", check)
-            + part("Feed", facts(feed_rows) + feed_actions)
-            + acts)
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              + (link(backlog_url(v.project), project_label(v.project) + " backlog") if ts else e(project_label(v.project)))
-              + "</p>")
-    return layout(f"{project_label(v.project)} · Tasks settings", "/backlog", settings, None, body, crumbs)
+            per = ", ".join(f"{e(kind_names.get(k, k))}: {link(flow_url(v.project, f), f)}" for k, f in bound.items())
+            arows.append([f"<strong>{e(a['name'])}</strong>", e(a["does"]), link(flow_url(v.project, a["flow"]),
+                                                                                  a["flow"]),
+                          per or '<span class="note">—</span>'])
+        acts = details("What each action runs", table(
+            [Col("Action", phone=False), Col("Does"), Col("Runs"), Col("Per kind")], arows),
+            fact=plural(len(arows), "action"))
+    crumbs = (f'<p class="crumbs">{link("/backlog", "Backlog")} › '
+              + (link(backlog_url(v.project), name) if ts else e(name)) + " › Tasks settings</p>")
+    body = done_notice(args, v.project) + lede(finding_text) + status + problems + body_form + acts
+    return layout(f"{name} · Tasks settings", "/backlog", settings, None, body, crumbs)
 
 
-def confirm_settings(settings: EngineSettings, project_id: str, before: str, after: str, fields: dict[str, str],
-                     form: str) -> str:
-    if before == after:
-        return layout("Nothing to change", "", settings, None,
+def read_age_of(iso: str) -> str:
+    try:
+        read = dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return iso
+    return ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())
+
+
+def confirm_settings(settings: EngineSettings, project_id: str, before: str, after: str,
+                     changes: list[tuple[str, str, str]], fields: dict[str, str], form: str) -> str:
+    """The change, thing by thing (now → after), the file it writes folded; one button opens the PR."""
+    if not changes and before == after:
+        return layout("Nothing to change", "/backlog", settings, None,
                       f'<section class="card confirm"><p>The form matches the project&rsquo;s settings.</p>'
-                      f'{actions(link(settings_url(project_id), "Back"))}</section>')
-    body = ("<p>Open one PR that changes the project&rsquo;s task settings to this; they apply once it merges.</p>"
-            + (details("Now", f'<pre class="text small">{e(before)}</pre>') if before else "")
-            + f'<h3>After</h3><pre class="text small">{e(after)}</pre>')
-    return confirm_page(settings, f"Change {project_label(project_id)}'s task settings?", body, "tasks-settings",
-                        {"project": project_id, **fields}, "Open the PR", form, settings_url(project_id))
+                      f'{actions(link(settings_url(project_id), "Back to the settings"))}</section>')
+
+    def lines(text: str) -> str:
+        return "<br>".join(e(x) for x in text.splitlines()) or '<span class="note">—</span>'
+    tbl = table([Col("", phone=False), Col("Now"), Col("After")],
+                [[f"<strong>{e(what)}</strong>", lines(now), f"<strong>{lines(new)}</strong>"]
+                 for what, now, new in changes])
+    body = (f"<p><strong>{e(project_label(project_id))}</strong> · <code>{e('.factory/tasks.toml')}</code></p>{tbl}"
+            + details("The file after", f'<pre class="text small">{e(after)}</pre>')
+            + '<p class="note">This opens one PR; the settings apply once you merge it.</p>')
+    title = "Open a PR for this change?" if len(changes) == 1 else f"Open a PR for these {len(changes)} changes?"
+    return confirm_page(settings, title, body, "tasks-settings", {"project": project_id, **fields}, "Open the PR", form,
+                        settings_url(project_id))
 
 
 # ---- the board's own styles and script (served after the desk's: pages.STYLE, pages.SCRIPT) --------------------
@@ -1000,6 +1124,25 @@ margin:22px 0 6px}
 .body-text h4{font-size:15px;margin:14px 0 6px}
 .body-text code{font-family:var(--mono);font-size:13px;background:var(--track);padding:0 3px;border-radius:3px}
 .act-inputs{margin:14px 0 4px}
+.tstatus{gap:6px 16px;margin:0 0 14px}
+fieldset.choices{border:0;padding:0;margin:0 0 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+label.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:baseline;padding:10px 12px;
+border:1px solid var(--border);border-radius:10px;background:var(--bg);cursor:pointer}
+label.choice input{grid-row:1/3;margin:0}
+label.choice .cname{font-weight:600}
+label.choice .note{font-size:12px}
+label.choice:has(input:checked){border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+label.choice:has(input:focus-visible){outline:2px solid var(--ink);outline-offset:2px}
+table.sedit td{vertical-align:middle}
+table.sedit input[type=text],table.sedit select{font:inherit;font-size:14px;color:var(--fg);background:var(--bg);
+border:1px solid var(--border);border-radius:8px;min-height:34px;padding:0 8px;width:100%;box-sizing:border-box;
+min-width:120px}
+table.sedit input.pos{width:4.5em;min-width:0;text-align:right;font-variant-numeric:tabular-nums}
+table.sedit input.mono{min-width:230px}
+table.sedit select[name$=".place"]{max-width:190px}
+.settings-form .setting input.mono{max-width:560px}
+input.mono{font-family:var(--mono)!important;font-size:13px!important}
+label.rm{display:inline-flex;gap:5px;align-items:center;font-size:13px;color:var(--muted);white-space:nowrap}
 form.new-task{margin-top:10px}
 @media (max-width:700px){
 .kanban{--colw:78vw;max-height:none;scroll-snap-type:x mandatory}
@@ -1043,7 +1186,7 @@ document.querySelectorAll("details.lane").forEach((lane) => {
   });
 });
 // the Tasks settings page: another source shows its own options
-document.querySelectorAll("select[data-reload]").forEach((sel) => {
+document.querySelectorAll("[data-reload]").forEach((sel) => {
   sel.addEventListener("change", () => {
     const url = new URL(sel.dataset.reload, location.href);
     url.searchParams.set("kind", sel.value);

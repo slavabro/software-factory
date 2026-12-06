@@ -27,6 +27,7 @@ from factory_runtime.testing import local_env
 from engine import api, backlog, ops
 from engine.cli import COMMANDS, parser
 from engine.factory import board as factory_board
+from engine.factory import tasks_port
 from engine.factory import install
 from engine.factory import tasks_store
 from engine.settings import NAMESPACE, EngineSettings
@@ -254,9 +255,17 @@ name = "Feature"
 ''', "tasks.toml")
         view = backlog.SettingsView("o/r", ".factory/tasks.toml", True, ("commands", "github"), now, "", "",
                                     frozenset(), (), None, 60, 3600)
-        made = backlog.settings_from_form(view, {"tracker_kind": "commands", "tracker.name": "Renamed",
-                                                 "kinds": "feature: engineering: Feature\nbug: quality",
-                                                 "order": "M1, the first\nM2\nM3", "parked": "Later"})
+        made = backlog.settings_from_form(view, {
+            "tracker_kind": "commands", "tracker.name": "Renamed",
+            "kind.0.id": "feature", "kind.0.department": "engineering", "kind.0.name": "Feature",
+            "kind.1.id": "bug", "kind.1.department": "quality",
+            "kind.2.id": "chore", "kind.2.department": "upkeep", "kind.2.remove": "1",  # removed
+            "kind.3.id": "spike", "kind.3.suggested": "1",  # found in the tasks, offered, no department: not added
+            "kind.4.id": "",  # the empty row to add one
+            "bucket.0.name": "M2", "bucket.0.place": "plan", "bucket.0.pos": "2",
+            "bucket.1.name": "M1, the first", "bucket.1.place": "plan", "bucket.1.pos": "1",
+            "bucket.2.name": "M3", "bucket.2.place": "plan", "bucket.2.pos": "",  # no number: last in the plan
+            "bucket.3.name": "Later", "bucket.3.place": "parked", "bucket.4.name": "Someday", "bucket.4.place": ""})
         self.assertEqual(dict(made.tracker), {"can": ["parent"], "commands": {"tasks": "./tasks list"},
                                               "name": "Renamed"})
         self.assertEqual(made.order, ("M1, the first", "M2", "M3"))
@@ -266,6 +275,21 @@ name = "Feature"
         self.assertEqual((dict(again.tracker), again.order, again.kinds), (dict(made.tracker), made.order, made.kinds))
         other = backlog.settings_from_form(view, {"tracker_kind": "github", "tracker.repo": "o/r"})
         self.assertEqual(dict(other.tracker), {"repo": "o/r"})  # another source starts from its own options
+        self.assertEqual(made.parked, ("Later",))
+        with self.assertRaisesRegex(ops.OpError, "needs a department"):  # a kind asked for by hand needs one
+            backlog.settings_from_form(view, {"kind.0.id": "bug"})
+        kept = backlog.settings_from_form(view, {"designs": "docs/{key}.md"})  # what a change leaves out stays
+        self.assertEqual((kept.kinds, kept.order, kept.tracker_kind), (now.kinds, now.order, now.tracker_kind))
+        changes = dict((w, (a, b)) for w, a, b in backlog.settings_changes(now, made))
+        self.assertEqual(changes["Kind bug"], ("—", "Bug · quality"))
+        self.assertEqual(changes["The plan, in order"], ("M1, the first\nM2", "M1, the first\nM2\nM3"))
+        self.assertEqual(changes["Parked"], ("—", "Later"))
+        self.assertEqual(backlog.settings_changes(now, now), [])
+        default = tasks_port.describe("github").map  # a field left at its source's default is not written
+        gh = backlog.settings_from_form(view, {"tracker_kind": "github", **{f"map.{k}": v for k, v in default.items()},
+                                               "map.kind": "label:type:"})
+        self.assertEqual(dict(gh.map), {"kind": "label:type:"})
+        self.assertEqual([w for w, _, _ in backlog.settings_changes(gh, gh)], [])
 
 
 

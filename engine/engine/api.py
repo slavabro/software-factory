@@ -190,6 +190,11 @@ def _rows(rows: list[tuple[str, str, str]]) -> list[dict[str, str]]:
     return [{"what": w, "now": n, "after": a} for w, n, a in rows]
 
 
+def _tasks_settings_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    now, after, changes = backlog.settings_preview(ctx.settings, _project(ctx, f), _settings_form(f))
+    return {"changes": _rows(changes), "now": now, "after": after}
+
+
 def _flow_change_preview(ctx: Ctx, f: dict[str, str]) -> Any:
     project, [process, step] = _project(ctx, f), _need(f, "process", "step")
     shown = ops.preview_change(ctx.settings, project, process, step, f)
@@ -465,8 +470,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
            lambda ctx, f: backlog.settings_save(ctx.settings, _project(ctx, f), _settings_form(f), who=ctx.who),
-           (P,), preview=lambda ctx, f: dict(zip(("now", "after"), backlog.settings_preview(
-               ctx.settings, _project(ctx, f), _settings_form(f))))),
+           (P,), preview=_tasks_settings_preview),
     Action("fleet-code", "/machines/code", f"a one-time code a new machine joins with ({tokens.JOIN_MINUTES} min)",
            _fleet_code, keeps_answer=False),
     Action("fleet-remove", "/machines/remove", "a machine leaves the fleet; its token stops working", _fleet_remove,
