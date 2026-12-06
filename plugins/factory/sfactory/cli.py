@@ -30,6 +30,7 @@
     factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `upgrade`);
                                            scheduled and event-driven runs belong to the engine
     factory engine ...                     the factory engine: install, upgrade, status, flow run … (`factory engine --help`)
+    factory machine ...                    set up and leave this machine: setup, teardown, show (`factory machine --help`)
     factory cost ...                       agent spend by department, agent, task, repo, session or model; budgets;
                                            the costs page (`factory cost --help`, sfactory/cost.py)
     factory rules [NAME]                   the engineering rules every system the factory builds follows
@@ -272,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import agent
 
         return agent.main(argv[1:])
+    if argv[:1] == ["machine"]:  # this machine: set up and leave it (sfactory/machine/)
+        from .machine import cli as machine_cli
+
+        return machine_cli.main(argv[1:])
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend
         from . import cost
 
@@ -324,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("task", help="the task system: factory task --help")  # parsed by task() above
     sub.add_parser("sdlc", help="the repo's SDLC: factory sdlc --help")  # parsed by sdlc.main above
     sub.add_parser("fleet", help="this machine in the factory's fleet: join, report: factory fleet --help")
+    sub.add_parser("machine", help="set up and leave this machine: factory machine --help")
     sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
     rn = sub.add_parser("run")
     rn.add_argument("capability")

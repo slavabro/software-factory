@@ -2,176 +2,244 @@
 
 Asked by the principal on 2026-12-06: "close the running sessions of prod and dev on this laptop of both the
 factory and the family office, and bring both up … on two other machines, one for all prod and one for dev", then
-"it should be implemented generically as setup and teardown scripts for each machine and be part of the factory …
-the basis to such workflow … where the code/script is the heart of it, and then it should be given to the family
-office". Builds on [fleet.md](fleet.md) (machines, roles, joining) and [deployments.md](deployments.md) (instances
-and their places).
+"it should be implemented generically as setup and teardown scripts for each machine and be part of the factory",
+"if there are generic things they should take them directly from factory and only in the projects add theirs in some
+order", and "common things like temporal … might be coming from there as well … so new frameworks would be added in
+some good mechanism and can be configurable". Builds on [fleet.md](fleet.md) (machines, roles, joining) and
+[deployments.md](deployments.md) (instances, places, the record's pause).
 
 ## 1. What is wrong today
 
-Bringing a machine into service, or taking it out, is a list of commands in two places that nobody runs the same way
-twice:
+Bringing a machine into service, or taking it out, is a list of commands in several places that nobody runs the
+same way twice:
 
 | Part | Today |
 |---|---|
-| The factory on a new machine | `install.sh`, then `factory engine install` or `factory fleet join`, each remembered by hand |
+| The factory on a new machine | `install.sh`, then `factory engine install` or `factory fleet join`, remembered by hand |
 | The factory leaving a machine | nothing: `factory engine stop` keeps every service file, container, volume, build and token |
-| A product's production | its own runbook (FamilyOffice: "Moving prod to another machine", six manual steps across two boxes) |
-| A product's dev | its own scripts (`kill_all_dev.sh`), dev databases left in Docker |
-| Things a product installed on the host | timers and watchdogs (launchd, systemd) that only their author remembers |
+| A product's production | its own runbook (FamilyOffice: "Moving prod to another machine", six manual steps on two boxes) |
+| A product's dev | its own scripts (`kill_all_dev.sh`); dev databases left in Docker |
+| Services a product installed on the host | launchd or systemd jobs that only their author remembers |
 
-So a machine is never left clean, a new one is set up from memory, and the order that matters (pause before the
-backup, the old deployer gone before the new one resumes) lives in prose.
+The same work (stop a Compose project, dump a Postgres, remove a launchd job, pause deploys) is written again in
+every product, and the order that matters (pause before the backup, the old deployer gone before the new one
+resumes) lives in prose.
 
 ## 2. Principles
 
-1. **One command per direction, run on the machine itself.** `factory machine setup` and `factory machine teardown`.
-   The CLI acts only on the machine it runs on (platform.md); nothing reaches into another machine.
-2. **The factory knows the order; each product knows its own steps.** The factory never names a product's paths,
-   services or commands. A product says them in its `.factory.toml`, the way it says its `[verify]` commands.
-3. **What a machine hosts is decided elsewhere.** Its fleet roles (fleet.md) decide the factory's part; a product's
-   `[deploy]` places decide where its production runs. Setup and teardown read those and never store them again.
-4. **Leaving never loses data.** Teardown backs up before it removes, refuses while work exists nowhere else, and
-   prints what it would do before it does it.
-5. **Starting is clean.** Setup starts what the machine hosts empty, or from a backup when asked. Data moves only on
-   purpose.
-6. **Secrets travel with a person, never in a backup.** A backup holds no secret. Setup checks that each secret file a
-   product needs exists, and says which one is missing.
-7. **The script is the heart; a flow is how people run it.** The commands work alone, and two blocks and two starter
-   flows wrap them, so a project gets the same steps with an approval, a record and the Desk.
+1. **A script, run on the machine itself.** `factory machine setup` and `factory machine teardown` are deterministic:
+   the same configuration gives the same steps. Nothing else is needed: no second machine, no engine, no approval.
+   `--dry-run` prints the steps without running them.
+2. **The factory owns the order and the common work; a project adds only its own.** The stages and their order are
+   the factory's. Common work is done by the factory: pausing deploys on the record, Docker Compose, Postgres, host
+   services, the factory itself. A project declares which of those it has and adds its own commands to a stage.
+3. **Frameworks are kinds, added the way runtime modules are** ([modules.md](modules.md)): one interface, one
+   conformance suite, one module per framework. A new framework is a new kind; no project changes for it.
+4. **What a machine hosts is chosen once, by the principal, on that machine.** Setup records it; teardown reads it.
+   Where production runs stays in the product's `[deploy]` places, and setup refuses production on a machine its
+   places don't name.
+5. **Leaving never loses data.** Teardown backs up before it stops anything, never deletes a checkout, a backup or a
+   data volume, and refuses while an engine worktree holds work that is on no remote.
+6. **Starting is clean.** Setup starts everything empty. Data comes back only by restoring a backup on purpose.
+7. **Secrets travel with a person.** A backup holds no secret; setup checks that each secret file is there and names
+   the missing one.
 
-## 3. The model
+## 3. The stages
 
-| Concept | What it is | Where it lives |
-|---|---|---|
-| **Setup** | bring this machine into service for everything it hosts | `factory machine setup` |
-| **Teardown** | take this machine out of service: back up, stop, remove | `factory machine teardown` |
-| **The factory's part** | install the engine (control plane) or join the fleet (any other machine); on teardown, back up and uninstall the engine, or leave the fleet | factory code: `sfactory/machine.py`, calling `factory engine …` and `factory fleet …` |
-| **A product's part** | its commands for what it hosts here: `production` (an instance placed on this machine) and `dev` (a dev checkout) | the product's `.factory.toml` `[machine.production]`, `[machine.dev]` |
-| **A backup** | one archive per part, kept on the machine being left | the factory's in `~/.local/share/software-factory/backups/`; a product's where its own backup command puts it |
+The order is fixed by the factory. A stage with nothing to do is skipped.
 
-### What a machine hosts
+**Teardown** (parts in the reverse of their setup order: dev, then production, then the factory):
 
-| Part | Hosted here when |
+| Stage | What happens |
 |---|---|
-| the factory, as control plane | this machine has the `control-plane` role (it holds the registry) |
-| the factory, as a member | it joined the fleet (`agents`, `ci`, `dev` roles) |
-| a product's production | one of the product's `[deploy]` instances names this machine in its `places` |
-| a product's dev | a checkout of the product is in this machine's `engine.toml` `repos`, and the machine has the `dev` role |
+| `pause` | production: each `[deploy]` instance placed here is paused on the record, so no deployer anywhere ships while it moves |
+| `backup` | every part with data writes a backup: Postgres dumps, a project's own backup command, the engine's archive |
+| `stop` | everything running stops: a project's own stop commands, then its Compose projects (`down`, volumes kept) |
+| `remove` | what was installed on the host goes: launchd or systemd jobs; the factory engine (uninstall) or its fleet membership |
+| `forget` | the part leaves this machine's record of what it hosts |
 
-`factory machine show` prints that list for this machine, from those sources.
+**Setup** (factory, then production, then dev):
 
-## 4. The commands
+| Stage | What happens |
+|---|---|
+| `check` | the tools every part needs (Docker, git, `gh` logged in, Python 3.11+), each missing one named with how to get it |
+| `checkout` | the repository cloned to the part's checkout when missing; each secret file required |
+| `install` | the factory engine installed, or the machine joined to the fleet; a project's own install commands |
+| `start` | Compose projects up and healthy; a project's own start commands (smoke checks, its deployer's timer) |
+| `resume` | production: the record's pause lifted, so deploys flow to this machine |
+| `record` | the part is added to this machine's record of what it hosts |
 
+## 4. Parts and kinds
+
+A **part** is one thing a machine hosts: `factory`, or `<owner>/<repo>:production`, or `<owner>/<repo>:dev`.
+
+A part is made of **pieces**, each of a **kind**. A kind is the factory's code for one framework's life on a machine:
+what it checks, starts, backs up, stops and removes.
+
+| Kind | Configured by | Does |
+|---|---|---|
+| `compose` | `file`, `project`, `env_file` | `start`: `up -d --wait`; `stop`: `down` (never `--volumes`); `check`: Docker Compose v2 |
+| `postgres` | `compose` (the piece it runs in), `service`, `user`, `database` | `backup`: `pg_dump -Fc` (or `pg_dumpall` without a database) into the part's backup folder |
+| `host-service` | `labels` (exact, or ending in `*`) | `backup`: a copy of each plist or unit; `remove`: each job stopped and its file deleted (launchd or systemd) |
+| `commands` | a list per stage: `install`, `start`, `backup`, `stop`, `remove` | the project's own commands, in its checkout, with `sh -c` |
+| `factory` | the machine's role (`control-plane` or `member`) | `install`: `factory engine install` or `factory fleet join`; `backup` and `remove`: `factory engine uninstall` (backs up first) or leaving the fleet |
+
+Production's `pause` and `resume` are not a kind: they come with every production part that has a `[deploy]` record.
+
+**Temporal.** A product's Temporal is a Compose service whose history is in a Postgres. It is configured as those
+two pieces, and that covers its whole life on a machine. A `temporal` kind is added when a step needs Temporal
+itself, for example waiting for open runs to finish before `stop`. Until then it would only repeat `compose` and
+`postgres`.
+
+### Adding a kind (the mechanism)
+
+A kind is a module in `plugins/factory/sfactory/machine/kinds/`, registered in `KINDS`, implementing one interface:
+
+```python
+class Kind(Protocol):
+    name: str
+    keys: dict[str, str]                      # its settings and what each means; anything else is refused
+    def parse(self, raw: dict, part: PartContext) -> Piece: ...        # validates its settings
+    def steps(self, piece: Piece, direction: str) -> list[Step]: ...   # its steps, each tagged with a stage
 ```
-factory machine show                          what this machine hosts, and each part's setup and teardown
-factory machine setup    [--part P …] [--yes] bring up every part (or the ones named) this machine should host
-factory machine teardown [--part P …] [--yes] back up and remove every part (or the ones named) that runs here
-```
 
-A part is `factory`, `<owner>/<repo>:production` or `<owner>/<repo>:dev`. Without `--yes`, both commands print the
-plan (each part, each command, in order) and change nothing.
+A `Step` is a stage, a sentence saying what it does, and a callable that does it through the machine context (run a
+command, write a backup, read a file). Steps never run on their own, so a dry run prints exactly what a real run does.
 
-**Setup, in order:**
-1. **Checks:** Python 3.11+, Docker with Compose v2, git, `gh` logged in, the agent CLI (for `agents`). Each missing
-   tool is named with how to get it. Nothing starts until all pass.
-2. **The factory:** on the control plane, `factory engine install`; elsewhere, `factory fleet join URL --as ID
-   --code CODE` (the code from the control plane's Fleet page).
-3. **Each product's production**, then **each product's dev**: clone to its `checkout` when missing, check its
-   `secrets` exist, then run its `setup` commands in the checkout. A failed command stops that part and says which.
+Every kind passes the **conformance suite** (`tests/test_machine_kinds.py`, run for each entry of `KINDS`):
 
-**Teardown, in order (the reverse):**
-1. **Each product's dev**, then **each product's production**: run its `teardown` commands in the checkout. The
-   contract a product's teardown keeps: back up its data first, stop its services, remove everything it installed on
-   the host (timers, watchdogs), leave its checkout and its backups.
-2. **The factory:** `factory engine uninstall` on the control plane (it backs up first: Temporal's databases, the
-   state, `engine.toml`; never a token), or leave the fleet elsewhere. Refused while an engine worktree holds work on
-   no remote.
-3. **What is left** is printed: the backups (paths and sizes) and the checkouts, which teardown never deletes.
+- it refuses a setting it does not know, and names the ones it knows;
+- its steps use only the stages of their direction (`setup` or `teardown`);
+- a dry run runs no command and writes nothing;
+- a teardown step that removes or stops never comes before its part's `backup`;
+- nothing in teardown deletes a volume, a checkout or a backup.
 
-Leaving the control plane leaves every other machine without one. Teardown says so and names them; they join the new
-control plane after its setup.
+That is the whole cost of a framework: one module and a passing suite. Every project that has the framework then
+uses it with a few lines of configuration.
 
-## 5. A product's part: `[machine]` in `.factory.toml`
+### Is this good practice?
+
+Yes, within one limit. Typed resources with a shared engine is how Ansible modules, Terraform providers and systemd
+units work: the common lifecycle is written once and each user only declares. Two choices keep it from growing into a
+second Ansible:
+
+- **Kinds do lifecycle only** (check, start, back up, stop, remove), never a product's logic. Anything else is a
+  `commands` piece.
+- **A product's own command beats a kind when the product has one.** The product owns its data (D-15): FamilyOffice
+  has its own backup with a restore drill, so its backup is a `commands` piece. `postgres` is for a product without
+  one. The factory never tests a product's restore, so it never claims that a dump of its own is enough.
+
+## 5. A project's configuration
 
 ```toml
-[machine.production]            # run when one of [deploy]'s instances is placed on this machine
-checkout = "~/MyApp-prod"       # its own clone; setup clones the repo here when missing
-secrets = [".env.prod"]         # files setup requires in the checkout; never in a backup, never copied by the factory
-setup = ["make up", "make smoke", "make deploy-install"]
-teardown = ["make deploy-pause REASON=leaving", "make backup", "make deploy-uninstall", "make down"]
+[machine.production]
+checkout = "~/MyApp-prod"          # where its production clone lives on a machine
+secrets = [".env.prod"]            # required in the checkout before anything starts
+pieces = ["stack", "db", "jobs", "own"]   # setup order; teardown runs the reverse
 
-[machine.dev]                   # run when this machine is a dev machine with a checkout of the repo
-setup = ["make setup"]
-teardown = ["make dev-down"]
+[machine.production.stack]
+kind = "compose"
+file = "infra/docker-compose.prod.yml"
+project = "myapp-prod"
+env_file = ".env.prod"
+
+[machine.production.db]
+kind = "postgres"
+compose = "stack"
+service = "db"
+user = "myapp"
+
+[machine.production.jobs]
+kind = "host-service"
+labels = ["com.myapp.*"]
+
+[machine.production.own]
+kind = "commands"
+start = ["make smoke", "make deploy-install"]
+stop = ["make deploy-uninstall"]
+
+[machine.dev]
+checkout = "~/Dev/MyApp"
+pieces = ["own"]
+
+[machine.dev.own]
+kind = "commands"
+install = ["make setup"]
+stop = ["scripts/stop_dev.sh"]
 ```
 
-- Commands run in the checkout with `sh -c`, one after another; each sees `$FACTORY_MACHINE` (this machine's id) and
-  `$FACTORY_PART`.
-- `factory sdlc check` (the product's CI) validates the section: known keys, lists of strings, a `checkout` for
-  `production`.
-- A product without the section has nothing to set up or tear down here; `show` says so.
+- Within a stage, pieces run in `pieces` order on setup and in reverse on teardown.
+- `skip = ["pause"]` (any stage) turns a stage off for that part.
+- `factory sdlc check` (each product's CI) validates the section, every piece against its kind.
+- A project with no `[machine]` has no part on any machine.
 
-## 6. As flows: blocks and starters
+## 6. This machine's record
 
-| Block | Kind | Does |
-|---|---|---|
-| `factory:machine-setup` | script | `factory machine setup --yes` for the run's parts (input `parts`, default all) |
-| `factory:machine-teardown` | script | `factory machine teardown --yes` for the run's parts; `touches = "deploy"` |
+`~/.config/software-factory/machine.toml` lists what this machine hosts: each part and its checkout. Setup adds a
+part, teardown removes it, and teardown of `factory` removes the file with the rest of the factory's config.
+`factory machine adopt PART [--checkout PATH]` records a part that was set up by hand, before this existed.
 
-| Starter | Steps |
-|---|---|
-| `set-up-machine` | Show the plan → Set up → Check health (each production instance's `[deploy]` health URL answers) |
-| `leave-machine` | Show the plan → You decide (the plan in full) → Tear down → Report what is left |
+```
+factory machine show                                    what this machine hosts, each part's pieces and steps
+factory machine setup PART … [--role control-plane | --join URL --as ID --code CODE] [--dry-run]
+factory machine teardown [PART …] [--dry-run]           every part it hosts when none is named
+factory machine adopt PART [--checkout PATH] [--role control-plane|member]
+factory machine resume PART                             lift production's pause (after a restore, with --no-resume)
+factory machine step                                    the factory:machine block's command ($FACTORY_IN_DIRECTION, _PARTS)
+```
 
-Both run **in a session on the machine itself** (`runs_in = ["session"]`, `/factory:run leave-machine`): a teardown
-of the control plane would remove the engine running it, and a new machine has no engine yet. A project copies a
-starter with `factory sdlc new leave-machine --from leave-machine` and changes it like any flow: an extra approval,
-a notification, a step of its own.
+`setup <owner>/<repo>:production` refuses when the repo's `[deploy]` places name another machine, and says to change
+`places` first. This is where a move starts.
 
-## 7. Moving production between machines
+## 7. As a step in a flow
 
-A move is two runs on two machines, and the product's own pause keeps them safe:
+One script block, `factory:machine`, runs `factory machine step`: `setup` or `teardown` (its `direction` input) for
+its `parts` input, so a project can build any flow around it (a notification after teardown, a health check after
+setup). The command is the heart; the block adds nothing to it. A flow that tears down the control plane's `factory` part can't run on the engine it
+removes, so the block runs in a session (`runs_in = ["session"]`).
 
-1. On the old machine, `leave-machine` for `<repo>:production`. The product's teardown pauses its deploys on the
-   record (deployments.md §4) before it backs up and stops, so the pause holds every machine.
+## 8. Moving production between machines
+
+1. On the old machine: `factory machine teardown <repo>:production`. It pauses the record, backs up, stops and
+   removes the deployer.
 2. Change the instance's `places` to the new machine (a PR, or the Desk's Production page).
-3. On the new machine, `set-up-machine`. It starts the product clean; to bring the data, restore the backup with the
-   product's own restore command before resuming. The product's setup ends by resuming its deploys.
+3. On the new machine: `factory machine setup <repo>:production`. It starts clean, then resumes the record. To bring
+   the data, restore the backup with the product's own restore command before resuming (setup with `--no-resume`,
+   restore, then `factory machine resume <repo>:production`).
 
 The old deployer is gone before the new one resumes, so there are never two deployers on one production.
 
-## 8. FamilyOffice, as the first product
+## 9. FamilyOffice, the first product
 
-Delivered as a PR to FamilyOffice, through its review gate:
+A PR to FamilyOffice, through its review gate. It moves its software-factory pin to the build that has `[machine]`.
 
-- `[machine.production]`: `checkout = "~/FamilyOffice-prod"`, `secrets = [".env.prod"]`;
-  setup `make check-env-prod`, `make up`, `make smoke`, `python3 scripts/deployer.py bootstrap`,
-  `make deploy-install`, `make deploy-resume`;
-  teardown `make deploy-pause REASON="leaving <machine>"`, `make backup`, `make deploy-uninstall`, `make down`, and
-  its host extras (the Tailscale watchdog, the fix runner, the agent job runner) through one `make host-uninstall`.
-- `[machine.dev]`: setup `make setup`; teardown `scripts/kill_all_dev.sh` and `make dev-down` (stops its dev
-  databases, data kept).
-- `.factory/processes/`: `set-up-machine.json` and `leave-machine.json` from the starters.
-- `docs/deployment.md`: "Moving prod to another machine" becomes the two flows and section 7 above.
+- `[machine.production]`: checkout `~/FamilyOffice-prod`, secrets `.env.prod`. Pieces: `stack` (compose
+  `infra/docker-compose.prod.yml`, project `familyoffice-prod`); `own` (commands: backup `make backup`, start
+  `make smoke`, `python3 scripts/deployer.py bootstrap` and `make deploy-install`, stop `make deploy-uninstall`);
+  `host` (host-service `com.familyoffice.*`).
+- `[machine.dev]`: checkout `~/Dev/FamilyOffice`. Pieces: `own` (install `make setup`, stop
+  `scripts/kill_all_dev.sh`).
+- `docs/deployment.md`: "Moving prod to another machine" becomes section 8 in its words.
 
-## 9. Build order
+## 10. Build order
 
-1. **Factory:** `factory engine backup` and `factory engine uninstall` (the engine's own part, with tests).
-2. **Factory:** `sfactory/machine.py` (`show`, `setup`, `teardown`), the `[machine]` section in `config.py` and
-   `factory sdlc check`, tests with a stand-in product.
-3. **Factory:** the two blocks and two starters, each run through every step in a fresh repo (the starters' test).
-4. **Docs:** factory-toml.md (`[machine]`, and "Moving to another machine" points here), fleet.md links here.
-5. **FamilyOffice:** the PR in section 8.
-6. **This Mac:** `leave-machine` for both projects. Then, on each new machine, `install.sh` and `set-up-machine`.
+1. Engine: `factory engine backup` and `factory engine uninstall`, with tests.
+2. `sfactory/machine/`: the core (stages, plan, run), the `Kind` interface, the conformance suite, then the kinds
+   `commands`, `compose`, `postgres`, `host-service` and `factory`; the record pause; `machine.toml`; the CLI.
+3. `[machine]` in `config.py`, checked by `factory sdlc check`; the `factory:machine` block.
+4. Docs: factory-toml.md (`[machine]`, "Moving to another machine"), fleet.md links here.
+5. Proven without touching this machine: every kind against a throwaway Compose project with a Postgres (setup,
+   backup, teardown, setup again); `--dry-run` of both directions against FamilyOffice's real configuration here.
+6. FamilyOffice's PR (section 9).
+7. When the principal says so: teardown on this Mac, then `install.sh` and setup on each new machine.
 
-## Decided here (#221, for the principal to confirm)
+## Decided here (#221, confirmed by the principal on 2026-12-06)
 
-- **Setup and teardown are factory commands run on the machine itself;** the factory knows the order, and each
-  product supplies its steps in `.factory.toml [machine]`.
-- **What a machine hosts is read, never stored again:** fleet roles for the factory, `[deploy]` places for
-  production, `repos` and the `dev` role for dev.
-- **Teardown backs up before it removes, and never deletes a checkout or a backup;** setup starts clean unless a
-  restore is asked for.
-- **Secrets travel with a person:** never in a backup, checked by setup.
-- **The flows are starters run in a session on the machine,** never on the engine.
+- **Setup and teardown are factory commands run on the machine itself**, deterministic, in a fixed order of stages
+  the factory owns.
+- **Common work is the factory's, in kinds** (Compose, Postgres, host services, the factory itself, the record's
+  pause), each one module with one interface and one conformance suite. A project declares its pieces and adds its
+  own commands.
+- **A product's own command wins over a kind** for its data.
+- **Teardown backs up before it stops, and never deletes a checkout, a backup or a volume;** setup starts clean.
+- **Secrets travel with a person.**
