@@ -21,12 +21,13 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel
 from temporalio.client import Client
 
-from engine import backlog, ops, production, registry, tokens
+from engine import actions, backlog, ops, production, registry, tokens
 from engine.factory import board as factory_board
 from engine.factory import deploy_policy
 from engine.factory import gh as factory_gh
 from engine.readings import Readings
 from engine.factory import identity as factory_identity
+from engine.factory import targets as factory_targets
 from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
@@ -132,7 +133,15 @@ def _project(ctx: Ctx, fields: dict[str, str]) -> str:
 # ---- the actions ----------------------------------------------------------------------------------------------------
 
 def _spend(on: bool) -> Callable[[Ctx, dict[str, str]], Any]:
-    return lambda ctx, f: ops.set_unattended(ctx.settings, on, who=ctx.who)
+    def run(ctx: Ctx, f: dict[str, str]) -> Any:
+        change = ops.set_unattended(ctx.settings, on, who=ctx.who)
+        if on:  # a run held at an agent step for the switch goes on now
+            try:
+                ctx.on_engine(lambda c: ops.release_held(c))
+            except Exception:  # noqa: BLE001 — the engine not answering: each held run reads the switch within 30 min
+                pass
+        return change
+    return run
 
 
 def _schedule(pause: bool) -> Callable[[Ctx, dict[str, str]], Any]:
@@ -336,24 +345,33 @@ def _fleet_set(ctx: Ctx, f: dict[str, str]) -> Any:
 
 
 
-# ---- a project's tasks (docs/designs/backlog.md): every action runs the flow bound to it --------------------------
+# ---- the catalog's actions on any target (engine/actions.py): every action runs the flow bound to it -------------
 
-def _task_given(f: dict[str, str]) -> dict[str, str]:
+def _given(f: dict[str, str]) -> dict[str, str]:
     """An action's inputs: the fields named `in.<input>` (the Desk's form, the CLI's k=v, the API's body)."""
     return {k[3:]: v for k, v in f.items() if k.startswith("in.")}
 
 
-def _task_plan(ctx: Ctx, f: dict[str, str]) -> backlog.Plan:
+def subject_of(f: dict[str, str]) -> str:
+    """The subject an action names: the field its target's data names it by (`task`, `environment`)."""
+    given = [f[t.data].strip() for t in factory_targets.TARGETS if t.data and f.get(t.data, "").strip()]
+    if len(given) > 1:
+        raise Refused("an action is on one subject: give one of " + ", ".join(
+            t.data for t in factory_targets.TARGETS if t.data))
+    return given[0] if given else ""
+
+
+def _act_plan(ctx: Ctx, f: dict[str, str]) -> actions.Plan:
     project, [act] = _project(ctx, f), _need(f, "act")
-    return backlog.plan(ctx.settings, project, act, f.get("task", ""), f.get("flow", ""), _task_given(f))
+    return actions.plan(ctx.settings, project, act, subject_of(f), f.get("flow", ""), _given(f))
 
 
-def _task_act(ctx: Ctx, f: dict[str, str]) -> Any:
-    checked = _task_plan(ctx, f)
+def _act(ctx: Ctx, f: dict[str, str]) -> Any:
+    checked = _act_plan(ctx, f)
     if checked.refused:
         raise Refused(checked.refused, 409, "refused")
-    return ctx.on_engine(lambda c: backlog.act(c, ctx.settings, checked.project, checked.action, f.get("task", ""),
-                                               f.get("flow", ""), _task_given(f), who=ctx.who))
+    return ctx.on_engine(lambda c: actions.act(c, ctx.settings, checked.project, checked.action, checked.subject,
+                                               f.get("flow", ""), _given(f), who=ctx.who))
 
 
 def _settings_form(f: dict[str, str]) -> dict[str, str]:
@@ -373,9 +391,11 @@ FLOW = Field("process", "the flow's id, e.g. feature-delivery")
 STEP = Field("step", "the step's id in the flow")
 
 ACTIONS: dict[str, Action] = {a.name: a for a in (
-    Action("spend-on", "/engine/spend/on", "turn unattended agent runs on: flows may start agent sessions",
+    Action("spend-on", "/engine/spend/on",
+           "turn unattended agent runs on: flows may start agent sessions; runs held for it go on",
            _spend(True), preview=lambda ctx, f: {"unattended": {"now": ctx.settings.unattended, "after": True}}),
-    Action("spend-off", "/engine/spend/off", "turn unattended agent runs off: no flow starts a new agent session",
+    Action("spend-off", "/engine/spend/off",
+           "turn unattended agent runs off: runs wait at their next agent step until it is on",
            _spend(False)),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
@@ -484,13 +504,15 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("fleet-set", "/machines/set", "a machine's label or roles", _fleet_set,
            (Field("machine", "the machine's fleet id"), Field("label", "its label", False),
             Field("roles", "roles, comma-separated", False))),
-    Action("task-act", "/projects/{project}/tasks/actions/{act}",
-           "a task action (task.create, task.start, task.update, task.drop, …): starts the flow bound to it",
-           _task_act, (P, Field("act", "the catalog's action, e.g. task.start"),
-                       Field("task", "the task's key, for an action on a task", False),
-                       Field("flow", "run this flow instead of the bound one (Run ▸)", False),
-                       Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
-           preview=_task_plan),
+    Action("act", "/projects/{project}/act",
+           "a catalog action on the project, a task or an environment (task.create, task.start, …): starts the flow "
+           "bound to it", _act,
+           (P, Field("act", "the catalog's action, e.g. task.start"),
+            *(Field(t.data, f"{t.names}, for an action on {t.label}", False)
+              for t in factory_targets.TARGETS if t.data),
+            Field("flow", "run this flow instead of the bound one (Run ▸)", False),
+            Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
+           preview=_act_plan),
     Action("task-sync", "/projects/{project}/tasks/sync", "the project's feed reads its tracker now",
            lambda ctx, f: ctx.on_engine(lambda c: backlog.poke(c, ctx.settings, _project(ctx, f), bool(f.get("full")),
                                                                who=ctx.who)),

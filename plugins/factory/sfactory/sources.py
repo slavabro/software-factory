@@ -46,7 +46,7 @@ def last_release(root: Path) -> str:
 
 
 def _task(root: Path, run: runlog.Run) -> str:
-    lines = [f"# The run's task\n", f"- Run: {run.id} ({run.process})", f"- Task: {run.task or 'none given'}"]
+    lines = [f"# The run's task\n", f"- Run: {run.id} ({run.process})", f"- Acts on: {run.about or 'the project'}"]
     if run.event:
         lines.append(f"- Started by: {run.event}")
         lines += [f"- {k}: {v}" for k, v in sorted(run.data.items())]

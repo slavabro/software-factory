@@ -28,6 +28,7 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         remove_worktree,
         flows.flow_start,
         flows.flow_next,
+        flows.flow_hold,
         flows.flow_begin,
         flows.flow_end,
         flows.flow_close,

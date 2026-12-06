@@ -41,7 +41,7 @@ from temporalio.client import (
 from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError
 
-from engine.factory import config, deploy_records, events, flow, identity
+from engine.factory import config, deploy_records, events, flow, identity, targets
 from engine.models import FlowInput, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
 
@@ -57,6 +57,8 @@ class Desired:
     flow: FlowRef
     index: int  # which of the flow's triggers
     cron: str
+    target: str = "project"  # what its runs act on: a schedule on an environment names it (sfactory/targets.py)
+    subject: str = ""
 
 
 @dataclass
@@ -156,7 +158,8 @@ def desired(settings: EngineSettings) -> Wanted:
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in repo.processes[pid].get("runs_in", []):
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
-                out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron)
+                on, subject = targets.scheduled_on(repo.processes[pid]["triggers"][i])
+                out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron, on, subject)
     return out
 
 
@@ -171,7 +174,8 @@ def spec_digest(schedule: Schedule) -> str:
 
 def build(want: Desired, paused: bool, note: str, time_zone: str = "UTC") -> Schedule:
     action = ScheduleActionStartWorkflow(
-        "FlowWorkflow", FlowInput(ref=want.flow, trigger="schedule"),
+        "FlowWorkflow", FlowInput(ref=want.flow, trigger="schedule", target=want.target, subject=want.subject,
+                                  who="engine"),
         id=f"{want.flow.workflow_prefix}/schedule-{want.index}", task_queue=TASK_QUEUE)
     schedule = Schedule(
         action=action,

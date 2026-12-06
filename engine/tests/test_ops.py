@@ -220,7 +220,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)
-        run = runlog.start("local/demo", str(self.repo), "qa", task="T-1", executor="engine")
+        run = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1", executor="engine")
         runlog.finish(run.id, "failed")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -246,7 +246,7 @@ class SpendSwitchCliTest(unittest.TestCase, Isolated):
                 self.assertEqual(asyncio_run(cli.run(["spend", "off"])), 0)
                 self.assertEqual(asyncio_run(cli.run(["spend", "off"])), 0)
             self.assertFalse(settings_mod.load().unattended)
-            self.assertIn("spend switch off: no flow starts a new agent session", out.getvalue())
+            self.assertIn("spend switch off: runs wait at their next agent step", out.getvalue())
             self.assertIn("(it already was)", out.getvalue())
             asyncio_run(cli.run(["spend", "on"]))
             self.assertTrue(settings_mod.load().unattended)

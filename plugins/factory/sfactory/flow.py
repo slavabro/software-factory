@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import outputs, runlog, sdlc, sources, templates
+from . import outputs, runlog, sdlc, sources, targets, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -237,10 +237,13 @@ def _expect(project: sdlc.Project, run: runlog.Run, step: str, kinds: Iterable[s
 def _env(run: runlog.Run, step: str, phase: str, attempt: int,
          given: dict[str, str] | None = None) -> dict[str, str]:
     out = outputs.folder(run.id, step, attempt)
+    subject_data = targets.BY_KEY[run.target].data if run.target in targets.BY_KEY else ""
     return dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step,
-                FACTORY_PHASE=phase, FACTORY_TASK=run.task, FACTORY_ATTEMPT=str(attempt),
+                FACTORY_PHASE=phase, FACTORY_TARGET=run.target, FACTORY_SUBJECT=run.subject,
+                FACTORY_ATTEMPT=str(attempt),
                 FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)), FACTORY_PROJECT=run.project,
                 **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in run.data.items() if INPUT_NAME.fullmatch(k)},
+                **({f"FACTORY_DATA_{subject_data.upper()}": run.subject} if subject_data and run.subject else {}),
                 **{f"FACTORY_IN_{k.upper()}": v for k, v in (given or {}).items()})
 
 
@@ -490,7 +493,7 @@ def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
 def outputs_text(run: runlog.Run) -> str:
     """What each step attempt of a run left, for a terminal: result, summary, links, commit, files by kind, kept."""
     by_seq = {o["seq"]: o for o in runlog.outputs(run.id)}
-    lines = [f"{run.process} · {run.task or run.id} · {run.result or 'running'}"]
+    lines = [f"{run.process} · {run.subject or run.id} · {run.result or 'running'}"]
     for s in run.steps:
         o = by_seq.get(s.seq)
         attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
@@ -648,7 +651,8 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
             total_cost, total_tokens = total_cost + cost, total_tokens + tokens
             steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens, "outputs": left.get(s.seq),
                           "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
-        out.append({**{k: getattr(run, k) for k in ("id", "task", "started", "ended", "result", "billing", "executor")},
+        out.append({**{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
+                                                     "billing", "executor")},
                     "steps": steps, "cost": round(total_cost, 4), "tokens": total_tokens})
     return out
 
@@ -1298,10 +1302,30 @@ def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
 
 # ---- triggers and the inbox: what starts a flow, and what waits for a person ---------------------------------------
 
-def listeners(project: sdlc.Project, event: str) -> list[str]:
-    """The flows that start on `event` (an `event:` trigger), by id."""
-    return sorted(pid for pid, proc in project.processes.items()
-                  if any(isinstance(t, dict) and t.get("event") == event for t in proc.get("triggers", [])))
+def listeners(project: sdlc.Project, event: str, data: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
+    """(flow id, target, subject) of each flow that starts on `event` with this data, by id. An `event:` trigger on a
+    target (`on`) acts on the subject the event's data names under its target's data name (`task`, `environment`):
+    an event that names none starts nothing there, and the trigger's filter lets in only the subjects it names."""
+    data = data or {}
+    out = []
+    for pid, proc in sorted(project.processes.items()):
+        for trigger in proc.get("triggers", []):
+            if not (isinstance(trigger, dict) and trigger.get("event") == event):
+                continue
+            target = targets.trigger_target(trigger)
+            subject = data.get(target.data, "") if target.data else ""
+            if target.data and not subject:
+                continue
+            if target.filter and trigger.get(target.filter):
+                try:
+                    value = target.find(project.cfg, subject).value if target.find else subject
+                except targets.TargetError:
+                    continue
+                if not targets.opens_to(trigger, target, value):
+                    continue
+            out.append((pid, target.key, subject))
+            break
+    return out
 
 
 def events_listened(processes: dict[str, dict[str, Any]]) -> set[str]:
@@ -1334,7 +1358,8 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),
             "streak": runlog.streak(run.project, run.process, entry["id"]), "trust_after": entry.get("trust_after", 10),
             "trust_lost": entry.get("trust_lost"),
-            "name": project.processes[run.process].get("name", run.process), "task": run.task,
+            "name": project.processes[run.process].get("name", run.process),
+            "target": run.target, "subject": run.subject,
             "step": entry["id"], "step_name": entry["name"], "shows": entry.get("shows", ""),
             "outcomes": entry.get("outcomes", []), "exits": entry.get("exits", {}), "since": open_step.begun,
             "executor": run.executor}

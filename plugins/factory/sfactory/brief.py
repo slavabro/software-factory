@@ -206,7 +206,7 @@ def _prompt(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
     return (
         "You write the brief a person reads before deciding on a software change. Use only what is below; say "
         "\"Not applicable\" for anything the change doesn't touch. Plain words, short lines, no colour words.\n\n"
-        f"Task: {run.task or 'none given'} (flow {run.process})\nSteps so far:\n{steps or '- none'}\n"
+        f"Acts on: {run.about or 'the project'} (flow {run.process})\nSteps so far:\n{steps or '- none'}\n"
         f"Files: {outputs.tally_words(rec['files']) or 'none'}\n{diff}{texts}\n\n"
         "Reply with one JSON object and nothing else, with these keys (each value Markdown text):\n"
         + "\n".join(f"- {k}: {v}" for k, v in keys.items()))
@@ -305,7 +305,8 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
     open_step = run.open_step
     return {
         "run": run.id, "project": run.project, "process": run.process,
-        "name": str(project.processes[run.process].get("name", run.process)), "task": run.task,
+        "name": str(project.processes[run.process].get("name", run.process)),
+        "target": run.target, "subject": run.subject,
         "executor": run.executor, "step": step, "step_name": entry["name"], "asks": entry.get("asks", "always"),
         "shows": entry.get("shows", ""), "since": open_step.begun if open_step and open_step.step == step else "",
         "set": review["set"], "set_name": review["set_name"], "detail": review["detail"], "head": rec["head"],
@@ -332,7 +333,7 @@ def load(run_id: str, step: str) -> dict[str, Any] | None:
 
 def text(brief: dict[str, Any]) -> str:
     """The brief for a terminal: the decision, each view under its group, the files in full, the form, the answer."""
-    lines = [f"{brief['step_name']} · {brief['name']} · {brief['project']}" + (f" · {brief['task']}" if brief["task"]
+    lines = [f"{brief['step_name']} · {brief['name']} · {brief['project']}" + (f" · {brief['subject']}" if brief["subject"]
                                                                                else ""),
              f"{brief['set_name']} ({brief['detail']})" + (f" · {brief['shows']}" if brief["shows"] else ""), ""]
     group = ""
@@ -405,7 +406,7 @@ def waiting() -> list[dict[str, Any]]:
             if item is None:
                 continue
             saved = {**item, "answer": answer_command(run, item["step"])}
-        found.append({k: saved.get(k) for k in ("run", "project", "process", "name", "task", "executor", "step",
+        found.append({k: saved.get(k) for k in ("run", "project", "process", "name", "target", "subject", "executor", "step",
                                                  "step_name", "since", "outcomes", "answer")}
                      | {"since": open_step.begun})
     return found

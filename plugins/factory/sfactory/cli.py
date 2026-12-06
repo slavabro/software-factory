@@ -150,7 +150,7 @@ def show_inbox(as_json: bool) -> int:
         return 0
     for i in items:
         where = "the engine" if i["executor"] == "engine" else "a session"
-        print(f"{i['step_name']} · {i['name']} · {i['project']}" + (f" · {i['task']}" if i["task"] else "")
+        print(f"{i['step_name']} · {i['name']} · {i['project']}" + (f" · {i['subject']}" if i["subject"] else "")
               + f" · in {where} since {i['since']}")
         print(f"  factory brief {i['run']}")
         print(f"  {i['answer'].replace('OUTCOME', ' | '.join(i['outcomes'] or ['OUTCOME']))}")

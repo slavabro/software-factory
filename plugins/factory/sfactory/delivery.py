@@ -75,7 +75,7 @@ def record_body(run: runlog.Run) -> str:
             left.append("kept " + ", ".join(k["name"] for k in o["kept"]))
         attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
         rows.append(f"| {s.step}{attempt} | {s.result or 'open'} | {'; '.join(left).replace('|', '/') or '—'} |")
-    lines = [f"Run `{run.id}` of **{run.process}**" + (f" for {run.task}" if run.task else "") + ".", "",
+    lines = [f"Run `{run.id}` of **{run.process}**" + (f" for {run.subject}" if run.subject else "") + ".", "",
              "| Step | Result | What it left |", "|---|---|---|", *rows]
     if files:
         lines += ["", f"**Files** ({outputs.tally_words(list(files.values()))}):"]
@@ -114,7 +114,7 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
                    *(["--title", title] if title else [])], root)
             return {"number": found["number"], "url": found["url"], "branch": branch, "updated": True}
         if not title:
-            title = (f"{run.process}: {run.task}" if run and run.task
+            title = (f"{run.process}: {run.subject}" if run and run.subject
                      else _must(["git", "log", "-1", "--format=%s", branch], root).strip())
         made = _must([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
                       "--body-file", str(body_file), *(["--draft"] if draft else [])], root)
@@ -149,10 +149,10 @@ def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, 
                     branch: str = "", gh: str = "gh", poll: float = POLL_SECONDS, clock: Any = time) -> dict[str, Any]:
     """Once the run's PR has merged, the release `tag` on the default branch with `notes` as its text: created, or
     its notes replaced when it exists."""
-    tag = (tag or (run.task if run else "")).strip()
+    tag = (tag or (run.subject if run else "")).strip()
     if not TAG.fullmatch(tag):
         raise DeliveryError(f"`{tag}` is not a tag: give the input `tag` (e.g. v1.4.0), or start the run with it as "
-                            "its task")
+                            "its subject")
     if not notes.is_file():
         raise DeliveryError(f"no notes at {notes}")
     root = cfg.root

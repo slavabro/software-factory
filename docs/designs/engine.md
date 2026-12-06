@@ -76,9 +76,10 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 
 | Step | Activity | Timeouts / retries | Safe to repeat because |
 |------|----------|--------------------|------------------------|
-| start | `flow_start` | 2 min, 3 attempts | fetches the default branch; ends the run `skipped` with the reason when the repo isn't opted in, the flow doesn't run in the engine, the spend switch is off or a hard budget is over; otherwise opens the run in the run log |
+| start | `flow_start` | 2 min, 3 attempts | fetches the default branch; ends the run `skipped` with the reason when the repo isn't opted in, the flow doesn't run in the engine, a hard budget is over or a run on the same subject (by hand or on a schedule) is still open; otherwise opens the run in the run log with its target, subject, who started it and its workflow |
 | prepare | `prepare_worktree` | 35 min (the repo's own setup may take 30), heartbeats, 3 attempts, `WAIT_CANCELLATION_COMPLETED` | runs in a child process killed as a group on cancel (setup included); a complete worktree on the run's branch is reused, anything else at that path is replaced; a stale agent left in it is stopped first; a failure a retry can fix (network, a flaky setup) raises and is retried, while not opted in or an invalid config ends the run |
 | next | `flow_next` | 2 min, 3 attempts | read only: the next step (with an agent step's prompt, model and time budget) or `done` |
+| spend switch | `flow_hold` | 2 min, 3 attempts | before every agent step: reads the switch; off, the run log marks the run held (`held = "spend"`) and the workflow waits for the `spend_on` signal (`ops.release_held`, sent when the switch turns on) or reads it again every 30 minutes; on, the hold is cleared |
 | agent step | `flow_begin` → `run_agent_session` → `flow_end` | begin/end 2 min, 3 attempts; the session: start-to-close = the step's `budget_minutes` (default 30), schedule-to-close = budget + 30 min, heartbeat timeout 3 min, 2 attempts, `WAIT_CANCELLATION_COMPLETED`; non-retryable: `AgentFailed` (the agent exited non-zero), `AgentMissing` | begin checks the run's cost cap (`limits.budget_usd`) and runs `before` actions; end runs `after` actions and records the result in the run log; one session per worktree (an exclusive lock); the pidfile records pid and start time, so a stale agent is stopped and a reused pid never is |
 | check / command | `flow_exec` | 2 h, 3 attempts | each command has its own timeout |
 | event step | `flow_emit` | 2 min, 3 attempts | starts every flow listening for the event, one level deeper (section 5) |
@@ -197,7 +198,8 @@ already ended, so it holds no build.
   failed agents; sleep detection and when a sleep excuses a timeout.
 - **Flows in the engine**, against a local Temporal server with a Pinned worker set Current: a run that waits for a
   person and goes on after the answer; a rejection; events reaching listeners and a chain stopped at its depth; the
-  spend switch off starting nothing; a merged PR read from GitHub starting its flow once; `schedule:` triggers
+  spend switch off holding a run at its agent step until it is on (and, on a time-skipping server, the signal and
+  the recheck that makes up for a missed one); a merged PR read from GitHub starting its flow once; `schedule:` triggers
   becoming schedules; three failures in a row pausing them.
 
 ## Sources

@@ -1,10 +1,10 @@
-"""The service for a project's tasks (docs/designs/backlog.md): the one owner of every read and action on them,
-shared by the Desk, `factory engine task …` (and so `factory task …`) and the API. Functions return dataclasses and
-print nothing; a refusal is an `ops.OpError` with the reason in words.
+"""The service for a project's tasks (docs/designs/backlog.md): its board, its tracker settings and its feed, shared
+by the Desk, `factory engine task …` (and so `factory task …`) and the API. Functions return dataclasses and print
+nothing; a refusal is an `ops.OpError` with the reason in words.
 
-Every change is a flow run (CLAUDE.md rule 9): `plan` checks an action against the catalog, the project's settings
-and the tracker's capabilities and says what would run; `act` starts the flow bound to it. Reads come from the
-projection feeds keep current (sfactory/board.py composes them); a page never waits on a tracker.
+Every change is a flow run (CLAUDE.md rule 9): an action on a task, or a new one, is a catalog action, checked and
+started by engine/actions.py like an action on any target. Reads come from the projection feeds keep current
+(sfactory/board.py composes them); a page never waits on a tracker.
 
 Feeds (backlog.md §6): one FeedWorkflow per project with a tracker, kept running like the schedules (`ensure_feeds`),
 poked when a change should show at once (`poke`).
@@ -14,8 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -25,173 +24,21 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import ops
 from engine.activities import flows as flow_acts
+from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
 from engine.factory import org as factory_org
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
-from engine.factory import runlog as factory_runlog
-from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store
-from engine.models import FeedRef, FeedState, FlowInput, FlowRef
+from engine.factory import tasks_port, tasks_settings, tasks_store
+from engine.models import FeedRef, FeedState, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
 
 Who = ops.Who
-TASK_ACTIONS_LOG = "task-act"
 
 
 def _project(settings: EngineSettings, project_id: str) -> tuple[Path, FlowRef]:
     root, _ = ops._sdlc_repo(settings, project_id)
     return root, FlowRef(repo=str(root), project_id=project_id, process="")
-
-
-@dataclass(frozen=True)
-class Input:
-    name: str
-    label: str
-    type: str  # text, long, choice
-    required: bool
-    help: str
-    options: tuple[tuple[str, str], ...] = ()  # (value, label) for a choice
-    value: str = ""  # what it holds now (the task's, for a change)
-
-
-@dataclass(frozen=True)
-class Plan:
-    """What an action would do, before anything runs: shown as its preview, and refused with why when it can't."""
-    project: str
-    action: str
-    action_name: str
-    does: str
-    on: str  # project or task
-    task: tasks_model.Task | None
-    flow: str
-    flow_name: str
-    flow_department: str
-    flow_factory: bool  # the factory's default flow, not the project's own
-    steps: tuple[str, ...]  # the flow's steps, in words
-    light: bool  # no step needs the code: it starts at once
-    spends: bool  # it runs agents
-    inputs: tuple[Input, ...]
-    given: dict[str, str] = field(default_factory=dict)
-    refused: str = ""
-
-    @property
-    def ok(self) -> bool:
-        return not self.refused
-
-
-@dataclass(frozen=True)
-class Acted:
-    plan: Plan
-    workflow_id: str
-
-
-def _choices(of: str, settings: tasks_settings.TaskSettings, buckets: list[str]) -> tuple[tuple[str, str], ...]:
-    if of == "kinds":
-        return tuple((k.id, k.label) for k in settings.kinds)
-    if of == "buckets":
-        return tuple((b, b) for b in buckets if b)
-    if of == "priorities":
-        return tuple((p, p) for p in tasks_model.PRIORITIES)
-    return tuple((s, s) for s in tasks_model.SIZES)
-
-
-def plan(settings: EngineSettings, project_id: str, action: str, task: str = "", flow: str = "",
-         given: dict[str, str] | None = None) -> Plan:
-    """Check an action and say what it would run (nothing is started). `flow`: run this flow instead of the one the
-    action is bound to (Run ▸), when it takes the task."""
-    given = {k: v for k, v in (given or {}).items() if v is not None}
-    root, ref = _project(settings, project_id)
-    store = tasks_store.TaskStore()
-    with flow_acts.merged(ref) as project:
-        catalog = project.catalog.actions
-        if action not in catalog:
-            raise ops.OpError(f"no action `{action}` (the catalog's: {', '.join(sorted(catalog))})")
-        spec = catalog[action]
-        try:
-            task_settings = tasks_settings.load(project.cfg)
-            bindings = tasks_settings.load_bindings(project.cfg)
-        except tasks_settings.SettingsError as e:
-            raise ops.OpError(str(e)) from None
-        if task_settings is None:
-            raise ops.OpError(f"{project_id} keeps no tasks in a tracker yet ({project.cfg.sdlc.dir}/tasks.toml)")
-        the_task = store.get(project_id, task) if task else None
-        buckets = factory_board.bucket_order(task_settings, store.buckets(project_id), store.tasks(project_id))
-        inputs = tuple(Input(name=i["name"], label=i["label"], type=i["type"], required=bool(i.get("required")),
-                             help=str(i.get("help", "")),
-                             options=_choices(i.get("of", ""), task_settings, buckets) if i["type"] == "choice" else (),
-                             value=str(getattr(the_task, i["name"], "") or "") if the_task else "")
-                       for i in spec.get("inputs", []))
-        kind = the_task.kind if the_task else given.get("kind", "")
-        chosen = flow or bindings.flow(action, kind, spec["flow"])
-        process = project.processes.get(chosen)
-        refused = ""
-        if spec["on"] == "task" and not task:
-            refused = f"{spec['name']} acts on a task: name it"
-        elif spec["on"] == "task" and the_task is None:
-            refused = f"no task {task} in {project_id}'s board (`factory task sync` reads the tracker again)"
-        elif process is None:
-            refused = f"{project_id} has no flow `{chosen}`"
-        elif flow and spec["on"] == "task" and not tasks_settings.takes_task(process, kind):
-            refused = f"flow `{chosen}` doesn't take a {kind or 'task without a'} kind task"
-        elif "engine" not in process.get("runs_in", []):
-            refused = f"flow `{chosen}` doesn't run in the engine (runs_in)"
-        unknown = sorted(set(given) - {i.name for i in inputs})
-        if not refused and unknown:
-            refused = f"{spec['name']} doesn't take {', '.join(unknown)}"
-        for i in inputs:
-            value = given.get(i.name, "")
-            if refused:
-                break
-            if i.required and not value.strip():
-                refused = f"{i.label} is required"
-            elif value and i.type == "choice" and value not in {v for v, _ in i.options}:
-                refused = f"{i.label}: one of {', '.join(v for v, _ in i.options) or 'nothing yet'}"
-        if not refused and spec.get("needs"):
-            try:
-                tracker = tasks_port.open_tracker(task_settings, project.cfg.root, project_id)
-                if spec["needs"] not in tracker.can:
-                    refused = f"{tracker.where()} can't {tasks_port.CAPABILITIES.get(spec['needs'], spec['needs'])}"
-            except tasks_port.TrackerError as e:
-                refused = str(e)
-        light = spends = False
-        steps: tuple[str, ...] = ()
-        if process is not None:
-            light = not factory_flow.needs_checkout(project, chosen)
-            spends = factory_flow.has_agents(project, chosen)
-            steps = tuple(str(e["name"]) for e in factory_flow.plan(project, chosen))
-        if not refused and spends and not settings.unattended:
-            refused = "the spend switch is off, and this flow runs agents (turn it on, on the Engine page)"
-        if not refused and the_task is not None:
-            busy = [r for r in factory_runlog.open_runs() if r.project == project_id and r.task == task]
-            if busy:
-                refused = f"{busy[0].process} is running on {task} ({busy[0].id}): one run on a task at a time"
-        return Plan(project=project_id, action=action, action_name=spec["name"], does=spec["does"], on=spec["on"],
-                    task=the_task, flow=chosen, flow_name=str((process or {}).get("name", chosen)),
-                    flow_department=str((process or {}).get("department", "")),
-                    flow_factory=chosen in project.factory_flows, steps=steps, light=light, spends=spends,
-                    inputs=inputs, given=given, refused=refused)
-
-
-async def act(client: Client, settings: EngineSettings, project_id: str, action: str, task: str = "", flow: str = "",
-              given: dict[str, str] | None = None, who: Who = "cli") -> Acted:
-    """Start the flow bound to the action (or `flow`), with what it was given as the run's data; logged."""
-    checked = await asyncio.to_thread(plan, settings, project_id, action, task, flow, given)
-    if not checked.ok:
-        raise ops.OpError(checked.refused)
-    root, ref = _project(settings, project_id)
-    data = {"action": action, **({"task": task} if task else {}), **{k: v for k, v in checked.given.items() if v}}
-    key = f"task-{task}" if task else f"{action.split('.')[-1]}-{uuid.uuid4().hex[:8]}"
-    try:
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), task=task, trigger="manual",
-                              data=data), key)
-    except RPCError as e:
-        if e.status == RPCStatusCode.ALREADY_EXISTS:
-            raise ops.OpError(f"a run of {checked.flow} on {task} is already starting") from None
-        raise
-    ops.log_action(settings, who, TASK_ACTIONS_LOG, f"{project_id}/{action}" + (f"/{task}" if task else ""), None,
-                   {"flow": checked.flow, "workflow": workflow_id, "given": checked.given})
-    return Acted(plan=checked, workflow_id=workflow_id)
 
 
 # ---- reads ------------------------------------------------------------------------------------------------------
@@ -200,7 +47,7 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
 class BoardView:
     board: Any  # sfactory.board.Board
     settings: tasks_settings.TaskSettings
-    bindings: tasks_settings.Bindings
+    bindings: factory_bindings.Bindings
     actions: dict[str, dict[str, Any]]  # the catalog's
     default_flow: str
     can: frozenset[str]  # what the tracker can do: the faces hide what it can't
@@ -276,7 +123,7 @@ class SettingsView:
     tasks: tuple[Any, ...] = ()  # the projection's tasks: what the settings are read against
     buckets: tuple[Any, ...] = ()  # the tracker's buckets (milestones), as the feed last read them
     departments: tuple[tuple[str, str], ...] = ()  # (id, name), the org's
-    bindings: tasks_settings.Bindings | None = None
+    bindings: factory_bindings.Bindings | None = None
     start_flow: str = ""  # the flow task.start runs when no kind binds one
 
 
@@ -291,8 +138,8 @@ def settings_view(settings: EngineSettings, project_id: str) -> SettingsView:
         start = str(project.catalog.actions.get("task.start", {}).get("flow", "review"))
         try:
             ts = tasks_settings.load(cfg)
-            bindings = tasks_settings.load_bindings(cfg)
-        except tasks_settings.SettingsError as e:
+            bindings = factory_bindings.load(cfg)
+        except (tasks_settings.SettingsError, factory_bindings.BindingsError) as e:
             return SettingsView(project_id, path, True, tuple(tasks_port.kinds()), None, "", "", frozenset(), (str(e),),
                                 None, 0, 0, start_flow=start, **data)
         problems = tuple(tasks_settings.problems(cfg, project))

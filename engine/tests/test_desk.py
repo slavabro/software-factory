@@ -48,7 +48,7 @@ NOW = datetime(2026, 11, 18, 9, 0, tzinfo=timezone.utc)
 
 def flow_run(result: str | None = "ok", task: str = "T-1", **kw: object) -> runlog.Run:
     fields: dict[str, object] = dict(id=f"qa-{uuid.uuid4().hex[:6]}", project="demo", root="/r/demo", process="qa",
-                                     task=task, session="", executor="engine", billing="plan",
+                                     target="task", subject=task, who="desk", session="", executor="engine", billing="plan",
                                      started=NOW.isoformat(), ended=None if result is None else NOW.isoformat(),
                                      result=result)
     fields.update(kw)
@@ -547,10 +547,10 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         status, _, confirm = self.get(headers["location"])
         self.assertEqual(status, 200)
         self.assertIn("demo · qa", confirm)
-        self.assertIn("would stop at once", confirm)
+        self.assertIn("its agent steps wait", confirm)
         self.assertIn('data-state="paused"><svg', confirm)
         install.set_setting("unattended", True)
-        self.assertNotIn("would stop at once", self.get(headers["location"])[2])
+        self.assertNotIn("its agent steps wait", self.get(headers["location"])[2])
         self.assertEqual(self.get("/confirm?action=flow-run&project=local/demo&process=nobody")[0], 404)
 
     def test_a_change_the_engine_cant_take_is_a_page_with_the_reason(self):
@@ -748,7 +748,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         (install.BUILDS / build).mkdir(parents=True)
         (install.BUILDS / build / install.COMMIT).write_text("c0ffee\n")
         install.CURRENT.write_text(build)
-        done = runlog.start("local/demo", str(self.repo), "qa", task="T-1", executor="engine")
+        done = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1", executor="engine")
         runlog.finish(done.id, "ok")
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("gh failed: no network")):
             async with make_worker(self.client, self.settings, build=build):
@@ -836,7 +836,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertIn("it is not opted in: origin/main has no .factory.toml. Add one in a PR", body)
         self.assertEqual(settings_mod.load().repos, (str(self.repo),))
 
-        runlog.start("local/demo", str(self.repo), "qa", task="T-9", executor="engine")  # still open
+        runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-9", executor="engine")  # still open
         entry = str(self.repo)
         status, headers, _ = await asyncio.to_thread(self.post, "remove-repo", entry=entry)
         self.assertEqual(status, 303)

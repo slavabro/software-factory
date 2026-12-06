@@ -191,7 +191,7 @@ class FlowRenderTest(unittest.TestCase):
         run_html = pages.run_page(settings, v, v.spend["runs"][0], [
             {"seq": 2, "phase": "after", "name": "skills check", "kind": "command", "code": 0, "seconds": 1.5,
              "ts": "x"}])
-        self.assertIn("Feature delivery for <strong>T-7</strong>", run_html)
+        self.assertIn("Feature delivery on <strong>task T-7</strong>", run_html)
         self.assertIn("in 4 min", run_html)
         self.assertIn("after: skills check · exit 0 · 2 s", run_html)
         self.assertIn('<p class="crumbs">', run_html.split("<h1>")[0])
@@ -431,10 +431,10 @@ class FlowScheduleTest(unittest.TestCase):
 class RunsPageTest(unittest.TestCase):
     def test_flow_runs_come_first_with_where_they_ran_and_what_started_them(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        done = runlog.Run(id="f-1", project="demo", root="/x", process="feature", task="T-7", session="s",
+        done = runlog.Run(id="f-1", project="demo", root="/x", process="feature", target="task", subject="T-7", who="", session="s",
                           executor="session", billing="plan", started="2026-11-29T10:00:00+00:00",
                           ended="2026-11-29T10:04:00+00:00", result="ok")
-        waiting = runlog.Run(id="f-2", project="demo", root="/y", process="after", task="", session="",
+        waiting = runlog.Run(id="f-2", project="demo", root="/y", process="after", target="project", subject="", who="", session="",
                              executor="engine", billing="plan", started="2026-11-30T09:00:00+00:00", event="pr.merged")
         html = pages.runs_page(settings, [waiting, done])
         self.assertLess(html.index("<h2>Flow runs"), html.index("f-2"))
@@ -511,12 +511,12 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200, body)
         self.assertIn("<h1>Feature delivery</h1>", body)
         from engine.factory import runlog
-        run = runlog.start("local/demo", str(self.repo), "feature", task="T-9", session="s-none")
+        run = runlog.start("local/demo", str(self.repo), "feature", target="task", subject="T-9", session="s-none")
         runlog.begin(run.id, "design")
         runlog.end(run.id, "ok")
         status, _, page = self.get(f"/run?project=local/demo&process=feature&id={run.id}")
         self.assertEqual(status, 200, page)
-        self.assertIn("for <strong>T-9</strong>", page)
+        self.assertIn("on <strong>task T-9</strong>", page)
         self.assertEqual(self.get("/run?project=local/demo&process=feature&id=nope")[0], 404)
         self.assertIn("<strong>task is ready</strong>", body)  # the check before Design, in full
         self.assertIn("<code>scripts/ready.sh</code>", body)
@@ -585,7 +585,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
 
     def test_a_kept_file_opens_from_its_runs_record_and_nothing_else(self):
         from engine.factory import outputs
-        run = runlog.start("local/demo", str(self.repo), "feature", task="T-1", session="s-none")
+        run = runlog.start("local/demo", str(self.repo), "feature", target="task", subject="T-1", session="s-none")
         row = runlog.begin(run.id, "design")
         runlog.output_begin(run.id, row.seq, "design", 1, "")
         folder = outputs.folder(run.id, "design", 1)

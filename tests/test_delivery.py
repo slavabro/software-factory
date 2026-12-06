@@ -99,7 +99,7 @@ class Delivery(unittest.TestCase):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def test_a_flow_adds_its_notes_opens_its_pr_and_publishes_the_release(self):
-        run = runlog.start("shop", str(self.repo), "notes", task="v1.2.0")
+        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="v1.2.0")
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text("## 1.2\n\n- Export to CSV.\n")
@@ -129,7 +129,7 @@ class Delivery(unittest.TestCase):
         self.assertTrue(body.rstrip().endswith("Reviewed by the notes check."))
 
     def test_the_pr_body_is_the_runs_record_and_an_open_pr_is_updated(self):
-        run = runlog.start("shop", str(self.repo), "notes", task="v1.2.0")
+        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="v1.2.0")
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "write")
             (self.repo / "src.py").write_text("x = 1\n")

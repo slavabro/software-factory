@@ -54,6 +54,7 @@ from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
+from engine.factory import targets as factory_targets
 from engine.factory import sources as factory_sources
 from engine.factory import templates as factory_templates
 from engine.factory import install
@@ -403,10 +404,26 @@ async def set_current(client: Client, settings: EngineSettings, build: str, who:
 
 
 def set_unattended(settings: EngineSettings, on: bool, who: Who = "cli") -> Change:
-    """The spend switch. Off stops runs that have not started a session; a session already running finishes."""
+    """The spend switch. Off holds every run at its next agent step (a session already running finishes); on, a
+    held run goes on (`release_held` tells them at once; each reads it again on its own within 30 minutes)."""
     before, after = install.set_setting("unattended", on)
     return log_action(settings, who, "spend", "unattended", before.get("unattended", EngineSettings.unattended),
                       after["unattended"])
+
+
+async def release_held(client: Client) -> list[str]:
+    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Says which."""
+    told = []
+    for run in factory_runlog.open_runs():
+        if run.held != "spend" or not run.workflow:
+            continue
+        try:
+            await client.get_workflow_handle(run.workflow).signal("spend_on")
+            told.append(run.id)
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:
+                raise
+    return told
 
 
 # ---- the fleet: the machines the factory runs on (engine/registry.py, docs/designs/fleet.md) ----------------------
@@ -1447,17 +1464,23 @@ def flow_root(settings: EngineSettings, project_id: str) -> Path:
     raise OpError(f"{project_id} is not one of the engine's repos")
 
 
-async def run_flow(client: Client, settings: EngineSettings, repo: str, process: str, task: str = "",
-                   who: Who = "cli") -> str:
-    """Start a run of a flow now (`factory engine flow run`); the run checks the spend switch and budgets itself."""
+async def run_flow(client: Client, settings: EngineSettings, repo: str, process: str, target: str = "project",
+                   subject: str = "", who: Who = "cli") -> str:
+    """Start a run of a flow now (`factory engine flow run`), on a subject of a target when given; the run checks
+    its budgets itself, and waits at an agent step while the spend switch is off."""
+    if target not in factory_targets.BY_KEY or bool(subject) != bool(factory_targets.BY_KEY[target].data):
+        raise OpError("a run is on the project, or on one subject: " + ", ".join(
+            f"{t.key} ({t.names})" for t in factory_targets.TARGETS if t.data))
     root, name, _ = _committed(repo, fetch=True)
     ref = FlowRef(repo=str(root), project_id=name, process=process)
     with flow_acts.merged(ref) as project:
         if process not in project.processes:
             raise OpError(f"{name} has no flow {process} on its default branch")
-    workflow_id = await flow_acts.start_flow(client, FlowInput(ref=ref, task=task, trigger="manual"),
-                                             f"manual-{uuid.uuid4().hex[:8]}")
-    log_action(settings, who, "flow-run", f"{name}/{process}", None, {"task": task, "workflow": workflow_id})
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, target=target, subject=subject, who=who, trigger="manual"),
+        f"manual-{uuid.uuid4().hex[:8]}")
+    log_action(settings, who, "flow-run", f"{name}/{process}", None,
+               {"target": target, "subject": subject, "workflow": workflow_id})
     return workflow_id
 
 
@@ -1587,7 +1610,8 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
     workflow_id = await flow_acts.start_flow(
-        client, FlowInput(ref=ref, run_id=run_id, task=run.task, trigger="answer", answer_step=step, answer=outcome),
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, trigger="answer",
+                          answer_step=step, answer=outcome),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
     return workflow_id

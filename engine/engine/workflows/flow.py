@@ -2,9 +2,11 @@
 /factory:run). A thin durable loop over the same state machine as a session (sfactory/flow.py `advance`, in the
 flow_next activity), so what runs next (retries, a person's answer, the end) has one owner:
 
-    flow_start (spend switch for flows with agents, budgets, a run in the run log) → prepare_worktree (not for a
-    light flow, which no step needs the code for) → loop:
-        agent step:  flow_begin (cost cap, `before` actions) → run_agent_session (its prompt and model) → flow_end
+    flow_start (budgets, one run per subject, a run in the run log) → prepare_worktree (not for a light flow, which
+    no step needs the code for) → loop:
+        agent step:  flow_hold (the spend switch: while it is off the run waits here, held in the run log, until the
+                     `spend_on` signal or a recheck finds it on) → flow_begin (cost cap, `before` actions) →
+                     run_agent_session (its prompt and model) → flow_end
         script step: flow_exec (its commands; then what it announces starts the flows listening)
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
@@ -17,6 +19,7 @@ by an event (`emit_event`: an `event:` trigger)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
@@ -25,6 +28,7 @@ from temporalio.exceptions import ActivityError, TimeoutError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import (
+        FlowHold,
         FlowInput,
         FlowNext,
         FlowResult,
@@ -42,6 +46,7 @@ HEARTBEAT_TIMEOUT = timedelta(minutes=3)
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
 COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
+HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
 
 
 @workflow.defn(name="FlowWorkflow", versioning_behavior=VersioningBehavior.PINNED)
@@ -50,6 +55,12 @@ class FlowWorkflow:
     def __init__(self, inp: FlowInput) -> None:
         self.state = "starting"
         self.run_id = inp.run_id
+        self.spend_on = False  # the `spend_on` signal came while the run was held for the switch
+
+    @workflow.signal(name="spend_on")
+    def spend_switch_on(self) -> None:
+        """The spend switch was turned on: a run held for it reads it again now."""
+        self.spend_on = True
 
     @workflow.query
     def status(self) -> dict[str, str]:
@@ -114,6 +125,18 @@ class FlowWorkflow:
             if nxt.how == "exec":
                 await self._state("flow_exec", this, FlowStepResult, COMMANDS)
                 continue
+            held = await self._state("flow_hold", this, FlowHold)
+            assert isinstance(held, FlowHold)
+            while not held.go:
+                self.state = f"{nxt.step}: {held.says}"
+                self.spend_on = False
+                try:
+                    await workflow.wait_condition(lambda: self.spend_on, timeout=HOLD_RECHECK)
+                except asyncio.TimeoutError:
+                    pass  # read it again: a signal can be missed (the Desk down when the switch turned on)
+                held = await self._state("flow_hold", this, FlowHold)
+                assert isinstance(held, FlowHold)
+            self.state = f"{nxt.step} ({nxt.how})"
             began = await self._state("flow_begin", this, FlowStepResult)
             assert isinstance(began, FlowStepResult)
             if not began.ok:

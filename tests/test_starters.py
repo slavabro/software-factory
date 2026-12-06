@@ -75,7 +75,7 @@ class Starters(unittest.TestCase):
 
     def drive(self, starter: str, task: str, write) -> runlog.Run:
         """Every step to the end, as the run skill drives it: agents by the stand-in, scripts and decisions here."""
-        run = runlog.start("repo", str(self.repo), starter, task=task)
+        run = runlog.start("repo", str(self.repo), starter, target="task", subject=task)
         with flow.at_ref(self.repo, "origin/main") as p:
             while True:
                 nxt = flow.advance(p, runlog.get(run.id))

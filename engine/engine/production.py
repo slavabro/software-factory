@@ -55,7 +55,8 @@ class EngineBuilds:
         return out[:limit]
 
 
-RECORDS: dict[str, Any] = {**deploy_records.RECORDS, "factory-engine": EngineBuilds()}
+deploy_records.RECORDS["factory-engine"] = EngineBuilds()  # the factory's own record, beside the products' ones
+RECORDS: dict[str, Any] = deploy_records.RECORDS  # every record by name: what an environment's port is read from
 
 
 @dataclass(frozen=True)

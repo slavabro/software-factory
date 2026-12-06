@@ -363,6 +363,8 @@ def run_mark(run: Any) -> tuple[str, str]:
     """A run's state as a status key and its word: its result once it ended, else running."""
     if run.ended:
         return pages.RESULT_MARKS.get(run.result or "", ("unknown", run.result or "Unknown"))
+    if run.held:
+        return ("paused", pages.runlog_holds(run.held))
     return ("running", "Running")
 
 
@@ -376,7 +378,7 @@ def runs_window(r: Reads, settings: EngineSettings) -> str:
         by[k] = by.get(k, 0) + 1
     counts = " · ".join(f"{mark(k, w)} {n}" for (k, w), n in sorted(by.items(), key=lambda i: -i[1]))
     latest = "".join(f'<li>{mark(*run_mark(x))} '
-                     f'{link(pages.run_url_of(x.project, x.process, x.id), key_text(x.task) if x.task else x.process)} '
+                     f'{link(pages.run_url_of(x.project, x.process, x.id), (key_text(x.subject) if x.target == "task" else x.subject) if x.subject else x.process)} '
                      f'<span class="note">{e(x.process)} · {e(pages.since_words(x.started))}</span></li>'
                      for x in day[:RUNS_SHOWN])
     return tile("Runs, last 24 h", "/runs", f'<p>{counts}</p><ul class="plain">{latest}</ul>', fact=str(len(day)))

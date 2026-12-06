@@ -37,7 +37,7 @@ DEMO = {
     "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True}],
     "steps": [
         {"id": "plan", "block": "repo:plan",
-         "before": [{"name": "has a task", "run": "test -n \"$FACTORY_TASK\""}]},
+         "before": [{"name": "has a task", "run": "test -n \"$FACTORY_SUBJECT\""}]},
         {"id": "approve", "block": "factory:approve", "description": "Approve the plan",
          "review": {"set": "code", "form": "pr-review"}},
         {"id": "build", "block": "repo:build", "model": "haiku"},
@@ -143,7 +143,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_run_waits_for_a_person_then_goes_on_and_starts_the_flow_listening(self):
         async with self.worker:
             await self.current()
-            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", task="T-1")
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1")
             first = await self.result(wid)
             self.assertEqual(first["state"], "waiting")
             run_id = first["run_id"]
@@ -161,7 +161,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             # in the engine every step is its own session, on its resolved model (here the catalog's default)
             self.assertEqual(self.calls(), ["/write-plan T-1 --model sonnet"])
             # a second run of the same task waits its turn: the first is still open (waiting for a person)
-            again = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", task="T-1"))
+            again = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1"))
             self.assertEqual(again["state"], "skipped")
             self.assertIn(f"a run of task T-1 is still open ({run_id})", again["summary"])
             with self.assertRaises(ops.OpError):
@@ -177,7 +177,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(s.step, s.result, s.model) for s in run.steps], [
                 ("plan", "ok", "sonnet"), ("approve", "approved", ""), ("build", "ok", "haiku"), ("verify", "ok", ""),
                 ("announce", "ok", "")])
-            self.assertEqual((run.executor, run.result, run.task), ("engine", "ok", "T-1"))
+            self.assertEqual((run.executor, run.result, run.target, run.subject, run.who), ("engine", "ok", "task", "T-1", "cli"))
             # every agent is told where to keep files; each step's outputs are recorded as in a session
             self.assertIn(f"/outputs/{run_id}/build-1;", self.prompts()[1])
             left = {o["step"]: o for o in runlog.outputs(run_id)}
@@ -199,7 +199,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_human_rejection_ends_the_run_and_events_reach_listeners_by_hand(self):
         async with self.worker:
             await self.current()
-            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", task="T-2")
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-2")
             run_id = (await self.result(wid))["run_id"]
             done = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "rejected"))
             self.assertEqual(done["state"], "rejected")
@@ -226,14 +226,26 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/write-plan\n\nStarted by demo.loop: pr 12\n", log)  # what started it
             self.assertIn("/write-plan\n\nStarted by demo.loop\n", log)  # a chained run: no data to give
 
-    async def test_the_spend_switch_off_starts_nothing(self):
+    async def test_the_spend_switch_off_holds_a_run_at_its_agent_step_until_it_is_on(self):
         self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = false\n')
         async with self.worker:
             await self.current()
-            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", task="T-4"))
-            self.assertEqual(res["state"], "skipped")
-            self.assertIn("spend switch", res["summary"])
-            self.assertEqual(self.calls(), [])
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-4")
+            for _ in range(300):  # it starts, and waits at its first agent step, held in the run log
+                held = [r for r in runlog.runs("local/demo", "demo") if r.held == "spend"]
+                if held:
+                    break
+                await asyncio.sleep(0.2)
+            [run] = held
+            handle = self.client.get_workflow_handle(wid)
+            self.assertEqual((await handle.query("status"))["state"], "plan: waits for the spend switch")
+            self.assertEqual((run.open_step, self.calls()), (None, []))  # no agent session started
+            self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
+            self.assertEqual(await ops.release_held(self.client), [run.id])
+            res = await self.result(wid)
+            self.assertEqual(res["state"], "waiting")  # it went on: the agent ran, then the decision waits
+            self.assertEqual(self.calls(), ["/write-plan T-4 --model sonnet"])
+            self.assertEqual(runlog.get(run.id).held, "")
 
     async def test_a_merged_pr_read_from_github_starts_the_flow_listening_once(self):
         state = self.base / "gh.json"

@@ -63,7 +63,7 @@ class Brief(unittest.TestCase):
         return sdlc.load(config.load(self.repo))
 
     def waiting_run(self):
-        run = runlog.start("shop", str(self.repo), "ship", task="2.1")
+        run = runlog.start("shop", str(self.repo), "ship", target="task", subject="2.1")
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "build")
             (self.repo / "src").mkdir()

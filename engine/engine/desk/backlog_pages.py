@@ -16,17 +16,19 @@ import datetime as dt
 import json
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
-from engine.backlog import BoardView, Plan, SettingsView, runnable
-from engine.desk.pages import flow_url, run_url_of as run_url
+from engine.actions import Plan
+from engine.backlog import BoardView, SettingsView, runnable
+from engine.desk.pages import flow_url, production_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
+from engine.factory import targets as factory_targets
 from engine.settings import EngineSettings
 
 Board = Any  # sfactory.board.Board (standard library, outside this package's type check)
@@ -58,8 +60,8 @@ def new_url(project_id: str) -> str:
 
 
 def act_url(project_id: str, action: str, task: str = "", flow: str = "", given: Mapping[str, str] | None = None) -> str:
-    """The confirm page of an action: what it runs, then the button."""
-    fields = {"action": "task-act", "project": project_id, "act": action, **({"task": task} if task else {}),
+    """The confirm page of an action on the project or a task: what it runs, then the button."""
+    fields = {"action": "act", "project": project_id, "act": action, **({"task": task} if task else {}),
               **({"flow": flow} if flow else {}), **{f"in.{k}": v for k, v in (given or {}).items() if v}}
     return "/confirm?" + urlencode(fields)
 
@@ -516,7 +518,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
 
 
 def done_notice(args: Mapping[str, str], project_id: str) -> str:
-    if args.get("done") == "task-act":
+    if args.get("done") == "act":
         flow, what = args.get("flow_name", ""), args.get("what", "")
         return notice("running", "Started", f"{what}: {flow} runs now. The board shows it as it moves.")
     if args.get("done") == "task-sync":
@@ -696,29 +698,57 @@ def plan_words(p: Plan) -> str:
            else f"<strong>{e(p.flow_name)}</strong>" + (f", {e(p.flow_department)}&rsquo;s flow" if p.flow_department else ""))
     how = "It starts at once (no step needs the code) and spends nothing." if p.light and not p.spends else (
         "It runs in a fresh worktree" + (" and its agents spend money." if p.spends else "."))
-    return (f"<p>{e(p.does[:1].upper() + p.does[1:])}. It runs {who}: {steps}. {how}</p>"
-            + f'<p class="note">{link(flow_url(p.project, p.flow), "See the flow")} · its stages are the board&rsquo;s '
-              "columns while it runs.</p>")
+    held = (f' {mark("paused", "Waits")} It runs agents and the spend switch is off: its agent steps will wait until '
+            "it is on (the Engine page)." if p.held_for_spend else "")
+    board = " · its stages are the board&rsquo;s columns while it runs" if p.target == "task" else ""
+    return (f"<p>{e(p.does[:1].upper() + p.does[1:])}. It runs {who}: {steps}. {how}{held}</p>"
+            + f'<p class="note">{link(flow_url(p.project, p.flow), "See the flow")}{board}.</p>')
+
+
+def _backlog_of(project: str) -> str:
+    return backlog_url(project)
+
+
+PAGES: dict[str, tuple[str, Callable[[str], str]]] = {
+    "backlog": ("/backlog", _backlog_of), "production": ("/production", production_url)}  # a target's page: nav, URL
+
+
+def act_page(p: Plan) -> tuple[str, str]:
+    """(the nav entry, the page to go back to) of the page that lists the plan's target's flows (the backlog for
+    the project's own actions)."""
+    page = factory_targets.BY_KEY[p.target].page or "backlog"
+    nav, url = PAGES[page]
+    return nav, url(p.project)
+
+
+def act_back(p: Plan, back: str) -> str:
+    """Where a confirm page goes back to: the page it came from when that is the target's own, else that page."""
+    nav, url = act_page(p)
+    return back if back.startswith(nav + "?") or back.startswith(nav + "/") else url
 
 
 def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
     """What the action would run, with its inputs to fill, then the button; or why it can't run."""
-    target = f"{key_text(p.task.key)} {p.task.title}" if p.task else project_label(p.project)
+    nav, _ = act_page(p)
+    named = key_text(p.subject) if p.target == "task" else p.subject
+    target = (f"{named} {p.subject_title}" if p.subject_title and p.subject_title != p.subject else named) if p.subject \
+        else project_label(p.project)
     title = f"{p.action_name}: {target}?"
     lead = plan_words(p)
     if p.refused:
-        return layout(title, "/backlog", settings, None,
+        return layout(title, nav, settings, None,
                       f'<section class="card confirm">{lead}<p class="alert">{mark("failed", "Can’t run")} '
                       f'{e(p.refused)}</p>{actions(link(back, "Back"))}</section>')
-    fields = {"project": p.project, "act": p.action, **({"task": p.task.key} if p.task else {}), "flow": p.flow,
+    subject = {factory_targets.BY_KEY[p.target].data: p.subject} if p.subject else {}
+    fields = {"project": p.project, "act": p.action, **subject, "flow": p.flow,
               "back": back, "form": form, "confirmed": "yes"}
     inputs = "".join(input_html(i, p.given.get(i.name, i.value if p.action != "task.update" else "")) for i in p.inputs)
     label = p.action_name + (f" · {p.flow_name}" if p.action == "task.start" else "")
-    go = (f'<form method="post" action="/act/task-act" class="act-form">{hidden(fields)}'
+    go = (f'<form method="post" action="/act/act" class="act-form">{hidden(fields)}'
           + (f'<div class="settings act-inputs">{inputs}</div>' if inputs else "")
           + f'<div class="actions"><button type="submit" data-busy="Starting…">{e(label)}</button>'
             f'{link(back, "Cancel")}</div></form>')
-    return layout(title, "/backlog", settings, None, f'<section class="card confirm">{lead}{go}</section>')
+    return layout(title, nav, settings, None, f'<section class="card confirm">{lead}{go}</section>')
 
 
 def new_task_page(settings: EngineSettings, p: Plan, form: str) -> str:
@@ -728,7 +758,7 @@ def new_task_page(settings: EngineSettings, p: Plan, form: str) -> str:
     body = (lede(f"A new task in {e(project_label(p.project))}&rsquo;s tracker, made by the flow its department binds "
                  f"to <code>task.create</code> (now <strong>{e(p.flow_name)}</strong>).")
             + f'<form method="get" action="/confirm" class="settings new-task">'
-              f'{hidden({"action": "task-act", "project": p.project, "act": "task.create"})}{inputs}'
+              f'{hidden({"action": "act", "project": p.project, "act": "task.create"})}{inputs}'
               f'<div class="setting wide submit"><button type="submit">Review and create</button>{link(back, "Cancel")}'
               f'</div></form>')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, project_label(p.project) + " backlog")}'

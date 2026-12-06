@@ -1,0 +1,120 @@
+"""The spend switch holds a flow run's agent steps, not the run (engine/workflows/flow.py, `flow_hold`): with it off a
+run waits at its agent step, says so in its state, and goes on when the `spend_on` signal comes or, missing it, when
+its recheck reads the switch on. A time-skipping server and stand-in activities: only the workflow's own logic."""
+
+from __future__ import annotations
+
+import unittest
+import uuid
+
+from temporalio import activity
+from temporalio.worker import Worker
+
+from factory_runtime.testing import time_skipping_env
+from engine.models import (FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
+                           RunPaths, StepInput, StepResult)
+from engine.workflows.flow import HOLD_RECHECK, FlowWorkflow
+
+PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
+
+
+class World:
+    """One agent step, then done; the spend switch as `on`."""
+
+    def __init__(self, on: bool) -> None:
+        self.on = on
+        self.holds = 0
+        self.agents: list[str] = []
+        self.nexts = 0
+
+    def activities(self) -> list:
+        @activity.defn(name="flow_start")
+        async def start(inp: FlowInput) -> FlowStart:
+            return FlowStart(ok=True, run_id="run-1", paths=PATHS, checkout=False)
+
+        @activity.defn(name="flow_next")
+        async def nxt(inp: FlowStepInput) -> FlowNext:
+            self.nexts += 1
+            if self.agents:
+                return FlowNext(state="done", result="ok", paths=PATHS)
+            return FlowNext(state="step", step="plan", kind="agent", how="subagent", prompt="/write-plan T-1",
+                            paths=PATHS)
+
+        @activity.defn(name="flow_hold")
+        async def hold(inp: FlowStepInput) -> FlowHold:
+            self.holds += 1
+            return FlowHold(go=self.on, held="" if self.on else "spend",
+                            says="" if self.on else "waits for the spend switch")
+
+        @activity.defn(name="run_agent_session")
+        async def agent(inp: StepInput) -> StepResult:
+            self.agents.append(inp.prompt)
+            return StepResult(ok=True)
+
+        def ok(name: str):  # noqa: ANN202
+            @activity.defn(name=name)
+            async def done(inp: FlowStepInput) -> FlowStepResult:
+                return FlowStepResult(ok=True)
+            return done
+
+        def step_ok(name: str):  # noqa: ANN202
+            @activity.defn(name=name)
+            async def done(inp: StepInput) -> StepResult:
+                return StepResult(ok=True)
+            return done
+
+        return [start, nxt, hold, agent, ok("flow_begin"), ok("flow_end"), ok("flow_close"),
+                step_ok("deliver_report"), step_ok("remove_worktree")]
+
+
+class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.env = await time_skipping_env()
+        self.addAsyncCleanup(self.env.shutdown)
+
+    async def start(self, world: World):  # noqa: ANN201
+        queue = f"flow-{uuid.uuid4().hex[:6]}"
+        worker = Worker(self.env.client, task_queue=queue, workflows=[FlowWorkflow], activities=world.activities())
+        await worker.__aenter__()
+        self.addAsyncCleanup(worker.__aexit__, None, None, None)
+        ref = FlowRef(repo="/repo", project_id="acme/app", process="demo")
+        return await self.env.client.start_workflow(
+            FlowWorkflow.run, FlowInput(ref=ref, target="task", subject="T-1", who="desk"),
+            id=f"flow/acme/app/demo/task-T-1-{uuid.uuid4().hex[:4]}", task_queue=queue)
+
+    async def held(self, handle, world: World) -> None:  # noqa: ANN001
+        for _ in range(100):
+            if world.holds and (await handle.query(FlowWorkflow.status))["state"].endswith("spend switch"):
+                return
+            await self.env.sleep(1)
+        self.fail("the run never waited for the spend switch")
+
+    async def test_a_run_waits_at_its_agent_step_and_the_signal_lets_it_go_on(self):
+        world = World(on=False)
+        handle = await self.start(world)
+        await self.held(handle, world)
+        self.assertEqual((await handle.query(FlowWorkflow.status))["state"], "plan: waits for the spend switch")
+        self.assertEqual(world.agents, [])  # held: no session started
+        world.on = True
+        await handle.signal(FlowWorkflow.spend_switch_on)
+        got = await handle.result()
+        self.assertEqual((got.state, world.agents), ("ok", ["/write-plan T-1"]))
+        self.assertEqual(world.holds, 2)  # read when the step came, and again when told
+
+    async def test_a_missed_signal_is_made_up_by_the_recheck(self):
+        world = World(on=False)
+        handle = await self.start(world)
+        await self.held(handle, world)
+        world.on = True  # turned on with no signal (the Desk was down)
+        await self.env.sleep(HOLD_RECHECK.total_seconds() + 60)
+        got = await handle.result()
+        self.assertEqual((got.state, world.agents), ("ok", ["/write-plan T-1"]))
+
+    async def test_with_the_switch_on_a_run_goes_straight_through(self):
+        world = World(on=True)
+        got = await (await self.start(world)).result()
+        self.assertEqual((got.state, world.holds, world.agents), ("ok", 1, ["/write-plan T-1"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
