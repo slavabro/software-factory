@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 from sfactory.ui import fmt, html as ui, tokens  # noqa: E402
 
 PAGES = [ROOT / "engine" / "engine" / "desk" / "pages.py", ROOT / "engine" / "engine" / "desk" / "ci_pages.py",
-         ROOT / "engine" / "engine" / "desk" / "backlog_pages.py",
+         ROOT / "engine" / "engine" / "desk" / "backlog_pages.py", ROOT / "engine" / "engine" / "desk" / "overview.py",
          ROOT / "plugins" / "factory" / "sfactory" / "costpage.py", ROOT / "plugins" / "factory" / "sfactory" / "status.py"]
 COLOUR = re.compile(r"\b(?:hsla?|rgba?)\(|(?<![&\w])#[0-9a-fA-F]{3,8}\b")
 FONT_STACK = re.compile(r"(?:Menlo|Georgia|Palatino|Roboto|Segoe UI|system-ui)")

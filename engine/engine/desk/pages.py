@@ -26,7 +26,6 @@ from engine.readings import Reading
 from engine.factory import identity, install, outputs, runlog, status, ui, ui_fmt
 from engine.settings import NAMESPACE, EngineSettings
 
-RECENT = 5  # flow runs on the overview
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
 NAV = (("/", "Overview"), ("/inbox", "Inbox"), ("/projects", "Projects"), ("/backlog", "Backlog"), ("/runs", "Runs"), ("/ci", "CI"),
@@ -311,45 +310,10 @@ def unreachable(live: Live) -> str:
     return '<p class="empty">Schedules show once the engine\'s state can be read again.</p>'
 
 
-def spend_card(settings: EngineSettings, form: str = "") -> str:
-    if settings.unattended:
-        state = mark("active", "On")
-        say = "Flows may start agent sessions on every project."
-        button = post_form("spend-off", {}, "Turn off", form)
-    else:
-        state = mark("paused", "Off")
-        say = "No flow starts a new agent session, on any project."
-        button = confirm_button("spend-on", {}, "Turn on…")
-    why = info("The spend switch. Turning it off stops runs that have not started their session yet; a session "
-               "already running finishes. Also <code>factory engine spend on|off</code>.")
-    return part("Unattended agent runs", f"<p>{state} {say}</p>{actions(button) if form else ''}", why)
-
-
 def problem_html(problem: schedules.Problem) -> str:
     """A repo the engine can't read: what is wrong (a shape and words), the reader's own words, and what to do."""
     return (f'{mark("failed", problem.what[0].upper() + problem.what[1:])}'
             f'<div class="note">{e(problem.detail)}</div><div><strong>What to do:</strong> {e(problem.fix)}</div>')
-
-
-def needs_you(snap: ops.EngineSnapshot, form: str = "") -> str:
-    items = [f'<li><strong>{link("/projects#" + anchor(r.key), r.label)}</strong> {problem_html(r.problem)}</li>'
-             for r in snap.repos if r.problem is not None]  # a repo the engine can't read: nothing of it runs right
-    for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
-        for fs in repo.flows:
-            if not fs.schedule.paused:
-                continue
-            new = fs.schedule.note == schedules.NEW_FLOW_NOTE
-            title = "waits for a first run by hand" if new else "has its schedule paused"
-            why = ("Its schedule starts once the flow has run once and you resume it." if new
-                   else f"Its note: {fs.schedule.note or 'none'}")
-            buttons = actions(confirm_button("flow-run", {"project": repo.project, "process": fs.process}, "Run once now…"),
-                              post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form,
-                                        css="secondary")) if form else ""
-            items.append(f'<li>{mark("paused")} <strong>{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
-                         f'</strong> {e(title)}<div class="note">{e(why)}</div>'
-                         f'{buttons}</li>')
-    body = f'<ul class="plain needs">{"".join(items)}</ul>' if items else empty("Nothing needs you right now.")
-    return part("Needs you", body)
 
 
 def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
@@ -472,44 +436,6 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
         more = actions("", confirm_button("remove-repo", {"entry": repo.entry}, "Remove this repo…", quiet=True))
     plumbing = mechanics([("Factory pin", pins_html(pins)), ("Checkout", f"<code>{e(repo.entry)}</code>")])
     return part(repo.label, facts(rows) + plumbing + more, anchor=anchor(repo.key))
-
-
-def projects_table(snap: ops.EngineSnapshot, github: dict[str, RepoGitHub], settings: EngineSettings) -> str:
-    """Every project in one row each: what the principal checks across them at a glance."""
-    rows = []
-    for r in snap.repos:
-        gh = github.get(r.root)
-        name = link("/projects#" + anchor(r.key), r.label)
-        if r.problem is not None:
-            rows.append([name, problem_html(r.problem), "", "", ""])
-            continue
-        rows.append([name, processes_html(r), ci_mark(gh.ci) if gh else "—", prs_html(gh.prs) if gh else "—",
-                     schedules_html(r, settings)])
-    reads = [x for gh in github.values() for x in (gh.ci, gh.prs)]
-    return live_region("projects", readings.every(*reads), (as_of(*reads) if reads else "") + table(
-        [Col("Project", phone=False), Col("Flows"), Col("Main branch CI"), Col("Factory PRs"), Col("Schedules")], rows,
-        empty_text="No repos yet."))
-
-
-def overview_finding(snap: ops.EngineSnapshot | None, github: dict[str, RepoGitHub], waiting: list[dict[str, Any]],
-                     settings: EngineSettings) -> str:
-    """The overview's first sentence: what needs the principal, then whether the projects are healthy."""
-    said = [f"{plural(len(waiting), 'decision')} {'waits' if len(waiting) == 1 else 'wait'} for you." if waiting
-            else "Nothing waits for you."]
-    if snap is not None:
-        broken = [r.label for r in snap.repos if r.problem is not None]
-        paused = sum(1 for r in snap.repos for f in r.flows if f.schedule.paused)
-        failing = [r.label for r in snap.repos if (gh := github.get(r.root)) and gh.ci.value
-                   and gh.ci.value.state == "failing"]
-        if broken:
-            said.append(f"{e(', '.join(broken))} can't be read.")
-        if paused:
-            said.append(f"{plural(paused, 'schedule')} {'is' if paused == 1 else 'are'} paused.")
-        said.append(f"CI fails on {e(', '.join(failing))}." if failing else
-                    f"CI passes on {'both projects' if len(snap.repos) == 2 else plural(len(snap.repos), 'project')}."
-                    if snap.repos else "")
-    said.append("Unattended runs are on." if settings.unattended else "Unattended runs are off.")
-    return " ".join(x for x in said if x)
 
 
 OUTCOME_LABELS = {"approved": "Approve", "changes": "Ask for changes", "rejected": "Reject", "timeout": "Let it lapse"}
@@ -664,21 +590,6 @@ def trust_words(lost: dict[str, Any] | None) -> str:
 def answer_notice(args: dict[str, str]) -> str:
     return notice("running", "Answered", f"{args.get('step', '')}: {OUTCOME_LABELS.get(args.get('outcome', ''), '')}"
                   " — the run goes on.")
-
-
-def overview(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
-             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "",
-             waiting: list[dict[str, Any]] | None = None, runs: list[Any] | None = None) -> str:
-    snap = live.snap
-    # the finding is kept current; what you answer or press stays where it is (nothing moves under a click)
-    now = live_region("now", readings.every(), lede(overview_finding(snap, github, waiting or [], settings)))
-    body = notice + now + inbox_html(waiting or [], settings, form)
-    if snap is None:
-        return layout("Overview", "/", settings, live, body + spend_card(settings, form) + unreachable(live))
-    body += needs_you(snap, form) + spend_card(settings, form)
-    body += part("Projects", projects_table(snap, github, settings))
-    body += part("Recent runs", flow_runs_html(runs or [], settings) + f'<p>{link("/runs", "All recent runs")}</p>')
-    return layout("Overview", "/", settings, live, body)
 
 
 def unread(reason: str) -> str:

@@ -20,7 +20,7 @@ from temporalio.service import RPCError
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import cli, ops, schedules, settings as settings_mod
-from engine.desk import pages
+from engine.desk import overview, pages
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
@@ -201,8 +201,9 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
                                          "unknown section [land]"), first)
         self.assertIn("`factory config` in its checkout shows the same", first)
 
-        needs = pages.needs_you(snap, "f")
-        self.assertIn('href="/projects#repo-local~demo">demo</a></strong> <span class="mark', needs)
+        needs = overview.needs_html(overview.problems(overview.Reads(pages.Live(snap)), self.settings, "f"))
+        self.assertIn('<span>Its settings are refused</span></span> <strong><a href="/projects#repo-local~demo">demo'
+                      '</a></strong>', needs)
         self.assertIn('data-state="failed"', needs)
         self.assertIn("<span>Its settings are refused</span>", needs)  # a shape and a word, never colour alone
         self.assertIn("<strong>What to do:</strong> Fix .factory.toml", needs)

@@ -4,7 +4,8 @@ A reading is a value plus where it came from, when it was read, and why the last
 reading is declared once in READERS: its source in the reader's words, how long it stays fresh, how soon a failed
 read is tried again, and past what age a page must call it stale. No page decides any of these.
 
-The first read of a key waits for its answer (there is nothing to show yet). After that a face gets the last answer
+The first read of a key waits for its answer (there is nothing to show yet), unless the page asks without waiting
+(`ask`): then it says the value is being read, and shows it once it is. After that a face gets the last answer
 at once; one older than `fresh` starts a single refresh in the background, and the next look shows it. A failed read
 keeps the last good value with the reason it failed, and is tried again after `retry` seconds (`fresh` when 0).
 """
@@ -43,6 +44,8 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("deploy.paused", "the deploy record", fresh=60, stale=900, retry=60),  # an instance paused, and why
     Reader("instance.health", "its health check", fresh=30, stale=180, retry=30),  # an instance's health, from outside
     Reader("machine.report", "each machine's own report", fresh=30, stale=300),  # silent past `stale`: said so
+    Reader("backlog.counts", "the tracker", fresh=60, stale=600),  # a project's tasks: open, waiting, blocked
+    Reader("production", "each product's record and health check", fresh=30, stale=300),  # every product, at once
 )}
 
 
@@ -144,6 +147,17 @@ class Kept(Generic[T]):
                 return have
             return self._read(key, fetch)
 
+    def ask(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+        """What is kept for `key`, at once, never waiting: an old value starts a refresh (as `get`), and a key never
+        read starts its first read behind the page, which shows it as being read (a page of many slow reads, like
+        the Overview, never waits for the slowest)."""
+        with self._lock:
+            have = self._reads.get(key, Reading(reader=self.reader))
+        if have.read_at is not None or have.error:
+            return self.get(key, fetch)
+        self.refresh(key, fetch)
+        return self.peek(key)
+
     def refresh(self, key: Hashable, fetch: Callable[[], T]) -> None:
         """Read `key` again behind the pages (inline when `background` is off, as in tests); one at a time."""
         with self._lock:
@@ -184,3 +198,6 @@ class Readings:
 
     def get(self, kind: str, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
         return self._kept[kind].get(key, fetch)
+
+    def ask(self, kind: str, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+        return self._kept[kind].ask(key, fetch)
