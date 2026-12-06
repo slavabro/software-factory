@@ -78,7 +78,7 @@ what it checks, starts, backs up, stops and removes.
 
 | Kind | Configured by | Does |
 |---|---|---|
-| `compose` | `file`, `project`, `env_file` | `start`: `up -d --wait`; `stop`: `down` (never `--volumes`); `check`: Docker Compose v2 |
+| `compose` | `file`, `project`, `env_file`, `build`, `wait_seconds` | `start`: `up -d --wait`, failing after `wait_seconds` (600); `stop`: `down` (never `--volumes`); `check`: Docker Compose v2 |
 | `postgres` | `compose` (the piece it runs in), `service`, `user`, `database` | `backup`: `pg_dump -Fc` (or `pg_dumpall` without a database) into the part's backup folder |
 | `host-service` | `labels` (exact, or ending in `*`) | `backup`: a copy of each plist or unit; `remove`: each job stopped and its file deleted (launchd or systemd) |
 | `commands` | a list per stage: `install`, `start`, `backup`, `stop`, `remove` | the project's own commands, in its checkout, with `sh -c` |
@@ -216,11 +216,14 @@ The old deployer is gone before the new one resumes, so there are never two depl
 A PR to FamilyOffice, through its review gate. It moves its software-factory pin to the build that has `[machine]`.
 
 - `[machine.production]`: checkout `~/FamilyOffice-prod`, secrets `.env.prod`. Pieces: `stack` (compose
-  `infra/docker-compose.prod.yml`, project `familyoffice-prod`); `own` (commands: backup `make backup`, start
-  `make smoke`, `python3 scripts/deployer.py bootstrap` and `make deploy-install`, stop `make deploy-uninstall`);
-  `host` (host-service `com.familyoffice.*`).
-- `[machine.dev]`: checkout `~/Dev/FamilyOffice`. Pieces: `own` (install `make setup`, stop
-  `scripts/kill_all_dev.sh`).
+  `infra/docker-compose.prod.yml`, project `familyoffice-prod`, built on start); `db` (postgres: one `pg_dumpall`,
+  because its own `make backup` holds the app database only and Temporal's history would otherwise be lost); `own`
+  (commands: install `make check-env-prod`; start `make smoke`, the deployer's bootstrap when not yet done and
+  `make deploy-install`; backup `make backup`; stop `make deploy-uninstall`); `host` (host-service: the deployer's
+  launchd and systemd names and the tailnet watchdog).
+- `[machine.dev]`: checkout `~/Dev/FamilyOffice`. Pieces: `own` (install `make setup`), `db` (compose
+  `infra/docker-compose.yml`, project `infra`) and `host` (the agent job runner and the fix runner). The dev stack
+  itself (`make dev`) runs in its terminal and stops with it.
 - `docs/deployment.md`: "Moving prod to another machine" becomes section 8 in its words.
 
 ## 10. Build order

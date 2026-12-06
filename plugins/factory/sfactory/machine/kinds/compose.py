@@ -1,4 +1,4 @@
-"""`compose`: a Docker Compose project. Setup brings it up and waits until it is healthy; teardown takes it down
+"""`compose`: a Docker Compose project. Setup brings it up and waits until it is healthy (bounded by `wait_seconds`); teardown takes it down
 and keeps its volumes (its data is a `postgres` piece's backup or the project's own; a volume is never deleted)."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ class Compose:
         "project": "its Compose project name",
         "env_file": "the env file it reads, in the checkout (often a secret)",
         "build": "build its images on start (true or false; default false)",
+        "wait_seconds": "how long start waits for it to be healthy before failing (default 600)",
     }
 
     def parse(self, raw: dict[str, Any], where: str, before: dict[str, Piece]) -> dict[str, Any]:
@@ -23,13 +24,17 @@ class Compose:
         build = raw.get("build", False)
         if not isinstance(build, bool):
             raise MachineError(f"{where}.build: true or false")
+        wait = raw.get("wait_seconds", 600)
+        if isinstance(wait, bool) or not isinstance(wait, int) or not 10 <= wait <= 3600:
+            raise MachineError(f"{where}.wait_seconds: whole seconds from 10 to 3600")
         return {"file": text(raw, "file", where, required=True), "project": text(raw, "project", where, required=True),
-                "env_file": text(raw, "env_file", where), "build": build}
+                "env_file": text(raw, "env_file", where), "build": build, "wait_seconds": wait}
 
     def steps(self, piece: Piece, direction: str, part: Part, host: Host) -> list[Step]:
         s, name = piece.settings, piece.name
         if direction == SETUP:
-            up = ["up", "-d", "--wait"] + (["--build"] if s["build"] else [])
+            # bounded: a container that keeps restarting fails the step instead of holding it forever
+            up = ["up", "-d", "--wait", "--wait-timeout", str(s.get("wait_seconds", 600))] + (["--build"] if s["build"] else [])
             return [Step("check", "Docker Compose v2 is here", _check, name),
                     Step("start", f"Compose project {s['project']}: {' '.join(up)}", _call(piece, part, up), name)]
         down = ["down", "--remove-orphans"]  # never --volumes

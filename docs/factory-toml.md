@@ -183,6 +183,7 @@ file = "infra/docker-compose.prod.yml"
 project = "myapp-prod"
 env_file = ".env.prod"
 build = false
+wait_seconds = 600                 # start fails when it is not healthy by then (a container that keeps restarting)
 
 [machine.production.db]
 kind = "postgres"                  # a dump before anything stops (pg_dump -Fc, or pg_dumpall without a database)

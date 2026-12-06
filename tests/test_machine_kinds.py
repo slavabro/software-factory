@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 from sfactory.machine.core import SETUP, STAGES, TEARDOWN, Done, Host, MachineError, Part, Piece  # noqa: E402
 from sfactory.machine.kinds import KINDS  # noqa: E402
 
-STACK = Piece("stack", "compose", {"file": "c.yml", "project": "p", "env_file": ".env", "build": False})
+STACK = Piece("stack", "compose", {"file": "c.yml", "project": "p", "env_file": ".env", "build": False, "wait_seconds": 600})
 SAMPLES = {  # one valid configuration per kind; a new kind adds its own here
     "commands": {"kind": "commands", "install": ["make setup"], "start": ["make smoke"], "backup": ["make backup"],
                  "stop": ["make stop"], "remove": ["make uninstall"]},
@@ -141,10 +141,16 @@ class KindBehaviour(unittest.TestCase):
         self.run_all(STACK, SETUP, host)
         self.run_all(STACK, TEARDOWN, host)
         cmds = [c[1] for c in host.calls if c[0] == "run" and "compose" in c[1] and "version" not in c[1]]
-        self.assertEqual(cmds[0][-3:], ("up", "-d", "--wait"))
+        self.assertEqual(cmds[0][-5:], ("up", "-d", "--wait", "--wait-timeout", "600"))
         self.assertIn(str(self.tmp / "checkout" / "c.yml"), cmds[0])
         self.assertIn(str(self.tmp / "checkout" / ".env"), cmds[0])
         self.assertEqual(cmds[1][-2:], ("down", "--remove-orphans"))
+
+    def test_compose_waits_a_bounded_time(self):
+        with self.assertRaises(MachineError):
+            KINDS["compose"].parse({**SAMPLES["compose"], "wait_seconds": 0}, "here", {})
+        got = KINDS["compose"].parse({**SAMPLES["compose"], "wait_seconds": 120}, "here", {})
+        self.assertEqual(got["wait_seconds"], 120)
 
     def test_postgres_must_live_in_a_compose_piece_listed_before_it(self):
         with self.assertRaises(MachineError):
