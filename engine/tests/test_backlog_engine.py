@@ -183,7 +183,13 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, _, page = self.get(f"/backlog/settings?project={PROJECT}")
             self.assertEqual(status, 200, page)
             self.assertIn("Stand-in", page)
-            self.assertEqual(self.get("/backlog")[0], 200)
+            status, _, page = self.get("/backlog")  # every project at a glance: its figures, where, the way in
+            self.assertEqual(status, 200, page)
+            self.assertIn("1 waits for you", page)
+            self.assertIn('<article class="pcard waits">', page)
+            self.assertIn("need you", page)
+            self.assertIn(f'href="/backlog?project={PROJECT.replace("/", "%2F")}&amp;in_flow=1"', page)
+            self.assertNotIn("Open its backlog", page)
             # the answer settles it
             answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "review", "approved")
             self.assertEqual((await self.result(answered))["state"], "ok")

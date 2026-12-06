@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
@@ -362,11 +363,13 @@ def filters_html(b: Board, project_id: str) -> str:
             + f'<label class="fsel"><span class="sr">Done window</span><select name="days" aria-label="Done window">'
               f'{days}</select></label>'
             + '<button type="submit" class="secondary" data-apply>Apply</button>')
+    def said(name: str, value: str) -> str:  # a filter's value as its own control names it (a column's name, not its id)
+        return str(dict(b.options.get(name, [])).get(value, value))
     chips = "".join(
         f'<li><a href="{e(backlog_url(project_id, f.query(**{name: False if isinstance(getattr(f, name), bool) else ""})))}"'
-        f' aria-label="Remove the filter {e(FIELD_WORDS.get(name, name))} {e(value)}">'
-        f'{e(FIELD_WORDS.get(name, name.replace("_", " ").capitalize()))}: {e(value)} <span aria-hidden="true">×</span>'
-        f'</a></li>' for name, value in f.active)
+        f' aria-label="Remove the filter {e(FIELD_WORDS.get(name, name))} {e(said(name, value))}">'
+        f'{e(FIELD_WORDS.get(name, name.replace("_", " ").capitalize()))}: {e(said(name, value))} '
+        f'<span aria-hidden="true">×</span></a></li>' for name, value in f.active)
     clear = (f'<li><a class="clear" href="{e(backlog_url(project_id, {"view": f.view}))}">Clear all</a></li>'
              if len(f.active) > 1 else "")
     return (f'<form class="bfilters" method="get" action="/backlog" data-autosubmit role="search">{body}</form>'
@@ -519,7 +522,7 @@ def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, arg
     new = f'<a class="button" href="{e(new_url(project_id))}">+ New task</a>' if can_create else ""
     head = (f'<div class="bhead">{views_html(b, project_id)}<div class="btools">{new}</div></div>'
             f'{freshness(b, project_id, form, view)}{filters_html(b, project_id)}')
-    problems = "".join(f'<p class="alert">{mark("failed", "Can&rsquo;t read")} {e(p)}</p>' for p in b.problems)
+    problems = "".join(f'<p class="alert">{mark("failed", "Can’t read")} {e(p)}</p>' for p in b.problems)
     body = {"board": lambda: board_html(view, b, project_id), "list": lambda: list_html(view, b, project_id),
             "plan": lambda: plan_html(b, project_id)}[b.filters.view]()
     drawer = ""
@@ -538,17 +541,116 @@ def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, arg
                   + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, crumbs)
 
 
-def backlog_index(settings: EngineSettings, projects: list[tuple[str, bool]]) -> str:
-    """Every project of the engine: its backlog, or how to give it one."""
-    rows = [[f"<strong>{e(project_label(p))}</strong>", link(backlog_url(p), "Open its backlog") if has else
-             '<span class="note">no tracker yet</span>', link(settings_url(p), "Tasks settings")]
-            for p, has in projects]
-    n = sum(1 for _, has in projects if has)
-    text = (f"{plural(n, 'project')} {'keeps' if n == 1 else 'keep'} tasks in a tracker." if n else
-            "No project keeps its tasks in a tracker yet: open a project's Tasks settings to choose one.")
+@dataclass(frozen=True)
+class ProjectBacklog:
+    """A project as the Backlog page shows it: its board, or why there is none."""
+    project: str
+    view: BoardView | None  # None: no tracker, or it can't be read
+    problem: str = ""
+
+
+def read_age(b: Board) -> str:
+    feed = b.feed
+    if feed is None or not feed.read_at:
+        return "not read yet"
+    try:
+        read = dt.datetime.fromisoformat(feed.read_at.replace("Z", "+00:00"))
+    except ValueError:
+        return f"read {feed.read_at}"
+    return f"read {ago((dt.datetime.now(dt.timezone.utc) - read).total_seconds())}"
+
+
+def next_lane(b: Board) -> tuple[Any, int] | None:
+    """The first lane (milestone, by default) in the board's order that has open tasks, and how many; parked ones
+    don't count."""
+    for lane in b.lanes:
+        if lane.note == "parked":
+            continue
+        n = sum(1 for cards in lane.cards.values() for c in cards if not c.task.is_closed)
+        if n:
+            return lane, n
+    return None
+
+
+def figure(label: str, n: int, href: str) -> str:
+    value = f'<a href="{e(href)}">{n}</a>' if n and href else str(n)
+    return f'<div class="pfig{" zero" if not n else ""}"><span class="pnum">{value}</span><span class="plabel">{e(label)}</span></div>'
+
+
+def project_card(pb: ProjectBacklog) -> str:
+    """One project, compact enough for a dozen side by side: its figures, what comes next, the ways in. The name
+    opens the board; every other way is quiet (it repeats on every card)."""
+    name, p = project_label(pb.project), pb.project
+    settings_link = link(settings_url(p), "Tasks settings")
+    if pb.view is None:
+        said = (f'{mark("failed", "Can’t read")} <span class="note" title="{e(pb.problem)}">{e(pb.problem)}</span>'
+                if pb.problem else
+                '<span class="note">No tracker yet</span>')
+        way = settings_link if pb.problem else link(settings_url(p), "Choose a tracker")
+        return (f'<article class="pcard bare"><h2>{e(name)}</h2><p class="pline pclamp">{said}</p>'
+                f'<p class="pways">{way}</p></article>')
+    b = pb.view.board
+    n = b.counts
+    source = e(b.source or "its tracker")
+    problems = "".join(f'<p class="pline pclamp" title="{e(x)}">{mark("failed", "Can’t read")} '
+                       f'<span class="note">{e(x)}</span></p>'
+                       for x in b.problems)
+    figures = (figure("open", n["open"], backlog_url(p)) + figure("need you", n["waits"], "/inbox")
+               + figure("in a flow", n["in_flow"], backlog_url(p, {"in_flow": "1"}))
+               + figure("blocked", n["blocked"], backlog_url(p, {"blocked": "1"})))
+    nxt = next_lane(b) if b.filters.lanes == "bucket" else None
+    upcoming = (f'<p class="pline"><span class="note">Next</span> '
+                f'<a href="{e(backlog_url(p, {"bucket": nxt[0].id}))}">{e(nxt[0].name)}</a>'
+                f' <span class="note">{nxt[1]} open{e(" · " + nxt[0].note) if nxt[0].note else ""}</span></p>'
+                if nxt else "")
+    if not b.total:
+        upcoming = f'<p class="pline"><span class="note">No tasks in {source} yet</span></p>'
+    ways = (f'<p class="pways">{link(backlog_url(p, {"view": "plan"}), "Plan")}'
+            f'{link(backlog_url(p, {"view": "list"}), "List")}{settings_link}</p>')
+    return (f'<article class="pcard{" waits" if n["waits"] else ""}">'
+            f'<div class="phead"><h2><a href="{e(backlog_url(p))}">{e(name)}</a></h2>'
+            f'<span class="note">{e(read_age(b))}</span></div>'
+            f'<p class="pline psource note" title="{e(b.source)}">'
+            f'{link(b.link, b.source, external=True) if b.link else source}</p>'
+            f'{problems}<div class="pfigs">{figures}</div>{upcoming}{ways}</article>')
+
+
+def index_finding(projects: list[ProjectBacklog]) -> str:
+    """What the page shows, in one sentence however many projects there are."""
+    boards = [pb for pb in projects if pb.view is not None]
+    bare = [pb for pb in projects if pb.view is None and not pb.problem]
+    broken = [pb for pb in projects if pb.problem]
+    said = []
+    if len(boards) == 1:
+        n = boards[0].view.board.counts  # type: ignore[union-attr]
+        said.append(f"{e(project_label(boards[0].project))} has {plural(n['open'], 'open task')}")
+    elif boards:
+        total = sum(pb.view.board.counts["open"] for pb in boards)  # type: ignore[union-attr]
+        said.append(f"{plural(total, 'open task')} across {len(boards)} projects")
+    waiting = [pb for pb in boards if pb.view.board.counts["waits"]]  # type: ignore[union-attr]
+    if waiting:
+        k = sum(pb.view.board.counts["waits"] for pb in waiting)  # type: ignore[union-attr]
+        where = "" if len(boards) == 1 else " (" + e(", ".join(project_label(pb.project) for pb in waiting[:3])) + (
+            f" and {len(waiting) - 3} more" if len(waiting) > 3 else "") + ")"
+        said.append(f'<a href="/inbox">{k} {"waits" if k == 1 else "wait"} for you</a>{where}')
+    if bare:
+        said.append(f"{e(project_label(bare[0].project))} keeps no tracker yet" if len(bare) == 1 else
+                    f"{len(bare)} projects keep no tracker yet")
+    if broken:
+        said.append(f"{plural(len(broken), 'project')} can&rsquo;t be read")
+    return lede("; ".join(said) + "." if said else "The engine serves no project yet.")
+
+
+def backlog_index(settings: EngineSettings, projects: list[ProjectBacklog]) -> str:
+    """Every project of the engine as a compact card, those with a board first (the ones waiting for you leading),
+    then those that can't be read, then those with no tracker yet; by name within each."""
+    def order(pb: ProjectBacklog) -> tuple[int, int, str]:
+        waits = pb.view.board.counts["waits"] if pb.view is not None else 0
+        return (0 if pb.view is not None else 1 if pb.problem else 2, -waits, project_label(pb.project).lower())
+    ordered = sorted(projects, key=order)
+    cards = "".join(project_card(pb) for pb in ordered)
     return layout("Backlog", "/backlog", settings, None,
-                  lede(e(text)) + table([Col("Project", phone=False), Col("Backlog"), Col("Settings")], rows,
-                                        empty_text="The engine serves no project yet."))
+                  index_finding(ordered) + (f'<div class="pgrid">{cards}</div>' if cards else ""))
 
 
 def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
@@ -743,6 +845,33 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
 MAX_COLUMNS = 24
 STYLE = """
 body:has(.bview) .wrap{max-width:min(1760px,calc(100vw - 48px))}
+body:has(.pgrid) .wrap{max-width:min(1440px,calc(100vw - 48px))}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin-top:8px;
+align-items:start}
+.pcard{display:grid;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px 14px;
+box-shadow:0 1px 2px var(--shadow)}
+.pcard:hover{border-color:var(--ink)}
+.pcard.waits{border-left:3px solid var(--warn)}
+.pcard h2{margin:0;font-family:var(--serif);font-size:19px;font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+.pcard h2 a{color:var(--fg);text-decoration:none}
+.pcard h2 a:hover,.pcard h2 a:focus-visible{text-decoration:underline}
+.pcard p{margin:0}
+.phead{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.phead .note{font-size:12px;white-space:nowrap}
+.psource{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pclamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.pline{font-size:13px;overflow-wrap:anywhere}
+.pline a{color:var(--fg)}
+.pfigs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--border);
+border-bottom:1px solid var(--border);padding:6px 0}
+.pfig{display:grid;gap:0;padding-right:6px}
+.pfig+.pfig{padding-left:8px;border-left:1px solid var(--border)}
+.pnum{font-family:var(--serif);font-size:20px;line-height:1.2;font-variant-numeric:tabular-nums}
+.pnum a{color:inherit;text-decoration:none}
+.pnum a:hover,.pnum a:focus-visible{text-decoration:underline}
+.plabel{font-size:12px;color:var(--muted);line-height:1.25}
+.pfig.zero .pnum{color:var(--muted)}
+.pways{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
 .bhead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:6px 0 8px}
 .btools{margin-left:auto;display:flex;gap:10px;align-items:center}
 a.button{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border-radius:var(--radius);background:var(--fg);
