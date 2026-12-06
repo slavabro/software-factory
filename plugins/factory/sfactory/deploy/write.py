@@ -33,7 +33,8 @@ class Change:
         """The change as a person reads it before saying yes: where, what, before → after, and what it will mean."""
         s = self.setting
         return {"where": self.where or "the project", "setting": s.label, "before": s.words(self.before),
-                "after": s.words(self.after), "means": s.means(self.after)}
+                "after": s.words(self.after), "means": s.means(self.after), "field": self.field,
+                "was": str(self.before)}
 
 
 def current(deploy: DeploySettings, where: str, setting: policy.Setting) -> Any:

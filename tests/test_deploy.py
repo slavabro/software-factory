@@ -63,7 +63,7 @@ gate = "ask"
     def test_the_delivery_settings_come_from_one_registry(self):
         d = parse(FO)
         env = d.environments[0]
-        self.assertEqual((d.release, env.gate, env.soak_minutes, env.replay_check), ("main", "auto", 30, "report"))
+        self.assertEqual((d.release, env.gate, env.soak_minutes, env.replay_check), ("merges", "auto", 30, "report"))
         self.assertEqual(settings.ENV_KEYS - {"waves", "instances"}, {s.key for s in policy.at(policy.ENVIRONMENT)})
         for s in policy.SETTINGS:  # every setting says what it decides, and every option what it does
             self.assertTrue(s.label and s.question.endswith("?"), s.key)
@@ -71,6 +71,12 @@ gate = "ask"
             self.assertEqual(s.check(s.default), s.default)
         self.assertEqual(policy.GATE.words("ask"), "Waits for your yes")
         self.assertEqual(policy.SOAK.words(45), "45 min")
+        doc = (Path(__file__).resolve().parents[1] / "docs" / "designs" / "deployments.md").read_text()
+        rows = {line.split("|")[1].strip(" `"): line for line in doc.splitlines() if line.startswith("| `")}
+        for s in policy.SETTINGS:  # the design's table names every setting and every option the registry has
+            self.assertIn(s.key, rows)
+            for o in s.options:
+                self.assertIn(f"`{o.value}`", rows[s.key], s.key)
         with self.assertRaises(ValueError):
             policy.GATE.check("maybe")
         with self.assertRaises(ValueError):
@@ -108,16 +114,17 @@ class PolicyWriteTest(unittest.TestCase):
 
     def test_a_change_keeps_the_rest_of_the_file_and_says_what_it_means(self):
         new, changes = write.apply(self.TEXT, {"production.gate": "ask", "production.soak_minutes": "45",
-                                               "release": "main"})
+                                               "release": "merges"})
         self.assertIn('gate = "ask"      # auto | ask\n', new)  # its comment kept, at its column
         self.assertIn("# how releases reach production", new)
         self.assertEqual(parse(new).environments[0].soak_minutes, 45)
         self.assertEqual([c.words() for c in changes], [
             {"where": "production", "setting": "Release gate", "before": "Ships by itself",
              "after": "Waits for your yes",
-             "means": "a release waits until a person says yes, on the Desk or through the API"},
+             "means": "a release waits until a person says yes, on the Desk or through the API",
+             "field": "production.gate", "was": "auto"},
             {"where": "production", "setting": "Bake time", "before": "30 min", "after": "45 min",
-             "means": policy.SOAK.explains}])
+             "means": policy.SOAK.explains, "field": "production.soak_minutes", "was": "30"}])
         self.assertEqual(write.apply(new, {"production.gate": "ask"}), (new, []))  # already so: nothing changes
 
     def test_an_instance_keeps_its_own_value_only_while_it_differs(self):
@@ -144,6 +151,14 @@ class TomlEditTest(unittest.TestCase):
         self.assertEqual(tomledit.set_key(text, ("a", "b"), "w", "v"), '[a]\nx = 1  # one\n\n[a.b]\ny = "z"\nw = "v"\n')
         self.assertEqual(tomledit.set_key(text, ("a",), "x", None), '[a]\n\n[a.b]\ny = "z"\n')
         self.assertEqual(tomledit.set_key(text, ("a",), "gone", None), text)
+
+    def test_a_key_is_added_after_a_value_that_spans_lines_and_line_endings_are_kept(self):
+        text = '[a]\nwaves = [\n  ["x"],\n]\n\n# the next table\n[b]\n'
+        self.assertEqual(tomledit.set_key(text, ("a",), "gate", "ask"),
+                         '[a]\nwaves = [\n  ["x"],\n]\ngate = "ask"\n\n# the next table\n[b]\n')
+        crlf = '[a]\r\nx = 1\r\n'
+        self.assertEqual(tomledit.set_key(crlf, ("a",), "x", 2), '[a]\r\nx = 2\r\n')
+        self.assertEqual(tomledit.set_key(crlf, ("a",), "y", 3), '[a]\r\nx = 1\r\ny = 3\r\n')
 
     def test_what_cant_be_written_in_place_is_refused(self):
         with self.assertRaises(tomledit.TomlEditError):

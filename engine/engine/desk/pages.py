@@ -2756,9 +2756,20 @@ def delivery_html(p: Any, env: Any, before: Any, form: str) -> str:
     if len(env.instances) > 1:
         rows.append(("Waves", " · ".join(f"{n}: {e(', '.join(w))}" for n, w in enumerate(env.waves, 1))))
     n = next_of(p, env.name)
-    release = (actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name,
-                                                            "version": n.version}, f"Release {n.label}…"))
-               if form and n is not None and n.state == "waits" else "")
+    release = ""
+    if form and n is not None and n.state in ("waits", "held") and n.version:
+        again = " again" if n.state == "held" else ""
+        release = actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name,
+                                                               "version": n.version}, f"Release {n.label}{again}…",
+                                         quiet=bool(again)))
+    if form and not (n is not None and n.state == "rolling"):
+        field = ('<label class="field">Commit or tag<input type="text" name="version" required '
+                 'placeholder="e.g. a1b2c3d"></label>')
+        release += details("Release another version…", '<p class="note">Any merged release, rolled out through '
+                           f'{e(env.name)} wave by wave; its deployer still checks it is merged and passed CI.</p>'
+                           + actions(confirm_button("production-deploy", {"project": p.project,
+                                                                          "environment": env.name},
+                                                    "Review the release…", quiet=True, inputs=field)))
     nxt = live_region(f"next-{env.name}", readings.every(p.releases),
                       f"<p><strong>Next release:</strong> {next_html(n)}</p>{release}")
     change = policy_form(p.project, "".join(inputs)) if form else ""

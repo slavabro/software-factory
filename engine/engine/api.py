@@ -183,7 +183,7 @@ def _ci_use(ctx: Ctx, f: dict[str, str]) -> Any:
     return ops.ci_use(ctx.settings, project, order, who=ctx.who)
 
 
-def _ci_settings_fields(f: dict[str, str]) -> dict[str, str]:
+def _all_but_project(f: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in f.items() if k != "project"}
 
 
@@ -398,9 +398,9 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("ci-tick", "/projects/{project}/ci/tick", "one pass of CI control: route, record, re-run what is stuck",
            lambda ctx, f: ops.ci_tick(ctx.settings, _project(ctx, f), who=ctx.who), (P,)),
     Action("ci-settings", "/projects/{project}/ci/settings", "change [ci] in .factory.toml: opens a PR",
-           lambda ctx, f: ops.ci_settings_save(ctx.settings, _project(ctx, f), _ci_settings_fields(f), who=ctx.who),
+           lambda ctx, f: ops.ci_settings_save(ctx.settings, _project(ctx, f), _all_but_project(f), who=ctx.who),
            (P,), preview=lambda ctx, f: {"changes": _rows(ops.ci_settings_preview(
-               ctx.settings, _project(ctx, f), _ci_settings_fields(f)))}),
+               ctx.settings, _project(ctx, f), _all_but_project(f)))}),
     Action("flow-change", "/projects/{project}/flows/change", "change one step's settings: opens a PR",
            lambda ctx, f: ops.change_flow(ctx.settings, _project(ctx, f), _need(f, "process")[0], _need(f, "step")[0],
                                           f, who=ctx.who), (P, FLOW, STEP), preview=_flow_change_preview),
@@ -459,12 +459,12 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            preview=lambda ctx, f: {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"}),
     Action("production-settings", "/projects/{project}/production/settings",
            "change how releases reach the product's environments (its delivery policy, in .factory.toml): opens a PR",
-           _prod(lambda ctx, f: production.policy_save(ctx.settings, _project(ctx, f), _ci_settings_fields(f),
+           _prod(lambda ctx, f: production.policy_save(ctx.settings, _project(ctx, f), _all_but_project(f),
                                                        ctx.who)),
            (P, Field("<where>.<setting>", "e.g. production.gate=ask, production/eu.gate= (follows its environment "
                                           "again), release=main; GET /production/policy lists them", False)),
            preview=_prod(lambda ctx, f: production.policy_preview(ctx.settings, _project(ctx, f),
-                                                                  _ci_settings_fields(f)))),
+                                                                  _all_but_project(f)))),
     Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged",
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))}),
     Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,

@@ -4,22 +4,26 @@
 
 Into each environment, in `order`:
 - **What comes in.** The first environment takes the newest release that passed CI (releases.py, by `release`); each
-  later one takes the release whose rollout through the environment before it finished, healthy for its bake time.
-  Build once, promote the same release.
-- **When it goes.** Its gate (policy.py): `auto` ships it at once; `ask` holds it for a person's yes.
+  later one takes the release the environment before it runs on every instance, healthy, past its bake time, read
+  from its record (which outlives any workflow run). Build once, promote the same release.
+- **When it goes.** Its gate (policy.py): one whose option is `alone` (auto) ships it at once; ask holds it for a
+  person's yes.
 - **What holds it.** A rollout already going through (one at a time; the newest release goes next); a pause; a
   release that already went out here and failed, stopped or was rolled back (it is never retried by itself: the
-  next release ships, or a person releases it again).
+  next release ships, or a person releases it again); a release older than what runs (delivery never goes back: a
+  person rolls back).
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
-from engine import production
-from engine.factory import deploy_releases
+from engine import production, schedules
+from engine.factory import deploy_policy, deploy_releases
 from engine.readings import Reading, Readings
 from engine.settings import EngineSettings
 
@@ -46,43 +50,70 @@ def _label(version: str, releases: list[Any]) -> tuple[str, str]:
     return (got.label, got.title) if got else (version[:7], "")
 
 
-def decide(p: production.ProductView) -> list[Next]:
+def decide(p: production.ProductView, now: float | None = None) -> list[Next]:
     """Each environment's next release, in `order`. Reads only what the view holds: nothing is fetched here."""
     record = production.RECORDS[p.deploy.record]
     if not record.takes_requests:
         return [Next(e.name, ELSEWHERE, "the factory deploys itself, from its Engine page")
                 for e in p.deploy.environments]
-    releases = (p.releases.value if p.releases else None) or []
-    out: list[Next] = []
+    at = time.time() if now is None else now
     envs = p.deploy.environments
-    for i, env in enumerate(envs):
-        out.append(_one(p, env, envs[i - 1] if i else None, releases))
-    return out
+    return [_one(p, env, envs[i - 1] if i else None, at) for i, env in enumerate(envs)]
 
 
-def _one(p: production.ProductView, env: Any, before: Any, releases: list[Any]) -> Next:
+def _why(read: Any) -> str:
+    return read.error.split(" (")[0] if read is not None and read.error else "not read yet"
+
+
+def _baked(p: production.ProductView, before: Any, releases: list[Any], now: float) -> tuple[str, str]:
+    """(the release the environment before runs on every instance, healthy and past its bake time, or "";
+    else why not). Read from its record and health, which outlive any workflow run."""
+    views = p.environment(before.name)
+    if any(v.rollouts.value is None for v in views):
+        return "", f"{before.name}'s record can't be read"
+    on = {v.running.version if v.running else "" for v in views}
+    if len(on) != 1 or "" in on:
+        return "", f"{before.name} doesn't run one release on all its instances yet"
+    version = on.pop()
+    label = _label(version, releases)[0]
+    run = (p.rollouts.get(before.name) or Reading()).value
+    if run is not None and run.version == version and run.outcome in ("running", "failed", "stopped"):
+        said = "is still rolling out" if run.outcome == "running" else f"didn't finish its rollout ({run.outcome})"
+        return "", f"{label} {said} in {before.name}"
+    ends = [v.running.ended for v in views]
+    if any(e is None for e in ends):
+        return "", f"{label} is still deploying in {before.name}"
+    baked = min(now - datetime.fromisoformat(e).timestamp() for e in ends) / 60
+    if baked < before.soak_minutes:
+        return "", f"{label} is baking in {before.name}: {int(baked)} of {before.soak_minutes} min"
+    unwell = [v.instance.key for v in views if v.health is not None
+              and (v.health.value is None or v.health.value.state != "healthy")]
+    if unwell:
+        return "", f"{label} waits: {', '.join(unwell)} in {before.name} isn't healthy"
+    return version, ""
+
+
+def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
     name, views = env.name, p.environment(env.name)
+    releases = (p.releases.value if p.releases else None) or []
     run_r = p.rollouts.get(name)
     run = run_r.value if run_r else None
     if run_r is not None and run is None and run_r.error:
-        return Next(name, UNKNOWN, f"the engine can't be read: {run_r.error.split(' (')[0]}")
+        return Next(name, UNKNOWN, f"the engine can't be read: {_why(run_r)}")
     if run is not None and run.outcome == "running":
         label, title = _label(run.version, releases)
         return Next(name, ROLLING, f"{label} is rolling out", run.version, label, title)
+    if p.releases is None or p.releases.value is None:
+        return Next(name, UNKNOWN, f"its releases can't be read: {_why(p.releases)}")
     if before is None:  # the first environment: the newest release that passed CI
-        if p.releases is None or p.releases.value is None:
-            why = p.releases.error.split(" (")[0] if p.releases and p.releases.error else "not read yet"
-            return Next(name, UNKNOWN, f"its releases can't be read: {why}")
         passed = [r for r in releases if r.ci == deploy_releases.PASSED]
         if not passed:
-            return Next(name, NOTHING, f"none of the last {len(releases)} commits on main has passed CI yet")
+            return Next(name, NOTHING, f"none of the last {len(releases)} releases has passed CI yet")
         version = passed[0].version
-    else:  # a later one: what finished its rollout through the environment before it
-        prev = p.rollouts.get(before.name)
-        done = prev.value if prev else None
-        if done is None or done.outcome != "done":
-            return Next(name, NOTHING, f"no release has finished its rollout through {before.name} yet")
-        version = done.version
+    else:  # a later one: what the environment before runs, healthy past its bake time
+        version, why = _baked(p, before, releases, now)
+        if not version:
+            return Next(name, NOTHING, why)
     label, title = _label(version, releases)
     if any(v.rollouts.value is None for v in views):
         return Next(name, UNKNOWN, "its record can't be read", version, label, title)
@@ -90,33 +121,50 @@ def _one(p: production.ProductView, env: Any, before: Any, releases: list[Any]) 
     if all(r == version for r in running):
         return Next(name, CURRENT, f"runs the newest release, {label}", version, label, title)
     order = [r.version for r in releases]
-    if before is None and any(r in order and order.index(r) < order.index(version) for r in running):
-        return Next(name, CURRENT, f"runs a release newer than {label}, the newest that passed CI", version, label,
-                    title)
-    tried = (run is not None and run.version == version) or any(
-        r.version == version for v in views for r in (v.rollouts.value or []))
-    if tried:
-        how = (f"its rollout {run.outcome}: {run.says}" if run is not None and run.version == version
-               else "it was rolled back or replaced")
-        then = "the next release ships by itself" if env.gate == "auto" else "it ships again only on your yes"
+    rank = order.index(version) if version in order else len(order)
+    if any(r in order and order.index(r) < rank for r in running):  # never back: a person rolls back
+        return Next(name, CURRENT, f"runs a release newer than {label}", version, label, title)
+    if run is not None and run.outcome != "done" and not run.version:
+        return Next(name, HELD, f"its last rollout {run.outcome} ({run.says}); nothing ships by itself until a "
+                                "release is asked for", version, label, title)
+    failed_here = run is not None and run.version == version and run.outcome in ("failed", "stopped")
+    left = [v.instance.key for v in views if any(r.version == version for r in (v.rollouts.value or []))
+            and (v.running is None or v.running.version != version)]  # had it, and doesn't run it now
+    if failed_here or left:
+        how = (f"its rollout {run.outcome}: {run.says}" if failed_here and run is not None
+               else f"{', '.join(left)} no longer runs it: failed, refused or rolled back")
+        then = "the next release ships by itself" if deploy_policy.alone(env.gate) else "it ships again only on your yes"
         return Next(name, HELD, f"{label} already went out here ({how}); {then}", version, label, title)
     if any(v.paused is not None and v.paused.value is None for v in views):
         return Next(name, UNKNOWN, "whether it is paused can't be read", version, label, title)
     paused = [f"{v.instance.key}: {v.paused.value}" for v in views if v.paused is not None and v.paused.value]
     if paused:
         return Next(name, PAUSED, f"{label} waits: paused ({'; '.join(paused)})", version, label, title)
-    if env.gate == "auto":
+    if deploy_policy.alone(env.gate):
         return Next(name, SHIPS, f"{label} ships by itself within a minute", version, label, title)
     return Next(name, WAITS, f"{label} waits for your yes", version, label, title)
 
 
-async def deliver(client: Any, settings: EngineSettings) -> list[str]:
-    """One turn of delivery control: every environment whose next release ships by itself starts its rollout. Reads
-    are fresh (a kept reading may be a minute old); what it started, or why it couldn't, in words."""
-    prod = await asyncio.to_thread(production.read, settings, Readings(background=False))
+def ships_alone(deploy: Any) -> bool:
+    """Whether any environment's gate lets a release through with no one asked: only then is there work here."""
+    return any(deploy_policy.alone(e.gate) for e in deploy.environments)
+
+
+async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> list[str]:
+    """One turn of delivery control: every environment whose next release ships by itself starts its rollout.
+    Each project's default branch is fetched first (a merged policy applies at once); readings are kept between
+    turns, each refreshed by its own reader, and a pause is read fresh before anything starts (production.deploy).
+    One product's failure is said and never stops the others."""
+    for root in settings.repo_paths():
+        if root.is_dir():
+            try:
+                await asyncio.to_thread(schedules.fetch_default, root)
+            except Exception:  # noqa: BLE001 — offline: the last fetched branch stands, as for every action
+                pass
+    prod = await asyncio.to_thread(production.read, settings, readings)
     said = []
     for p in prod.products:
-        if p.problem or not production.RECORDS[p.deploy.record].takes_requests:
+        if p.problem or not production.RECORDS[p.deploy.record].takes_requests or not ships_alone(p.deploy):
             continue
         runs: dict[str, Reading[Any]] = {}
         for env in p.deploy.environments:
@@ -130,6 +178,6 @@ async def deliver(client: Any, settings: EngineSettings) -> list[str]:
             try:
                 await production.deploy(client, settings, p.project, n.environment, n.version, FACTORY, asked=False)
                 said.append(f"{p.project}/{n.environment}: started {n.label}")
-            except production.ProductionError as e:  # raced a pause or a person's release: said, tried next minute
-                said.append(f"{p.project}/{n.environment}: {n.label} not started: {e}")
+            except Exception as e:  # noqa: BLE001 — a pause raced it, or GitHub failed: said, tried next minute
+                said.append(f"{p.project}/{n.environment}: {n.label} not started: {str(e)[:300]}")
     return said

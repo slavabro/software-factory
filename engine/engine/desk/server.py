@@ -736,6 +736,9 @@ class Desk:
                                                  None, self.readings), fields, preview=True)
             except api.Refused as e:
                 return Response(e.status, pages.error_page(settings, "Production", str(e), back))
+            for c in shown.get("changes", []) if isinstance(shown, dict) else []:  # what the yes was given to
+                if isinstance(c, dict) and "field" in c:
+                    fields[f"was.{c['field']}"] = c["was"]
             return Response(200, pages.confirm_preview(settings, prod_action.says, action, shown, fields, form, back))
         if action == "fleet-remove":
             machine = registry.get(settings, args.get("machine", ""))

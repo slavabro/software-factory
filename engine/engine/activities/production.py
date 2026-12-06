@@ -13,7 +13,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import ops, production
 from engine import settings as settings_mod
-from engine.factory import deploy_health
+from engine.factory import deploy_health, deploy_policy
 from engine.models import RolloutCheck, RolloutPlan, RolloutProgress, RolloutWave
 from engine.settings import EngineSettings
 
@@ -46,7 +46,7 @@ class ProductionActivities:
                 raise ApplicationError(f"{project} has no environment {environment}", non_retryable=True)
             by_name = {i.name: i for i in env.instances}
             return RolloutPlan(waves=[RolloutWave(instances=[by_name[n].key for n in wave],
-                                                  asks=any(by_name[n].gate == "ask" for n in wave))
+                                                  asks=not all(deploy_policy.alone(by_name[n].gate) for n in wave))
                                       for wave in env.waves], soak_minutes=env.soak_minutes)
         return await asyncio.to_thread(read)
 

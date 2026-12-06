@@ -67,7 +67,7 @@ hosts many things (`home-mbp`: FamilyOffice production, the factory's control pl
 # the product's .factory.toml
 [deploy]
 record = "github-deployments"
-release = "main"                # what becomes a release: each merge to main that passes CI
+release = "merges"              # what becomes a release: each merge to the default branch that passes CI
 order = ["production"]          # the promotion order; each name must have its table below
 
 [deploy.services]
@@ -104,20 +104,23 @@ them; services name what is deployed and what holds data.
 
 **One CD flow for every product.** CI proves a commit; the delivery policy decides where it goes and when. The
 policy is a few settings, each declared once in a registry (`sfactory/deploy/policy.py`) with its words: what it
-decides, each option and what it means. The reader, the writer, the Desk's form and its before → after, the API
-(`GET /production/policy`) and this table all come from it, so a new option or a new setting is one entry there
-(plus, for a new release source, one function in `releases.py`).
+decides, each option and what it means. The reader, the writer, the Desk's form and its before → after and the API
+(`GET /production/policy`) all come from it, and a test holds this table to it. A new option or setting is one entry
+there, and every face shows it; an option with new behaviour adds that behaviour where it acts (a release source in
+`releases.py`, a gate's rule in `engine/delivery.py`).
 
 | Setting | Where | Options | What it decides |
 |---|---|---|---|
-| `release` | the project | `main`: each merge to main that passes CI | which commits can ship; next: release tags |
+| `release` | the project | `merges`: each merge to the default branch that passes CI | which commits can ship; next: release tags |
 | `gate` | an environment, or one of its instances | `auto` ships by itself · `ask` waits for a person's yes | when a release goes out |
 | `soak_minutes` | an environment | minutes | bake time: healthy this long before the next wave or environment gets it |
 | `replay_check` | an environment, or one of its instances | `report` · `enforce` | what the deployer does with a failing replay check |
 
-Where a release comes from is not a setting: the first environment in `order` takes the newest release that passed
-CI ([ci] `gate`, the job merge and deploy wait for); each later one takes the release whose rollout through the one
-before it finished, healthy for its bake time (build once, promote the same release).
+Where a release comes from is not a setting: the first environment in `order` takes the newest merge that passed CI
+([ci] `gate`, the job merge and deploy wait for: its newest run, a success; a commit CI skipped is not a release);
+each later one takes the release the environment before it runs on every instance, healthy, past its bake time,
+read from its record (build once, promote the same release). Delivery never goes back to an older release: a person
+rolls back.
 
 **Delivery control** (`engine/delivery.py`, the schedule `delivery/control`, every minute) decides each
 environment's next release, the one way every face shows it:
@@ -128,11 +131,15 @@ environment's next release, the one way every face shows it:
 | Waits for you | a newer release is ready and the gate is `ask`: the Desk offers "Release #N…" |
 | Rolling out | a rollout is going through it (one at a time; the newest release goes next) |
 | Paused | an instance is paused: nothing ships there until it is resumed |
-| Held | the release already went out here and failed, stopped or was rolled back: it is never retried by itself; the next release ships |
+| Held | the release already went out here and failed, was refused, stopped or was rolled back: it is never retried by itself; the next release ships, or a person releases it again |
 | Up to date · Nothing to ship · Unknown | it runs the newest release · nothing is ready · a read failed, said with why |
 
-A rollout no person asked for has no yes: a first wave whose instance's gate asks waits for one too. If the
-control plane is down, nothing new ships and production keeps running what it runs.
+A rollout no person asked for has no yes: a first wave whose instance's gate asks waits for one too. Each turn
+fetches every project's default branch first (a merged policy applies at once), keeps its reads between turns (each
+refreshed by its own reader), reads a pause fresh before it starts anything, and never lets one product's failure
+stop another's. If the control plane is down, nothing new ships and production keeps running what it runs. A
+person can always ask for a release by hand (the Desk's "Release another version…", the API, or the product's own
+command), and its deployer checks it the same way.
 
 **A change to the policy is a PR,** like code: the Desk's "Change…" under each environment (or `factory engine do
 production-settings production.gate=ask`) shows each change before → after with what it will mean, then opens a PR

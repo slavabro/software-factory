@@ -126,7 +126,7 @@ never deploys (docs/designs/deployments.md). The Desk's Production page and `fac
 ```toml
 [deploy]
 record = "github-deployments"   # where rollouts are read from and asked for: github-deployments | factory-engine
-release = "main"                # what becomes a release: each merge to main that passes CI
+release = "merges"              # what becomes a release: each merge to the default branch that passes CI
 order = ["production"]          # the promotion order; each name has its table below
 
 [deploy.services]               # an instance's parts; data = true for the ones that hold data

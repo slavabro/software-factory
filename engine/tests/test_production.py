@@ -145,7 +145,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.addCleanup(patched.stop)
         from engine.factory import deploy_releases
         self.releases = releases("4444444", "3333333", running="5555555")
-        source = mock.patch.dict(deploy_releases.SOURCES, {"main": lambda root, branch, gate: self.releases})
+        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate: self.releases})
         source.start()
         self.addCleanup(source.stop)
         self.serve(self)
@@ -292,22 +292,53 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.releases[:] = releases(running="5555555")
         self.assertEqual(said(self.product("auto"))[0][0], "nothing")
 
-    def test_a_release_moves_on_only_once_its_rollout_through_the_environment_before_finished(self):
+    def test_a_release_moves_on_only_once_the_environment_before_runs_it_healthy_past_its_bake_time(self):
         from dataclasses import replace
+        from datetime import datetime, timedelta, timezone
 
         from engine import delivery
-        from engine.models import RolloutProgress
+        from engine.factory import deploy_model
         from engine.readings import Reading
         p = self.product("auto")
-        staging = replace(p.deploy.environments[0], name="staging")
-        p = replace(p, deploy=replace(p.deploy, environments=(staging,) + p.deploy.environments))
-        done = RolloutProgress(version="3333333" * 6, by="x", outcome="done", doing="ended")
-        later = delivery.decide(replace(p, rollouts={"staging": Reading(done), "production": Reading(None)}))[1]
-        self.assertEqual((later.environment, later.state), ("production", "held"))  # 3333333 already went out here
-        going = RolloutProgress(version="4444444" * 6, by="x", doing="soaking")
-        later = delivery.decide(replace(p, rollouts={"staging": Reading(going), "production": Reading(None)}))[1]
-        self.assertEqual((later.state, later.says), ("nothing", "no release has finished its rollout through "
-                                                                "staging yet"))
+        now = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
+
+        def staging(version: str, minutes_ago: int):
+            ended = (now - timedelta(minutes=minutes_ago)).isoformat()
+            done = deploy_model.Rollout(version=version * 6, started=ended, ended=ended, outcome="deployed")
+            return [replace(v, instance=replace(v.instance, environment="staging"), rollouts=Reading([done]))
+                    for v in p.instances]
+
+        env = replace(p.deploy.environments[0], name="staging")
+        p = replace(p, deploy=replace(p.deploy, environments=(env,) + p.deploy.environments))
+
+        def later(views, run=None):
+            q = replace(p, instances=tuple(views) + p.instances,
+                        rollouts={"staging": Reading(run), "production": Reading(None)})
+            return delivery.decide(q, now.timestamp())[1]
+
+        self.assertEqual(later(staging("4444444", 120)).state, "ships")  # runs it, healthy, baked: it moves on
+        self.assertEqual(later(staging("4444444", 10)).says, "#44 is baking in staging: 10 of 30 min")
+        self.assertEqual(later(staging("3333333", 120)).state, "ships")  # eu still runs 2222222: it gets #43
+        self.record.kept["production/internal"].insert(0, rollout("4444444", "deployed", 6))
+        self.assertEqual(later(staging("3333333", 120)).says, "runs a release newer than #43")  # never back
+        self.record.kept["production/internal"].pop(0)
+        mixed = staging("4444444", 120)[:1] + staging("3333333", 120)[1:]
+        self.assertEqual(later(mixed).says, "staging doesn't run one release on all its instances yet")
+
+    def test_one_products_failure_never_stops_the_turn(self):
+        from engine import delivery
+        client = mock.AsyncMock()
+        client.start_workflow.side_effect = RuntimeError("GitHub: 502")
+
+        async def none(c, project, env):
+            return None
+
+        decide = delivery.decide
+        with mock.patch.object(production, "rollout_run", none), \
+                mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))), \
+                mock.patch.object(delivery, "ships_alone", lambda d: True):
+            said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
+        self.assertEqual(said, ["local/demo/production: #44 not started: GitHub: 502"])
 
     def test_delivery_control_starts_only_what_ships_by_itself_and_no_yes_is_assumed(self):
         from engine import delivery
@@ -318,10 +349,11 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
 
         decide = delivery.decide
         with mock.patch.object(production, "rollout_run", none):
-            self.assertEqual(asyncio.run(delivery.deliver(client, self.settings)), [])  # gate ask: it waits
-            client.start_workflow.assert_not_called()
-            with mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))):
-                said = asyncio.run(delivery.deliver(client, self.settings))
+            self.assertEqual(asyncio.run(delivery.deliver(client, self.settings, Readings(background=False))), [])
+            client.start_workflow.assert_not_called()  # gate ask: nothing ships by itself
+            with mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))), \
+                    mock.patch.object(delivery, "ships_alone", lambda d: True):
+                said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
         self.assertEqual(said, ["local/demo/production: started #44"])
         inp = client.start_workflow.call_args.args[1]
         self.assertEqual((inp.version, inp.by, inp.yes), ("4444444" * 6, delivery.FACTORY, 0))

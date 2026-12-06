@@ -66,20 +66,24 @@ def set_key(text: str, table: tuple[str, ...], key: str, new: str | int | bool |
                 len(lines))
     at = next((i for i in range(start + 1, stop) if (m := KEYLINE.match(lines[i])) and m.group(2).strip('"') == key), None)
     whole = tomllib.loads(text)
+    eol = "\r\n" if "\r\n" in text else "\n"
     if at is None:
         if new is None:
             return text
-        last = max((i for i in range(start, stop) if KEYLINE.match(lines[i])), default=start)
+        # after the table's last line of content (the end of a value that spans lines, too), before the blank lines
+        # and comments that lead into the next table
+        last = max(i for i in range(start, stop) if i == start or (lines[i].strip()
+                                                                    and not lines[i].lstrip().startswith("#")))
         if not lines[last].endswith("\n"):
-            lines[last] += "\n"
-        lines.insert(last + 1, f"{key} = {value(new)}\n")
+            lines[last] += eol
+        lines.insert(last + 1, f"{key} = {value(new)}{eol}")
     elif new is None:
         del lines[at]
     else:
-        m = KEYLINE.match(lines[at])
+        m = KEYLINE.match(lines[at].rstrip("\r\n"))
         assert m is not None
         comment = _comment(m.group(4))
-        newline = "\n" if lines[at].endswith("\n") else ""
+        newline = eol if lines[at].endswith("\n") else ""
         body = f"{m.group(1)}{m.group(2)}{m.group(3)}{value(new)}"
         if comment:
             pad = max(1, len(m.group(1) + m.group(2) + m.group(3) + m.group(4)) - len(comment) - len(body))

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from engine import ops, schedules
-from engine.factory import (config as config_mod, deploy_health, deploy_model, deploy_records, deploy_releases,
+from engine.factory import (config as config_mod, deploy_health, deploy_policy, deploy_model, deploy_records, deploy_releases,
                             deploy_settings, deploy_write, flow as factory_flow, identity, install)
 from engine.readings import Reading, Readings
 from engine.settings import EngineSettings
@@ -196,7 +196,7 @@ def deploy_preview(settings: EngineSettings, readings: Readings, project: str, e
     env = releasable(settings, project, environment)
     view = product(settings, readings, project)
     views = [v for v in (view.instances if view else ()) if v.instance.environment == environment]
-    asking = [i.name for i in env.instances if i.gate == "ask"]
+    asking = [i.name for i in env.instances if not deploy_policy.alone(i.gate)]
     return {"environment": environment, "release": version,
             "now": {v.instance.key: (v.running.release if v.running else "nothing") for v in views},
             "waves": [list(w) for w in env.waves], "soak_minutes": env.soak_minutes,
@@ -311,7 +311,10 @@ async def approve(client: Any, settings: EngineSettings, project: str, environme
 
 def policy_preview(settings: EngineSettings, project: str, fields: dict[str, str]) -> dict[str, Any]:
     """What a change to the project's delivery policy would change, against its default branch, before anything is
-    written: each change's place, setting, before, after and what it will mean."""
+    written: each change's place, setting, before, after and what it will mean. `was.<field>` fields are what the
+    person saw before: refused if the default branch has moved on since (review again)."""
+    seen = {k[4:]: v for k, v in fields.items() if k.startswith("was.")}
+    fields = {k: v for k, v in fields.items() if not k.startswith("was.")}
     root, _, _ = setup(settings, project)
     cfg = config_mod.load_committed(root)
     try:
@@ -320,6 +323,9 @@ def policy_preview(settings: EngineSettings, project: str, fields: dict[str, str
         raise ProductionError(str(e)) from None
     if not changes:
         raise ProductionError("nothing to change: the form matches the project's [deploy]")
+    moved = [c.field for c in changes if c.field in seen and seen[c.field] != str(c.before)]
+    if moved:
+        raise ProductionError(f"{', '.join(moved)} changed on the default branch since you reviewed it: review again")
     return {"changes": [c.words() for c in changes],
             "applies": "once its PR merges: delivery reads the default branch"}
 
@@ -331,9 +337,11 @@ def policy_save(settings: EngineSettings, project: str, fields: dict[str, str], 
     root, _, _ = setup(settings, project)
     cfg = config_mod.load_committed(root)
 
+    asked = {k: v for k, v in fields.items() if not k.startswith("was.")}
+
     def change(tree: Path) -> tuple[list[str], str, str]:
         path = tree / config_mod.CONFIG_NAME
-        text, changes = deploy_write.apply(path.read_text(), fields)
+        text, changes = deploy_write.apply(path.read_text(), asked)
         path.write_text(text)
         said = [c.words() for c in changes]
         lines = "\n".join(f"- **{w['where']} · {w['setting']}:** {w['before']} → {w['after']}"

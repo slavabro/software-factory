@@ -1,13 +1,15 @@
 """What can ship: a product's releases, newest first, each with CI's verdict (docs/designs/deployments.md §4).
 
-One source per `release` option (policy.py): `SOURCES[deploy.release](root, branch, gate, limit)`. The first, "main",
-is every commit on the default branch; it is releasable once CI's gate passed on it ([ci] gate, the job merge and
+One source per `release` option (policy.py): `SOURCES[deploy.release](root, branch, gate, limit)`. The first,
+"merges", is each commit on the default branch's first-parent line (each merge, never a PR's own commits inside it,
+from the checkout's last fetch); it is releasable once CI's gate passed on it ([ci] gate, the job merge and
 deploy wait for; without one, every check on the commit). A new option (release tags, say) is one more source here
 and one more option in policy.py; nothing that reads releases changes.
 """
 
 from __future__ import annotations
 
+import subprocess
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -58,22 +60,30 @@ _PASSED: set[tuple[str, str, str]] = set()  # (checkout, commit, gate) that pass
 
 
 def _ci(root: Path, sha: str, gate: str) -> str:
+    """CI's verdict from the commit's check runs (the gate's own first: its runs are few, whatever else ran)."""
     if (str(root), sha, gate) in _PASSED:
         return PASSED
-    got = gh.api(root, f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?per_page=100") or {}
-    said = verdict(list(got.get("check_runs") or []), gate)
+    base = f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?per_page=100"
+    runs: list[dict[str, Any]] = []
+    if gate:
+        runs = list((gh.api(root, f"{base}&check_name={urllib.parse.quote(gate)}") or {}).get("check_runs") or [])
+    if not runs:  # no gate run yet: whether anything runs tells "still going" from "no CI on it"
+        runs = list((gh.api(root, base) or {}).get("check_runs") or [])
+    said = verdict(runs, gate)
     if said == PASSED:
         _PASSED.add((str(root), sha, gate))
     return said
 
 
-def main(root: Path, branch: str, gate: str, limit: int = 15) -> list[Release]:
-    """The default branch's newest `limit` commits as releases, newest first; GhError when GitHub can't be read."""
-    ref = urllib.parse.quote(branch, safe="")
-    commits = gh.api(root, f"repos/{{owner}}/{{repo}}/commits?sha={ref}&per_page={limit}") or []
+def merges(root: Path, branch: str, gate: str, limit: int = 15) -> list[Release]:
+    """The default branch's newest `limit` merges as releases, newest first; GhError when GitHub can't be read."""
+    shown = subprocess.run(["git", "log", "--first-parent", "--format=%H", "-n", str(limit), f"origin/{branch}"],
+                           cwd=root, capture_output=True, text=True)
+    if shown.returncode != 0:
+        raise gh.GhError(f"origin/{branch} can't be read in the checkout: {shown.stderr.strip()[:200]}")
+    commits = shown.stdout.split()
 
-    def one(c: dict[str, Any]) -> Release:
-        sha = str(c["sha"])
+    def one(sha: str) -> Release:
         pr = pr_of(str(root), sha)
         return Release(sha, _ci(root, sha, gate), pr[0] if pr else None, pr[1] if pr else "")
 
@@ -83,4 +93,4 @@ def main(root: Path, branch: str, gate: str, limit: int = 15) -> list[Release]:
         return list(pool.map(one, commits))
 
 
-SOURCES: dict[str, Callable[..., list[Release]]] = {"main": main}  # one per policy.RELEASE option
+SOURCES: dict[str, Callable[..., list[Release]]] = {"merges": merges}  # one per policy.RELEASE option

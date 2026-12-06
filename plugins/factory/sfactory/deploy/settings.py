@@ -4,7 +4,7 @@ replay_check) are declared, with their words, in policy.py.
 
     [deploy]
     record = "github-deployments"   # where rollouts are read from and asked for: github-deployments | factory-engine
-    release = "main"                # what becomes a release: each merge to main that passes CI
+    release = "merges"              # what becomes a release: each merge to the default branch that passes CI
     order = ["production"]          # the promotion order; each name has its table below
 
     [deploy.services]               # the parts of an instance; `data = true` for the ones that hold data
@@ -84,8 +84,8 @@ class Instance:
     record_name: str
     url: str = ""
     health: HealthProbe | None = None
-    gate: str = "auto"
-    replay_check: str = "report"
+    gate: str = str(policy.GATE.default)
+    replay_check: str = str(policy.REPLAY_CHECK.default)
     own: tuple[str, ...] = ()  # the policy settings it sets itself, overriding its environment's
 
     @property
@@ -97,17 +97,17 @@ class Instance:
 class Environment:
     name: str
     instances: tuple[Instance, ...]
-    gate: str = "auto"
-    replay_check: str = "report"
+    gate: str = str(policy.GATE.default)
+    replay_check: str = str(policy.REPLAY_CHECK.default)
     waves: tuple[tuple[str, ...], ...] = ()
-    soak_minutes: int = 30
+    soak_minutes: int = int(policy.SOAK.default)
 
 
 @dataclass(frozen=True)
 class DeploySettings:
     declared: bool = False
     record: str = "github-deployments"
-    release: str = "main"
+    release: str = str(policy.RELEASE.default)
     services: dict[str, bool] = field(default_factory=dict)  # service → holds data
     environments: tuple[Environment, ...] = ()
 
