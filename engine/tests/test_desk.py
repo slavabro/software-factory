@@ -65,7 +65,7 @@ def schedule(paused: bool, note: str = "", process: str = "qa") -> ops.FlowSched
 def snapshot(flows: tuple[ops.FlowSchedule, ...] = (), settings: EngineSettings | None = None) -> ops.EngineSnapshot:
     settings = settings or EngineSettings(time_zone="UTC")
     repo = ops.RepoView("/r/demo", "/r/demo", "demo", flows=flows)
-    build = ops.BuildView("b1", "f00d", True, ops.BuildStatus("b1", True, True, "unspecified", False))
+    build = ops.BuildView("b1", "f00d", True, ops.BuildStatus("b1", True, True))
     return ops.EngineSnapshot(settings, (repo,), tuple(f.schedule for f in flows), (build,), "b1")
 
 

@@ -18,9 +18,9 @@ Once per change, never per read, and never a storm:
 - **Cool-down.** One event of a kind per instance per COOL_DOWN; a change within it is recorded, not sent.
 - **One at a time.** No new event of a kind on an environment while a run an earlier one started there is open.
 - **At least once, never twice.** What was seen, and each event not yet sent, is kept in the engine's state
-  (`<state>/production-events.v1/<project>.json`, written whole and atomically) before anything is sent. An event
-  that couldn't be sent is sent again next turn, under the same id, which starts each listening flow at most once
-  (flows.emit with an `id`). A file that can't be read is set aside and the next turn takes stock again: said once
+  (`<state>/production-events.v<N>/<project>.json`, the folder named by sfactory/stores.py, written whole and
+  atomically) before anything is sent. An event that couldn't be sent is sent again next turn, under the same id,
+  which starts each listening flow at most once (flows.emit with an `id`). A file that can't be read is set aside and the next turn takes stock again: said once
   in the action log, and a finding on the product's Production page.
 Every event names its `environment` and `instance`, so a trigger `"on": "environment"` runs on it.
 """
@@ -38,7 +38,7 @@ from typing import Any
 from engine import ops, production, schedules
 from engine.factory import events as factory_events
 from engine.factory import flow as factory_flow
-from engine.factory import identity, runlog
+from engine.factory import identity, runlog, stores
 from engine.readings import Readings
 from engine.settings import EngineSettings
 
@@ -47,7 +47,6 @@ WORSE = {"degraded": 1, "down": 2}  # health, by how bad: an event fires on gett
 AGREE = 2  # reads in a row that must agree on a worse health before it counts
 COOL_DOWN = timedelta(minutes=30)  # per instance and kind of event
 FAILED_KEPT = 20  # failed rollouts remembered per instance (a record lists its newest 8)
-SEEN_DIR = "production-events.v1"  # what was seen, by project; the format's version is in the folder's name
 
 
 def listening(processes: dict[str, dict[str, Any]]) -> set[str]:
@@ -56,8 +55,14 @@ def listening(processes: dict[str, dict[str, Any]]) -> set[str]:
     return found
 
 
+def seen_dir(settings: EngineSettings) -> Path:
+    """What was seen, by project; the format's version is in the folder's name (sfactory/stores.py)."""
+    folder: Path = stores.path(settings.state, "production-events")
+    return folder
+
+
 def state_path(settings: EngineSettings, project: str) -> Path:
-    return settings.state / SEEN_DIR / f"{identity.slug(project)}.json"
+    return seen_dir(settings) / f"{identity.slug(project)}.json"
 
 
 def _failed_key(r: Any) -> str:
@@ -148,7 +153,7 @@ def _read(settings: EngineSettings, path: Path, project: str) -> dict[str, Any]:
 
 def findings(settings: EngineSettings, project: str) -> list[str]:
     """What the Production page says about this watch: a record of what was seen that couldn't be read."""
-    folder = settings.state / SEEN_DIR
+    folder = seen_dir(settings)
     set_aside = sorted(folder.glob(f"{identity.slug(project)}.unreadable-*.json")) if folder.is_dir() else []
     if not set_aside:
         return []

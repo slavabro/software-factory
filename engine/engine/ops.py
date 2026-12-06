@@ -27,11 +27,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from temporalio.api.enums.v1 import VersionDrainageStatus, WorkerDeploymentVersionStatus
+from temporalio.api.enums.v1 import WorkerDeploymentVersionStatus, WorkflowExecutionStatus
 from temporalio.api.enums.v1 import TaskQueueType
 from temporalio.api.taskqueue.v1 import TaskQueue
 from temporalio.api.workflowservice.v1 import (
     DescribeTaskQueueRequest,
+    DescribeWorkerDeploymentRequest,
     DescribeWorkerDeploymentVersionRequest,
     SetWorkerDeploymentCurrentVersionRequest,
 )
@@ -131,13 +132,18 @@ class BuildStatus:
     build_id: str
     known: bool  # the server has seen a worker of this build
     current: bool
-    drainage: str  # the server's word: draining, drained, unspecified
-    never_current: bool
+    pinned: int = 0  # open runs pinned to it, counted now (the server's own drainage status lags by minutes)
+    upkeep: int = 0  # how many of those are the engine's own upkeep (workflows.UPKEEP), which a deploy moves off it
 
     @property
     def may_stop(self) -> bool:
-        """Its worker may stop: not current, and drained, never routed to, or unknown to the server."""
-        return not self.known or (not self.current and (self.drainage == "drained" or self.never_current))
+        """Its worker may stop: unknown to the server, or not current with nothing open pinned to it."""
+        return not self.known or (not self.current and not self.pinned)
+
+    @property
+    def held_by_upkeep(self) -> bool:
+        """Only the engine's upkeep keeps it: it will be free within minutes (a feed moves, a pass ends)."""
+        return self.known and not self.current and self.pinned > 0 and self.pinned == self.upkeep
 
 
 @dataclass(frozen=True)
@@ -290,6 +296,18 @@ async def pollers(client: Client) -> dict[str, datetime]:
     return out
 
 
+def _upkeep_types() -> str:
+    from engine.workflows import UPKEEP  # the workflows import the sandbox's passthroughs: only when asked
+
+    return ", ".join(f"'{w.__name__}'" for w in UPKEEP)
+
+
+def pinned_query(build: str) -> str:
+    """The open runs pinned to `build`, in Temporal's visibility query language."""
+    return (f"TemporalWorkerDeploymentVersion = '{DEPLOYMENT}:{build}' AND TemporalWorkflowVersioningBehavior = 'Pinned'"
+            " AND ExecutionStatus = 'Running'")
+
+
 async def build_status(client: Client, build: str) -> BuildStatus:
     version = WorkerDeploymentVersion(deployment_name=DEPLOYMENT, build_id=build)
     try:
@@ -298,18 +316,71 @@ async def build_status(client: Client, build: str) -> BuildStatus:
         )
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
-            return BuildStatus(build, known=False, current=False, drainage="unknown", never_current=True)
+            return BuildStatus(build, known=False, current=False)
         raise
     info = resp.worker_deployment_version_info
-    status = info.drainage_info.status
+    query = pinned_query(build)
+    pinned = (await client.count_workflows(query)).count
+    upkeep = (await client.count_workflows(f"{query} AND WorkflowType IN ({_upkeep_types()})")).count if pinned else 0
     return BuildStatus(
         build,
         known=True,
         current=info.status == WorkerDeploymentVersionStatus.WORKER_DEPLOYMENT_VERSION_STATUS_CURRENT,
-        drainage=VersionDrainageStatus.Name(status).removeprefix("VERSION_DRAINAGE_STATUS_").lower(),
-        never_current=status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_UNSPECIFIED
-        and not info.HasField("current_since_time"),
+        pinned=pinned,
+        upkeep=upkeep,
     )
+
+
+async def wait_drained(client: Client, build: str, patience: float, every: float = 2.0) -> BuildStatus:
+    """The build's status once its worker may stop, or once something other than the engine's upkeep holds it (a
+    person's or a flow's run, which finishes when it finishes), or after `patience` seconds (a deploy's:
+    sfactory/engine.py, UPKEEP_PATIENCE)."""
+    deadline = time.monotonic() + patience
+    while True:
+        status = await build_status(client, build)
+        if not status.held_by_upkeep or time.monotonic() >= deadline:
+            return status
+        await asyncio.sleep(every)
+
+
+async def current_version(client: Client) -> str | None:
+    """The build new runs go to, as the server has it (None before the first is set)."""
+    try:
+        resp = await client.workflow_service.describe_worker_deployment(
+            DescribeWorkerDeploymentRequest(namespace=NAMESPACE, deployment_name=DEPLOYMENT))
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            return None
+        raise
+    routing = resp.worker_deployment_info.routing_config
+    return routing.current_deployment_version.build_id or None
+
+
+async def move_upkeep(client: Client) -> list[str]:
+    """Each open upkeep run on a build other than the current one that can move (workflows.MOVES) is told to: it
+    continues as new onto the current build. A scheduled pass is left to end; the next starts on the new build.
+    Says which it told."""
+    from engine.workflows import MOVE, MOVES
+
+    current = await current_version(client)
+    if current is None:
+        return []
+    names = ", ".join(f"'{w.__name__}'" for w in MOVES)
+    said = []
+    async for wf in client.list_workflows(f"WorkflowType IN ({names}) AND ExecutionStatus = 'Running'"):
+        handle = client.get_workflow_handle(wf.id, run_id=wf.run_id)
+        try:  # a listing doesn't carry the build: its description does
+            info = (await handle.describe()).raw_description.workflow_execution_info
+            build = info.versioning_info.deployment_version.build_id
+            if not build or build == current or info.status != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
+                continue
+            await handle.signal(MOVE)
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:  # ended meanwhile: nothing to move
+                raise
+            continue
+        said.append(f"moving {wf.id} from build {build} to {current}")
+    return said
 
 
 def _installed() -> tuple[str | None, list[tuple[str, str]]]:
@@ -389,7 +460,8 @@ async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") 
 
     report = await schedules.reconcile(client, settings)
     report += await backlog.ensure_feeds(client, settings)  # a feed for every project with a tracker, like schedules
-    changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed "))]
+    report += await move_upkeep(client)  # every upkeep run on the current build: none keeps an old one alive
+    changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed ", "moving "))]
     if changed:
         log_action(settings, who, "reconcile", "schedules", None, changed)
     return report

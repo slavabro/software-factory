@@ -25,7 +25,7 @@ def view(flows: tuple[ops.FlowSchedule, ...] = (), problem: Any = None) -> ops.R
 
 
 def snap(*repos_: ops.RepoView) -> ops.EngineSnapshot:
-    build = ops.BuildView("b1", "f00d", True, ops.BuildStatus("b1", True, True, "unspecified", False))
+    build = ops.BuildView("b1", "f00d", True, ops.BuildStatus("b1", True, True))
     return ops.EngineSnapshot(SETTINGS, repos_ or (view(),), (), (build,), "b1")
 
 

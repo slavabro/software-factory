@@ -16,7 +16,6 @@ commands = ["make ci"]        # proves the code still works; every upgrade PR mu
 
 [tasks]
 system = "factory"            # the factory's task system (docs/tasks.md); "commands" = the two commands below
-legacy_duplicate_ids = []     # IDs that shipped twice before IDs were checked
 id_pattern = '...'            # regex for a task reference in prose; default per system: "factory" = its IDs
                               # (1.60, 0.41b), "commands" = an issue number (#12). `factory spec check` refuses it
 # system = "commands": placeholders are shell-quoted by `factory task new|exists`

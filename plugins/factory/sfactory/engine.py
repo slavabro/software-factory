@@ -7,7 +7,8 @@ any time without ever running another build's code (Worker Versioning pins each 
 The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always on the current build.
 
     factory engine install [--repo PATH …]   server up, deploy this checkout's build, schedules from config
-    factory engine upgrade                    deploy this checkout's build if it is new; retire drained builds
+    factory engine upgrade                    deploy this checkout's build if it is new; move the engine's upkeep
+                                              onto it; retire drained builds; delete old stores' files
     factory engine start | stop               the containers, the workers and the desk
     factory engine backup [--to DIR]          one archive: Temporal's databases, the state, engine.toml
     factory engine uninstall [--dry-run] [--to DIR] [--no-backup]
@@ -28,6 +29,7 @@ from __future__ import annotations
 import fcntl
 import functools
 import hashlib
+import importlib.util
 import json
 import os
 import plistlib
@@ -45,6 +47,8 @@ import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
+
+from . import stores
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/software-factory")).expanduser()
@@ -72,6 +76,8 @@ BOOTSTRAP_TRIES = 4  # launchd: bootstrap attempts after a bootout
 DESK_STOP_WAIT = 20.0  # seconds launchd may take to let the desk go
 LOCK_PATIENCE = 2.0  # seconds a deploy, start or stop waits for the deploy lock before it is refused
 SHUTDOWN_ALLOWANCE = 90  # seconds a stopping worker gets: 10 s graceful + 30 s agent kill grace + margin
+UPKEEP_PATIENCE = 660  # seconds a deploy waits for the engine's upkeep to leave an old build: a pass's longest
+# (EventPoll: two tries of 5 minutes) and a minute more (engine/ops.py, wait_drained)
 
 # Build ID: the code the worker runs (docs/designs/engine.md, section 6): the engine, the runtime and the factory's
 # own package its activities use. engine/worker.py uses this.
@@ -754,7 +760,9 @@ def _label_present(label: str) -> bool:
 # ---- commands -----------------------------------------------------------------------------------------------------
 
 def deploy() -> list[str]:
-    """This checkout's committed build: snapshot, venv, worker, current; then retire drained builds and reconcile."""
+    """This checkout's committed build: snapshot, venv, worker, current, the desk on it; then reconcile (which moves
+    the engine's upkeep onto it), retire the builds nothing open is pinned to, and delete the stores' files no
+    installed build uses."""
     out = []
     build, build_dir = snapshot()
     python = ensure_venv(build_dir)
@@ -774,11 +782,12 @@ def deploy() -> list[str]:
     desk = start_desk(build)  # onto the new build before retire, so no build is deleted from under the desk
     if desk:
         out.append(f"desk: {desk}")
-    out += retire(python, keep=build)
     reconcile = engine_cli(python, "reconcile", capture=True)
     said = reconcile.stdout.strip() or reconcile.stderr.strip()
     if said:  # an unchanged schedule says nothing
         out.append(said)
+    out += retire(python, keep=build)
+    out += prune_stores()
     return out
 
 
@@ -789,12 +798,15 @@ def _service_present(build: str) -> bool:
 
 
 def retire(python: Path, keep: str) -> list[str]:
-    """Stop and delete builds other than `keep` that nothing open is pinned to any more, with their worker logs."""
+    """Stop and delete builds other than `keep` that nothing open is pinned to any more, with their worker logs. A
+    build only the engine's upkeep holds (a feed moving off it, a scheduled pass ending) is waited for, at most
+    UPKEEP_PATIENCE; one a person's or a flow's run holds is kept until that run ends."""
     out = []
     for build in installed_builds():
         if build == keep:
             continue
-        if engine_cli(python, "drained", "--build-id", build, capture=True).returncode == 0:
+        drained = engine_cli(python, "drained", "--build-id", build, "--wait", str(UPKEEP_PATIENCE), capture=True)
+        if drained.returncode == 0:
             stop_worker(build)
             shutil.rmtree(BUILDS / build, ignore_errors=True)
             worker_log(build).unlink(missing_ok=True)
@@ -802,6 +814,43 @@ def retire(python: Path, keep: str) -> list[str]:
         else:
             out.append(f"build {build} still has runs pinned to it; it keeps running until they finish")
     return out
+
+
+def _build_stores(build: str) -> tuple | None:
+    """The versioned stores an installed build uses: its own frozen copy of sfactory/stores.py, loaded by its path
+    (STORES); None when it has none (a build older than that file) or it can't be read."""
+    path = BUILDS / build / "plugins" / "factory" / "sfactory" / "stores.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(f"_stores_{build}", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up while it is made
+    try:
+        spec.loader.exec_module(module)
+        return tuple(module.STORES)
+    except Exception:  # noqa: BLE001 — another build's code: what can't be read is kept, never guessed
+        return None
+    finally:
+        sys.modules.pop(spec.name, None)
+
+
+def prune_stores() -> list[str]:
+    """Delete the state folder's files of a store's other versions (sfactory/stores.py) that no installed build
+    uses; what was deleted, in words. While a build's stores can't be told (one older than stores.py), nothing is
+    deleted: its files may be any of them."""
+    keep: set[str] = set()
+    families: dict[str, str] = {}
+    for build in installed_builds():
+        used = _build_stores(build)
+        if used is None:
+            return [f"store files kept: build {build} can't say which it uses"]
+        keep |= {s.file for s in used}
+        families |= {s.name: s.suffix for s in used}
+    gone = stores.stale(state_dir(), keep, families)
+    stores.delete(gone)
+    return [f"deleted old store files: {', '.join(p.name for p in gone)}"] if gone else []
 
 
 @contextmanager

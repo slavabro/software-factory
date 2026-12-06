@@ -105,7 +105,7 @@ wasn't seen failed before (by the record's id, else its release and start), an i
 A change the cool-down or the open-run hold kept quiet is never sent later: the design accepts that, as the
 Production page still shows it and the run already open is about it.
 
-What was seen, and each event not yet sent, is kept in the engine's state (`production-events.v1/<project>.json`,
+What was seen, and each event not yet sent, is kept in the engine's state (`production-events.v<N>/<project>.json`,
 its format's version in its name), written whole and atomically before anything is sent. Delivery is at least once,
 deduplicated: an event that couldn't be sent is sent again next turn under the same id, and Temporal starts each
 listening flow at most once per id. A state file that can't be read is set aside, said once in the action log and

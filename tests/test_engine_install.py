@@ -18,7 +18,9 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import engine  # noqa: E402
+from sfactory import engine, stores  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def git(*args: str, cwd: Path) -> None:
@@ -173,7 +175,7 @@ class EngineInstallTest(unittest.TestCase):
              mock.patch.object(engine, "start_desk", lambda build: order.append(f"desk on {build}") or "launchd d"), \
              mock.patch.object(engine, "retire", lambda python, keep: order.append("retire") or []):
             out = engine.deploy()
-        self.assertEqual(order, ["set-current", "desk on b2", "retire", "reconcile"])
+        self.assertEqual(order, ["set-current", "desk on b2", "reconcile", "retire"])  # upkeep moved, then retire
         self.assertIn("desk: launchd d", out)
         self.assertNotIn("", out)  # reconcile said nothing (nothing changed): no empty line
 
@@ -268,7 +270,7 @@ class EngineInstallTest(unittest.TestCase):
                                subprocess.CompletedProcess(a, 0, "", "")), \
              mock.patch.object(engine, "retire", lambda python, keep: order.append("retire") or []):
             out = engine.deploy()
-        self.assertEqual(order, ["set-current", "retire", "reconcile"])
+        self.assertEqual(order, ["set-current", "reconcile", "retire"])
         self.assertTrue(any(line.startswith("desk: did not start on build b1") for line in out), out)
 
     def test_a_worker_restart_waits_for_launchd_too(self):
@@ -337,8 +339,11 @@ class EngineInstallTest(unittest.TestCase):
             engine.worker_log(build).parent.mkdir(parents=True, exist_ok=True)
             engine.worker_log(build).write_text("started\n")
         drained = subprocess.CompletedProcess([], 0, "", "")
-        with mock.patch.object(engine, "engine_cli", return_value=drained):
+        with mock.patch.object(engine, "engine_cli", return_value=drained) as cli:
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"), ["retired build b1 (drained)"])
+        # upkeep moving off it is waited for; a person's or a flow's run is not (engine/ops.py, wait_drained)
+        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b1", "--wait",
+                                    str(engine.UPKEEP_PATIENCE), capture=True)
         self.assertFalse(engine.worker_log("b1").exists())  # a retired build leaves no log behind
         self.assertTrue(engine.worker_log("b2").exists())
         (engine.BUILDS / "b3").mkdir(parents=True)
@@ -354,6 +359,52 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual([c[2].rpartition("/")[2] for c in workers],
                          [f"{engine.LABEL}.b1", f"{engine.LABEL}.b2", f"{engine.LABEL}.b3"])
         self.assertTrue([c for c in calls if c[:2] == ["launchctl", "bootout"] and c[2].endswith("/" + engine.DESK_LABEL)])
+
+    def build_with_stores(self, build: str, stores_py: str | None) -> None:
+        sf = engine.BUILDS / build / "plugins" / "factory" / "sfactory"
+        sf.mkdir(parents=True)
+        if stores_py is not None:
+            (sf / "stores.py").write_text(stores_py)
+
+    def test_an_upgrade_deletes_the_stores_files_no_installed_build_uses_and_says_which(self):
+        own = (ROOT / "plugins/factory/sfactory/stores.py").read_text()
+        state = engine.state_dir()
+        state.mkdir(parents=True)
+        current = {s.name: s.file for s in stores.STORES}
+        for name in ("runs.v3.db", "runs.v3.db-wal", "runs.v3.db-shm", current["runs"], "api.db", current["api"],
+                     "tasks.db", "registry.db", "actions.jsonl"):
+            (state / name).write_text("x")
+        (state / current["production-events"]).mkdir()
+        self.build_with_stores("b2", own)
+        older = own.replace(f'Store("runs", {stores.BY_NAME["runs"].version}, ', 'Store("runs", 3, ')
+        self.assertNotEqual(older, own)
+        self.build_with_stores("b1", older)  # an older build still installed: runs.v3.db is its run log
+        self.assertEqual(engine.prune_stores(), ["deleted old store files: api.db"])
+        self.assertTrue((state / "runs.v3.db").exists())
+        self.build_with_stores("b0", None)  # a build older than stores.py: which files it uses can't be told
+        self.assertEqual(engine.prune_stores(), ["store files kept: build b0 can't say which it uses"])
+        self.assertTrue((state / "runs.v3.db-wal").exists())
+        for build in ("b0", "b1"):
+            subprocess.run(["rm", "-rf", str(engine.BUILDS / build)], check=True)
+        self.assertEqual(engine.prune_stores(),  # only the current build is left: nothing of another version stays
+                         ["deleted old store files: runs.v3.db, runs.v3.db-shm, runs.v3.db-wal"])
+        self.assertEqual(sorted(p.name for p in state.iterdir()),
+                         sorted([current["runs"], current["api"], current["production-events"], "tasks.db",
+                                 "registry.db", "actions.jsonl"]))
+        self.assertEqual(engine.prune_stores(), [])  # nothing left to delete: nothing said
+
+    def test_a_deploy_ends_by_deleting_old_store_files(self):
+        with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \
+             mock.patch.object(engine, "ensure_venv", return_value=self.tmp / "py"), \
+             mock.patch.object(engine, "_service_present", return_value=True), \
+             mock.patch.object(engine, "current_build", return_value="b1"), \
+             mock.patch.object(engine, "engine_cli", lambda python, *a, capture=False:
+                               subprocess.CompletedProcess(a, 0, "", "")), \
+             mock.patch.object(engine, "start_desk", return_value=None), \
+             mock.patch.object(engine, "retire", return_value=["retired build b0 (drained)"]), \
+             mock.patch.object(engine, "prune_stores", return_value=["deleted old store files: runs.v3.db"]):
+            out = engine.deploy()
+        self.assertEqual(out[-2:], ["retired build b0 (drained)", "deleted old store files: runs.v3.db"])
 
     def test_start_starts_the_desk_on_the_current_build(self):
         engine.SHARE.mkdir(parents=True)

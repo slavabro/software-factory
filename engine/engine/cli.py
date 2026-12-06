@@ -128,14 +128,18 @@ async def cmd_set_current(client: Client, settings: EngineSettings, a: argparse.
 
 
 async def cmd_drained(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    """Exit 0 when the build's worker may stop: drained, unknown to the server, or never current and nothing pinned
-    to it. Exit 1 while it is current or runs remain pinned to it."""
-    s = await ops.build_status(client, a.build_id)
+    """Exit 0 when the build's worker may stop: unknown to the server, or not current with no open run pinned to it.
+    Exit 1 while it is current or runs remain pinned to it. `--wait`: while only the engine's upkeep holds it (moving
+    off, or a pass ending), wait for it, at most that many seconds."""
+    s = await (ops.wait_drained(client, a.build_id, a.wait) if a.wait else ops.build_status(client, a.build_id))
     if not s.known:
         print(f"{DEPLOYMENT} build {a.build_id}: unknown to the server (never ran)")
+    elif s.current:
+        print(f"{DEPLOYMENT} build {a.build_id}: current")
+    elif s.pinned:
+        print(f"{DEPLOYMENT} build {a.build_id}: {s.pinned} open run(s) pinned to it, {s.upkeep} of them upkeep")
     else:
-        print(f"{DEPLOYMENT} build {a.build_id}: {'current' if s.current else s.drainage}"
-              f"{' (never current)' if s.never_current else ''}")
+        print(f"{DEPLOYMENT} build {a.build_id}: drained (nothing open pinned to it)")
     return 0 if s.may_stop else 1
 
 
@@ -466,6 +470,8 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--build-id")
     d = sub.add_parser("drained", help="exit 0 once nothing open is pinned to a Build ID")
     d.add_argument("--build-id", required=True)
+    d.add_argument("--wait", type=float, default=0.0, metavar="SECONDS",
+                   help="while only the engine's upkeep holds it, wait for it, at most this long")
     return p
 
 

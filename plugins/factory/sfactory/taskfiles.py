@@ -19,8 +19,7 @@ leave them alone (`check-pr` enforces that). Layout and lifecycle: docs/tasks.md
     factory task close ID --reason R          closed; a backlog spec moves to closed/
     factory task set ID key=value ...         triage: version, order, size, deps, priority, reason, title
 
-Standard library only (front matter: sfactory.frontmatter). `[tasks] legacy_duplicate_ids` in .factory.toml
-lists IDs that shipped twice before IDs were checked.
+Standard library only (front matter: sfactory.frontmatter).
 """
 
 from __future__ import annotations
@@ -35,7 +34,6 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from . import config as config_mod
 from . import frontmatter
 
 # ---- repo invariants (not tunables) ------------------------------------------
@@ -239,13 +237,8 @@ def must_have_front_matter(rel: Path) -> bool:
     return False
 
 
-def legacy_duplicate_ids(root: Path) -> frozenset[str]:
-    return frozenset(config_mod.load(root).tasks_legacy_duplicate_ids)
-
-
 def validate(tasks: list[Task], sections: set[str], root: Path) -> list[str]:
     errors = []
-    legacy = legacy_duplicate_ids(root)
     seen: dict[str, Path] = {}
     for t in tasks:
         where = str(t.path)
@@ -283,7 +276,7 @@ def validate(tasks: list[Task], sections: set[str], root: Path) -> list[str]:
         for folder, allowed in FOLDER_STATUSES.items():
             if is_under(t.path, folder) and t.status not in allowed:
                 errors.append(f"{where}: status `{t.status}` cannot live in {folder}/")
-        if t.id in seen and t.id not in legacy:
+        if t.id in seen:
             errors.append(
                 f"{where}: ID {t.id} is already used by {seen[t.id]} — take `factory task next-id`"
             )
