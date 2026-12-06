@@ -37,8 +37,8 @@ def flow(paused: bool, note: str = "", process: str = "qa") -> ops.FlowSchedule:
 
 def run(result: str | None, hours_ago: float, **kw: Any) -> runlog.Run:
     started = (NOW - timedelta(hours=hours_ago)).isoformat()
-    return runlog.Run(**{**dict(id=f"qa-{hours_ago}", project="local/demo", root="/r/demo", process="qa", task="7",
-                                session="", executor="engine", billing="plan", started=started,
+    return runlog.Run(**{**dict(id=f"qa-{hours_ago}", project="local/demo", root="/r/demo", process="qa",
+                                target="task", subject="7", who="", session="", executor="engine", billing="plan", started=started,
                                 ended=None if result is None else started, result=result), **kw})
 
 
@@ -188,7 +188,7 @@ class PageTest(unittest.TestCase):
 
     def test_agent_written_text_renders_escaped(self):
         script = "<script>alert(1)</script>"
-        r = reads(runs=[run("failed", 1, task=script)], waiting=[], live=pages.Live(
+        r = reads(runs=[run("failed", 1, subject=script)], waiting=[], live=pages.Live(
             snap(view((flow(True, note=script),))), pollers={"b1": NOW}))
         html = overview.page(SETTINGS, r, "f")
         self.assertNotIn("<script>", html)

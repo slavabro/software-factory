@@ -15,9 +15,9 @@ from typing import Any, Awaitable, Callable
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import api, backlog, ops, registry, settings as settings_mod, tokens
+from engine import actions, api, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
-from engine.factory import install, runlog, status
+from engine.factory import install, runlog, status, targets
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.worker import build_id
 
@@ -53,7 +53,9 @@ def run_line(run: runlog.Run) -> str:
         key = {"ok": "done"}.get(run.result or "", run.result or "")
         state = status.text(key if key in status.STATUSES else "unknown", (run.result or "?").replace("ok", "done").capitalize())
     where = run.executor + (f" · {run.event}" if run.event else "")
-    return f"{run.project} · {run.process} · {run.task or run.id}: {state} ({where}, started {run.started[:16]})"
+    if run.ended is None and run.held:
+        state = status.text("paused", runlog.HOLDS.get(run.held, run.held).capitalize())
+    return f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:
@@ -157,18 +159,24 @@ def cmd_spend(settings: EngineSettings, a: argparse.Namespace) -> int:
     change = ops.set_unattended(settings, on)
     was = "" if change.before != change.after else " (it already was)"
     if on:
-        print(f"spend switch on{was}: flows may start agent sessions")
+        print(f"spend switch on{was}: flows may start agent sessions; a run held for it goes on")
     else:
-        print(f"spend switch off{was}: no flow starts a new agent session; a session already running finishes")
+        print(f"spend switch off{was}: runs wait at their next agent step until it is on; a session already "
+              "running finishes")
     return 0
 
 
 async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
     if a.flow_action == "run":
-        wid = await ops.run_flow(client, settings, a.repo, a.process, a.task)
-        print(f"{wid}: started (it checks the spend switch and budgets first; `factory engine inbox` shows what waits)")
+        target, subject = _subject(a)
+        wid = await ops.run_flow(client, settings, a.repo, a.process, target, subject, _pairs(a.data))
+        print(f"{wid}: started (it checks its budgets first; `factory engine inbox` shows what waits)")
         if not settings_mod.load().unattended:
-            print("the spend switch is off (factory engine spend on): the run stops before it starts")
+            print("the spend switch is off (factory engine spend on): the run waits at its first agent step")
+        return 0
+    if a.flow_action == "stop":
+        said = await ops.stop_run(client, settings, a.run)
+        print(f"{said['run']} ({said['flow']} on {said['on']}): stopped at {said['at']}")
         return 0
     if a.flow_action == "untrust":
         ops.stop_trusting(settings, a.repo, a.process, a.step)
@@ -185,7 +193,7 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
         print("nothing waits for you")
     for i in items:
         where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
-        print(f"{i['project']} · {i['name']} · {i['task'] or i['run']}: {i['step_name']} — "
+        print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — "
               f"{' / '.join(i['outcomes'])}{where}\n  factory brief {i['run']}\n"
               f"  factory engine flow answer {i['run']} {i['step']} OUTCOME"
               + (" (approving: --ticked, once every box of its form is)" if i.get("boxes") else ""))
@@ -205,23 +213,41 @@ async def cmd_emit(client: Client, settings: EngineSettings, a: argparse.Namespa
     return 0
 
 
-def plan_lines(p: backlog.Plan) -> list[str]:
+def _subject(a: argparse.Namespace) -> tuple[str, str]:
+    """(target, subject) from the subject options (`--task`, `--environment`, one per target that has subjects)."""
+    given = [(t.key, getattr(a, t.data)) for t in targets.TARGETS if t.data and getattr(a, t.data, "")]
+    if len(given) > 1:
+        raise SystemExit("factory engine: a run is on one subject: give one of " + ", ".join(
+            f"--{t.data}" for t in targets.TARGETS if t.data))
+    return given[0] if given else (targets.PROJECT.key, "")
+
+
+def _subject_options(p: argparse.ArgumentParser) -> None:
+    for t in targets.TARGETS:
+        if t.data:
+            p.add_argument(f"--{t.data}", default="", help=f"on {t.label}: {t.names}")
+
+
+def plan_lines(p: actions.Plan) -> list[str]:
     """An action's preview, in words: what it acts on, the flow it runs and its steps, or why it can't."""
-    on = f"task {p.task.key} {p.task.title}" if p.task else p.project
+    on = f"{p.target} {p.subject} {p.subject_title}".rstrip() if p.subject else p.project
     who = f"{p.flow_name}" + (" (the factory's default)" if p.flow_factory else "") + (
         f", {p.flow_department}" if p.flow_department else "")
     lines = [f"{p.action_name} on {on}: runs {who}", "  steps: " + " → ".join(p.steps)]
     lines += [f"  {k}: {v}" for k, v in p.given.items() if v]
     lines.append("  " + ("starts at once (no step needs the code)" if p.light else "in a fresh worktree")
                  + (", runs agents" if p.spends else ", spends nothing"))
+    if p.held_for_spend:
+        lines.append("  the spend switch is off: its agent steps will wait until it is on")
     if p.refused:
         lines.append(f"  can't run: {p.refused}")
     return lines
 
 
 async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    """`factory engine task plan|act|sync`: what `factory task new|run|change|drop|sync` call (sfactory/tasks/cli.py),
-    through the one table (engine/api.py) as `factory engine do task-act|task-sync` is, said in words."""
+    """`factory engine task plan|act|sync` (what `factory task new|run|change|drop|sync` call, sfactory/tasks/cli.py)
+    and `factory engine act` (an action on any target): through the one table (engine/api.py) as `factory engine do
+    act|task-sync` is, said in words."""
     loop = asyncio.get_running_loop()
 
     def on_engine(op: Any) -> Any:
@@ -230,20 +256,23 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
     ctx = api.Ctx(settings, "cli", on_engine)
     fields = {"project": a.project}
     try:
-        if a.task_action == "sync":
+        if getattr(a, "task_action", "") == "sync":
             print(await asyncio.to_thread(api.perform, api.ACTIONS["task-sync"], ctx,
                                           fields | ({"full": "on"} if a.full else {})))
             return 0
-        fields |= {"act": a.action, "task": a.task, "flow": a.flow}
+        target, subject = _subject(a)
+        fields |= {"act": a.action, "flow": a.flow} | (
+            {targets.BY_KEY[target].data: subject} if subject else {})
         fields |= {f"in.{k}": v for k, v in _pairs(a.input).items()}
-        entry = api.ACTIONS["task-act"]
-        if a.task_action == "plan" or a.preview:
+        entry = api.ACTIONS["act"]
+        if (a.command == "task" and a.task_action == "plan") or a.preview:
             p = await asyncio.to_thread(api.perform, entry, ctx, fields, True)
             print(json.dumps(api.encode(p)) if a.json else "\n".join(plan_lines(p)))
             return 0 if p.ok else 1
         done = await asyncio.to_thread(api.perform, entry, ctx, fields)
     except api.Refused as e:
-        print(api.error_json(e) if a.json else f"factory engine task: {e}", file=sys.stdout if a.json else sys.stderr)
+        print(api.error_json(e) if a.json else f"factory engine {a.command}: {e}",
+              file=sys.stdout if a.json else sys.stderr)
         return 1
     if a.json:
         print(json.dumps({"ok": True, "workflow": done.workflow_id, "flow": done.plan.flow}))
@@ -296,13 +325,15 @@ def cmd_token(settings: EngineSettings, a: argparse.Namespace) -> int:
     """API tokens: `new NAME --scope read|act|machine` prints it once; `list`; `revoke NAME`."""
     try:
         if a.token_action == "new":
-            print(tokens.make(settings, a.name, a.scope))
+            if not a.kind and a.scope != "machine":
+                raise SystemExit("factory engine: say whose token it is: --kind person or --kind script")
+            print(tokens.make(settings, a.name, a.scope, a.kind or "machine"))
             print(f"(shown once; it can {tokens.SCOPES[a.scope]})", file=sys.stderr)
         elif a.token_action == "revoke":
             print("revoked" if tokens.revoke(settings, a.name) else f"no token named {a.name}")
         else:
             for t in tokens.listed(settings):
-                print(f"{t.name}  {t.scope}  made {t.made_at}  last used {t.used_at or 'never'}")
+                print(f"{t.name}  {t.scope}  {t.kind}  made {t.made_at}  last used {t.used_at or 'never'}")
     except tokens.TokenError as e:
         raise SystemExit(f"factory engine: {e}") from None
     return 0
@@ -364,12 +395,15 @@ def parser() -> argparse.ArgumentParser:
     fr = fs.add_parser("run", help="start a run now")
     fr.add_argument("--repo", required=True)
     fr.add_argument("--process", required=True)
-    fr.add_argument("--task", default="")
+    _subject_options(fr)
+    fr.add_argument("--data", action="append", default=[], metavar="NAME=VALUE",
+                    help="what the run is given ($FACTORY_DATA_<NAME>), e.g. tag=v1.4.0 for release notes")
     fa = fs.add_parser("answer", help="answer a run's waiting human step")
     fa.add_argument("run")
     fa.add_argument("step")
     fa.add_argument("outcome")
     fa.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
+    fs.add_parser("stop", help="end an open run where it is: its session stops, it ends stopped").add_argument("run")
     fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")
     fu.add_argument("--repo", required=True)
     fu.add_argument("--process", required=True)
@@ -381,14 +415,19 @@ def parser() -> argparse.ArgumentParser:
     em.add_argument("--data", help="JSON object of strings")
     tk = sub.add_parser("task", help="act on a project's tasks: each action runs its flow (docs/designs/backlog.md)")
     ts = tk.add_subparsers(dest="task_action", required=True)
-    for name, text in (("plan", "what an action would run, nothing started"), ("act", "run an action's flow")):
-        t = ts.add_parser(name, help=text)
+    act = sub.add_parser("act", help="run a catalog action's flow on the project, a task or an environment "
+                                      "(--preview: what it would run, nothing started)")
+    for t, task_only in ((ts.add_parser("plan", help="what an action would run, nothing started"), True),
+                         (ts.add_parser("act", help="run an action's flow"), True), (act, False)):
         t.add_argument("--project", required=True, help="owner/repo")
         t.add_argument("--action", required=True, help="a catalog action: task.create, task.start, …")
-        t.add_argument("--task", default="", help="the task's key, for an action on a task")
+        if task_only:
+            t.add_argument("--task", default="", help="the task's key, for an action on a task")
+        else:
+            _subject_options(t)
         t.add_argument("--flow", default="", help="run this flow instead of the one bound to the action")
         t.add_argument("--input", action="append", default=[], metavar="NAME=VALUE")
-        t.add_argument("--preview", action="store_true", help=argparse.SUPPRESS)
+        t.add_argument("--preview", action="store_true", help=argparse.SUPPRESS if task_only else None)
         t.add_argument("--json", action="store_true")
     sy = ts.add_parser("sync", help="the project's feed reads its tracker now")
     sy.add_argument("--project", required=True)
@@ -414,6 +453,8 @@ def parser() -> argparse.ArgumentParser:
     tn = tks.add_parser("new")
     tn.add_argument("name")
     tn.add_argument("--scope", choices=sorted(tokens.SCOPES), default="read")
+    tn.add_argument("--kind", choices=["person", "script"], help="whose it is: a person's (what it starts, a person "
+                                                                   "started) or a script's; required but for a machine")
     tr = tks.add_parser("revoke")
     tr.add_argument("name")
     tks.add_parser("list")
@@ -428,7 +469,7 @@ def parser() -> argparse.ArgumentParser:
 COMMANDS: dict[str, Command] = {
     "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
     "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained, "repo": cmd_repo,
-    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "get": cmd_table, "do": cmd_table,
+    "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "act": cmd_task, "get": cmd_table, "do": cmd_table,
 }
 
 
@@ -440,7 +481,15 @@ async def run(argv: list[str]) -> int:
     settings = settings_mod.load()
     try:
         if a.command == "spend":  # a file change: works while the server is down
-            return cmd_spend(settings, a)
+            code = cmd_spend(settings, a)
+            if a.state == "on":  # held runs read it again on their own; told at once when the server answers
+                try:
+                    told = await ops.release_held(await get_client(settings.temporal))
+                    if told:
+                        print(f"told {len(told)} held run(s) to go on: " + ", ".join(told))
+                except Exception:  # noqa: BLE001 — the server down: each held run reads the switch within 30 min
+                    print("the engine is not answering: held runs read the switch again within 30 minutes")
+            return code
         if a.command == "desk":  # the token file and a local probe: no server needed
             return cmd_desk(settings, a)
         if a.command == "fleet":  # the registry: no server needed

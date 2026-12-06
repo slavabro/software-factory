@@ -2,7 +2,10 @@
 
 A record is a provider behind one function: `rollouts(root, record_name, limit) -> list[Rollout]`, newest first.
 GitHub Deployments is the first (any deployer can write it, and it keeps history). The factory's own engine is a
-record too (engine/production.py adds it): its builds are the factory's releases.
+record too (EngineBuilds): its builds are the factory's releases, and it takes no requests.
+
+Capabilities, not assumptions: each record declares what it can do in `can` (CAPABILITIES), as the tracker port does;
+the faces and an action's `needs` read it, and offer nothing it can't.
 
 GitHub Deployments, as read here: a deployment is a rollout of its commit; its statuses say how it went. A status
 `in_progress` whose description names a step ("Build", "Replay check") is that step starting; the step ends at the
@@ -15,7 +18,7 @@ from __future__ import annotations
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -88,14 +91,19 @@ def github_deployments(root: Path, record_name: str, limit: int = 8) -> list[Rol
         return list(pool.map(one, deployments))
 
 
+CAPABILITIES = {
+    "request": "take a deploy request",
+    "pause": "pause and resume an environment's deploys",
+}
 PAUSED = "FACTORY_DEPLOY_PAUSED"  # an environment variable in the record: set (to the reason) while it is paused
 
 
 class Record(Protocol):
-    """Where a product's rollouts are kept and asked for (docs/designs/deployments.md §4). A record that takes no
-    requests (`takes_requests` False) is read only: its product deploys some other way."""
+    """Where a product's rollouts are kept and asked for (docs/designs/deployments.md §4). `can` holds what it does
+    besides being read (CAPABILITIES); a record that can do neither is read only: its product deploys some other
+    way."""
 
-    takes_requests: bool
+    can: frozenset[str]
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]: ...
 
@@ -112,7 +120,7 @@ class GitHubDeployments:
     paused state is a variable on the record's environment, which a deployer reads before every rollout."""
 
     name: str = "github-deployments"
-    takes_requests: bool = True
+    can: frozenset[str] = frozenset({"request", "pause"})
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]:
         return github_deployments(root, record_name, limit)
@@ -154,4 +162,40 @@ class GitHubDeployments:
             gh.api(root, f"{base}/{PAUSED}", method="PATCH", body={"name": PAUSED, "value": reason})
 
 
-RECORDS: dict[str, Record] = {"github-deployments": GitHubDeployments()}  # the engine adds its own (production.py)
+@dataclass(frozen=True)
+class EngineBuilds:
+    """The factory engine's builds as rollouts, newest first: the current one deployed; one made before it, replaced
+    since (still draining, or kept); one made after it that is not current, rolled back. A build keeps its commit and
+    when it was made, not how long its deploy took. It takes no requests and has no pause: the factory deploys itself
+    from the Engine page (`factory engine upgrade`)."""
+
+    name: str = "factory-engine"
+    can: frozenset[str] = frozenset()
+
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
+        raise NotImplementedError("the engine deploys from its Engine page")
+
+    def paused(self, root: Path, record_name: str) -> str | None:
+        return None
+
+    def set_paused(self, root: Path, record_name: str, reason: str | None) -> None:
+        raise NotImplementedError("the engine deploys from its Engine page")
+
+    def rollouts(self, root: Path, record_name: str, limit: int = 8) -> list[Rollout]:
+        from .. import engine as install
+
+        current = install.current_build()
+        made = {b: (install.BUILDS / b).stat().st_mtime for b in install.installed_builds()}
+        out = []
+        for build, at in sorted(made.items(), key=lambda x: x[1], reverse=True):
+            commit_file = install.BUILDS / build / install.COMMIT
+            commit = commit_file.read_text().strip() if commit_file.is_file() else build
+            when = datetime.fromtimestamp(at, timezone.utc).isoformat()
+            outcome = ("deployed" if build == current else
+                       "rolled-back" if current in made and at > made[current] else "superseded")
+            out.append(Rollout(version=commit, started=when, ended=when, outcome=outcome,
+                               says=f"engine build {build}", id=build))
+        return out[:limit]
+
+
+RECORDS: dict[str, Record] = {"github-deployments": GitHubDeployments(), "factory-engine": EngineBuilds()}

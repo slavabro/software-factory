@@ -54,13 +54,15 @@ from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
+from engine.factory import targets as factory_targets
 from engine.factory import sources as factory_sources
 from engine.factory import templates as factory_templates
 from engine.factory import install
 from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
-Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "token:<name>" (the API)
+Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "factory" (a schedule or an event it started),
+# "token:<name>" (the API; whether a person holds it is the token's kind, tokens.py)
 ACTIONS_LOG = "actions.jsonl"
 
 
@@ -403,10 +405,26 @@ async def set_current(client: Client, settings: EngineSettings, build: str, who:
 
 
 def set_unattended(settings: EngineSettings, on: bool, who: Who = "cli") -> Change:
-    """The spend switch. Off stops runs that have not started a session; a session already running finishes."""
+    """The spend switch. Off holds every run at its next agent step (a session already running finishes); on, a
+    held run goes on (`release_held` tells them at once; each reads it again on its own within 30 minutes)."""
     before, after = install.set_setting("unattended", on)
     return log_action(settings, who, "spend", "unattended", before.get("unattended", EngineSettings.unattended),
                       after["unattended"])
+
+
+async def release_held(client: Client) -> list[str]:
+    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Says which."""
+    told = []
+    for run in factory_runlog.open_runs():
+        if run.held != "spend" or not run.workflow:
+            continue
+        try:
+            await client.get_workflow_handle(run.workflow).signal("spend_on")
+            told.append(run.id)
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:
+                raise
+    return told
 
 
 # ---- the fleet: the machines the factory runs on (engine/registry.py, docs/designs/fleet.md) ----------------------
@@ -1447,17 +1465,37 @@ def flow_root(settings: EngineSettings, project_id: str) -> Path:
     raise OpError(f"{project_id} is not one of the engine's repos")
 
 
-async def run_flow(client: Client, settings: EngineSettings, repo: str, process: str, task: str = "",
-                   who: Who = "cli") -> str:
-    """Start a run of a flow now (`factory engine flow run`); the run checks the spend switch and budgets itself."""
+async def run_flow(client: Client, settings: EngineSettings, repo: str, process: str, target: str = "project",
+                   subject: str = "", data: dict[str, str] | None = None, who: Who = "cli", person: bool = True,
+                   schedule: int | None = None) -> str:
+    """Start a run of a flow now (`factory engine flow run`, Run once now…), on a subject of a target when given, or
+    as its `schedule`-th trigger would (that schedule's own target and subject: sfactory/targets.py scheduled_on).
+    The flow must take the subject (targets.check, here and again when the run starts); the run checks its budgets
+    itself, and waits at an agent step while the spend switch is off."""
+    try:
+        given = factory_sdlc.run_data([f"{k}={v}" for k, v in (data or {}).items()])
+    except factory_sdlc.SdlcError as e:
+        raise OpError(str(e)) from None
     root, name, _ = _committed(repo, fetch=True)
     ref = FlowRef(repo=str(root), project_id=name, process=process)
     with flow_acts.merged(ref) as project:
         if process not in project.processes:
             raise OpError(f"{name} has no flow {process} on its default branch")
-    workflow_id = await flow_acts.start_flow(client, FlowInput(ref=ref, task=task, trigger="manual"),
-                                             f"manual-{uuid.uuid4().hex[:8]}")
-    log_action(settings, who, "flow-run", f"{name}/{process}", None, {"task": task, "workflow": workflow_id})
+        triggers = project.processes[process].get("triggers", [])
+        if schedule is not None:
+            if not (0 <= schedule < len(triggers) and isinstance(triggers[schedule], dict)
+                    and "schedule" in triggers[schedule]):
+                raise OpError(f"{process} has no schedule {schedule}")
+            target, subject = factory_targets.scheduled_on(triggers[schedule])
+        try:
+            factory_targets.check(project.cfg, project.processes[process], process, target, subject)
+        except factory_targets.TargetError as e:
+            raise OpError(str(e)) from None
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, target=target, subject=subject, who=who, person=person, trigger="manual",
+                          data=given), f"manual-{uuid.uuid4().hex[:8]}")
+    log_action(settings, who, "flow-run", f"{name}/{process}", None,
+               {"target": target, "subject": subject, "data": given, "workflow": workflow_id})
     return workflow_id
 
 
@@ -1489,10 +1527,13 @@ class FlowRunNow:
     id: str
     process: str
     flow: str  # the process's name
-    task: str
+    target: str  # what it acts on (sfactory/targets.py): project, task, environment
+    subject: str  # which one: a task's id, an environment's name; "" for the project
     step: str  # the open step's name; "" between steps
     waits_for_you: bool
     since: str  # ISO time the open step began, else the run's start
+    who: str = ""  # who started it: desk, cli, token:<name>, factory (a schedule, an event no person sent)
+    held: str = ""  # what holds it besides a step (runlog.HOLDS): "spend" while it waits for the spend switch
 
 
 def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
@@ -1514,8 +1555,8 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
                         step_name, human = entry["name"], entry["kind"] == "human"
             except Exception:  # noqa: BLE001 — its ids stand in for its names
                 pass
-        out.append(FlowRunNow(run.id, run.process, flow, run.task, step_name, human,
-                              step.begun if step else run.started))
+        out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, human,
+                              step.begun if step else run.started, run.who, run.held))
     return out
 
 
@@ -1567,6 +1608,54 @@ def decision_brief(settings: EngineSettings, run_id: str, step: str) -> dict[str
         raise OpError(str(e)) from e
 
 
+def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
+    """What stopping a run would end: the run, where it is, and that its worktree's unpushed work is kept."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        raise OpError(f"no run {run_id}")
+    if run.ended:
+        raise OpError(f"run {run_id} has ended ({run.result})")
+    at = run.open_step.step if run.open_step else ("waits for the spend switch" if run.held else "between steps")
+    return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project", "at": at,
+            "then": "it ends `stopped`; a session already running is stopped; unpushed work in its worktree is kept"}
+
+
+async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
+    """End an open run where it is (`factory engine flow stop`, the run page's Stop…): its workflow ends, an agent
+    still in its worktree is stopped, its open step and the run end `stopped`, and its worktree goes unless a commit
+    would be lost; logged."""
+    from engine.activities import repo as repo_acts
+    from engine.models import StepInput
+
+    said = stop_preview(settings, run_id)
+    run = factory_runlog.get(run_id)
+    assert run is not None
+    if run.executor == "engine" and run.workflow:
+        try:
+            await client.get_workflow_handle(run.workflow).terminate(reason=f"stopped by {who}")
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:  # a run that waits for a person has no workflow running
+                raise
+    if run.open_step is not None:
+        factory_runlog.end(run.id, "stopped")
+    factory_runlog.hold(run.id, "")
+    factory_runlog.finish(run.id, "stopped")
+    try:
+        repo_root_of = str(flow_root(settings, run.project)) if run.executor == "engine" and run.root else ""
+    except OpError:
+        repo_root_of = ""  # its repo left the engine: its worktree stays where it is
+    if repo_root_of:
+        ref = FlowRef(repo=repo_root_of, project_id=run.project, process=run.process)
+        paths = flow_acts.flow_paths(settings, ref, run.id)
+        root = Path(paths.worktree)
+        if (root / ".git").exists():
+            await repo_acts.remove_worktree(StepInput(repo=ref.repo, paths=paths))
+        elif root.is_dir() and not any(root.iterdir()):
+            root.rmdir()  # a light run's own folder, left empty
+    log_action(settings, who, "flow-stop", f"{run.project}/{run.process}/{run.id}", said["at"], "stopped")
+    return said
+
+
 async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
                       who: Who = "cli", ticked: set[int] | bool = False) -> str:
     """Answer a run's waiting human step: a new FlowWorkflow on the same run records it and goes on. Approve needs
@@ -1587,17 +1676,20 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
     workflow_id = await flow_acts.start_flow(
-        client, FlowInput(ref=ref, run_id=run_id, task=run.task, trigger="answer", answer_step=step, answer=outcome),
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, trigger="answer",
+                          answer_step=step, answer=outcome),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
     return workflow_id
 
 
 async def emit_event(client: Client, settings: EngineSettings, event: str, repo: str = "",
-                     data: dict[str, str] | None = None, who: Who = "cli") -> EmitResult:
-    """An event by hand (`factory engine emit`): every flow listening for it starts."""
+                     data: dict[str, str] | None = None, who: Who = "cli", person: bool = True) -> EmitResult:
+    """An event by hand (`factory engine emit`): every flow listening for it starts, each run recorded as who sent
+    it."""
     root = str(Path(repo).expanduser().resolve()) if repo else ""
-    result = await flow_acts.emit(client, settings, EmitInput(event=event, repo=root, data=data or {}))
+    result = await flow_acts.emit(client, settings, EmitInput(event=event, repo=root, data=data or {}, who=who,
+                                                              person=person))
     log_action(settings, who, "emit", event, None, {"repo": root, "started": result.started})
     return result
 

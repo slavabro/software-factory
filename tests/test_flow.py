@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
@@ -46,7 +47,7 @@ FEATURE = {
         {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}},
     ],
 }
-READY = '#!/bin/sh\necho "ready $FACTORY_RUN $FACTORY_STEP $FACTORY_PHASE $FACTORY_TASK $1" >> hooks.log\n'
+READY = '#!/bin/sh\necho "ready $FACTORY_RUN $FACTORY_STEP $FACTORY_PHASE $FACTORY_SUBJECT $1" >> hooks.log\n'
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -162,7 +163,7 @@ class RunTests(Base):
             yield project
 
     def test_a_whole_run_with_actions_a_human_loop_and_a_check_that_goes_back(self):
-        run = runlog.start(SHOP, str(self.repo), "feature", task="T-7", session="s9")
+        run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
         with self.merged() as p:
             nxt = flow.advance(p, run)
             self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["attempt"]), ("design", "conversation", 1))
@@ -292,7 +293,7 @@ class RunTests(Base):
                 code = sdlc.main(list(argv), cfg)
             return code, json.loads(buf.getvalue()) if buf.getvalue().strip().startswith(("{", "[")) else buf.getvalue()
 
-        code, started = call("run", "start", "feature", "--task", "T-1", "--session", "s1")
+        code, started = call("run", "start", "feature", "--session", "s1")
         self.assertEqual((code, started["next"]["step"]["id"]), (0, "design"))
         rid = started["run"]
         code, began = call("run", "begin", rid, "design", "--model", "opus")
@@ -305,8 +306,8 @@ class RunTests(Base):
         code, verified = call("run", "exec", rid, "verify")
         self.assertEqual((code, verified["ok"], verified["next"]["step"]["id"]), (1, False, "build"))
         code, status = call("run", "status", rid)
-        self.assertEqual((status["task"], status["session"], len(status["steps"]), status["billing"]),
-                         ("T-1", "s1", 4, "plan"))
+        self.assertEqual((status["subject"], status["session"], len(status["steps"]), status["billing"]),
+                         ("", "s1", 4, "plan"))
         code, stopped = call("run", "stop", rid)
         self.assertEqual(stopped["result"], "stopped")
         self.assertEqual(call("run", "next", "nope")[0], 1)
@@ -344,7 +345,7 @@ class SpendTests(Sandbox):
         def ts(minute):
             return (day + dt.timedelta(minutes=minute)).isoformat()
 
-        run = runlog.Run(id="r", project=SHOP, root=str(root), process="feature", task="", session="s2",
+        run = runlog.Run(id="r", project=SHOP, root=str(root), process="feature", target="project", subject="", who="", session="s2",
                          executor="session", billing="billed", started=ts(10), ended=ts(17), result="ok", steps=[
                              runlog.StepRow(1, "design", 1, ts(10), ts(12), "ok", "opus"),
                              runlog.StepRow(2, "build", 1, ts(13), ts(15), "ok", "sonnet")])
@@ -562,7 +563,7 @@ class TimelineTests(Base):
         self.assertEqual([e["face"] for e in flow.plan(project, "feature")], ["agent", "gate", "agent", "script"])
         day = dt.datetime(2026, 11, 17, 10, tzinfo=dt.timezone.utc)
         ts = lambda m: (day + dt.timedelta(minutes=m)).isoformat()
-        run = runlog.Run(id="r", project=SHOP, root=str(repo), process="feature", task="T-1", session="s2",
+        run = runlog.Run(id="r", project=SHOP, root=str(repo), process="feature", target="task", subject="T-1", who="", session="s2",
                          executor="session", billing="plan", started=ts(0), ended=ts(10), result="ok", steps=[
                              runlog.StepRow(1, "design", 1, ts(0), ts(4), "ok", ""),
                              runlog.StepRow(2, "build", 1, ts(5), ts(9), "ok", "sonnet")])
@@ -573,7 +574,7 @@ class TimelineTests(Base):
         got = flow.run_timelines([run], [rec(1, "s2", 0.5), rec(6, "s2", 0.25), rec(6, "other", 9.0)])[0]
         self.assertEqual([(s["step"], s["cost"], s["tokens"], s["seconds"]) for s in got["steps"]],
                          [("design", 0.5, 100, 240.0), ("build", 0.25, 100, 240.0)])
-        self.assertEqual((got["cost"], got["task"]), (0.75, "T-1"))
+        self.assertEqual((got["cost"], got["subject"]), (0.75, "T-1"))
         est = flow.estimate({"tokens": 2_000_000, "input": 0, "output": 0, "cache_write": 0, "cache_read": 2_000_000,
                              "sessions": 2}, ["opus", "haiku"])
         self.assertEqual(est["tokens"], 1_000_000)
@@ -689,6 +690,7 @@ class EventTests(Base):
                 flow.begin(p, run.id, "design")
                 flow.end(p, run.id, "design", "ok")
                 flow.answer(p, run.id, "approve", answer)
+            runlog.finish(run.id, "stopped")  # one open run of a flow at a time: the next starts once this one ends
         self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 2)
         run = runlog.start(SHOP, str(repo), "feature")
         with flow.at_ref(repo, "origin/main") as p:
@@ -696,6 +698,7 @@ class EventTests(Base):
             flow.end(p, run.id, "design", "ok")
             item = flow.waiting(p, runlog.get(run.id)) or {}
             self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "approve")  # still asks
+        runlog.finish(run.id, "stopped")
         trusting["steps"][1]["trusted_since"] = "2026-11-30"
         trusted = make_project(self.base / "t", {"feature": trusting})
         run = runlog.start(SHOP, str(trusted), "feature")
@@ -712,6 +715,7 @@ class EventTests(Base):
         lost = runlog.trust_lost(SHOP, "feature", "approve")
         self.assertIn(f"run {run.id} ended failed after this step approved itself", lost["reason"])
         self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 0)  # the streak starts again
+        runlog.finish(run.id, "failed")
         run = runlog.start(SHOP, str(trusted), "feature")
         with flow.at_ref(trusted, "origin/main") as p:
             flow.begin(p, run.id, "design")
@@ -722,6 +726,7 @@ class EventTests(Base):
             self.assertFalse(flow.passes(gate))
             flow.answer(p, run.id, "approve", "approved")
         self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 1)
+        runlog.finish(run.id, "stopped")
         # a run stopped by hand says nothing about the checkpoint
         flow_run = runlog.start(SHOP, str(trusted), "feature")
         runlog.finish(flow_run.id, "stopped")

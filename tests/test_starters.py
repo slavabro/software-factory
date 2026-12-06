@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -73,9 +74,9 @@ class Starters(unittest.TestCase):
         git("push", "-q", "origin", "main", cwd=self.repo)
         git("checkout", "-qb", f"{starter}-run", cwd=self.repo)
 
-    def drive(self, starter: str, task: str, write) -> runlog.Run:
+    def drive(self, starter: str, data: dict[str, str], write) -> runlog.Run:
         """Every step to the end, as the run skill drives it: agents by the stand-in, scripts and decisions here."""
-        run = runlog.start("repo", str(self.repo), starter, task=task)
+        run = runlog.start("repo", str(self.repo), starter, data=data)
         with flow.at_ref(self.repo, "origin/main") as p:
             while True:
                 nxt = flow.advance(p, runlog.get(run.id))
@@ -103,7 +104,7 @@ class Starters(unittest.TestCase):
             self.assertIn("pull requests merged since the latest release tag", context)
             (out / "notes.md").write_text(notes)
 
-        run = self.drive("release-notes", "v1.1.0", write)
+        run = self.drive("release-notes", {"tag": "v1.1.0"}, write)
         self.assertEqual((run.result, [s.step for s in run.steps]),
                          ("ok", ["write", "check", "approve", "changelog", "open-pr", "release"]))
         changelog = (self.repo / "CHANGELOG.md").read_text()
@@ -126,7 +127,7 @@ class Starters(unittest.TestCase):
             Path(target).write_text(doc)  # the skill writes it where write_to says, and keeps a copy
             (out / "architecture.md").write_text(doc)
 
-        run = self.drive("architecture-doc", "", write)
+        run = self.drive("architecture-doc", {}, write)
         self.assertEqual((run.result, [s.step for s in run.steps]), ("ok", ["write", "check", "approve", "open-pr"]))
         self.assertEqual((self.repo / "docs/architecture.md").read_text(), doc)
         left = {o["step"]: o for o in runlog.outputs(run.id)}

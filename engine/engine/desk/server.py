@@ -49,11 +49,12 @@ from urllib.parse import unquote, parse_qs, urlencode, urlsplit
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import api, backlog, ops, production, registry, schedules, tokens
+from engine import actions, api, backlog, ops, production, registry, schedules, tokens
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.desk import backlog_pages, ci_pages, overview, pages, repos
+from engine.desk import act_pages, backlog_pages, ci_pages, overview, pages, repos
 from engine.factory import board as factory_board
+from engine.factory import targets as factory_targets
 from engine.readings import Readings
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
@@ -613,7 +614,7 @@ class Desk:
                     board = backlog.board(settings, project_id, factory_board.Filters())
                 return Response(200, backlog_pages.settings_page(settings, view, board, form, args))
             if path == "/backlog/new":
-                made = backlog.plan(settings, project_id, "task.create", given={
+                made = actions.plan(settings, project_id, "task.create", given={
                     k[3:]: v for k, v in args.items() if k.startswith("in.")})
                 return Response(200, backlog_pages.new_task_page(settings, made, form))
             if path == "/backlog":
@@ -654,7 +655,15 @@ class Desk:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
-            return Response(200, pages.confirm_flow_run(settings, view.project_id, view.process, form))
+            return Response(200, pages.confirm_flow_run(settings, view.project_id, view.process, form,
+                                                        args.get("schedule", "")))
+        if action == "flow-stop":
+            try:
+                said = ops.stop_preview(settings, args.get("run", ""))
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Stop", str(e), "/runs"))
+            return Response(200, pages.confirm_stop_run(settings, said, form, pages.run_url_of(
+                said["project"], said["flow"], said["run"])))
         if action == "remove-repo":
             entry = args.get("entry", "")
             if entry not in settings.repos:
@@ -711,17 +720,15 @@ class Desk:
                 return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
             return Response(200, ci_pages.confirm_ci_use(settings, name, self.readings.of("ci.snapshot").peek(name).value,
                                                          args.get("order", ""), form))
-        if action == "task-act":
+        if action == "act":
             project_id = args.get("project", "")
-            task, act = args.get("task", ""), args.get("act", "")
-            back = args.get("back", "") if args.get("back", "").startswith("/backlog?") else backlog_pages.backlog_url(
-                project_id, {"task": task} if task else {})
+            back = act_pages.default_back(project_id, args)  # the target's page (sfactory/targets.py), or where from
             try:
-                made = backlog.plan(settings, project_id, act, task, args.get("flow", ""),
-                                    {k[3:]: v for k, v in args.items() if k.startswith("in.")})
-            except ops.OpError as e:
+                made = actions.plan(settings, project_id, args.get("act", ""), api.subject_of(args),
+                                    args.get("flow", ""), {k[3:]: v for k, v in args.items() if k.startswith("in.")})
+            except (ops.OpError, api.Refused) as e:
                 return Response(409, pages.error_page(settings, "Not possible", str(e), back))
-            return Response(200, backlog_pages.confirm_act(settings, made, form, back))
+            return Response(200, act_pages.confirm_act(settings, made, form, act_pages.act_back(made, back)))
         if action == "tasks-settings":
             project_id = args.get("project", "")
             fields = {k: v for k, v in args.items() if k not in ("action", "project", "form", "confirmed")}
@@ -828,6 +835,8 @@ class Desk:
             return pages.flow_url(owner, flow) + "&" + urlencode({"done": action})
         if action == "flow-run":
             return "/runs?" + urlencode({"done": "flow-run"})
+        if action == "flow-stop":
+            return pages.run_url_of(result["project"], result["flow"], result["run"])
         if action == "add-repo":
             return "/projects?" + urlencode({"done": "add-repo", "project": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
@@ -859,13 +868,11 @@ class Desk:
             self.github.forget(ops.repo_root(settings, project))
             done = {"done": "flow-change", "pr": result["url"]} | ({"step": step} if action == "flow-change" else {})
             return back + "&" + urlencode(done)
-        if action == "task-act":
-            task = f.get("task", "")
-            back = f.get("back", "")
-            back = back if back.startswith("/backlog?") else backlog_pages.backlog_url(project)
-            what = result.plan.action_name + (f" {backlog_pages.key_text(task)}" if task else "")
-            return back.split("#")[0] + "&" + urlencode({"done": "task-act", "flow_name": result.plan.flow_name,
-                                                         "what": what})
+        if action == "act":
+            p = result.plan
+            back = act_pages.act_back(p, f.get("back", ""))
+            what = p.action_name + (f" {factory_targets.BY_KEY[p.target].display(p.subject)}" if p.subject else "")
+            return act_pages.with_query(back, {"done": "act", "flow_name": p.flow_name, "what": what})
         if action == "task-sync":
             back = backlog_pages.settings_url(project) if f.get("full") else backlog_pages.backlog_url(project)
             return back + "&" + urlencode({"done": "task-sync"})
@@ -950,7 +957,8 @@ class Desk:
                 return refused_json(api.Refused(str(e), 409, "conflict"))
             if before is not None:
                 return answer(before[0], before[1], {"Idempotent-Replay": "true"})
-        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings)
+        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings,
+                      person=who.person)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
         except api.Refused as e:
@@ -993,7 +1001,7 @@ class Desk:
         ref = FlowRef(repo=run.root, project_id=run.project, process=run.process)
         file, within = Path(flow_acts.flow_paths(settings, ref, run.id).log), settings.state / "logs"
         back = pages.run_url_of(run.project, run.process, run.id)
-        heading = f"{run.project} · {run.process} · log of {run.task or run.id}"
+        heading = f"{run.project} · {run.process} · log of {run.subject or run.id}"
         # under the state's logs (a name from a repo's config could hold `..`), and no symlink leading out
         if not file.is_file() or not file.resolve().is_relative_to(within.resolve()):
             return Response(200, pages.text_page(settings, heading, back, "", "This run wrote no log: a run that "

@@ -128,10 +128,14 @@ name = "Everything"
 views = ["summary", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
 detail = "everything"
 
-# The actions every face offers (the Desk, `factory task …`, the API), each run as its flow: `flow` is the factory's
-# default (plugins/factory/sdlc/flows/), which a project replaces per kind in .factory/actions.toml. `on`: what it
-# acts on; `needs`: the tracker capability it needs; `inputs`: what it asks for, which the flow's steps read as
-# $FACTORY_DATA_<NAME>. Work on something defaults to a human Review; a record change to one step that applies it.
+# The actions every face offers (the Desk, `factory engine act`, `factory task …`, the API), each run as its flow:
+# `flow` is the factory's default (plugins/factory/sdlc/flows/), which a project replaces per filter value (a task's
+# kind, an environment's name, or "*") in .factory/actions.toml; the flow must take the subject (a manual trigger with
+# `on` its target). `on`: what it acts on, a target (sfactory/targets.py: project, task, environment); `needs`: a
+# capability of its port (the task tracker's create, update, …; the deploy record's request, pause); `inputs`: what
+# it asks for (a choice `of` kinds, buckets, priorities, sizes, or an environment's instances), which the flow's steps
+# read as $FACTORY_DATA_<NAME>, beside $FACTORY_DATA_ACTION, $FACTORY_DATA_TARGET and the subject ($FACTORY_DATA_TASK,
+# $FACTORY_DATA_ENVIRONMENT). Work on something defaults to a human Review; a record change to one step that applies it.
 [actions."task.create"]
 name = "New task"
 does = "adds a task to the project's tracker"

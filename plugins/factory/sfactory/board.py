@@ -22,7 +22,9 @@ from typing import Any
 
 from .tasks.model import PRIORITIES, SIZES, STATUS_WORDS, Task, natural_key
 from .tasks.port import Bucket
-from .tasks.settings import Bindings, TaskSettings, takes_task
+from . import bindings as bindings_mod, targets
+from .bindings import Bindings
+from .tasks.settings import TaskSettings
 from .tasks.store import Feed
 
 VIEWS = ("board", "list", "plan")
@@ -207,7 +209,7 @@ def runnable(settings: TaskSettings, bindings: Bindings, flows: Mapping[str, Flo
     flow that takes such a task, by department then name."""
     bound = bindings.flow("task.start", kind, default)
     out = [(flows[bound], True)] if bound in flows else []
-    others = sorted((f for f in flows.values() if f.id != bound and takes_task(f.process, kind)),
+    others = sorted((f for f in flows.values() if f.id != bound and targets.takes(f.process, targets.TASK.key, kind)),
                     key=lambda f: (f.department or "~", f.name.lower()))
     return out + [(f, False) for f in others]
 
@@ -259,8 +261,8 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
             started_in.append(flow)
     task_runs: dict[str, list[Any]] = {}
     for run in runs:
-        if run.task and run.task in by_key:
-            task_runs.setdefault(run.task, []).append(run)
+        if run.on("task") in by_key:
+            task_runs.setdefault(run.subject, []).append(run)
     for key, its in task_runs.items():
         for run in its:
             if not run.ended and run.process in flows and run.process not in started_in:
@@ -435,8 +437,8 @@ def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] |
     cfg = project.cfg
     try:
         settings = settings_mod.load(cfg)
-        bindings = settings_mod.load_bindings(cfg)
-    except settings_mod.SettingsError as e:
+        bindings = bindings_mod.load(cfg)
+    except (settings_mod.SettingsError, bindings_mod.BindingsError) as e:
         raise BoardError(str(e)) from None
     if settings is None:
         raise BoardError(f"{cfg.project} keeps no tasks in a tracker yet: add {cfg.sdlc.dir}/tasks.toml")

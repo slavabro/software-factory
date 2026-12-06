@@ -22,40 +22,7 @@ from engine.readings import Reading, Readings
 from engine.settings import EngineSettings
 
 
-@dataclass(frozen=True)
-class EngineBuilds:
-    """The factory engine's builds as rollouts, newest first: the current one deployed; one made before it, replaced
-    since (still draining, or kept); one made after it that is not current, rolled back. A build keeps its commit and
-    when it was made, not how long its deploy took."""
-
-    name: str = "factory-engine"
-    takes_requests: bool = False  # the factory deploys itself from the Engine page (`factory engine upgrade`)
-
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
-        raise NotImplementedError("the engine deploys from its Engine page")
-
-    def paused(self, root: Path, record_name: str) -> str | None:
-        return None
-
-    def set_paused(self, root: Path, record_name: str, reason: str | None) -> None:
-        raise NotImplementedError("the engine deploys from its Engine page")
-
-    def rollouts(self, root: Path, record_name: str, limit: int = 8) -> list[Any]:
-        current = install.current_build()
-        made = {b: (install.BUILDS / b).stat().st_mtime for b in install.installed_builds()}
-        out = []
-        for build, at in sorted(made.items(), key=lambda x: x[1], reverse=True):
-            commit_file = install.BUILDS / build / install.COMMIT
-            commit = commit_file.read_text().strip() if commit_file.is_file() else build
-            when = datetime.fromtimestamp(at, timezone.utc).isoformat()
-            outcome = ("deployed" if build == current else
-                       "rolled-back" if current in made and at > made[current] else "superseded")
-            out.append(deploy_model.Rollout(version=commit, started=when, ended=when, outcome=outcome,
-                                            says=f"engine build {build}", id=build))
-        return out[:limit]
-
-
-RECORDS: dict[str, Any] = {**deploy_records.RECORDS, "factory-engine": EngineBuilds()}
+RECORDS: dict[str, Any] = deploy_records.RECORDS  # every record by name (sfactory/deploy/records.py)
 
 
 @dataclass(frozen=True)
@@ -63,7 +30,7 @@ class InstanceView:
     instance: Any  # deploy_settings.Instance
     rollouts: Reading[Any]  # list[Rollout], newest first
     health: Reading[Any] | None  # Health; None when its [deploy] names no probe
-    paused: Reading[Any] | None = None  # the reason it is paused ("" when it isn't); None: its record takes no requests
+    paused: Reading[Any] | None = None  # the reason it is paused ("" when it isn't); None: its record has no pause
 
     @property
     def previous(self) -> Any:
@@ -113,7 +80,7 @@ class ProductView:
     instances: tuple[InstanceView, ...] = ()
     problem: str = ""  # why its [deploy] can't be read
     rollouts: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → its rollout run (models.RolloutProgress), or None
-    releases: Reading[Any] | None = None  # what can ship, newest first (deploy/releases.py); None: its record takes no requests
+    releases: Reading[Any] | None = None  # what can ship, newest first (deploy/releases.py); None: its record has no pause
     ci_gate: str = ""  # the CI job a release must pass ([ci] gate; "" = every check)
     next: tuple[Any, ...] = ()  # each environment's next release (delivery.Next), in order
     flows: dict[str, tuple[EnvironmentFlow, ...]] = field(default_factory=dict)  # environment → the flows run on it
@@ -157,17 +124,17 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
                       if inst.health else None)
             paused = (readings.get("deploy.paused", (project, inst.record_name),
                                    partial(lambda r, n: record.paused(r, n) or "", root, inst.record_name))
-                      if record.takes_requests else None)
+                      if "pause" in record.can else None)
             views.append(InstanceView(inst, rollouts, health, paused))
         runs_of = ({env.name: readings.get("rollout.run", (project, env.name), partial(runs, project, env.name))
-                    for env in deploy.environments} if runs and record.takes_requests else {})
+                    for env in deploy.environments} if runs and "request" in record.can else {})
         releases = (readings.get("deploy.releases", project, partial(deploy_releases.SOURCES[deploy.release], root,
                                                                      repo.cfg.default_branch, repo.cfg.ci.gate))
-                    if record.takes_requests else None)
+                    if "request" in record.can else None)
         flows = {env.name: environment_flows(settings, readings, root, project, env.name) for env in deploy.environments}
         view = ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of,
                            releases=releases, ci_gate=repo.cfg.ci.gate, flows=flows)
-        products.append(replace(view, next=tuple(delivery.decide(view))) if runs or not record.takes_requests
+        products.append(replace(view, next=tuple(delivery.decide(view))) if runs or "request" not in record.can
                         else view)
     return Production(tuple(products), tuple(undeclared))
 
@@ -199,11 +166,12 @@ def instance(deploy: Any, key: str) -> Any:
     return found
 
 
-def asks(record: Any, deploy: Any) -> None:
-    """Refused (ProductionError) unless the record takes requests (the factory engine's own deploys from its Engine
-    page)."""
-    if not record.takes_requests:
-        raise ProductionError(f"its record ({deploy.record}) takes no requests: it deploys another way")
+def asks(record: Any, deploy: Any, capability: str = "request") -> None:
+    """Refused (ProductionError) unless the record can do it (`can`, sfactory/deploy/records.py): the factory
+    engine's own record can neither take a request nor pause (it deploys from its Engine page)."""
+    if capability not in record.can:
+        raise ProductionError(f"its record ({deploy.record}) can't {deploy_records.CAPABILITIES[capability]}: it "
+                              "deploys another way")
 
 
 def releasable(settings: EngineSettings, project: str, environment: str) -> Any:
@@ -278,7 +246,7 @@ def pause(settings: EngineSettings, project: str, key: str, reason: str | None, 
     """Pause (a reason) or resume (None) an instance: its record keeps the state, which its deployer reads before
     every rollout; logged."""
     root, deploy, record = setup(settings, project)
-    asks(record, deploy)
+    asks(record, deploy, "pause")
     inst = instance(deploy, key)
     before = record.paused(root, inst.record_name)
     record.set_paused(root, inst.record_name, reason)
@@ -290,7 +258,7 @@ def pause(settings: EngineSettings, project: str, key: str, reason: str | None, 
 def paused_in(settings: EngineSettings, project: str, environment: str) -> dict[str, str]:
     """Each paused instance of the environment (its key → why), read fresh from the record."""
     root, deploy, record = setup(settings, project)
-    asks(record, deploy)
+    asks(record, deploy, "pause")
     env = next((e for e in deploy.environments if e.name == environment), None)
     if env is None:
         raise ProductionError(f"no environment {environment!r}")

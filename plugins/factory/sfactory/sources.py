@@ -46,10 +46,10 @@ def last_release(root: Path) -> str:
 
 
 def _task(root: Path, run: runlog.Run) -> str:
-    lines = [f"# The run's task\n", f"- Run: {run.id} ({run.process})", f"- Task: {run.task or 'none given'}"]
+    lines = [f"# The run's task\n", f"- Run: {run.id} ({run.process})", f"- Acts on: {run.about or 'the project'}"]
     if run.event:
         lines.append(f"- Started by: {run.event}")
-        lines += [f"- {k}: {v}" for k, v in sorted(run.data.items())]
+    lines += [f"- {k}: {v}" for k, v in sorted(run.data.items())]  # what it was given: a release's tag, an input
     return "\n".join(lines) + "\n"
 
 
@@ -124,7 +124,8 @@ def _repo_map(root: Path, run: runlog.Run) -> str:
 
 
 SOURCES: dict[str, Source] = {
-    "task": Source("the run's task, and the event that started it with its data", _task),
+    "task": Source("what the run acts on, what it was given (its data: a release's tag), and the event that started it",
+                   _task),
     "diff": Source("everything the run has changed so far, as a patch", _diff),
     "commits-since-release": Source("the commits since the latest release tag", _commits),
     "merged-prs-since-release": Source("the pull requests merged since the latest release tag, with their "

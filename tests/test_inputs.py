@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -153,7 +154,7 @@ class Inputs(unittest.TestCase):
         self.assertIn("step `write`: inputs.early: `check` is not an earlier step", "\n".join(self.problems(later)))
 
     def test_a_steps_inputs_reach_it_as_files_and_text_and_a_check_reads_what_the_writer_kept(self):
-        run = runlog.start("shop", str(self.repo), "notes", task="1.2")
+        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2", data={"tag": "v1.2.0"})
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "write")
             self.assertTrue(began["ok"], began)
@@ -161,14 +162,16 @@ class Inputs(unittest.TestCase):
                 self.assertIn(line, began["context"])
             folder = flow.inputs_folder(run.id, "write", 1)
             self.assertIn("## Highlights", (folder / "release-notes.md").read_text())
-            self.assertIn("- Task: 1.2", (folder / "task.md").read_text())
+            self.assertIn("- Acts on: task 1.2", (folder / "task.md").read_text())
+            self.assertIn("- tag: v1.2.0", (folder / "task.md").read_text())  # a run by hand shows what it was given
             (Path(began["out"]) / "notes.md").write_text(NOTES.replace("## Highlights\n\nExport to CSV.\n", ""))
             self.assertTrue(flow.end(p, run.id, "write", "ok")["ok"])
             done = flow.execute(p, run.id, "check")
             self.assertFalse(done["ok"])
             self.assertIn("“Highlights” is missing", done["outputs"]["summary"])
         # the second attempt of write keeps a better draft; the check reads the latest
-        run = runlog.start("shop", str(self.repo), "notes", task="1.2")
+        runlog.finish(run.id, "failed")  # one open run on a task at a time
+        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2")
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text(NOTES)
@@ -188,7 +191,7 @@ class Inputs(unittest.TestCase):
         self.assertIn("hasn't kept `notes.md`", done["outputs"]["note"])
 
     def test_sources_say_what_they_give_and_are_made_from_the_repo(self):
-        run = runlog.start("shop", str(self.repo), "notes", task="7", event="pr.merged", data={"pr": "9"})
+        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="7", event="pr.merged", data={"pr": "9"})
         made = sources.make("task", self.repo, run, self.base / "task.md").read_text()
         self.assertIn("- Started by: pr.merged", made)
         git("tag", "v1.0", cwd=self.repo)

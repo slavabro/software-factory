@@ -10,11 +10,12 @@ import os
 import time
 import unittest
 
-from engine import api, backlog, cli, ops, tokens
+from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
 from engine.factory import install
 from engine.readings import Reader, Reading
+from tests import STATE
 from tests.test_desk import Isolated, Served
 
 
@@ -36,8 +37,12 @@ class TableTest(unittest.TestCase):
         tasks = {name for name, f in vars(backlog).items() if inspect.isfunction(f)
                  and f.__module__ == backlog.__name__ and not name.startswith("_")
                  and "who" in inspect.signature(f).parameters}
-        self.assertEqual(tasks, {"act", "poke", "settings_save"})
+        self.assertEqual(tasks, {"poke", "settings_save"})
         self.assertEqual({n for n in tasks if not re.search(rf"\bbacklog\.{n}\b", source)}, set())
+        acts = {name for name, f in vars(actions).items() if inspect.isfunction(f)
+                and f.__module__ == actions.__name__ and "who" in inspect.signature(f).parameters}
+        self.assertEqual(acts, {"act"})
+        self.assertEqual({n for n in acts if not re.search(rf"\bactions\.{n}\b", source)}, set())
 
     def test_paths_take_any_forges_ids_and_previews_have_their_own(self):
         entry, values, preview = api.match("GET", "/projects/git.example.com/team/sub/app/ci")
@@ -67,7 +72,7 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         base = self.isolate(self)
         os.environ["FACTORY_ENGINE_STATE"] = str(base / "state")
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text('repos = []\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         self.serve(self)
@@ -151,7 +156,7 @@ class CliTableTest(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["data"][0]["id"], "home-mbp")
         token = io.StringIO()
         with contextlib.redirect_stdout(token), contextlib.redirect_stderr(io.StringIO()):
-            cli.cmd_token(settings, cli.parser().parse_args(["token", "new", "phone", "--scope", "read"]))
+            cli.cmd_token(settings, cli.parser().parse_args(["token", "new", "phone", "--scope", "read", "--kind", "person"]))
         self.assertTrue(token.getvalue().startswith(tokens.PREFIX))
         self.assertEqual([t.name for t in tokens.listed(settings)], ["phone"])
 

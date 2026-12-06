@@ -223,11 +223,11 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings",
-           "task-act", "task-sync", "tasks-settings")
+           "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "template-override", "ci-use", "ci-tick", "ci-settings",
+           "act", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause",
-           "production-resume", "production-settings", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
-           "draft-publish", "template-override", "ci-use", "ci-settings", "task-act", "tasks-settings")
+           "production-resume", "production-settings", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop",
+           "draft-publish", "template-override", "ci-use", "ci-settings", "act", "tasks-settings")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -451,7 +451,7 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
     for i in items:
         since = since_words(i.get("since"))
         head = (f'<div class="row"><strong>{e(i["step_name"])}</strong> <span class="note">· {e(i["name"])} · '
-                f'{e(i["project"])}{" · " + e(i["task"]) if i.get("task") else ""} · waiting {e(since)}</span></div>')
+                f'{e(i["project"])}{" · " + e(i["subject"]) if i.get("subject") else ""} · waiting {e(since)}</span></div>')
         shows = f'<p class="note">{e(i["shows"])}</p>' if i.get("shows") else ""
         brief_link = link(decide_url(i["run"], i["step"]), "Review and approve…" if i.get("boxes") else "Open the brief")
         if i.get("executor") != "engine":
@@ -571,7 +571,7 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         act = ""
     head_line = (f'{e(b["set_name"])} · {e(b["detail"])}' + (f' · {e(b["shows"])}' if b["shows"] else "")
             + (f' · <span class="note">written views: {e(b["written"])}</span>' if b["written"] else ""))
-    crumbs = (f'<p class="crumbs">{link(INBOX, "Inbox")} › {e(b["name"])} · {e(b["task"] or b["run"])}</p>')
+    crumbs = (f'<p class="crumbs">{link(INBOX, "Inbox")} › {e(b["name"])} · {e(b["subject"] or b["run"])}</p>')
     body = f'{lede(head_line)}{"".join(parts)}<section class="card confirm">{act}</section>'
     return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, crumbs)
 
@@ -628,6 +628,12 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
     return layout("Projects", "/projects", settings, live, body + adding)
 
 
+def runlog_holds(held: str) -> str:
+    """What holds a run, as a status label: "Waits for the spend switch"."""
+    said = str(runlog.HOLDS.get(held, held))
+    return said[:1].upper() + said[1:]
+
+
 def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
     """Every project's latest flow runs, from the run log: in a session or in the engine, newest first."""
     if not runs:
@@ -639,12 +645,15 @@ def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
         took_s = ((datetime.fromisoformat(r.ended) - datetime.fromisoformat(r.started)).total_seconds()
                   if r.ended else None)
         state = result_mark(r.result) if r.ended else (
+            mark("paused", runlog_holds(r.held)) if r.held else
             mark("paused", "Waiting") if r.open_step is None else mark("running", "Running"))
-        rows.append([link(url, r.task or r.id), f"{e(r.project)} · {e(r.process)}",
+        about = " · ".join(x for x in (r.target if r.subject else "", f"by {r.who}" if r.who else "") if x)
+        rows.append([link(url, r.subject or r.id) + (f' <span class="note">{e(about)}</span>' if about else ""),
+                     f"{e(r.project)} · {e(r.process)}",
                      f'{when(datetime.fromisoformat(r.started), settings)} <span class="note">{since_words(r.started)}</span>',
                      state, e("engine" if r.executor == "engine" else "session") + (f" · {e(r.event)}" if r.event else ""),
                      took(took_s) if took_s else "—"])
-    return table([Col("Task", phone=False), Col("Flow"), Col("Started"), Col("Result"), Col("Ran in"),
+    return table([Col("On", phone=False), Col("Flow"), Col("Started"), Col("Result"), Col("Ran in"),
                   Col("Took", num=True)], rows)
 
 
@@ -1089,7 +1098,7 @@ def step_runs_html(view: ops.FlowView, entry: dict[str, Any], settings: EngineSe
         return "none yet", '<p class="note">This step hasn’t run through <code>/factory:run</code> or the engine yet.</p>'
     last = found[0][1]
     fact = f'{plural(len({r["id"] for r, _ in found}), "run")} · last {RESULT_MARKS.get(last["result"] or "", ("", "running"))[1].lower()}'
-    rows = [[link(run_url(view, r["id"]), r["task"] or r["id"]), when(datetime.fromisoformat(s["begun"]), settings),
+    rows = [[link(run_url(view, r["id"]), r["subject"] or r["id"]), when(datetime.fromisoformat(s["begun"]), settings),
              result_mark(s["result"]), took(s["seconds"]), e(model_word(s["model"])) if s["model"] else "—",
              usd(s["cost"])] for r, s in found[:5]]
     more = f'<p class="note">The latest 5 of {len(found)}.</p>' if len(found) > 5 else ""
@@ -1262,7 +1271,7 @@ def output_part(view: ops.FlowView, entry: dict[str, Any], settings: EngineSetti
                        f'<p class="note">Not run yet. A step leaves a result, its repo changes (one commit, sorted '
                        f'into code, tests, docs and config) and the files it keeps.{made}</p>')
     run, step = found
-    head = (f'<p class="note">Last run: {link(run_url(view, run["id"]), run["task"] or run["id"])} · '
+    head = (f'<p class="note">Last run: {link(run_url(view, run["id"]), run["subject"] or run["id"])} · '
             f'{when(datetime.fromisoformat(step["begun"]), settings)} · {result_mark(step["result"])}</p>')
     return section("Output", makes_words(view, entry), head + output_html(run["id"], step))
 
@@ -1375,7 +1384,7 @@ def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSe
         return part("Runs", empty(f"No run yet. A run through <code>/factory:run {e(view.process)} --task ID</code> "
                                   "records each step exactly: its time, model, tokens and cost."))
     total_steps = len(view.plan)
-    rows = [[link(run_url(view, r["id"]), r["task"] or r["id"]),
+    rows = [[link(run_url(view, r["id"]), r["subject"] or r["id"]),
              f'{when(datetime.fromisoformat(r["started"]), settings)} <span class="note">{since_words(r["started"])}</span>',
              run_state(view, r), f'{len({s["step"] for s in r["steps"]})} of {total_steps}',
              took((datetime.fromisoformat(r["ended"]) - datetime.fromisoformat(r["started"])).total_seconds())
@@ -1404,11 +1413,15 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
             rows.append(ui.Wide(output_html(run["id"], s)))
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
               if run["ended"] else "still running")
-    head_line = (f'{e(view.name)} for <strong>{e(run["task"] or "no task")}</strong>: {result_mark(run["result"])} '
+    on = f'{run["target"]} {run["subject"]}' if run["subject"] else "the project"
+    state = (mark("paused", runlog_holds(run["held"])) if run.get("held") and not run["ended"]
+             else result_mark(run["result"]))
+    by = f' (started by {e(run["who"])})' if run.get("who") else ""
+    head_line = (f'{e(view.name)} on <strong>{e(on)}</strong>{by}: {state} '
             f'{"in " + length if run["ended"] else length} · {usd(run["cost"])} '
             f'<span class="note">({e(run["billing"])})</span> · {count(run["tokens"])} tokens.')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.project_id), project_label(view.project_id))}'
-              f' › {link(flow_url(view.project_id, view.process), view.name)} › {e(run["task"] or run["id"])}</p>')
+              f' › {link(flow_url(view.project_id, view.process), view.name)} › {e(run["subject"] or run["id"])}</p>')
     body = lede(head_line) + part("Steps", table([Col("#", num=True, phone=False), Col("Step", phone=False),
                                                    Col("Kind"), Col("Started"), Col("Took", num=True), Col("Model"),
                                                    Col("Tokens", num=True), Col("Cost", num=True), Col("Result")], rows))
@@ -1419,7 +1432,9 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     body = body.replace("</div><section>", f" {explain}</div><section>", 1)
     if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
         body += f'<p>{link("/log?" + urlencode({"run": run["id"]}), "The run’s log")}</p>'
-    return layout(f"Run · {run['task'] or run['id']}", "/projects", settings, None, body, crumbs)
+    if not run["ended"]:  # quiet: ending a run is never the page's main thing
+        body += actions(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
+    return layout(f"Run · {run['subject'] or run['id']}", "/projects", settings, None, body, crumbs)
 
 
 def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, form: str) -> str:
@@ -1930,8 +1945,10 @@ def error_page(settings: EngineSettings, what: str, reason: str, back: str = "/"
 
 def spend_notice(settings: EngineSettings) -> str:
     if settings.unattended:
-        return notice("active", "On", "Unattended agent runs are on: flows may start agent sessions.")
-    return notice("paused", "Off", "Unattended agent runs are off: no flow starts a new agent session.")
+        return notice("active", "On", "Unattended agent runs are on: flows may start agent sessions; a run that "
+                                      "waited for the switch goes on.")
+    return notice("paused", "Off", "Unattended agent runs are off: a run waits at its next agent step until the "
+                                   "switch is on.")
 
 
 def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live: Live) -> str:
@@ -1963,19 +1980,32 @@ def confirm_page(settings: EngineSettings, title: str, body: str, action: str, f
 
 
 def confirm_spend_on(settings: EngineSettings, form: str) -> str:
+    held = [r for r in runlog.open_runs() if r.held == "spend"]
     body = ("<p>Flows may then start agent sessions on every project, on their schedules and on events: this spends "
-            "money.</p>")
+            "money.</p>" + (f"<p>{plural(len(held), 'run')} waiting at an agent step for the switch "
+                            f"{'goes' if len(held) == 1 else 'go'} on at once.</p>" if held else ""))
     return confirm_page(settings, "Turn unattended agent runs on?", body, "spend-on", {}, "Turn on", form, "/")
 
 
-def confirm_flow_run(settings: EngineSettings, project_id: str, process: str, form: str) -> str:
+def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, back: str) -> str:
+    body = (f"<p>Stop the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in {e(project_label(said['project']))}"
+            f", now at <strong>{e(said['at'])}</strong>. Then {e(said['then'])}.</p>")
+    return confirm_page(settings, f"Stop run {said['run']}?", body, "flow-stop", {"run": said["run"]}, "Stop the run",
+                        form, back)
+
+
+def confirm_flow_run(settings: EngineSettings, project_id: str, process: str, form: str,
+                     schedule: str = "") -> str:
     body = (f"<p>Run the flow <strong>{e(project_id)} · {e(process)}</strong> now in the engine, past its schedule's "
             "pause. Its agent steps start sessions: this spends money.</p>")
     if not settings.unattended:
-        body += (f'<p class="alert">{mark("paused", "Spend switch off")} The run would stop at once, before it starts '
-                 "a session. Turn the spend switch on first to have it work.</p>")
+        body += (f'<p class="alert">{mark("paused", "Spend switch off")} The run starts, and its agent steps wait '
+                 "until the spend switch is on (the Engine page).</p>")
+    if schedule:
+        body += "<p>It runs as its schedule would: on what that schedule names.</p>"
     return confirm_page(settings, f"Run {project_label(project_id)} · {process} now?", body, "flow-run",
-                        {"project": project_id, "process": process}, "Run now", form, flow_url(project_id, process))
+                        {"project": project_id, "process": process, **({"schedule": schedule} if schedule else {})},
+                        "Run now", form, flow_url(project_id, process))
 
 
 def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: str) -> str:
@@ -1991,7 +2021,7 @@ def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: 
     gone = [f.schedule for f in repo.flows] if repo else []
     open_ = [r for r in runlog.open_runs() if project and r.project == project]
     scheds = "".join(f"<li><code>{e(s.schedule_id)}</code></li>" for s in gone) or "<li>none</li>"
-    runs = "".join(f"<li>{e(r.process)} · {e(r.task or r.id)}</li>" for r in open_) or "<li>none</li>"
+    runs = "".join(f"<li>{e(r.process)} · {e(r.subject or r.id)}</li>" for r in open_) or "<li>none</li>"
     body = (f"<p>Remove <code>{e(entry)}</code> from the engine's repos. Its checkout and its history stay as they "
             f'are.</p><h3>Schedules that will be deleted</h3><ul class="plain">{scheds}</ul>'
             f'<h3>Runs still open</h3><p class="note">They finish; nothing new starts.</p><ul class="plain">{runs}</ul>')
@@ -2764,9 +2794,10 @@ def flow_runs_now_html(project: str, runs: Reading[Any]) -> str:
         return f'<p>Open flow runs: {shown(runs, "—")}</p>' if runs.error else ""
     rows = []
     for r in runs.value:
-        state = mark("waiting", "Waits for you") if r.waits_for_you else mark("running", "Running")
-        task = f'<div class="note">{e(r.task)}</div>' if r.task else ""
-        rows.append([link(run_url_of(project, r.process, r.id), r.flow) + task, e(r.step) if r.step else
+        state = (mark("waiting", "Waits for you") if r.waits_for_you else mark("paused", runlog_holds(r.held))
+                 if r.held else mark("running", "Running"))
+        on = f'<div class="note">{e(r.target)} {e(r.subject)}</div>' if r.subject else ""
+        rows.append([link(run_url_of(project, r.process, r.id), r.flow) + on, e(r.step) if r.step else
                      '<span class="note">between steps</span>', state, since_words(r.since)])
     return table([Col("Flow", phone=False), Col("At step"), Col("State"), Col("Since")], rows) if rows else ""
 

@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import targets
 from .config import CONFIG_NAME, Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
@@ -60,9 +61,11 @@ INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> fo
 INPUT_KINDS = ("from", "template", "source", "path")  # besides plain text
 PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps"})
 ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs"})
-ACTION_TARGETS = ("project", "task")  # what an action acts on
+ACTION_TARGETS = targets.KEYS  # what an action acts on (sfactory/targets.py)
 ACTION_INPUT_TYPES = ("text", "long", "choice")
-ACTION_CHOICES = ("kinds", "buckets", "priorities", "sizes")  # where a choice's options come from
+ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
+ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
+TRIGGER_KINDS = ("event", "schedule", "manual")
 LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd"})
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 # A deterministic action an agent step runs before or after its agent: a shell command (`run`) or a repo script.
@@ -201,17 +204,25 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
 
 
 def action_problems(action: Any) -> list[str]:
-    """What is wrong with one catalog action: what it acts on, its default flow, and the inputs it asks for."""
+    """What is wrong with one catalog action: what it acts on, its default flow, what it needs and the inputs it asks
+    for."""
     if not isinstance(action, dict):
         return ["a table: name, does, on, flow, inputs"]
     found = [f"unknown key `{k}`" for k in sorted(set(action) - ACTION_KEYS)]
     for key in ("name", "does", "flow"):
         if not isinstance(action.get(key), str) or not action[key].strip():
             found.append(f"`{key}` is text")
-    if "needs" in action and not (isinstance(action["needs"], str) and action["needs"]):
-        found.append("`needs`: the tracker capability it needs (create, update, …)")
-    if action.get("on") not in ACTION_TARGETS:
+    target = targets.BY_KEY.get(action.get("on")) if isinstance(action.get("on"), str) else None
+    if target is None:
         found.append(f"`on` is one of {', '.join(ACTION_TARGETS)}")
+    if "needs" in action:
+        needs = action["needs"]
+        port = targets.port_of(target, needs) if target is not None and isinstance(needs, str) else None
+        if not (isinstance(needs, str) and needs) or (target is not None and (
+                port is None or needs not in port.capabilities)):
+            offered = [target.port] if target is not None and target.port else list(targets.PORTS)
+            found.append("`needs`: a capability of " + "; ".join(
+                f"{p.label} ({', '.join(p.capabilities)})" for p in offered))
     names = []
     for n, item in enumerate(action.get("inputs", []) if isinstance(action.get("inputs", []), list) else [None], 1):
         ok = (isinstance(item, dict) and set(item) <= {"name", "label", "type", "of", "required", "help"}
@@ -223,6 +234,12 @@ def action_problems(action: Any) -> list[str]:
             found.append(f"inputs[{n}]: name, label, type ({', '.join(ACTION_INPUT_TYPES)}), and for a choice `of` "
                          f"({', '.join(ACTION_CHOICES)}); optional required, help")
             continue
+        if item["name"] in ACTION_DATA:
+            found.append(f"inputs[{n}]: the run's data keeps `{item['name']}` for itself "
+                         f"({', '.join(sorted(ACTION_DATA))}): name the input otherwise")
+        choice = targets.CHOICE_BY_OF.get(item.get("of", ""))
+        if choice is not None and choice.target and target is not None and target.key != choice.target:
+            found.append(f"inputs[{n}]: a choice of {choice.of} is for an action on {choice.target}")
         names.append(item["name"])
     found += [f"input `{x}` is named twice" for x in sorted({x for x in names if names.count(x) > 1})]
     return found
@@ -652,7 +669,7 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
         problems.append(f"`runs_in` lists where it may run ({', '.join(cat.executors)})")
         runs_in = []
     problems += [f"runs_in: unknown executor `{x}`" for x in runs_in if x not in cat.executors]
-    problems += _trigger_problems(process.get("triggers"), known_events)
+    problems += _trigger_problems(process.get("triggers"), known_events, project.cfg)
     limits = process.get("limits", {})
     if not isinstance(limits, dict):
         problems.append("`limits` must be an object")
@@ -679,22 +696,18 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
     return problems
 
 
-def _trigger_problems(triggers: Any, known_events: set[str]) -> list[str]:
+def _trigger_problems(triggers: Any, known_events: set[str], cfg: Config | None = None) -> list[str]:
     if not isinstance(triggers, list) or not triggers:
-        return ["`triggers` lists what starts it: {\"event\": …}, {\"schedule\": …} or {\"manual\": true}"]
+        return ["`triggers` lists what starts it: {\"event\": …}, {\"schedule\": …} or {\"manual\": true}, each "
+                "with `on` for what it acts on"]
     found = []
     for n, trigger in enumerate(triggers, 1):
         where = f"triggers[{n}]"
-        kinds = set(trigger) & {"event", "schedule", "manual"} if isinstance(trigger, dict) else set()
+        kinds = set(trigger) & set(TRIGGER_KINDS) if isinstance(trigger, dict) else set()
         if len(kinds) != 1:
             found.append(f"{where}: exactly one of event, schedule, manual")
             continue
-        extra = set(trigger) - kinds - ({"tasks"} if "manual" in kinds else set())
-        if "tasks" in trigger:
-            tasks = trigger["tasks"]
-            if not (isinstance(tasks, dict) and set(tasks) <= {"kinds"} and _strs(tasks.get("kinds", ["x"]))):
-                found.append(f'{where}: tasks: the tasks it runs on, {{}} for any or {{"kinds": [...]}}')
-        found += [f"{where}: unknown key `{k}`" for k in sorted(extra)]
+        found += [f"{where}: {p}" for p in _on_problems(trigger, cfg)]
         if "event" in trigger:
             event = trigger["event"]
             if event not in known_events:
@@ -704,6 +717,33 @@ def _trigger_problems(triggers: Any, known_events: set[str]) -> list[str]:
                 found.append(f"{where}: {problem}")
         elif trigger["manual"] is not True:
             found.append(f"{where}: by hand is {{\"manual\": true}}")
+    return found
+
+
+def _on_problems(trigger: dict[str, Any], cfg: Config | None = None) -> list[str]:
+    """A trigger's target (`on`, sfactory/targets.py) and its filter: the target's own key, a list of names the
+    project has (its kinds in tasks.toml, its environments in [deploy]). A schedule on a target starts one run, so it
+    names the one subject it runs on."""
+    on = trigger.get("on", targets.PROJECT.key)
+    target = targets.BY_KEY.get(on) if isinstance(on, str) else None
+    if target is None:
+        return [f"`on`: one of {', '.join(targets.KEYS)}"]
+    kind = next(k for k in TRIGGER_KINDS if k in trigger)
+    allowed = {kind, "on"} | ({target.filter} if target.filter else set())
+    found = [f"unknown key `{k}`" + (f" (a trigger on {target.key} narrows it with `{target.filter}`)"
+                                     if target.filter else "") for k in sorted(set(trigger) - allowed)]
+    if target.filter and target.filter in trigger and not (_strs(trigger[target.filter]) and trigger[target.filter]):
+        found.append(f"`{target.filter}`: a list of names")
+    elif target.filter and target.filter in trigger and cfg is not None:
+        have = target.values(cfg)
+        found += [f"`{target.filter}`: `{v}` is not one of the project's ({', '.join(have) or 'none'})"
+                  for v in trigger[target.filter] if have is not None and v not in have]
+    if kind == "schedule" and target.key != targets.PROJECT.key:
+        names = trigger.get(target.filter) if target.filter else None
+        if not target.filter_names_subjects or not (isinstance(names, list) and len(names) == 1):
+            found.append(f"a schedule on {target.label} runs on one: name it" + (
+                f' ({{"on": "{target.key}", "{target.filter}": ["…"]}})' if target.filter_names_subjects
+                else f"; {target.label} can't be named by its `{target.filter}`"))
     return found
 
 
@@ -854,6 +894,9 @@ def check(cfg: Config) -> Report:
     for block in project.blocks.values():
         if block.run_from and not getattr(cfg, block.run_from, None):
             report.errors.append(f"{block.path}: run_from `{block.run_from}` is not a .factory.toml setting with commands")
+    from . import bindings
+
+    report.errors += bindings.problems(cfg, project)
     for cycle in event_cycles(project):
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")
@@ -963,7 +1006,9 @@ def main(argv: list[str], cfg: Config) -> int:
     rs = rp.add_subparsers(dest="run_action", required=True)
     r1 = rs.add_parser("start", help="start a run of a process, as merged on the default branch")
     r1.add_argument("process")
-    r1.add_argument("--task", default="")
+    for target in targets.TARGETS:
+        if target.data:
+            r1.add_argument(f"--{target.data}", default="", help=f"the run is on {target.label}: {target.names}")
     r1.add_argument("--billing", choices=["plan", "billed"], default="plan")
     r1.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
     r1.add_argument("--data", action="append", default=[], metavar="NAME=VALUE",
@@ -1224,8 +1269,22 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 entries = flow.plan(merged, args.process)
                 if problems := flow.session_problems(entries):
                     raise flow.FlowError("; ".join(problems))
-                run = runlog.start(cfg.project, str(cfg.root), args.process, task=args.task, session=args.session,
-                                   executor="session", billing=args.billing, data=run_data(args.data))
+                on = [t for t in targets.TARGETS if t.data and getattr(args, t.data)]
+                if len(on) > 1:
+                    raise flow.FlowError("a run is on one subject: give one of " + ", ".join(
+                        f"--{t.data}" for t in on))
+                target = on[0].key if on else targets.PROJECT.key
+                subject = getattr(args, on[0].data) if on else ""
+                try:  # the one check every start passes: the subject exists and the flow takes it
+                    targets.check(merged.cfg, merged.processes[args.process], args.process, target, subject)
+                except targets.TargetError as e:
+                    raise flow.FlowError(str(e)) from None
+                try:
+                    run = runlog.start(cfg.project, str(cfg.root), args.process, target=target, subject=subject,
+                                       who="cli", person=True, session=args.session, executor="session",
+                                       billing=args.billing, data=run_data(args.data))
+                except runlog.Busy as e:
+                    raise flow.FlowError(f"{e} (`{e.stop_command}` ends it)") from None
                 out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
             return 0
         run = runlog.get(args.run)

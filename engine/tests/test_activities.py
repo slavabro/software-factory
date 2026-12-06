@@ -24,6 +24,7 @@ from engine.models import FlowRef, RunPaths, StepInput
 from engine.activities.agent import slept_marker
 from engine.settings import EngineSettings
 from engine.worker import build_id
+from tests import STATE
 from tests.repo_fixture import make_repo
 
 
@@ -57,7 +58,7 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.repo, self.state, tmp = make_repo('echo "agent ran: $FACTORY_BRANCH" > .factory-run/report.md')
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.env = ActivityEnvironment()
 
     async def test_a_whole_run_prepare_session_report_clean(self):
@@ -83,7 +84,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(lambda: marker.parent.exists() and __import__("shutil").rmtree(marker.parent))
         repo, _, tmp = make_repo("true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         env = ActivityEnvironment()
         plan = Plan(repo, "cafe1234")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
@@ -103,7 +104,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_failed_fetch_raises_to_be_retried_and_not_opted_in_does_not(self):
         repo, _, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         env = ActivityEnvironment()
         plan = Plan(repo, "beef5678")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
@@ -115,7 +116,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def test_an_incomplete_worktree_is_replaced_not_reused(self):
         repo, _, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         env = ActivityEnvironment()
         plan = Plan(repo, "f00d9abc")
         Path(plan.paths.worktree).mkdir(parents=True)  # what a worktree add that died half way leaves
@@ -130,7 +131,7 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
     async def setup_repo(self, script: str):
         self.repo, self.state, tmp = make_repo(script)
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-0123")
         self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)

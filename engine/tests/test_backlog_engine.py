@@ -24,7 +24,7 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import api, backlog, ops
+from engine import actions, api, backlog, ops
 from engine.cli import COMMANDS, parser
 from engine.factory import board as factory_board
 from engine.factory import tasks_port
@@ -119,15 +119,15 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         return backlog.board(self.settings, PROJECT, factory_board.Filters(days=365)).board.card(key)
 
     async def test_a_task_is_created_reviewed_and_settled_by_flows_and_the_desk_shows_each_step(self):
-        refused = backlog.plan(self.settings, PROJECT, "task.create", given={"kind": "feature"})
+        refused = actions.plan(self.settings, PROJECT, "task.create", given={"kind": "feature"})
         self.assertEqual(refused.refused, "Title is required")
         self.assertTrue(refused.light and not refused.spends)
         self.assertEqual((refused.flow, refused.steps), ("task-apply", ("Apply the change to the tracker",)))
         with self.assertRaisesRegex(ops.OpError, "no action `task.fly`"):
-            backlog.plan(self.settings, PROJECT, "task.fly")
+            actions.plan(self.settings, PROJECT, "task.fly")
         async with self.worker:
             await self.current()
-            made = await backlog.act(self.client, self.settings, PROJECT, "task.create",
+            made = await actions.act(self.client, self.settings, PROJECT, "task.create",
                                      given={"title": "Feeds push and pull", "kind": "feature", "bucket": "M1"})
             done = await self.result(made.workflow_id)
             self.assertEqual(done["state"], "ok", done)
@@ -147,8 +147,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             c = self.card(task.key)
             self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:review:0", True, "Review"))
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "in_progress")
-            again = backlog.plan(self.settings, PROJECT, "task.start", task.key)
-            self.assertIn("one run on a task at a time", again.refused)
+            again = actions.plan(self.settings, PROJECT, "task.start", task.key)
+            self.assertIn(f"review is still running on task {task.key}", again.refused)
             # the API's reads and an action's preview: the same service, as JSON
             ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"))
             entry, values, _ = api.match("GET", f"/projects/{PROJECT}/backlog")
@@ -156,11 +156,11 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn(task.key, json.dumps(shown))
             entry, values, _ = api.match("GET", f"/projects/{PROJECT}/tasks/{task.key}")
             self.assertEqual(api.run(entry, ctx, values)["title"], "Feeds push and pull")
-            entry, values, preview = api.match("POST", f"/projects/{PROJECT}/tasks/actions/task.start/preview")
-            said = api.run(entry, ctx, values | {"task": task.key}, preview)
-            self.assertIn("one run on a task at a time", said["refused"])
+            entry, values, preview = api.match("POST", f"/projects/{PROJECT}/act/preview")
+            said = api.run(entry, ctx, values | {"act": "task.start", "task": task.key}, preview)
+            self.assertIn(f"review is still running on task {task.key}", said["refused"])
             with self.assertRaises(api.Refused):
-                api.perform(api.ACTIONS["task-act"], ctx, {"project": PROJECT, "act": "task.start", "task": task.key})
+                api.perform(api.ACTIONS["act"], ctx, {"project": PROJECT, "act": "task.start", "task": task.key})
             entry, values, _ = api.match("GET", f"/projects/{PROJECT}/settings/tasks")
             self.assertEqual(api.run(entry, ctx, values)["project"], PROJECT)
             # the Desk: the board, its details expanded, Run's confirm page, the new-task form, the settings
@@ -182,7 +182,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertRegex(page, r"This view shows 1 of \d+ tasks")
             self.assertIn(">Show all ", page)
             self.assertNotIn("This view shows", self.get(f"/backlog?project={PROJECT}")[2])
-            status, _, page = self.get(f"/confirm?action=task-act&project={PROJECT}&act=task.create&in.title=x")
+            status, _, page = self.get(f"/confirm?action=act&project={PROJECT}&act=task.create&in.title=x")
             self.assertEqual(status, 200, page)
             self.assertIn("It runs <strong>Apply a task change</strong>, the factory&rsquo;s default", page)
             self.assertEqual(self.get(f"/backlog/new?project={PROJECT}")[0], 200)

@@ -1,6 +1,6 @@
 """What the task blocks run (`factory task step NAME`), inside a flow run: the only code that changes a task. Each
 reads its run from the environment the runner gives every step (sfactory/flow.py `_env`): FACTORY_RUN, FACTORY_PROJECT,
-FACTORY_TASK, and what the action was given as FACTORY_DATA_<NAME>.
+FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was given as FACTORY_DATA_<NAME>.
 
     apply        the run's action (FACTORY_DATA_ACTION) on the tracker: task.create, task.update or task.drop
     start        the run's task in progress
@@ -113,9 +113,9 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
     action = given.get("action", "")
     if action == "task.create":
         task = tracker.create(draft_from(given))
-        runlog.set_task(run.id, task.key)
+        runlog.set_subject(run.id, "task", task.key)
     elif action in ("task.update", "task.drop"):
-        key = run.task or given.get("task", "")
+        key = run.on("task") or given.get("task", "")
         if not key:
             raise StepError(f"{action} needs the run's task")
         change = Change({"status": "dropped"}) if action == "task.drop" else change_from(given)
@@ -131,13 +131,14 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
 
 def _move(env: Mapping[str, str], cwd: Path, status_of: str | None) -> str:
     run, _, _, tracker = context(env, cwd)
-    if not run.task:
+    key = run.on("task")
+    if not key:
         raise StepError("the run has no task")
     status = status_of or OUTCOME_STATUS.get(next((s.result for s in reversed(run.steps)
                                                    if s.result in OUTCOME_STATUS), ""), "open")
-    task = tracker.get(run.task)
+    task = tracker.get(key)
     if task.status != status:
-        task = tracker.update(run.task, Change({"status": status}))
+        task = tracker.update(key, Change({"status": status}))
     record(run, tracker, task, env)
     return f"{task.key} {task.title}: {status.replace('_', ' ')}"
 
@@ -152,15 +153,16 @@ def settle(env: Mapping[str, str], cwd: Path) -> str:
 
 def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     run, _, _, tracker = context(env, cwd)
-    if not run.task:
+    key = run.on("task")
+    if not key:
         raise StepError("the run has no task")
-    line = tracker.reference(run.task, closing=True)
+    line = tracker.reference(key, closing=True)
     got = subprocess.run([gh, "pr", "view", "--json", "number,body"], cwd=cwd, capture_output=True, text=True)
     if got.returncode:
         raise StepError("no open PR for this run's branch: open it before naming the task in it")
     pr = json.loads(got.stdout)
     if line in (pr.get("body") or ""):
-        return f"PR #{pr['number']} already names {run.task}"
+        return f"PR #{pr['number']} already names {key}"
     body = (pr.get("body") or "").rstrip() + f"\n\n{line}\n"
     edited = subprocess.run([gh, "pr", "edit", str(pr["number"]), "--body", body], cwd=cwd, capture_output=True,
                             text=True)

@@ -117,10 +117,11 @@ factory task run 12 --flow review                                           # ru
 ```
 
 **Through the API:** `GET /api/v1/projects/slavabro/software-factory/backlog?bucket=M1&blocked=1` returns what
-`factory task board --json` prints (`…/tasks/<key>` one task); `POST …/tasks/actions/<action>` with `task`, `flow` and
-`in.<input>` fields runs one, and `…/preview` returns its plan, the confirm page's content; `…/tasks/sync` pokes the
+`factory task board --json` prints (`…/tasks/<key>` one task); `POST …/act` with `act`, `task`, `flow` and
+`in.<input>` fields runs one, and `…/act/preview` returns its plan, the confirm page's content; `…/tasks/sync` pokes the
 feed and `…/settings/tasks` reads or changes the settings. They are entries in the one table (`engine/api.py`,
-platform.md §3) over `engine/backlog.py`: the Desk's forms and `factory engine task` (`factory engine do task-act …`)
+platform.md §3) over `engine/actions.py` (every target's actions) and `engine/backlog.py` (the board, the settings,
+the feed): the Desk's forms and `factory engine task` (`factory engine do act …`)
 go through the same entries, and the table's coverage test names any service change without one.
 
 ## 2. The task model and where a card sits
@@ -160,7 +161,7 @@ The factory has one task model, the same for every tracker:
  model       sfactory/tasks/model.py                          Task, the four statuses, the rules; no I/O
  ports       sfactory/tasks/port.py                           the tracker port; the projection's and run log's interfaces
  providers   sfactory/tasks/providers/<kind>.py               the only code that talks to a tracker
- store       sfactory/tasks/store.py (tasks.db) · runs.db     the only code with SQL
+ store       sfactory/tasks/store.py (tasks.db) · runs.v<n>.db the only code with SQL
 ```
 
 - **A change:** face → service (the rules, a preview) → Temporal starts the action's flow → its steps call the port →
@@ -185,10 +186,10 @@ The factory has one task model, the same for every tracker:
 |---|---|
 | a task and its status, plan, priority, links | the tracker, through the port |
 | how the model maps onto that tracker; kinds and their departments | `.factory/tasks.toml` (in `[sdlc] dir`, D-14) |
-| which flow each action runs, per kind | `.factory/actions.toml`, with the catalog's defaults |
+| which flow each action runs, per kind | `.factory/actions.toml` (sfactory/bindings.py), with the catalog's defaults |
 | what an action is and which inputs it takes | the SDLC catalog (`[actions.*]`) |
 | what happens in a flow, its stages, its department | the flow, `.factory/processes/<id>.json` (`stage` per step, D-29; `department`) |
-| which flows can run on a task | each flow's trigger (`{"manual": true, "tasks": {…}}`) |
+| which flows can run on a task | each flow's trigger (`{"manual": true, "on": "task", "kinds": […]}`, sfactory/targets.py) |
 | where a run is | the run log |
 | how often a source is read, and whether it pushes | the feed's settings on the control plane (section 6) |
 | a task's design | the repo (`designs` path), landed in the PR that builds it |
@@ -349,17 +350,21 @@ and its default flow. The first ones:
 **A project binds actions to its flows per kind** in `.factory/actions.toml`; a kind belongs to a department, so each
 department's tasks run that department's flows: its agents, its scripts, its human decisions, its templates. **Run ▸**
 on a card lists the bound flow first, then every other flow whose trigger takes this task
-(`{"manual": true, "tasks": {"kinds": ["feature"]}}`), grouped by department and read when the page loads, so a new
-flow shows without code.
+(`{"manual": true, "on": "task", "kinds": ["feature"]}`), grouped by department and read when the page loads, so a
+new flow shows without code.
 
-**Every action is the same call:** `backlog.act(project, action, task, flow, inputs)` (`engine/backlog.py`, after `backlog.plan`) checks the inputs against the catalog,
-previews, and starts the bound flow with the inputs as the run's data (`FACTORY_DATA_<NAME>` in its steps' commands);
-it returns the run. The Desk, `factory task …` and `POST /api/v1/projects/<owner>/<repo>/tasks/actions/<id>` are
-its faces. A task's flow runs under the id `flow/<project>/<process>/task-<key>`, so it can't run twice at once.
+**Every action is the same call, on any target:** `actions.act(project, action, subject, flow, inputs)`
+(`engine/actions.py`, after `actions.plan`) checks the subject, the inputs against the catalog and the port its
+`needs` names, previews, and starts the bound flow with the action, the target, the subject and the inputs as the
+run's data (`FACTORY_DATA_<NAME>` in its steps' commands); it returns the run. A task is one target, an environment
+another (docs/factory-sdlc.md, "Targets"). The Desk, `factory task …`, `factory engine act` and
+`POST /api/v1/projects/<owner>/<repo>/act` are its faces. A run on a subject runs under the id
+`flow/<project>/<process>/<target>-<subject>`, and one run per subject is open at a time.
 
 **Light flows.** A flow none of whose steps needs a checkout (no agent step, and only blocks marked
 `checkout = false`, like the task blocks) starts at once: no worktree, no fetch of the repo's code beyond its
-settings. A flow with no agent step spends nothing, so the spend switch doesn't hold it (D-22 holds agent sessions).
+settings. A flow with no agent step spends nothing, so the spend switch never holds it (D-22 holds agent steps: a
+run with one starts, and waits at it while the switch is off).
 
 **The task blocks** (factory blocks, `checkout = false`): **Apply** (`task.create`, `task.update`, `task.drop` from
 the run's data), **Start the task** (in progress), **Settle** (moves the task by the outcome of the run's human step),
@@ -393,7 +398,7 @@ same actions as the buttons. Dragging between stages is refused with why: only a
 |---|---|---|---|
 | 1 | The base: the task model, the tracker port, the in-memory adapter, the conformance suite, the projection store; `.factory/tasks.toml` and `actions.toml` with `check`; the catalog's actions; `factory task` over the port | F-75 | — |
 | 2 | The first provider: GitHub Issues, `setup`; then the `commands` adapter and Jira on the same suite | F-76, F-80 | 1 |
-| 3 | Actions as flows in the engine: `backlog.act`, light flows, the task blocks, the `review` and `task-apply` flows, `department` on flows | F-79 | 1 |
+| 3 | Actions as flows in the engine: `actions.act`, light flows, the task blocks, the `review` and `task-apply` flows, `department` on flows | F-79 | 1 |
 | 4 | Feeds: FeedWorkflow, pull and reconcile, the webhook route for push, settings and their view | F-81 | 2 |
 | 5 | The move job; this repo's backlog moved and tagged; FamilyOffice moved | F-77 | 2, 3 |
 | 6 | The board: Board, List, Plan, filters, the detail drawer, Run ▸, the Tasks settings page; Desk, CLI and API | F-78 | 3, 4, 5, F-74 (readings, API) |
