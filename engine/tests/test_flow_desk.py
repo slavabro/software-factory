@@ -55,7 +55,7 @@ if args[:2] == ["pr", "create"]:
 elif args[:2] == ["pr", "list"]:
     branches = [json.loads(l)[5] for l in open(log) if json.loads(l)[:2] == ["pr", "create"]]
     print(json.dumps([{"number": 7, "title": "t", "url": "https://github.com/o/demo/pull/7", "headRefName": b,
-                       "isDraft": False} for b in branches]))
+                       "isDraft": False, "createdAt": "2026-11-29T08:00:00Z"} for b in branches]))
 elif args[:2] == ["run", "list"]:
     print("[]")
 """
@@ -269,7 +269,8 @@ class FlowRenderTest(unittest.TestCase):
 
     def test_an_open_pr_replaces_the_menu_and_no_form_means_read_only(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        prs = Reading((PR(7, "t", "https://x/7", "factory/sdlc-feature-build-model-20261129-1", False),), 0.0)
+        prs = Reading((PR(7, "t", "https://x/7", "factory/sdlc-feature-build-model-20261129-1", False,
+                       "2026-11-29T08:00:00Z"),), 0.0)
         html = pages.flow_page(settings, view(), prs, form="tok")
         self.assertIn("change open", html)
         self.assertIn("PR #7", html)

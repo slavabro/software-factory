@@ -183,11 +183,13 @@ def came_from(referer: str | None, scheme: str, host: str | None) -> str:
     return parts.path + (f"?{parts.query}" if parts.query else "")
 
 
-def counted(settings: EngineSettings, project_id: str) -> dict[str, int] | None:
-    """A project's board counts (sfactory/board.py), or None when it keeps no tasks in a tracker."""
+def counted(settings: EngineSettings, project_id: str) -> overview.Tasks | None:
+    """A project's board counts (sfactory/board.py) and its tasks' titles, or None when it keeps no tasks in a
+    tracker."""
     if not backlog.has_tracker(settings, project_id):
         return None
-    return dict(backlog.board(settings, project_id, factory_board.Filters()).board.counts)
+    board = backlog.board(settings, project_id, factory_board.Filters()).board
+    return overview.Tasks(dict(board.counts), {c.task.key: c.task.title for c in board.cards})
 
 
 class EngineDown(Exception):
@@ -367,9 +369,15 @@ class Desk:
             answered = ops.answered(settings, days=1)
         except OSError:
             answered = []
+        try:
+            runs, runs_error = runlog.started_since(overview.since_trend()), ""
+        except Exception as e:  # noqa: BLE001 — a run log that can't be read is said where runs show, never a dead page
+            runs, runs_error = [], _short(e)
         return overview.Reads(
             live=live, github=github, waiting=self.waiting(), answered_today=overview.answered_today(answered, settings),
-            runs=runlog.started_since(overview.since_trend()), open_runs=runlog.open_runs(),
+            runs=runs, runs_error=runs_error,
+            running={name: self.readings.ask("flow.runs", name, partial(ops.open_flow_runs, settings, name))
+                     for name in projects},  # each project's open runs, named, as the production console reads them
             ci={name: self.readings.ask("ci.snapshot", name, partial(ops.ci_snapshot, settings, name))
                 for name in projects},  # the engine's projects (ops.ci_projects, without reading each repo again)
             costs=self.readings.ask("costs", "costs", lambda: ops.costs_view(settings)),
@@ -535,8 +543,7 @@ class Desk:
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read))
         if path in ("/production", "/production/project"):
-            prod = production.read(settings, self.readings, lambda project, env: self.on_engine(
-                settings, lambda c: production.rollout_run(c, project, env), READ_TIMEOUT, "reads"))
+            prod = self.production_read(settings)
             fleet = ops.fleet(settings)
             machines = {m.id: m.label for m in fleet}
             if path == "/production":

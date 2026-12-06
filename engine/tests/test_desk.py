@@ -139,7 +139,7 @@ class RenderTest(unittest.TestCase):
         live = pages.Live(snapshot((schedule(True, note=SCRIPT),)), pollers={"b1": NOW})
         runs = [flow_run("failed", task=SCRIPT), flow_run(None, task=SCRIPT, event=SCRIPT)]
         gh = repos.RepoGitHub(repos.Reading(repos.CI("failing", "abc", "https://x/1", (SCRIPT,)), 1.0),
-                              repos.Reading((repos.PR(7, SCRIPT, "https://x/7", "factory/qa/x", False),), 1.0))
+                              repos.Reading((repos.PR(7, SCRIPT, "https://x/7", "factory/qa/x", False, "2026-11-18T08:00:00Z"),), 1.0))
         reads = overview.Reads(live, github={"/r/demo": gh}, runs=runs, now=NOW.timestamp())
         for html in (overview.page(self.settings, reads, "f"),
                      pages.projects(self.settings, live, {"/r/demo": gh}, {}),
@@ -277,8 +277,10 @@ class GitHubReadTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_only_factory_branches_are_factory_prs(self):
-        rows = [{"number": 1, "title": "t", "url": "u", "headRefName": "factory/upgrade-1", "isDraft": False},
-                {"number": 2, "title": "t", "url": "u", "headRefName": "feature/x", "isDraft": False}]
+        rows = [{"number": 1, "title": "t", "url": "u", "headRefName": "factory/upgrade-1", "isDraft": False,
+                 "createdAt": "2026-11-18T08:00:00Z"},
+                {"number": 2, "title": "t", "url": "u", "headRefName": "feature/x", "isDraft": False,
+                 "createdAt": "2026-11-18T08:00:00Z"}]
         with mock.patch.object(repos, "run_gh", return_value=rows):
             self.assertEqual([p.number for p in repos.read_prs(self.root)], [1])
 

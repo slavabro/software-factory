@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
-from engine import delivery, ops, schedules
+from engine import delivery, ops, readings, schedules
 from engine.desk import overview, pages, repos
 from engine.factory import ci_model, runlog
 from engine.readings import Reading
@@ -86,6 +86,22 @@ def ci(*pipes: Any, stuck: tuple[Any, ...] = (), online: int = 0, busy: int = 0)
 def reads(**kw: Any) -> overview.Reads:
     live = kw.pop("live", None) or pages.Live(snap(), pollers={"b1": NOW})
     return overview.Reads(live=live, now=NOW.timestamp(), **kw)
+
+
+def now_run(id_: str, step: str = "Apply the change", since: float = 600, **kw: Any) -> ops.FlowRunNow:
+    """An open run as ops.open_flow_runs names it: its step `since` seconds ago."""
+    fields = dict(id=id_, process="qa", flow="QA", target="project", subject="", step=step, waits_for_you=False,
+                  since=(NOW - timedelta(seconds=since)).isoformat(), step_id="apply")
+    return ops.FlowRunNow(**{**fields, **kw})
+
+
+def running(*runs_: ops.FlowRunNow) -> dict[str, Reading[Any]]:
+    return {"local/demo": Reading(list(runs_), NOW.timestamp())}
+
+
+def tasks(**counts: int) -> Reading[Any]:
+    return Reading(overview.Tasks({"open": 0, "waits": 0, "blocked": 0, "by_hand": 0, "in_flow": 0, **counts}),
+                   NOW.timestamp())
 
 
 def gh(state: str) -> repos.RepoGitHub:
@@ -193,7 +209,7 @@ class PageTest(unittest.TestCase):
         self.assertIn(">#7</a>", html)
 
     def test_quick_actions_go_through_their_confirm_page_or_form_and_only_with_a_form(self):
-        r = reads(backlog={"local/demo": Reading({"open": 3, "waits": 1, "blocked": 0}, NOW.timestamp())})
+        r = reads(backlog={"local/demo": tasks(open=3, waits=1)})
         html = overview.quick_actions(r, SETTINGS, "f")
         self.assertTrue(html.startswith('<section class="card" id="actions">'))  # the one boxed part: you act from it
         self.assertIn("<dt>Unattended runs</dt>", html)  # each beside what it changes now
@@ -210,7 +226,7 @@ class PageTest(unittest.TestCase):
 
     def test_the_projects_table_says_each_cell_in_words(self):
         r = reads(github={"/r/demo": gh("passing")}, production=prod(product(None)),
-                  backlog={"local/demo": Reading({"open": 3, "waits": 1, "blocked": 2}, NOW.timestamp())},
+                  backlog={"local/demo": tasks(open=3, waits=1, blocked=2)},
                   ci=ci(pipe("running", (job("queued", 120),))))
         html = overview.projects_html(r, SETTINGS)
         self.assertIn("<span>Passing</span>", html)
@@ -248,12 +264,12 @@ class FlowOfWorkTest(unittest.TestCase):
 
     def test_each_stage_counts_what_sits_in_it_and_the_longest_wait_is_marked(self):
         waiting = [{"run": "rv-1", "since": (NOW - timedelta(days=2)).isoformat()}]
-        working = run(None, 0.5, id="ap-1", steps=[step("apply", 600, None)])
-        at_decision = run(None, 50, id="rv-1", process="review", steps=[step("review", 2 * 86400, None)])
+        working = now_run("ap-1")
+        at_decision = now_run("rv-1", "Approve the review", 2 * 86400, waits_for_you=True)
         pr = repos.PR(7, "t", "https://x/7", "factory/x", False, (NOW - timedelta(hours=5)).isoformat())
-        r = reads(waiting=waiting, open_runs=[at_decision, working],
+        r = reads(waiting=waiting, running=running(at_decision, working),
                   github={"/r/demo": repos.RepoGitHub(gh("passing").ci, Reading((pr,), 1.0))},
-                  backlog={"local/demo": Reading({"open": 9, "blocked": 2, "by_hand": 0, "in_flow": 1}, 1.0)},
+                  backlog={"local/demo": tasks(open=9, blocked=2, in_flow=1)},
                   ci=ci(pipe("queued", (job("queued", 240),)), online=2, busy=2))
         html = overview.flow_html(r)
         self.assertIn("Work has waited longest at waiting for you: 2 days.", html)
@@ -261,10 +277,10 @@ class FlowOfWorkTest(unittest.TestCase):
         self.assertEqual(html.count('data-state="bottleneck"'), 1)
         self.assertIn("9 <span", self.stage(html, "Backlog"))
         self.assertIn("2 blocked", self.stage(html, "Backlog"))
-        running = self.stage(html, "Running")  # the run at a decision is counted where it waits, not here
-        self.assertIn('1 <span class="note">run</span>', running)
-        self.assertIn("1 at apply", running)
-        self.assertIn("the oldest open 5 h", self.stage(html, "Factory PRs"))
+        running_ = self.stage(html, "Running")  # the run at a decision is counted where it waits, not here
+        self.assertIn('1 <span class="note">run</span>', running_)
+        self.assertIn("1 at Apply the change", running_)  # the step's name, never its id
+        self.assertIn("the oldest ready for review open 5 h", self.stage(html, "Factory PRs"))
         ci_html = self.stage(html, "CI")
         self.assertIn('1 <span class="note">queued</span>', ci_html)
         self.assertIn("the longest wait 4 min", ci_html)
@@ -272,13 +288,11 @@ class FlowOfWorkTest(unittest.TestCase):
 
     def test_a_run_in_a_step_past_twice_its_usual_is_slow(self):
         history = [run("ok", 20 + i, id=f"ap-{i}", steps=[step("apply", 3600 * (20 + i), 60)]) for i in range(3)]
-        slow = run(None, 0.5, id="ap-9", steps=[step("apply", 600, None)])
-        html = overview.flow_html(reads(runs=history, open_runs=[slow]))
-        running = self.stage(html, "Running")
-        self.assertIn("<span>1 slow</span>", running)
-        self.assertIn("apply for 10 min, usually 1 min", running)
-        quick = overview.flow_html(reads(runs=history, open_runs=[run(None, 0.5, id="ap-8",
-                                                                      steps=[step("apply", 90, None)])]))
+        html = overview.flow_html(reads(runs=history, running=running(now_run("ap-9"))))
+        stage = self.stage(html, "Running")
+        self.assertIn("<span>1 slow</span>", stage)
+        self.assertIn("Apply the change for 10 min, usually 1 min", stage)
+        quick = overview.flow_html(reads(runs=history, running=running(now_run("ap-8", since=90))))
         self.assertNotIn("slow", self.stage(quick, "Running"))
 
     def test_ci_stuck_and_waiting_are_said_in_the_stage_the_finding_and_needs_you(self):
@@ -308,10 +322,136 @@ class FlowOfWorkTest(unittest.TestCase):
             delivery.Next("production", "unknown", "not read yet"),)))))
         self.assertIn("1 can’t tell yet", self.stage(unread, "Release"))  # never "up to date" when it can't tell
 
+    def test_a_product_reads_as_its_worst_instance_the_production_pages_way(self):
+        stale = Reading(SimpleNamespace(state="healthy", says=""), NOW.timestamp() - 3600,
+                        reader=readings.READERS["instance.health"])
+        old = SimpleNamespace(instance=SimpleNamespace(environment="production"), health=stale, running=None)
+        p = SimpleNamespace(project="local/demo", label="demo", instances=(old,), problem="", next=())
+        self.assertEqual(overview.product_health(p), "unknown")  # a stale reading can't say it is healthy
+        degraded, down = product("degraded"), product("down")
+        both = SimpleNamespace(**{**vars(down), "instances": degraded.instances + down.instances})
+        self.assertEqual(overview.product_health(both), pages.serving_state(both.instances))
+        self.assertEqual(overview.product_health(both), "down")
+
     def test_with_nothing_anywhere_it_says_so_and_marks_no_stage(self):
         html = overview.flow_html(reads())
         self.assertIn("Nothing is waiting anywhere.", html)
         self.assertNotIn('data-state="bottleneck"', html)
+
+
+class UnreadTest(unittest.TestCase):
+    """A read that failed says so, with why; one that hasn't come back says it is being read; a part read from some
+    projects only says how many: never a zero the page doesn't know."""
+
+    def stage(self, html: str, name: str) -> str:
+        return FlowOfWorkTest.stage(self, html, name)  # type: ignore[arg-type]
+
+    def two(self, first: Reading[Any], second: Reading[Any]) -> dict[str, Reading[Any]]:
+        return {"local/demo": first, "local/other": second}
+
+    def test_every_stage_says_it_couldnt_read_with_why(self):
+        down = Reading(error="gh: HTTP 502")
+        r = reads(backlog={"local/demo": Reading(error="tracker: 401")},
+                  github={"/r/demo": repos.RepoGitHub(gh("passing").ci, down)},
+                  ci={"local/demo": Reading(error="GitHub Actions: rate limited")},
+                  production=Reading(error="deploy record unreadable"),
+                  running={"local/demo": Reading(error="run log locked")})
+        html = overview.flow_html(r)
+        for name, why in (("Backlog", "tracker: 401"), ("Factory PRs", "gh: HTTP 502"), ("CI", "rate limited"),
+                          ("Release", "deploy record unreadable"), ("Production", "deploy record unreadable"),
+                          ("Running", "run log locked")):
+            stage = self.stage(html, name)
+            self.assertIn("<span>Couldn’t read</span>", stage, name)
+            self.assertIn(why, stage, name)
+            self.assertNotIn("Reading…", stage, name)
+        self.assertIn("Couldn’t read backlog, running, factory prs, ci, release, production.", html)
+        self.assertNotIn("Nothing is waiting anywhere", html)
+
+    def test_a_read_under_way_says_so_and_some_read_says_how_many(self):
+        html = overview.flow_html(reads(backlog={"local/demo": Reading()}))
+        self.assertIn("<span>Reading…</span>", self.stage(html, "Backlog"))
+        some = overview.flow_html(reads(
+            backlog=self.two(tasks(open=4), Reading(error="tracker: 401")),
+            ci={**ci(pipe("passed", ())), "local/other": Reading(error="rate limited")},
+            running={**running(now_run("a")), "local/other": Reading(error="locked")}))
+        self.assertIn("1 of 2 read", self.stage(some, "Backlog"))
+        self.assertIn("4 <span", self.stage(some, "Backlog"))
+        self.assertIn("1 of 2 read", self.stage(some, "CI"))
+        self.assertIn("1 of 2 read", self.stage(some, "Running"))
+
+    def test_a_run_log_that_cant_be_read_is_said_where_runs_show(self):
+        r = reads(runs_error="database is locked")
+        self.assertIn("The run log couldn’t be read, so the runs are unknown.", overview.finding(r, SETTINGS, []))
+        vitals = overview.vitals(r, SETTINGS, [])
+        self.assertIn("<span>Couldn’t read</span>", vitals)
+        self.assertIn("database is locked", vitals)
+        for tile in (overview.runs_trend(r, SETTINGS), overview.steps_trend(r)):
+            self.assertIn("<span>Couldn’t read</span>", tile)
+            self.assertIn("the run log: database is locked", tile)
+            self.assertNotIn("No ", tile)  # never "no run" when it can't tell
+        stage = FlowOfWorkTest.stage(self, overview.flow_html(  # type: ignore[arg-type]
+            reads(runs_error="database is locked", running=running(now_run("a")))), "Running")
+        self.assertIn("the run log couldn’t be read", stage)
+
+
+class RunCountTest(unittest.TestCase):
+    """The Overview counts runs the Runs page's way (pages.run_outcome)."""
+
+    def test_stopped_and_rejected_didnt_finish_and_a_refused_run_didnt_start(self):
+        day = [run("ok", 1), run("stopped", 2), run("rejected", 3), run("skipped", 4), run(None, 5)]
+        said = overview.finding(reads(runs=day), SETTINGS, [])
+        self.assertIn("5 runs in the last 24 h, 2 didn’t finish, 1 didn’t start, 1 still open.", said)
+        self.assertIn("2 didn’t finish, 1 didn’t start", overview.vitals(reads(runs=day), SETTINGS, []))
+        trend = overview.runs_trend(reads(runs=day), SETTINGS)
+        self.assertIn('class="dashed"', trend)  # didn't start: a shape of its own
+        self.assertIn("didn’t start</span>", trend)
+        page = pages.runs_page(SETTINGS, day)
+        self.assertIn("5 recent runs: 2 didn’t finish, 1 didn’t start, 1 still open.", page)
+
+    def test_a_run_waiting_for_you_or_the_spend_switch_waits_outside_running(self):
+        r = reads(waiting=[{"run": "d", "since": (NOW - timedelta(hours=1)).isoformat()}],
+                  running=running(now_run("w"), now_run("d", "Approve", waits_for_you=True),
+                                  now_run("h", "", 3 * 3600, held="spend", step_id="")))
+        html = overview.flow_html(r)
+        self.assertIn('1 <span class="note">run</span>', FlowOfWorkTest.stage(self, html, "Running"))  # type: ignore[arg-type]
+        waiting = FlowOfWorkTest.stage(self, html, "Waiting for you")  # type: ignore[arg-type]
+        self.assertIn('2 <span class="note">waiting</span>', waiting)
+        self.assertIn("1 run waits for the spend switch", waiting)
+        self.assertIn("the oldest has waited 3 h", waiting)
+
+    def test_running_and_drafts_take_no_part_in_the_longest_wait(self):
+        draft = repos.PR(8, "t", "https://x/8", "factory/y", True, (NOW - timedelta(days=9)).isoformat())
+        r = reads(running=running(now_run("old", since=30 * 86400)),
+                  github={"/r/demo": repos.RepoGitHub(gh("passing").ci, Reading((draft,), 1.0))},
+                  ci=ci(pipe("queued", (job("queued", 240),))))
+        html = overview.flow_html(r)
+        self.assertIn("Work has waited longest at ci: 4 min.", html)
+        self.assertIn('data-state="bottleneck"', FlowOfWorkTest.stage(self, html, "CI"))  # type: ignore[arg-type]
+
+    def test_a_run_on_a_task_is_named_by_its_title_and_its_project_when_there_are_several(self):
+        board = Reading(overview.Tasks({"open": 1}, {"7": "Export the ledger"}), NOW.timestamp())
+        one = overview.runs_trend(reads(runs=[run("ok", 1)], backlog={"local/demo": board}), SETTINGS)
+        self.assertIn(">Export the ledger</a>", one)
+        self.assertIn('<span class="note">QA · ', one)  # the flow's name, never its id
+        other = ops.RepoView("/r/other", "/r/other", "local/other", processes={})
+        several = overview.runs_trend(reads(runs=[run("ok", 1)], backlog={"local/demo": board},
+                                            live=pages.Live(snap(view(), other), pollers={"b1": NOW})), SETTINGS)
+        self.assertIn(">demo · Export the ledger</a>", several)
+
+    def test_the_day_charts_label_today_and_the_peak(self):
+        runs_ = [run("ok", 1)] + [run("ok", 48 + i, id=f"p{i}") for i in range(3)]
+        self.assertIn("Today 1 · the peak 3, Mon 16 Nov", overview.runs_trend(reads(runs=runs_), SETTINGS))
+        spend = overview.spend_trend(reads(costs=costs(4.0, [2.0, 9.0, 2.0])))
+        self.assertIn("Today $4.00 · the peak $9.00, Mon 2 Nov", spend)
+        self.assertNotIn("Today", overview.spend_trend(reads(costs=Reading(ops.CostsView(30, {}, 0.0, [], [], [], [], [], []),
+                                                                         NOW.timestamp()))))  # no day: no label
+
+    def test_a_day_is_the_engines_day(self):
+        late = run("ok", 10)  # 23:00 UTC the day before: already today in Tokyo
+        utc = overview.runs_trend(reads(runs=[late]), EngineSettings(time_zone="UTC"))
+        tokyo = overview.runs_trend(reads(runs=[late]), EngineSettings(time_zone="Asia/Tokyo"))
+        self.assertIn("Today 0", utc)
+        self.assertIn("Today 1", tokyo)
 
 
 STAGES = (("Backlog", "/backlog"), ("Running", "/runs"), ("Waiting for you", pages.INBOX),
@@ -326,9 +466,9 @@ class TrendsTest(unittest.TestCase):
         self.assertIn("didn’t finish</span>", html)  # the legend names the shape
 
     def test_time_per_step_says_which_took_the_most_and_counts_an_open_step_to_now(self):
-        runs = [run("ok", 3, steps=[step("check", 3 * 3600, 60), step("review", 3 * 3600 - 60, 540)])]
-        waiting = run(None, 1, id="rv", steps=[step("review", 3600, None)])
-        html = overview.steps_trend(reads(runs=runs, open_runs=[waiting]))
+        runs = [run("ok", 3, steps=[step("check", 3 * 3600, 60), step("review", 3 * 3600 - 60, 540)]),
+                run(None, 1, id="rv", steps=[step("review", 3600, None)])]
+        html = overview.steps_trend(reads(runs=runs))
         self.assertIn('review <span class="note">took the most, 99%</span>', html)
         self.assertIn("one still open", html)
         self.assertIn("too few to say what is usual", html)

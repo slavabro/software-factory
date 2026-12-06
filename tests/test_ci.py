@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 from sfactory import config  # noqa: E402
 from sfactory.ci import cli, control, github, graph, policy, providers, view, write  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
-from sfactory.ci.model import Health, Job, Kind, Pipeline, Runner, State  # noqa: E402
+from sfactory.ci.model import Health, Job, Kind, Pipeline, Runner, Snapshot, State, queue  # noqa: E402
 from sfactory.ci.providers import Provider  # noqa: E402
 from sfactory.ci.settings import CiSettings, CiSettingsError, hosted, parse, pool  # noqa: E402
 
@@ -655,6 +655,25 @@ class FmtTest(unittest.TestCase):
         self.assertEqual((fmt.plural(1, "step"), fmt.plural(2, "step"), fmt.plural(2, "entry", "entries")),
                          ("1 step", "2 steps", "2 entries"))
         self.assertEqual((fmt.share(1, 300), fmt.share(0, 0), fmt.share(61, 100)), ("<1%", "—", "61%"))
+
+
+class QueueTest(unittest.TestCase):
+    def test_it_counts_each_job_waiting_for_a_runner_and_the_longest_wait_across_projects(self):
+        waits = pipe("1", State.QUEUED, [job("a", State.QUEUED, created=NOW - 240, started=None, finished=None),
+                                         job("b", State.PASSED)])
+        unread = Pipeline("2", "Lint", State.QUEUED, "main", "abc", "push", "t", NOW - 900, None)  # its jobs not read
+        going = pipe("3", State.RUNNING, [job("c", State.RUNNING, finished=None)])
+        one = Snapshot("a", "github", (), "", "", True, pipelines=(waits, going),
+                       health={"pool": Health("pool", True, "", online=3, busy=1)})
+        other = Snapshot("b", "github", (), "", "", True, pipelines=(unread,))
+        q = queue([one, other], NOW)
+        self.assertEqual((q.waiting, q.longest, q.running, q.stuck, q.free, q.online), (2, 900.0, 1, 0, 2, 3))
+        self.assertEqual(queue([], NOW).longest, None)
+
+    def test_a_runs_wait_is_its_longest_jobs(self):
+        p = pipe(jobs=[job("a", created=NOW - 600, started=NOW - 590), job("b", created=NOW - 600, started=NOW - 480)])
+        self.assertEqual(p.waited(NOW), 120.0)
+        self.assertEqual(pipe(jobs=[]).waited(NOW), 0.0)
 
 
 class PoolAndHostedTargetsTest(unittest.TestCase):

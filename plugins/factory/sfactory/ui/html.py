@@ -74,16 +74,20 @@ def planned(title: str, fills: str, owner_html: str) -> str:
 
 
 def bars(values: Sequence[float], label: str, last: str = "", hollow: Sequence[float] = (), wide: bool = False,
-         now: bool = True) -> str:
+         now: bool = True, dashed: Sequence[float] = ()) -> str:
     """A small run of bars on one scale, oldest first, the last one in the heaviest ink (today, the newest; `now`
     False: none is, and every solid bar takes the ink): a figure's recent history beside it. `hollow`, when given, is a second part of each bar drawn
     outlined on top of the solid one (didn't finish on top of finished; the wait for a runner on top of the run): the
-    two read apart by shape, never by colour. `label` says what they are to a screen reader; `last` names the last
-    bar (`legend` says what solid and hollow are). `wide`: the bars fill their window (a trend), else they sit beside a
+    two read apart by shape, never by colour; `dashed`, a third part outlined in dashes on top of both (runs that
+    didn't start). `label` says what they are to a screen reader; `last` labels the chart directly (today's value,
+    the peak) under it (`legend` says what solid, hollow and dashed are). `wide`: the bars fill their window (a trend), else they sit beside a
     figure."""
     if not values:
         return ""
-    tops = [v + (hollow[i] if i < len(hollow) else 0.0) for i, v in enumerate(values)]
+    def at(part: Sequence[float], i: int) -> float:
+        return part[i] if i < len(part) else 0.0
+
+    tops = [v + at(hollow, i) + at(dashed, i) for i, v in enumerate(values)]
     top = max(tops) or 1.0
     w, h = (300, 64) if wide else (140, 28)
     gap = 2
@@ -97,11 +101,13 @@ def bars(values: Sequence[float], label: str, last: str = "", hollow: Sequence[f
         x, solid = i * (bar + gap), height(v)
         cls = ' class="now"' if now and i == len(values) - 1 else ""
         rects.append(f'<rect x="{x:.1f}" y="{h - solid:.1f}" width="{bar:.1f}" height="{solid:.1f}"{cls}/>')
-        extra = hollow[i] if i < len(hollow) else 0.0
-        if extra:
-            out = max(extra / top * h, 2)
-            rects.append(f'<rect class="hollow" x="{x + .5:.1f}" y="{h - solid - out + .5:.1f}" width="{bar - 1:.1f}" '
-                         f'height="{out - 1:.1f}"/>')
+        y = h - solid
+        for cls_, part in (("hollow", hollow), ("dashed", dashed)):
+            if extra := at(part, i):
+                out = max(extra / top * h, 2)
+                y -= out
+                rects.append(f'<rect class="{cls_}" x="{x + .5:.1f}" y="{y + .5:.1f}" width="{bar - 1:.1f}" '
+                             f'height="{out - 1:.1f}"/>')
     kind = ("bars" + (" wide" if wide else "") + ("" if now else " ink"))
     return (f'<svg class="{kind}" viewBox="0 0 {w} {h}" preserveAspectRatio="none" role="img" '
             f'aria-label="{e(label)}">{"".join(rects)}</svg>' + (f'<span class="note">{e(last)}</span>' if last else ""))
@@ -361,19 +367,21 @@ svg.bars rect{fill:var(--track)}
 svg.bars rect.now{fill:var(--ink)}
 svg.bars.ink rect{fill:var(--ink)}
 svg.bars rect.hollow{fill:none;stroke:var(--ink);stroke-width:1;vector-effect:non-scaling-stroke}
+svg.bars rect.dashed{fill:none;stroke:var(--ink);stroke-width:1;stroke-dasharray:3 2;vector-effect:non-scaling-stroke}
 .legend{display:flex;flex-wrap:wrap;gap:var(--space-xs) var(--space-m)}
 .legend .key{display:inline-flex;align-items:center;gap:var(--space-xs)}
 .swatch{display:inline-block;width:10px;height:10px;background:var(--track)}
 .swatch.now{background:var(--ink)}
 .swatch.hollow{background:none;border:1px solid var(--ink)}
+.swatch.dashed{background:none;border:1px dashed var(--ink)}
 ul.shares{list-style:none;padding:0;margin:var(--space-xs) 0;display:grid;
 grid-template-columns:minmax(8em,max-content) minmax(60px,1fr) max-content;gap:var(--space-xs) var(--space-s);align-items:center}
 ul.shares li{display:contents}
 .share-name{overflow-wrap:anywhere}
 svg.share{width:100%;height:8px;display:block}
 svg.share rect{fill:var(--ink)}
-ol.rail{list-style:none;padding:0;margin:var(--space-s) 0 var(--space-l);display:grid;
-grid-template-columns:repeat(auto-fit,minmax(120px,1fr));border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+ol.rail{list-style:none;padding:0;margin:var(--space-s) 0 var(--space-l);display:grid;grid-auto-flow:column;
+grid-auto-columns:minmax(0,1fr);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
 .rail-stage{position:relative;padding:var(--space-s) var(--space-m) var(--space-m) 0;min-width:0}
 .rail-stage+.rail-stage{padding-left:var(--space-m);border-left:1px solid var(--border)}
 .rail-stage+.rail-stage::before{content:"›";position:absolute;left:-0.35em;top:var(--space-s);background:var(--bg);color:var(--muted);
@@ -394,14 +402,20 @@ section.card h2{font-size:var(--size-body)}
 """ + status.MARK_CSS + """
 @media (max-width:900px){
 .split{grid-template-columns:minmax(0,1fr)}
+ol.rail{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr))}
+.rail-stage:nth-child(4n+1){padding-left:0;border-left:0}
+.rail-stage:nth-child(4n+1)::before{content:none}
+.rail-stage:nth-child(n+5){border-top:1px solid var(--border)}
 }
 @media (max-width:640px){
 .tiles.two{grid-template-columns:minmax(0,1fr)}
+ul.shares{grid-template-columns:minmax(0,max-content) minmax(60px,1fr);row-gap:0}
+ul.shares li>.note{grid-column:2;margin-bottom:var(--space-xs)}
 .stats{grid-template-columns:1fr 1fr}
 ol.rail{grid-template-columns:1fr}
 .rail-stage,.rail-stage+.rail-stage{padding:var(--space-s) 0;border-left:0}
 .rail-stage+.rail-stage{border-top:1px solid var(--border)}
-.rail-stage+.rail-stage::before{content:"↓";left:auto;right:0}
+.rail-stage+.rail-stage::before,.rail-stage+.rail-stage:nth-child(4n+1)::before{content:"↓";left:auto;right:0}
 .stat,.stat+.stat{padding:10px 8px 10px 0;border-left:0}
 dl.facts{grid-template-columns:1fr;gap:0}
 dl.facts dd{margin-bottom:8px}

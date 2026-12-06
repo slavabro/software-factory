@@ -35,6 +35,7 @@ import tomllib
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from factory_runtime.temporal import TemporalSettings
 from engine.factory import install
@@ -103,6 +104,14 @@ class EngineSettings:
     state: Path = field(default_factory=default_state)
     feed_pull_seconds: int = 60  # a feed's defaults (not keys of the file)
     feed_reconcile_seconds: int = 3600
+
+    @property
+    def zone(self) -> ZoneInfo:
+        """The engine's time zone, where "today" and a day begin on its pages (UTC when time_zone names none)."""
+        try:
+            return ZoneInfo(self.time_zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            return ZoneInfo("UTC")
 
     @property
     def listen_host(self) -> str:

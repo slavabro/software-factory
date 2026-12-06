@@ -10,6 +10,7 @@ policy, the stuck rules, the pipeline graph, the CLI and the Desk — reads only
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -122,6 +123,11 @@ class Pipeline:
             return None
         return max(0.0, self.updated - self.created)
 
+    def waited(self, now: float) -> float:
+        """The longest any of its jobs waited for a runner (to now while one still waits); 0 when none did or its
+        jobs weren't read."""
+        return max((w for j in (self.jobs or ()) if (w := j.waited(now)) is not None), default=0.0)
+
 
 @dataclass(frozen=True)
 class Stuck:
@@ -157,3 +163,36 @@ class Snapshot:
     error: str = ""
     views: dict = field(default_factory=dict)  # pipeline id → its meaning (sfactory/ci/view.py View), for those read
     fields: dict = field(default_factory=dict)  # the project's [ci] as a settings form shows it (sfactory/ci/write.py)
+
+
+@dataclass(frozen=True)
+class Queue:
+    """CI across snapshots now: jobs waiting for a runner and the longest wait, runs going, stuck jobs, and the own
+    runners online and free."""
+
+    waiting: int = 0
+    longest: float | None = None
+    running: int = 0
+    stuck: int = 0
+    free: int = 0  # own runners online and idle
+    online: int = 0
+
+
+def queue(snapshots: Iterable[Snapshot], now: float) -> Queue:
+    """What waits for a runner across these snapshots: each queued job (a queued run whose jobs weren't read waits as
+    one), how long the longest has, runs going, stuck jobs, and runners free of those online."""
+    waits: list[float] = []
+    running = stuck = free = online = 0
+    for snap in snapshots:
+        for pipe in snap.pipelines:
+            if pipe.state is State.RUNNING:
+                running += 1
+            queued = [j for j in (pipe.jobs or ()) if j.state is State.QUEUED]
+            if queued:
+                waits += [w for j in queued if (w := j.waited(now)) is not None]
+            elif pipe.state is State.QUEUED and pipe.created is not None:
+                waits.append(max(0.0, now - pipe.created))
+        stuck += len(snap.stuck)
+        online += sum(h.online for h in snap.health.values())
+        free += sum(max(0, h.online - h.busy) for h in snap.health.values())
+    return Queue(len(waits), max(waits, default=None), running, stuck, free, online)

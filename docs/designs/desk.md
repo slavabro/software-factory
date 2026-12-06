@@ -118,16 +118,23 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
 
 - **Flow of work** is the bottleneck view. Each stage counts what sits in it now and says how long its oldest item
   has been there; where a stage has no age to tell (the backlog, a release) it says what it holds. One stage is
-  marked ◆ **Longest wait**: the one whose oldest item has waited longest, so the eye goes to where work piles up.
+  marked ◆ **Longest wait**: of the stages where work waits for someone (Waiting for you, CI's queue, PRs ready for
+  review; never Running or a draft PR, which are being worked on), the one whose oldest item has waited longest, so
+  the eye goes to where work piles up.
   A stage with something that won't move by itself is marked ! **Stuck** (a CI job nothing can take, a product down,
-  a release held). The sources: the boards' counts (Backlog), the run log's open runs and their open step (Running),
-  the Inbox (Waiting for you), the factory's open PRs (`gh`), each project's CI snapshot (sfactory/ci: queued jobs,
+  a release held). The sources: the boards' counts (Backlog), each project's open runs named by their flow and step
+  (`ops.open_flow_runs`, the production console's reader: Running), the Inbox and the runs held by the spend switch
+  (Waiting for you: a run at a decision or held is counted there, not in Running), the factory's open PRs (`gh`), each project's CI snapshot (sfactory/ci: queued jobs,
   how long each has waited, stuck jobs, runners free), delivery's decision for each environment (engine/delivery.py:
   ships, waits, rolling, held), each product's health (Production). On a phone the rail stacks, ↓ between stages.
 - **A step is slow** when the run has been in it more than twice its usual (the median of that step's finished
   attempts in 14 days, from three or more); the Running stage names the slowest open step and its usual.
-- **Trends** are small multiples on one row, each a tile with its finding as its fact and its page as its title:
-  runs per day (finished solid, didn't finish hollow: a shape, not a colour), spend per day (today darkest), CI
+- **Runs are counted one way** on every page (`pages.run_outcome`, beside the result marks): finished (ok, approved),
+  didn't finish (failed, stopped, rejected, interrupted, no answer, its cost cap), didn't start (refused at its start)
+  and still open.
+- **Trends** are small multiples, two by two, each a tile with its finding as its fact and its page as its title, a
+  day chart labelled with today's value and the peak, its days the engine's (`time_zone`): runs per day (finished
+  or open solid, didn't finish hollow, didn't start dashed: shapes, not colours), spend per day (today darkest), CI
   minutes per run across projects (the newest 20: the wait for a runner hollow, the run solid), and time per step
   (a sorted bar per step: the share of flow time in 14 days, with its runs and usual). A chart drawn from fewer than
   three points says how few instead of a line.
@@ -153,9 +160,11 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
 - **Reads**: every slow read is a reading (platform.md §5) kept behind the page and made as the Desk starts (`warm`):
   CI and PRs, each project's CI snapshot (its queue, stuck jobs, runners), production with each environment's next
   release decided (its rollout runs read from the engine, behind the page), the costs, each project's backlog counts. The Overview never waits for one it has not got
-  yet (`Kept.ask`): that window says "Reading…" and fills in when its live region is read again. The run log (14 days, and every open run) and the
-  action log are local files. A read that fails says "Couldn't read" with its reason in its window; the rest of the
-  page stands.
+  yet (`Kept.ask`): that window says "Reading…" and fills in when its live region is read again; each project's open
+  runs are a reading too. The run log's 14 days and the action log are local files. A read that fails says "Couldn't
+  read" with its reason where its figure would be, never a zero; a part read from only some projects says "N of M
+  read". A run log that can't be read is said in the finding, the vitals, Running and the run trends; the rest of
+  the page stands.
 - **Live**: the finding, the vitals and the windows' read-only parts are live regions; forms never move under a
   click.
 

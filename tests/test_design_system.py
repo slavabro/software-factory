@@ -125,6 +125,10 @@ class DesignSystemTest(unittest.TestCase):
         self.assertIn("svg.bars rect.hollow{fill:none;stroke:var(--ink)", ui.CSS)  # an outline, in the same ink
         self.assertIn('<span class="swatch hollow"', ui.legend(("now", "finished"), ("hollow", "didn’t finish")))
         self.assertNotIn('class="now"', ui.bars([1, 2], "x", now=False))
+        third = ui.bars([3, 1], "runs", hollow=[1, 0], dashed=[0, 2], wide=True)  # a third part: dashed, on top
+        self.assertEqual(third.count('class="dashed"'), 1)
+        self.assertIn("svg.bars rect.dashed{fill:none;stroke:var(--ink);stroke-width:1;stroke-dasharray", ui.CSS)
+        self.assertIn('<span class="swatch dashed"', ui.legend(("dashed", "didn’t start")))
         self.assertEqual(ui.bars([], "x"), "")
 
     def test_parts_of_a_whole_are_sorted_bars_never_a_pie(self):
@@ -132,6 +136,8 @@ class DesignSystemTest(unittest.TestCase):
         self.assertLess(out.index("review"), out.index("check"))  # largest first
         self.assertIn('<rect width="100.0"', out)
         self.assertIn('<rect width="11.1"', out)  # each against the largest
+        phone = ui.CSS.split("@media (max-width:640px)")[1]
+        self.assertIn("ul.shares li>.note{grid-column:2", phone)  # on a phone the note goes under its bar
 
     def test_a_rail_reads_left_to_right_and_stacks_on_a_phone(self):
         out = ui.rail([ui.Stage("Backlog", "/backlog", "9"), ui.Stage("CI", "/ci", "2", "queued", ui.mark("stuck"))],
@@ -141,7 +147,10 @@ class DesignSystemTest(unittest.TestCase):
         phone = ui.CSS.split("@media (max-width:640px)")[1]
         self.assertIn("ol.rail{grid-template-columns:1fr}", phone)
         self.assertIn('content:"↓"', phone)
-        self.assertIn(".split{grid-template-columns:minmax(0,1fr)}", ui.CSS.split("@media (max-width:900px)")[1])
+        mid = ui.CSS.split("@media (max-width:900px)")[1].split("}\n}")[0]
+        self.assertIn(".split{grid-template-columns:minmax(0,1fr)}", mid)
+        self.assertIn("repeat(4,minmax(0,1fr))", mid)  # wraps four to a row, the first of each without an arrow
+        self.assertIn(".rail-stage:nth-child(4n+1)::before{content:none}", mid)
 
     def test_a_wait_reads_at_the_precision_a_decision_needs(self):
         self.assertEqual([fmt.age(s) for s in (None, 40, 720, 5 * 3600, 3 * 86400)],

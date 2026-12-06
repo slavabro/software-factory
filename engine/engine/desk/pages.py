@@ -17,7 +17,7 @@ from pathlib import Path
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from engine import delivery, ops, production, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
@@ -112,10 +112,7 @@ def live_region(region: str, every: float, body: str) -> str:
 
 
 def zone(settings: EngineSettings) -> ZoneInfo:
-    try:
-        return ZoneInfo(settings.time_zone)
-    except (ZoneInfoNotFoundError, ValueError):
-        return ZoneInfo("UTC")
+    return settings.zone
 
 
 def when(dt: datetime | None, settings: EngineSettings) -> str:
@@ -660,11 +657,9 @@ def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
 def runs_page(settings: EngineSettings, flow_runs: list[Any]) -> str:
     """Every project's latest flow runs, from the run log."""
     older = info(f"The latest {RECENT_RUNS}, newest first. Each run's steps, spend and log are on its page.")
-    failed = sum(1 for r in flow_runs if r.ended and r.result not in ("ok", "approved"))
-    open_ = sum(1 for r in flow_runs if not r.ended)
-    finding = (f"{plural(len(flow_runs), 'recent run')}: " + ", ".join(x for x in (
-        f"{failed} did not finish well" if failed else "", f"{open_} still open" if open_ else "") if x)
-        or f"{plural(len(flow_runs), 'recent run')}, all finished well") if flow_runs else ""
+    said = tally_words(run_tally(flow_runs))
+    finding = ((f"{plural(len(flow_runs), 'recent run')}: " + ", ".join(said) if said
+                else f"{plural(len(flow_runs), 'recent run')}, all finished well") if flow_runs else "")
     body = (lede(e(finding.rstrip(": ")) + ".") if finding else "") + part("Flow runs", flow_runs_html(flow_runs, settings), older)
     return layout("Runs", "/runs", settings, None, body)
 
@@ -792,6 +787,35 @@ RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "faile
                 "interrupted": ("interrupted", "Interrupted"), "budget": ("stopped", "Cost cap reached"),
                 "skipped": ("skipped", "Skipped")}  # a step: its `when` wasn't set
 RUN_RESULT_MARKS = {**RESULT_MARKS, "skipped": ("skipped", "Didn’t start")}  # a run: refused at its start, says why
+RUN_FINISHED = frozenset({"ok", "approved"})  # a run's results that are a finish; skipped didn't start; the rest didn't finish
+RUN_OUTCOMES = ("finished", "didnt_finish", "didnt_start", "open")  # how every page counts runs (run_outcome)
+
+
+def run_outcome(run: Any) -> str:
+    """How a run counts, the one way every page counts it: open (not ended), finished (ok, approved), didnt_start
+    (refused at its start, RUN_RESULT_MARKS' "Didn’t start") or didnt_finish (ended any other way: failed, stopped,
+    rejected, interrupted, no answer, its cost cap)."""
+    if not run.ended:
+        return "open"
+    if run.result in RUN_FINISHED:
+        return "finished"
+    return "didnt_start" if run.result == "skipped" else "didnt_finish"
+
+
+def run_tally(runs: list[Any]) -> dict[str, int]:
+    """How many runs of each outcome (RUN_OUTCOMES), every key present."""
+    out = dict.fromkeys(RUN_OUTCOMES, 0)
+    for r in runs:
+        out[run_outcome(r)] += 1
+    return out
+
+
+def tally_words(tally: dict[str, int]) -> list[str]:
+    """What a tally says beyond the runs that finished, in the order a reader looks: didn't finish, didn't start, still
+    open; empty when every run finished."""
+    return [x for x in (f"{tally['didnt_finish']} didn’t finish" if tally["didnt_finish"] else "",
+                        f"{tally['didnt_start']} didn’t start" if tally["didnt_start"] else "",
+                        f"{tally['open']} still open" if tally["open"] else "") if x]
 
 
 def face(entry: dict[str, Any]) -> str:
@@ -2592,8 +2616,9 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
 HEALTH_ORDER = ("down", "degraded", "unknown", "healthy")  # worst first: an environment is as healthy as its worst
 
 
-def serving_state(views: list[Any]) -> str:
-    """The environment's health, as its worst instance's: a reading that failed or is stale is unknown."""
+def serving_state(views: Any) -> str:
+    """The health of an environment or a product, as its worst instance's: a reading that failed or is stale is
+    unknown; "unchecked" when none has a health check. The Production pages and the Overview read it this one way."""
     states = ["unknown" if v.health.value is None or v.health.error or v.health.stale() else v.health.value.state
               for v in views if v.health is not None]
     if not states:
