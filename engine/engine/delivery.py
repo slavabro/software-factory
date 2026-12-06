@@ -46,9 +46,18 @@ class Next:
     tried: bool = False  # it already went out here (held): a person's release of it is "again"
 
 
-def _label(version: str, releases: list[Any]) -> tuple[str, str]:
-    got = next((r for r in releases if r.version == version), None)
-    return (got.label, got.title) if got else (version[:7], "")
+def names(p: production.ProductView) -> dict[str, tuple[str, str]]:
+    """Each known commit's (name, title) as every page says it: its PR when known, from the releases, then from the
+    record's rollouts. The one owner of how a release is named."""
+    out = {r.version: (r.label, r.title) for r in ((p.releases.value if p.releases else None) or [])}
+    for v in p.instances:
+        for r in (v.rollouts.value or []):
+            out.setdefault(r.version, (r.release, r.title))
+    return out
+
+
+def _label(version: str, known: dict[str, tuple[str, str]]) -> tuple[str, str]:
+    return known.get(version) or (version[:7], "")
 
 
 def decide(p: production.ProductView, now: float | None = None) -> list[Next]:
@@ -77,7 +86,7 @@ def _baked(p: production.ProductView, before: Any, releases: list[Any], now: flo
     if len(on) != 1 or "" in on:
         return "", f"{before.name} doesn't run one release on all its instances yet"
     version = on.pop()
-    label = _label(version, releases)[0]
+    label = _label(version, names(p))[0]
     run = (p.rollouts.get(before.name) or Reading()).value
     if run is not None and run.version == version and run.outcome in ("running", "failed", "stopped"):
         said = "is still rolling out" if run.outcome == "running" else f"didn't finish its rollout ({run.outcome})"
@@ -103,7 +112,7 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
     if run_r is not None and run is None and run_r.error:
         return Next(name, UNKNOWN, f"the engine can't be read: {_why(run_r)}")
     if run is not None and run.outcome == "running":
-        label, title = _label(run.version, releases)
+        label, title = _label(run.version, names(p))
         return Next(name, ROLLING, f"{label} is rolling out", run.version, label, title)
     if p.releases is None or p.releases.value is None:
         return Next(name, UNKNOWN, f"its releases can't be read: {_why(p.releases)}")
@@ -116,7 +125,7 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
         version, why = _baked(p, before, releases, now)
         if not version:
             return Next(name, NOTHING, why)
-    label, title = _label(version, releases)
+    label, title = _label(version, names(p))
     if any(v.rollouts.value is None for v in views):
         return Next(name, UNKNOWN, "its record can't be read", version, label, title)
     running = [v.running.version if v.running else "" for v in views]
