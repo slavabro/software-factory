@@ -88,7 +88,7 @@ Running it costs agent time: the spend switch is on while M1 runs, and the budge
 |---|---|---|
 | D-19 | **May the Desk carry an Inbox?** D-13 keeps day-to-day work off the Desk, and this asks for a UI | Yes, narrowly. The Desk gets one Inbox page: ideas in, decisions out, each idea's progress. Task boards, code review and agent terminals stay in GitHub, the editor and Orca. D-13 is otherwise unchanged |
 | D-20 | **Who owns the Telegram bot?** Today the tower session owns it, so answers arrive only while the tower runs | The engine owns it: always on, long polling (no inbound connection), and it answers inbox items directly from the numbered options. Free text and "do X" go to a Claude session (the tower) as today, which reads the same inbox |
-| D-21 | **Merge vs release on FamilyOffice.** Its deployer ships every merge to main within 5 minutes, so a production checkpoint after the merge can't stop anything | The Release process owns the release: the deployer ships a release tag, not main's head, and the tag is cut after the production yes. That's a FamilyOffice change landed by PR, inside F-19 |
+| D-21 | **Merge vs release on FamilyOffice.** Its deployer ships every merge to main within 5 minutes, so a production checkpoint after the merge can't stop anything | Decided 2026-12-06 as configurable CD: each environment's `gate` in `[deploy]` (auto or ask), shipped by the factory's delivery control; the deployer acts on the deployments it is sent (designs/deployments.md §4) |
 
 ## Done when
 

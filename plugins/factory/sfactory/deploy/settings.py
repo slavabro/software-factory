@@ -1,9 +1,10 @@
 """`[deploy]` in .factory.toml: a product's environments, their instances, where each runs, how it is checked, and the
-policy into each environment (docs/designs/deployments.md §3).
+policy into each environment (docs/designs/deployments.md §3). The policy's settings (release, gate, soak_minutes,
+replay_check) are declared, with their words, in policy.py.
 
     [deploy]
-    record = "github-deployments"   # where rollouts are read from: github-deployments | factory-engine
-    deployer = "polls"              # requests | polls: whether the product's deployer acts on requests it is sent
+    record = "github-deployments"   # where rollouts are read from and asked for: github-deployments | factory-engine
+    release = "merges"              # what becomes a release: each merge to the default branch that passes CI
     order = ["production"]          # the promotion order; each name has its table below
 
     [deploy.services]               # the parts of an instance; `data = true` for the ones that hold data
@@ -11,7 +12,7 @@ policy into each environment (docs/designs/deployments.md §3).
     db = { data = true }
 
     [deploy.environments.production]
-    gate = "auto"                   # auto | ask: the step into this environment
+    gate = "auto"                   # auto | ask: a release goes out by itself, or waits for a person's yes
     replay_check = "report"         # report | enforce (what the deployer does with a failing check)
     waves = [["default"]]           # instances in order; "*" is every instance not named before
     soak_minutes = 30               # healthy this long before the next wave starts
@@ -35,16 +36,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import policy
+
 RECORDS = ("github-deployments", "factory-engine")
-DEPLOYERS = ("polls", "requests")
-GATES = ("auto", "ask")
-CHECKS = ("report", "enforce")
 PLACE_KINDS = {"machine": {"machine"}, "kubernetes": {"cluster", "namespace"}, "cloud": {"provider", "service", "region"}}
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 RECORD_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")  # an environment's name in the record: a URL-safe word
-KEYS = {"record", "deployer", "order", "services", "environments"}
-ENV_KEYS = {"gate", "replay_check", "waves", "soak_minutes", "instances"}
-INSTANCE_KEYS = {"places", "record_name", "url", "health", "gate", "replay_check"}
+KEYS = {"record", "order", "services", "environments"} | {s.key for s in policy.at(policy.PROJECT)}
+ENV_KEYS = {"waves", "instances"} | {s.key for s in policy.at(policy.ENVIRONMENT)}
+INSTANCE_KEYS = {"places", "record_name", "url", "health"} | {s.key for s in policy.at(policy.INSTANCE)}
 HEALTH_KEYS = {"url", "expect", "parts", "timeout_seconds"}
 
 
@@ -84,8 +84,9 @@ class Instance:
     record_name: str
     url: str = ""
     health: HealthProbe | None = None
-    gate: str = "auto"
-    replay_check: str = "report"
+    gate: str = str(policy.GATE.default)
+    replay_check: str = str(policy.REPLAY_CHECK.default)
+    own: tuple[str, ...] = ()  # the policy settings it sets itself, overriding its environment's
 
     @property
     def key(self) -> str:
@@ -96,17 +97,17 @@ class Instance:
 class Environment:
     name: str
     instances: tuple[Instance, ...]
-    gate: str = "auto"
-    replay_check: str = "report"
+    gate: str = str(policy.GATE.default)
+    replay_check: str = str(policy.REPLAY_CHECK.default)
     waves: tuple[tuple[str, ...], ...] = ()
-    soak_minutes: int = 30
+    soak_minutes: int = int(policy.SOAK.default)
 
 
 @dataclass(frozen=True)
 class DeploySettings:
     declared: bool = False
     record: str = "github-deployments"
-    deployer: str = "polls"
+    release: str = str(policy.RELEASE.default)
     services: dict[str, bool] = field(default_factory=dict)  # service → holds data
     environments: tuple[Environment, ...] = ()
 
@@ -131,6 +132,14 @@ def _choice(raw: dict[str, Any], key: str, allowed: tuple[str, ...], default: st
     return value
 
 
+def _policy(raw: dict[str, Any], setting: policy.Setting, default: Any, path: Path | str, where: str) -> Any:
+    """A delivery setting (policy.py), checked by its own entry; `default` is what it inherits."""
+    try:
+        return setting.check(raw.get(setting.key, default))
+    except ValueError as e:
+        raise _err(path, f"{where}.{setting.key}" if where else setting.key, str(e)) from None
+
+
 def parse(raw: object, path: Path | str) -> DeploySettings:
     """`[deploy]` as read from TOML (None when absent); DeploySettingsError names the file and the key."""
     if raw is None:
@@ -139,7 +148,7 @@ def parse(raw: object, path: Path | str) -> DeploySettings:
         raise _err(path, "", "must be a table")
     _known(raw, KEYS, path, "")
     record = _choice(raw, "record", RECORDS, "github-deployments", path, "")
-    deployer = _choice(raw, "deployer", DEPLOYERS, "polls", path, "")
+    release = _policy(raw, policy.RELEASE, policy.RELEASE.default, path, "")
     services: dict[str, bool] = {}
     for name, body in (raw.get("services") or {}).items():
         if not NAME.match(name) or not isinstance(body, dict) or set(body) - {"data"}:
@@ -151,16 +160,10 @@ def parse(raw: object, path: Path | str) -> DeploySettings:
         raise _err(path, "order", f"must name each environment once: {', '.join(order) or 'none'} vs tables "
                                   f"{', '.join(tables) or 'none'}")
     envs = tuple(_environment(name, tables[name], services, path) for name in order)
-    out = DeploySettings(True, record, deployer, services, envs)
+    out = DeploySettings(True, record, release, services, envs)
     names = [i.record_name for i in out.instances()]
     if len(set(names)) != len(names):
         raise _err(path, "environments", "two instances share a record_name: each is its own environment in the record")
-    if deployer == "polls":  # gates and waves need a deployer that acts on requests (deployments.md §4)
-        for env in envs:
-            if env.gate == "ask" or len(env.instances) > 1 or any(i.gate == "ask" for i in env.instances):
-                raise _err(path, f"environments.{env.name}", "a gate that asks, or more than one instance, needs "
-                                                              'deployer = "requests": a deployer that polls main '
-                                                              "ships every merge, whatever the factory says")
     return out
 
 
@@ -169,8 +172,8 @@ def _environment(name: str, raw: object, services: dict[str, bool], path: Path |
     if not NAME.match(name) or not isinstance(raw, dict):
         raise _err(path, where, "an environment is a table under a lowercase name")
     _known(raw, ENV_KEYS, path, where)
-    gate = _choice(raw, "gate", GATES, "auto", path, where)
-    check = _choice(raw, "replay_check", CHECKS, "report", path, where)
+    gate = _policy(raw, policy.GATE, policy.GATE.default, path, where)
+    check = _policy(raw, policy.REPLAY_CHECK, policy.REPLAY_CHECK.default, path, where)
     inst_raw = raw.get("instances") or {}
     if not inst_raw:
         raise _err(path, where, "needs at least one instance ([deploy.environments.<env>.instances.<name>])")
@@ -192,9 +195,7 @@ def _environment(name: str, raw: object, services: dict[str, bool], path: Path |
         waves.append(tuple(expanded))
     if seen != set(names):
         raise _err(path, f"{where}.waves", f"leaves out {', '.join(sorted(set(names) - seen))}")
-    soak = raw.get("soak_minutes", 30)
-    if isinstance(soak, bool) or not isinstance(soak, int) or soak < 0:
-        raise _err(path, f"{where}.soak_minutes", "a whole number of minutes")
+    soak = _policy(raw, policy.SOAK, policy.SOAK.default, path, where)
     return Environment(name, instances, gate, check, tuple(waves), soak)
 
 
@@ -230,5 +231,6 @@ def _instance(env: str, name: str, raw: object, gate: str, check: str, services:
     if not RECORD_NAME.match(record_name):
         raise _err(path, f"{where}.record_name", "letters, digits and . _ / -")
     return Instance(env, name, tuple(places), record_name, str(raw.get("url", "")),
-                    health, _choice(raw, "gate", GATES, gate, path, where),
-                    _choice(raw, "replay_check", CHECKS, check, path, where))
+                    health, _policy(raw, policy.GATE, gate, path, where),
+                    _policy(raw, policy.REPLAY_CHECK, check, path, where),
+                    tuple(s.key for s in policy.at(policy.INSTANCE) if s.key in raw))

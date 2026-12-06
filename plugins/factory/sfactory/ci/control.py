@@ -328,11 +328,7 @@ def summary(snap: Snapshot, now: float) -> dict:
 # ---- changing the project's [ci]: reviewed, then one PR ------------------------------------------------------------
 
 def _committed_toml(proj: Project) -> str:
-    import subprocess
-
-    shown = subprocess.run(["git", "show", f"origin/{proj.default_branch}:{config_mod.CONFIG_NAME}"], cwd=proj.root,
-                           capture_output=True, text=True)
-    return shown.stdout if shown.returncode == 0 else ""
+    return config_mod.text_at(proj.root, f"origin/{proj.default_branch}") or ""
 
 
 def settings_preview(root: Path, fields: dict[str, str]) -> list[tuple[str, str, str]]:

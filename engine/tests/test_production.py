@@ -76,9 +76,9 @@ if __name__ == "__main__":
 ASKED = '''
 [deploy]
 record = "github-deployments"
-deployer = "requests"
 order = ["production"]
 [deploy.environments.production]
+gate = "ask"
 waves = [["internal"], ["eu"]]
 [deploy.environments.production.instances.internal]
 places = [{ kind = "machine", machine = "home-mbp" }]
@@ -92,6 +92,13 @@ def rollout(version: str, outcome: str, day: int, rid: str = "") -> object:
     from engine.factory import deploy_model
     return deploy_model.Rollout(version=version * 6, started=f"2026-12-0{day}T10:00:00+00:00", outcome=outcome,
                                 id=rid or f"{version}{day}")
+
+
+def releases(*passed: str, running: str = "") -> list:
+    """Main's newest commits as releases, newest first: `running` still in CI, then each that passed, PR #4x."""
+    from engine.factory import deploy_releases as r
+    out = [r.Release(running * 6, r.RUNNING)] if running else []
+    return out + [r.Release(v * 6, r.PASSED, 40 + int(v[0]), f"change {v[0]}") for v in passed]
 
 
 class Record:
@@ -136,6 +143,11 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         patched = mock.patch.dict(production.RECORDS, {"github-deployments": self.record})
         patched.start()
         self.addCleanup(patched.stop)
+        from engine.factory import deploy_releases
+        self.releases = releases("4444444", "3333333", running="5555555")
+        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate: self.releases})
+        source.start()
+        self.addCleanup(source.stop)
         self.serve(self)
         self.sign_in()
 
@@ -159,7 +171,6 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         page = self.get("/production/project?project=local/demo")[2]
         self.assertIn("Pause…", page)
         self.assertIn("Roll back to 2222222…", page)
-        self.assertIn("Release…", page)
         confirm = self.get("/confirm?" + urlencode({"action": "production-pause", "project": "local/demo",
                                                    "instance": "production/eu"}))[2]
         self.assertIn('name="reason" required', confirm)  # why, given with the yes
@@ -207,7 +218,8 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
             page = self.get("/production/project?project=local/demo")[2]
         self.assertIn("Last rollout", page)
         self.assertIn("production/eu failed to deploy", page)
-        self.assertIn("Release…", page)  # nothing runs: a release may start
+        self.assertIn("Release #44…", page)  # nothing runs: the newest release that passed CI waits for a yes
+        self.assertIn("#44 waits for your yes", page)
 
     def test_a_running_rollout_hides_the_release_button_and_a_waiting_one_offers_its_yes(self):
         from engine.models import RolloutProgress
@@ -220,7 +232,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
             page = self.get("/production/project?project=local/demo")[2]
         self.assertIn("Waits for you", page)
         self.assertIn("Yes to wave 2…", page)
-        self.assertNotIn("Release…", page)
+        self.assertNotIn("Release #", page)
 
     def test_a_second_rollout_through_an_environment_is_refused_while_one_runs(self):
         from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -246,13 +258,166 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
                         {"project": "local/demo", "instance": "production/eu", "reason": "x"})
         self.assertEqual(caught.exception.status, 502)  # the API: GitHub, upstream, refused
 
-    def test_a_deployer_that_polls_is_refused_deploys_and_rollbacks_but_may_be_paused(self):
-        from engine.factory import deploy_settings
-        polls = deploy_settings.DeploySettings(declared=True, record="github-deployments", deployer="polls")
-        for what in ("deploy", "rollback"):
-            with self.assertRaisesRegex(production.ProductionError, "acts on no request"):
-                production.asks(self.record, polls, what)
-        production.asks(self.record, polls, "pause")
+    def product(self, gate: str = "ask", run: object = None, error: str = ""):
+        """The product as delivery decides on it: its environment's gate, and its rollout run as the engine says."""
+        from dataclasses import replace
+
+        from engine.readings import Reading
+        [p] = production.read(self.settings, Readings(background=False)).products
+        envs = tuple(replace(e, gate=gate) for e in p.deploy.environments)
+        return replace(p, deploy=replace(p.deploy, environments=envs),
+                       rollouts={"production": Reading(run, error=error)})
+
+    def test_what_ships_next_is_decided_from_ci_the_record_the_gate_and_the_pause(self):
+        from engine import delivery
+        from engine.models import RolloutProgress
+        said = lambda p: [(n.state, n.says) for n in delivery.decide(p)]
+        self.assertEqual(said(self.product("ask")), [("waits", "#44 waits for your yes")])
+        self.assertEqual(said(self.product("auto")), [("ships", "#44 ships by itself within a minute")])
+        self.record.pauses["production/eu"] = "checking"
+        self.assertEqual(said(self.product("auto")),
+                         [("paused", "#44 waits: paused (production/eu: checking)")])
+        self.record.pauses.clear()
+        going = RolloutProgress(version="4444444" * 6, by="desk", doing="soaking", wave=1, waves=2)
+        self.assertEqual(said(self.product("auto", going)), [("rolling", "#44 is rolling out")])
+        failed = RolloutProgress(version="4444444" * 6, by="desk", outcome="failed", doing="ended",
+                                 says="wave 1: production/internal failed")
+        self.assertEqual(said(self.product("auto", failed))[0][0], "held")  # never retried by itself
+        self.assertIn("the next release ships by itself", said(self.product("auto", failed))[0][1])
+        self.assertEqual(said(self.product("auto", error="engine down (RPC)")),
+                         [("unknown", "the engine can't be read: engine down")])
+        for key in ("production/internal", "production/eu"):
+            self.record.kept[key].insert(0, rollout("4444444", "deployed", 6))
+        self.assertEqual(said(self.product("auto")), [("current", "runs the newest release, #44")])
+        self.releases[:] = releases(running="5555555")
+        self.assertEqual(said(self.product("auto"))[0][0], "nothing")
+
+    def test_a_release_moves_on_only_once_the_environment_before_runs_it_healthy_past_its_bake_time(self):
+        from dataclasses import replace
+        from datetime import datetime, timedelta, timezone
+
+        from engine import delivery
+        from engine.factory import deploy_model
+        from engine.readings import Reading
+        p = self.product("auto")
+        now = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
+
+        def staging(version: str, minutes_ago: int):
+            ended = (now - timedelta(minutes=minutes_ago)).isoformat()
+            done = deploy_model.Rollout(version=version * 6, started=ended, ended=ended, outcome="deployed")
+            return [replace(v, instance=replace(v.instance, environment="staging"), rollouts=Reading([done]))
+                    for v in p.instances]
+
+        env = replace(p.deploy.environments[0], name="staging")
+        p = replace(p, deploy=replace(p.deploy, environments=(env,) + p.deploy.environments))
+
+        def later(views, run=None):
+            q = replace(p, instances=tuple(views) + p.instances,
+                        rollouts={"staging": Reading(run), "production": Reading(None)})
+            return delivery.decide(q, now.timestamp())[1]
+
+        self.assertEqual(later(staging("4444444", 120)).state, "ships")  # runs it, healthy, baked: it moves on
+        self.assertEqual(later(staging("4444444", 10)).says, "#44 is baking in staging: 10 of 30 min")
+        self.assertEqual(later(staging("3333333", 120)).state, "ships")  # eu still runs 2222222: it gets #43
+        self.record.kept["production/internal"].insert(0, rollout("4444444", "deployed", 6))
+        self.assertEqual(later(staging("3333333", 120)).says, "runs a release newer than #43")  # never back
+        self.record.kept["production/internal"].pop(0)
+        mixed = staging("4444444", 120)[:1] + staging("3333333", 120)[1:]
+        self.assertEqual(later(mixed).says, "staging doesn't run one release on all its instances yet")
+
+    def test_a_release_about_to_start_is_decided_again_on_fresh_reads(self):
+        from dataclasses import replace
+
+        from engine import delivery
+        client = mock.AsyncMock()
+
+        async def none(c, project, env):
+            return None
+
+        calls = []
+
+        def decide(p, now=None):  # kept reads say it ships; fresh ones, that the rollout just finished
+            calls.append(p)
+            n = delivery.Next("production", "ships" if len(calls) == 1 else "current", "", "4444444" * 6, "#44")
+            return [n]
+
+        with mock.patch.object(production, "rollout_run", none), mock.patch.object(delivery, "decide", decide), \
+                mock.patch.object(delivery, "ships_alone", lambda d: True):
+            said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
+        self.assertEqual((said, len(calls)), ([], 2))
+        client.start_workflow.assert_not_called()
+
+    def test_one_products_failure_never_stops_the_turn(self):
+        from engine import delivery
+        client = mock.AsyncMock()
+        client.start_workflow.side_effect = RuntimeError("GitHub: 502")
+
+        async def none(c, project, env):
+            return None
+
+        decide = delivery.decide
+        with mock.patch.object(production, "rollout_run", none), \
+                mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))), \
+                mock.patch.object(delivery, "ships_alone", lambda d: True):
+            said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
+        self.assertEqual(said, ["local/demo/production: #44 not started: GitHub: 502"])
+
+    def test_delivery_control_starts_only_what_ships_by_itself_and_no_yes_is_assumed(self):
+        from engine import delivery
+        client = mock.AsyncMock()
+
+        async def none(c, project, env):
+            return None
+
+        decide = delivery.decide
+        with mock.patch.object(production, "rollout_run", none):
+            self.assertEqual(asyncio.run(delivery.deliver(client, self.settings, Readings(background=False))), [])
+            client.start_workflow.assert_not_called()  # gate ask: nothing ships by itself
+            with mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))), \
+                    mock.patch.object(delivery, "ships_alone", lambda d: True):
+                said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
+        self.assertEqual(said, ["local/demo/production: started #44"])
+        inp = client.start_workflow.call_args.args[1]
+        self.assertEqual((inp.version, inp.by, inp.yes), ("4444444" * 6, delivery.FACTORY, 0))
+
+    def test_the_delivery_policy_is_changed_through_a_preview_and_a_pr(self):
+        import tempfile
+        from pathlib import Path
+
+        from engine.factory import flow
+        page = self.get("/production/project?project=local/demo")[2]
+        self.assertIn("How releases reach production", page)
+        self.assertIn("Waits for your yes", page)
+        self.assertIn('name="production.gate"', page)  # the form, from the registry
+        self.assertIn('name="production/eu.gate"', page)  # an instance may keep its own
+        confirm = self.get("/confirm?" + urlencode({"action": "production-settings", "project": "local/demo",
+                                                   "production.gate": "auto", "production.soak_minutes": "30"}))[2]
+        self.assertIn("Waits for your yes", confirm)
+        self.assertIn("<strong>Ships by itself</strong>", confirm)
+        self.assertIn("a release goes out as soon as it is ready", confirm)
+        self.assertIn("Open the PR", confirm)
+        self.assertNotIn("Bake time", confirm)  # unchanged: not listed
+        made: dict = {}
+
+        def publish(cfg, prefix, change):
+            with tempfile.TemporaryDirectory() as tree:
+                (Path(tree) / ".factory.toml").write_text((self.repo / ".factory.toml").read_text())
+                made["paths"], made["title"], made["body"] = change(Path(tree))
+                made["text"] = (Path(tree) / ".factory.toml").read_text()
+            return {"url": "https://example/pull/7"}
+
+        with mock.patch.object(flow, "publish_change", publish):
+            done = self.follow("production-settings", project="local/demo", confirmed="yes",
+                               **{"production.gate": "auto"})
+        self.assertIn("PR opened (https://example/pull/7)", done)
+        self.assertEqual((made["paths"], made["title"]), ([".factory.toml"], "deploy(production): release gate → "
+                                                                              "ships by itself"))
+        self.assertIn('gate = "auto"', made["text"])
+        self.assertIn("Waits for your yes → Ships by itself", made["body"])
+        refused = self.get("/confirm?" + urlencode({"action": "production-settings", "project": "local/demo",
+                                                   "production.gate": "ask"}))
+        self.assertEqual(refused[0], 409)  # nothing to change
+        self.assertIn("nothing to change", refused[2])
 
 
 class RolloutLineTest(unittest.TestCase):

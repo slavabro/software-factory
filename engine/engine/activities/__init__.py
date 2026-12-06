@@ -10,6 +10,7 @@ from engine.activities.agent import run_agent_session
 from engine.activities.ci import CiActivities
 from engine.activities.feeds import FeedActivities
 from engine.activities.flows import FlowActivities
+from engine.activities.delivery import DeliveryActivities
 from engine.activities.production import ProductionActivities
 from engine.activities.repo import deliver_report, prepare_worktree, remove_worktree
 from engine.activities.upkeep import sweep_test_servers
@@ -41,5 +42,6 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         prod.request,
         prod.check,
         prod.done,
+        DeliveryActivities(client).control,
         sweep_test_servers,
     ]

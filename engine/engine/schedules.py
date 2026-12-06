@@ -41,7 +41,7 @@ from temporalio.client import (
 from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError
 
-from engine.factory import config, events, flow, identity
+from engine.factory import config, deploy_records, events, flow, identity
 from engine.models import FlowInput, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
 
@@ -66,6 +66,7 @@ class Wanted:
     # schedules were left alone): a checkout that is gone has no id to read, and its schedules name it
     github: bool = False  # some flow listens for a GitHub event: the event reader runs
     ci: bool = False  # some project declares [ci]: CI control runs
+    delivery: bool = False  # some project's [deploy] takes requests: delivery control runs
 
 
 def fetch_default(root: Path) -> None:
@@ -150,6 +151,8 @@ def desired(settings: EngineSettings) -> Wanted:
             continue
         out.github |= bool(flow.events_listened(repo.processes) & set(events.GITHUB_EVENTS))
         out.ci |= bool(repo.cfg.ci.declared)
+        record = deploy_records.RECORDS.get(repo.cfg.deploy.record)
+        out.delivery |= repo.cfg.deploy.declared and record is not None and record.takes_requests
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in repo.processes[pid].get("runs_in", []):
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
@@ -215,28 +218,39 @@ def described_digest(client: Client, schedule: Schedule) -> str | None:
     return value if isinstance(value, str) else None
 
 
+async def ensure_every(client: Client, sid: str, workflow_name: str, every: timedelta, wanted: bool | None,
+                       made: str, gone: str) -> str:
+    """A schedule that starts `workflow_name` every `every` while `wanted`; removed when not (None: a repo could not
+    be read, so it is left as it is). What it did, in words ("" when nothing)."""
+    try:
+        await client.get_schedule_handle(sid).describe()
+        exists = True
+    except RPCError:
+        exists = False
+    if wanted is None:
+        return ""
+    if exists and not wanted:
+        await client.get_schedule_handle(sid).delete()
+        return f"deleted {sid} ({gone})"
+    if exists or not wanted:
+        return ""
+    await client.create_schedule(sid, Schedule(
+        action=ScheduleActionStartWorkflow(workflow_name, id=f"{sid}-run", task_queue=TASK_QUEUE),
+        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=every)]),
+        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=every)))
+    return f"created {sid} ({made})"
+
+
 EVENTS_SCHEDULE = "events/poll"
 EVENTS_EVERY = timedelta(minutes=2)
 
 
 async def ensure_event_poll(client: Client, wanted: bool) -> str:
-    """The schedule that reads GitHub's events every two minutes, while some flow listens for one; removed when none
-    does (the flows it starts check the spend switch themselves)."""
-    try:
-        await client.get_schedule_handle(EVENTS_SCHEDULE).describe()
-        exists = True
-    except RPCError:
-        exists = False
-    if exists and not wanted:
-        await client.get_schedule_handle(EVENTS_SCHEDULE).delete()
-        return f"deleted {EVENTS_SCHEDULE} (no flow listens for a GitHub event)"
-    if exists or not wanted:
-        return ""
-    await client.create_schedule(EVENTS_SCHEDULE, Schedule(
-        action=ScheduleActionStartWorkflow("EventPoll", id="events/poll-run", task_queue=TASK_QUEUE),
-        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=EVENTS_EVERY)]),
-        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=EVENTS_EVERY)))
-    return f"created {EVENTS_SCHEDULE} (GitHub events every {int(EVENTS_EVERY.total_seconds() // 60)} min)"
+    """GitHub's events read every two minutes, while some flow listens for one (the flows it starts check the spend
+    switch themselves)."""
+    return await ensure_every(client, EVENTS_SCHEDULE, "EventPoll", EVENTS_EVERY, wanted,
+                              f"GitHub events every {int(EVENTS_EVERY.total_seconds() // 60)} min",
+                              "no flow listens for a GitHub event")
 
 
 CI_SCHEDULE = "ci/control"
@@ -244,26 +258,22 @@ CI_EVERY = timedelta(minutes=1)
 
 
 async def ensure_ci_control(client: Client, wanted: bool | None) -> str:
-    """The schedule that runs CI control every minute (engine/workflows/ci.py), while some project declares [ci];
-    removed when none does (None: a repo could not be read, so it is left as it is). It starts no agent session, so
-    the spend switch doesn't hold it."""
-    try:
-        await client.get_schedule_handle(CI_SCHEDULE).describe()
-        exists = True
-    except RPCError:
-        exists = False
-    if wanted is None:
-        return ""
-    if exists and not wanted:
-        await client.get_schedule_handle(CI_SCHEDULE).delete()
-        return f"deleted {CI_SCHEDULE} (no project declares [ci])"
-    if exists or not wanted:
-        return ""
-    await client.create_schedule(CI_SCHEDULE, Schedule(
-        action=ScheduleActionStartWorkflow("CiControl", id="ci/control-run", task_queue=TASK_QUEUE),
-        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=CI_EVERY)]),
-        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=CI_EVERY)))
-    return f"created {CI_SCHEDULE} (CI control every minute)"
+    """CI control every minute (engine/workflows/ci.py), while some project declares [ci]. It starts no agent
+    session, so the spend switch doesn't hold it."""
+    return await ensure_every(client, CI_SCHEDULE, "CiControl", CI_EVERY, wanted, "CI control every minute",
+                              "no project declares [ci]")
+
+
+DELIVERY_SCHEDULE = "delivery/control"
+DELIVERY_EVERY = timedelta(minutes=1)
+
+
+async def ensure_delivery_control(client: Client, wanted: bool | None) -> str:
+    """Delivery control every minute (engine/workflows/delivery.py), while some project's [deploy] takes requests:
+    each environment's next release ships by its gate. It starts no agent session, so the spend switch doesn't hold
+    it; a pause holds a product."""
+    return await ensure_every(client, DELIVERY_SCHEDULE, "DeliveryControl", DELIVERY_EVERY, wanted,
+                              "delivery control every minute", "no project's [deploy] takes requests")
 
 
 SWEEP_SCHEDULE = "upkeep/test-servers"
@@ -271,18 +281,10 @@ SWEEP_EVERY = timedelta(minutes=10)
 
 
 async def ensure_test_server_sweep(client: Client) -> str:
-    """The schedule that stops leftover Temporal test servers on this machine every 10 minutes
-    (engine/workflows/upkeep.py); always there. It starts no agent session, so the spend switch doesn't hold it."""
-    try:
-        await client.get_schedule_handle(SWEEP_SCHEDULE).describe()
-        return ""
-    except RPCError:
-        pass
-    await client.create_schedule(SWEEP_SCHEDULE, Schedule(
-        action=ScheduleActionStartWorkflow("TestServerSweep", id="upkeep/test-servers-run", task_queue=TASK_QUEUE),
-        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=SWEEP_EVERY)]),
-        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=SWEEP_EVERY)))
-    return f"created {SWEEP_SCHEDULE} (leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min)"
+    """Leftover Temporal test servers on this machine stopped every 10 minutes (engine/workflows/upkeep.py); always
+    there. It starts no agent session, so the spend switch doesn't hold it."""
+    return await ensure_every(client, SWEEP_SCHEDULE, "TestServerSweep", SWEEP_EVERY, True,
+                              f"leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min", "")
 
 
 UNKNOWN = "?"  # a schedule whose checkout couldn't be read: never deleted for it
@@ -346,6 +348,8 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     if made := await ensure_event_poll(client, want.github):
         report.append(made)
     if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False):
+        report.append(made)
+    if made := await ensure_delivery_control(client, True if want.delivery else None if want.unreadable else False):
         report.append(made)
     if made := await ensure_test_server_sweep(client):
         report.append(made)

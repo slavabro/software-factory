@@ -58,7 +58,7 @@ def rollout_of(deployment: dict[str, Any], statuses: list[dict[str, Any]], pr: t
 _PRS: dict[tuple[str, str], tuple[int, str]] = {}  # (checkout, commit) → its merged PR: a merged commit never changes
 
 
-def _pr(root: str, sha: str) -> tuple[int, str] | None:
+def pr_of(root: str, sha: str) -> tuple[int, str] | None:
     """The merged PR a commit came from; a failed lookup is tried again next time (only answers are kept)."""
     if (root, sha) in _PRS:
         return _PRS[(root, sha)]
@@ -80,7 +80,7 @@ def github_deployments(root: Path, record_name: str, limit: int = 8) -> list[Rol
 
     def one(d: dict[str, Any]) -> Rollout:
         statuses = gh.api(root, f"repos/{{owner}}/{{repo}}/deployments/{d['id']}/statuses?per_page=100") or []
-        return rollout_of(d, statuses, _pr(str(root), str(d.get("sha", ""))))
+        return rollout_of(d, statuses, pr_of(str(root), str(d.get("sha", ""))))
 
     if not deployments:
         return []

@@ -1,7 +1,8 @@
 """RolloutWorkflow: a release through one environment, wave by wave (docs/designs/deployments.md §4). Each wave's
 instances are asked for the release through their record; the next wave starts only once every instance of this one
-runs it and has stayed healthy for the environment's soak time. A later wave with an instance whose gate asks waits
-for a person's yes (`approve`); the first wave's yes is the person's who started the rollout.
+runs it and has stayed healthy for the environment's soak time. A wave with an instance whose gate asks waits for a
+person's yes (`approve`); the first wave's yes is the person's who started the rollout, when a person did (delivery
+control starts the ones no one asked for).
 
 It stops where it is, saying why, when an instance fails to deploy, is paused, no longer runs the release (rolled back
 by hand) or doesn't stay healthy: the product's own deployer rolls back what it must (it works while the factory is
@@ -51,7 +52,7 @@ def rollout_id(project: str, environment: str) -> str:
 class RolloutWorkflow:
     def __init__(self) -> None:
         self._p = RolloutProgress(version="", by="")
-        self._yes = 1  # the highest wave a person said yes to: the first, by starting it
+        self._yes = 1  # the highest wave a person said yes to (run sets it from who started it)
 
     @workflow.query(name="progress")
     def progress(self) -> RolloutProgress:
@@ -69,6 +70,7 @@ class RolloutWorkflow:
     @workflow.run
     async def run(self, inp: RolloutInput) -> RolloutProgress:
         self._p = RolloutProgress(version=inp.version, by=inp.by)
+        self._yes = inp.yes
         self._doing("planning")
         try:
             await self._roll(inp)

@@ -155,6 +155,13 @@ class RolloutInput(BaseModel):
     environment: str
     version: str  # a commit or a tag the record's deployer can check out
     by: str  # who asked: the action log's principal
+    yes: int = 1  # the waves a person said yes to by starting it: 1 when a person did, 0 when delivery control did
+
+
+class DeliveryResult(BaseModel):
+    """A turn of delivery control (workflows/delivery.py): what it started, or why it couldn't, per environment."""
+
+    said: list[str] = Field(default_factory=list)
 
 
 class RolloutWave(BaseModel):
