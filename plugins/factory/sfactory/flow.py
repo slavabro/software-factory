@@ -127,8 +127,11 @@ IN_FLOW = "FACTORY_FLOW_RUN"  # set in every flow step's environment (its comman
 
 def inside_step() -> str:
     """The run whose step this process runs in ("" outside any): a flow step may neither answer a decision nor act
-    on production, so the CLIs refuse both while it is set. A command run by hand is outside any step."""
-    return os.environ.get(IN_FLOW, "")
+    on production, so the CLIs refuse both while the variable is there at all, even empty (clearing it is no way
+    out). A command run by hand is outside any step."""
+    if IN_FLOW not in os.environ:
+        return ""
+    return os.environ[IN_FLOW] or "unnamed"
 
 
 def production_refusal(run: runlog.Run, kinds: dict[str, str]) -> str:

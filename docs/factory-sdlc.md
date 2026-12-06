@@ -102,6 +102,9 @@ wasn't seen failed before (by the record's id, else its release and start), an i
 - one event of a kind per instance per 30 minutes; a change within that is recorded, not sent;
 - no new event of a kind on an environment while a run an earlier one of that kind started there is open.
 
+A change the cool-down or the open-run hold kept quiet is never sent later: the design accepts that, as the
+Production page still shows it and the run already open is about it.
+
 What was seen, and each event not yet sent, is kept in the engine's state (`production-events.v1/<project>.json`,
 its format's version in its name), written whole and atomically before anything is sent. Delivery is at least once,
 deduplicated: an event that couldn't be sent is sent again next turn under the same id, and Temporal starts each
@@ -365,12 +368,25 @@ production. A production step acts at most once per attempt: it records that it 
 attempt run again after the engine stopped mid-step ends without acting again, saying to look at the Production
 page first.
 
-**Who counts as a person.** The Desk, the CLI and a person's API token. Every flow step runs with
-`$FACTORY_FLOW_RUN` set (its commands, its `before`/`after` actions, its agent and its setup): there the CLI refuses
-to answer a decision or to change production (`factory engine do production-*`), and a run it starts or an event it
-sends is no person's. The API's production actions (deploy, approve, roll back, pause, resume) refuse a script's
-token. The boundary is the flow step, not the machine: a script runs as the user and isn't sandboxed, so a process a
-person starts by hand on the engine's machine, outside any flow, counts as that person, as the CLI always has. `factory sdlc check` checks what
+**Who counts as a person.** The trusted path for a person's approval is the Desk (signed in) or a person's API
+token; the API's production actions (deploy, approve, roll back, pause, resume) and an approval refuse a script's
+token. The CLI on the engine's machine, outside any flow, counts as a person too, so an agent session someone runs
+by hand on that machine has that person's reach.
+
+Inside a flow, two guards keep a step from answering a decision or changing production **by accident or by a prompt
+injection**:
+- `$FACTORY_FLOW_RUN` is set in every flow step: its commands, its `before`/`after` actions, its agent and its
+  setup in the engine, and a decision's brief writer. While it is there at all (even empty), the CLIs refuse to
+  answer a decision and to change production, and a run or an event the CLI starts is no person's.
+- Every agent the factory runs is denied `factory engine flow answer`, `factory sdlc run answer`,
+  `factory engine do answer`, `factory engine do production-*`, `factory engine do flow-*`, `env`, `printenv`,
+  `export`, `unset` and anything naming `FACTORY_FLOW_RUN` (`runner.FLOW_DENIED`), whatever a project's `[agent]`
+  allows: a deny wins over an allow such as `Bash(factory *)`. The brief writer gets no Bash at all: it only reads
+  and replies.
+
+They are **not a security boundary**: steps run as the user on the engine's machine and aren't sandboxed, so code a
+step writes and runs (a Makefile, a script) can get around them. `factory sdlc run answer` answers only a session's
+run; an engine run's decision is answered on the Desk or with `factory engine flow answer`. `factory sdlc check` checks what
 the files show: every trigger of a flow with a production step is on an environment, and when a schedule or an event
 can start it, a human step that always asks comes before the production step.
 

@@ -1388,6 +1388,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                                          + "; ".join(left))
                 if held := flow.inside_step():
                     raise flow.FlowError(f"a flow step (run {held}) can't answer a decision: a person answers it")
+                if run.executor != "session":
+                    raise flow.FlowError(f"run {run.id} runs in the {run.executor}: answer it on the Desk, or with "
+                                         f"factory engine flow answer {run.id} {args.step} OUTCOME")
                 result = flow.answer(merged, run.id, args.step, args.outcome, who="cli", person=True)
             fresh = runlog.get(run.id)
             assert fresh is not None

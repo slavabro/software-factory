@@ -238,6 +238,46 @@ class RuntimeRule(Repo):
             env = flow._env(runlog.get(run.id), "hold", "run", 1)
         self.assertEqual(env[flow.IN_FLOW], run.id)  # every step's commands and actions run with it set
 
+    def test_the_variable_counts_even_empty(self):
+        with mock.patch.dict(os.environ, {flow.IN_FLOW: ""}):
+            self.assertEqual(flow.inside_step(), "unnamed")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(flow.IN_FLOW, None)
+            self.assertEqual(flow.inside_step(), "")
+
+    def test_a_session_cant_answer_an_engine_runs_step(self):
+        from sfactory import cli
+        run = self.run_of("hold", trigger="manual", person=True)  # an engine run
+        with mock.patch("sys.stderr", new_callable=__import__("io").StringIO) as err:
+            code = cli.main(["--repo", str(self.root), "sdlc", "run", "answer", run.id, "approve", "approved"])
+        self.assertEqual(code, 1)
+        self.assertIn("runs in the engine: answer it on the Desk", err.getvalue())
+
+    def test_every_agent_is_denied_answering_and_production_and_the_brief_writer_has_no_bash(self):
+        from sfactory import brief, runner
+        cfg = config.load(self.root)
+        for argv in (runner.agent_argv(cfg, "/x"), runner.agent_argv(cfg, "/x", tools=["Read"])):
+            denied = argv[argv.index("--disallowedTools") + 1].split(",")
+            for rule in ("Bash(factory engine flow answer*)", "Bash(factory sdlc run answer*)",
+                         "Bash(factory engine do production-*)", "Bash(env *)", "Bash(*FACTORY_FLOW_RUN*)"):
+                self.assertIn(rule, denied)
+        self.write(".factory.toml", DEPLOY + '\n[agent]\ndisallowed_tools = ["Bash(rm *)"]\n')  # a project's own list
+        argv = runner.agent_argv(config.load(self.root), "/x")
+        self.assertIn("Bash(factory engine do production-*)", argv[argv.index("--disallowedTools") + 1])
+        run = self.run_of("now", trigger="manual", person=True)
+        seen: dict = {}
+
+        def fake(argv, **kw):
+            seen.update(argv=argv, env=kw.get("env"))
+            return subprocess.CompletedProcess(argv, 0, '{"summary": "x"}', "")
+
+        with flow.at_ref(self.root, "origin/main") as p, mock.patch.object(brief.subprocess, "run", fake):
+            brief.written(p, run, {"head": "abc", "base": "", "after": "", "files": [], "outputs": []}, [], None)
+        allowed = seen["argv"][seen["argv"].index("--allowedTools") + 1].split(",")
+        self.assertFalse([t for t in allowed if t.startswith("Bash")])
+        self.assertIn("Bash", seen["argv"][seen["argv"].index("--disallowedTools") + 1].split(","))
+        self.assertEqual(seen["env"][flow.IN_FLOW], run.id)
+
     def test_a_step_whose_when_isnt_set_is_skipped_and_the_run_goes_on(self):
         run = self.run_of("hold", trigger="manual", person=True)  # no hold_it in its data
         with flow.at_ref(self.root, "origin/main") as p:

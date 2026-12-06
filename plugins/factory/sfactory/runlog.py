@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, pr
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
 CREATE INDEX IF NOT EXISTS runs_subject ON runs(project, target, subject);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
-    result TEXT, model TEXT, auto INTEGER DEFAULT 0, who TEXT NOT NULL, person INTEGER NOT NULL,
+    result TEXT, model TEXT, auto INTEGER NOT NULL, who TEXT NOT NULL, person INTEGER NOT NULL,
     PRIMARY KEY(run, seq));
 CREATE TABLE IF NOT EXISTS hooks(run TEXT, seq INTEGER, phase TEXT, name TEXT, kind TEXT, code INTEGER,
     seconds REAL, ts TEXT);
@@ -321,10 +321,10 @@ def begin(run_id: str, step: str, model: str = "") -> StepRow:
     row = StepRow(seq=len(run.steps) + 1, step=step, attempt=run.attempts(step) + 1, begun=now(), model=model)
     con = connect()
     try:
-        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model, who, person) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model, row.who,
-                     int(row.person)))
+        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model, auto, who, person) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model, int(row.auto),
+                     row.who, int(row.person)))
         con.commit()
     finally:
         con.close()

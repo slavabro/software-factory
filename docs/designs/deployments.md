@@ -189,10 +189,13 @@ systems operations"). A flow pauses, resumes or asks for a release only through 
 (`factory:production-pause`, `-resume`, `-request`), which call the same functions as the page's buttons, and only in
 a run a person started or once a person approved a step of it; no script of a project's may change production
 ([factory-sdlc.md](../factory-sdlc.md), Production blocks). A flow's release request is no person's yes to its first
-wave: a wave whose gate asks still waits for a person's yes, as for a release delivery control starts. The trust
-boundary is the flow step: inside one (`$FACTORY_FLOW_RUN`) the CLI can neither answer a decision nor change
-production, and the API's production actions refuse a script's token; a process a person runs by hand on the
-engine's machine is that person, since a script runs as the user and isn't sandboxed. **Production's changes are
+wave: a wave whose gate asks still waits for a person's yes, as for a release delivery control starts. A person's
+yes comes through the Desk (signed in) or a person's API token; the API's production actions refuse a script's
+token. Inside a flow, `$FACTORY_FLOW_RUN` and the agents' deny rules keep a step from answering or changing
+production by accident or by a prompt injection; they are not a security boundary, since steps run as the user,
+unsandboxed, and code a step writes and runs can get around them. The CLI on the engine's machine outside a flow
+counts as a person, so an agent session someone runs there by hand has that person's reach
+([factory-sdlc.md](../factory-sdlc.md), Who counts as a person). **Production's changes are
 events:** delivery control
 sends `production.down`, `production.degraded`, `rollout.failed` and `release.paused` once per change (debounced, with
 a cool-down, and none while the last one's run is open), each naming its environment, so a flow can start on them (`{"event": "rollout.failed", "on": "environment"}`). The factory's
