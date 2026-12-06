@@ -23,7 +23,7 @@ from engine import ops, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
-from engine.factory import identity, install, outputs, runlog, status, ui, ui_fmt
+from engine.factory import deploy_policy, identity, install, outputs, runlog, status, ui, ui_fmt
 from engine.settings import NAMESPACE, EngineSettings
 
 RECENT_RUNS = 20  # on the runs page
@@ -219,13 +219,14 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 
 
 ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
+           "production-settings",
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings",
            "task-act", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause",
-           "production-resume", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
+           "production-resume", "production-settings", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
            "draft-publish", "template-override", "ci-use", "ci-settings", "task-act", "tasks-settings")
 
 
@@ -2437,10 +2438,9 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
                  "unchecked" if state == "unchecked" else "healthy"].append(p.label)
             env = v.instance.environment + ("" if len(p.environment(v.instance.environment)) == 1
                                             else f" · {v.instance.name}")
+            first = p.environment(v.instance.environment)[0] is v  # the environment's next, once
             rows.append([name, e(env), place_words(v.instance, machines), release_html(v),
-                         health_html(v), shown(v.rollouts, rollout_progress(v.rollouts.value[0])
-                                               if v.rollouts.value else '<span class="note">none recorded</span>',
-                                               quiet=True)])
+                         health_html(v), next_html(next_of(p, v.instance.environment)) if first else ""])
     n, broken = len(prod.products), [p.label for p in prod.products if p.problem]
     def each(state: str) -> list[str]:
         """The products in this state and no worse one (a product with a down instance is down), once each."""
@@ -2456,7 +2456,7 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
                f"{plural(n, 'product')}: " + ("all healthy." if healthy and len(said) == 1 and not unchecked
                                               and len(healthy) == n else "; ".join(said) + "."))
     tbl = table([Col("Product", phone=False), Col("Environment"), Col("Runs on"), Col("Release"), Col("Health"),
-                 Col("Last rollout")], rows, empty_text="No product declares [deploy] yet.")
+                 Col("Next release")], rows, empty_text="No product declares [deploy] yet.")
     body = live_region("production", readings.every(*reads), lede(e(finding)) + (as_of(*reads) if reads else "") + tbl)
     if prod.undeclared:
         body += part("Not declared yet", empty(", ".join(e(identity.label(x)) for x in prod.undeclared)
@@ -2485,15 +2485,17 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                    v.running.release if v.running else "nothing yet")
             h = (" its health isn't checked" if v.health is None else
                  f" {HEALTH_MARK.get(v.health.value.state if v.health.value else 'unknown', HEALTH_MARK['unknown'])[1].lower()}")
-            finding += f"{e(env.name.capitalize())} runs {e(rel)} on {where},{e(h)}. "
+            finding += f"{e(env.name.capitalize())} runs {e(rel)} on {where},{e(h)}. " + next_sentence(p, env.name)
         else:
             newest = max((v.running for v in views if v.running), key=lambda r: r.started, default=None)
             on_newest = sum(1 for v in views if newest and v.running and v.running.version == newest.version)
             healthy = sum(1 for v in views if v.health and v.health.value and v.health.value.state == "healthy")
             finding += (f"{e(env.name.capitalize())}: {on_newest} of {len(views)} instances on "
-                        f"{e(newest.release if newest else 'no release')}; {healthy} of {len(views)} healthy. ")
+                        f"{e(newest.release if newest else 'no release')}; {healthy} of {len(views)} healthy. "
+                        + next_sentence(p, env.name))
     body = notice_html + live_region("product-now", readings.every(*reads), lede(finding) + as_of(*reads))
-    for env in p.deploy.environments:
+    body += releases_html(p, form)
+    for i, env in enumerate(p.deploy.environments):
         rows = []
         for v in p.environment(env.name):
             addr = link(v.instance.url, v.instance.url, external=True) if v.instance.url else "—"
@@ -2503,21 +2505,16 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                     f"{e(k)} {e(HEALTH_MARK.get(s, HEALTH_MARK['unknown'])[1].lower())}"
                     for k, s in v.health.value.parts.items()) + "</div>"
             rows.append([e(v.instance.name), place_words(v.instance, machines), addr, release_html(v),
-                         health_html(v, quiet=False) + parts, instance_actions(p.project, v, p.deploy.deployer, form)])
-        gate = "every release that passes CI" if env.gate == "auto" else "asks you before each release"
+                         health_html(v, quiet=False) + parts, instance_actions(p.project, v, form)])
         release = ""
         run = p.rollouts.get(env.name)
         if run is not None:  # a button and no field: it may change with the rollout (ui.live)
             release += live_region(f"rollout-{env.name}", readings.every(run),
                                    rollout_run_html(run, settings, p.project, env.name, form))
-        if form and p.deploy.deployer == "requests" and not (run and run.value and run.value.outcome == "running"):
-            field = ('<label class="field">Release<input type="text" name="version" required '
-                     'placeholder="a commit or a tag"></label>')
-            release += actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name},
-                                              "Release…", inputs=field))
-        body += part(f"{env.name.capitalize()}", f'<p class="note">Gate: {e(gate)} · replay check: '
-                     f'{e(env.replay_check)}</p>' + table([Col("Instance", phone=False), Col("Runs on"), Col("Address"),
-                                                           Col("Release"), Col("Health"), Col("")], rows) + release)
+        before = p.deploy.environments[i - 1] if i else None
+        body += part(f"{env.name.capitalize()}", table([Col("Instance", phone=False), Col("Runs on"), Col("Address"),
+                                                         Col("Release"), Col("Health"), Col("")], rows) + release
+                     + delivery_html(p, env, before, form), anchor=f"env-{env.name}")
     history = []
     for v in p.instances:
         for r in (v.rollouts.value or []):
@@ -2531,10 +2528,6 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     body += part("Rollouts", live_region("rollouts", readings.every(*reads),
                                          table(cols, history, empty_text="The record has no rollout yet.")))
     findings = []
-    if p.deploy.deployer == "polls" and p.deploy.record != "factory-engine":
-        findings.append("Its deployer ships every merge that passes CI by itself, so the factory can't hold a "
-                        "release for your yes or roll it out in waves: that needs a deployer that acts on requests "
-                        "(deployer = \"requests\").")
     for v in p.instances:
         if v.instance.health and urlsplit(v.instance.health.url).hostname in ("localhost", "127.0.0.1"):
             findings.append(f"{v.instance.key}'s health answers only on its own machine "
@@ -2546,7 +2539,9 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     if findings:
         body += part("Findings", '<ul class="plain">' + "".join(f'<li>{mark("degraded", "Note")} {e(f)}</li>'
                                                                  for f in findings) + "</ul>")
-    body += mechanics([("Record", e(p.deploy.record)), ("Deployer", e(p.deploy.deployer)),
+    body += mechanics([("Record", e(p.deploy.record)),
+                       ("Delivery control", "every minute on the engine (<code>delivery/control</code>): it starts "
+                                            "each release that ships by itself"),
                        ("Record names", ", ".join(f"<code>{e(v.instance.record_name)}</code>" for v in p.instances)),
                        ("Health checks", ", ".join(f"<code>{e(v.instance.health.url)}</code>" for v in p.instances
                                                     if v.instance.health) or "none")])
@@ -2583,25 +2578,40 @@ CONFIRM_INPUTS = {  # what a person gives with their yes, on the confirm page
                         '</label>',
 }
 CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the action's own words below it
-    "production-deploy": "Release {version} into {environment}?",
+    "production-deploy": "Release {version:.7} into {environment}?",
     "production-approve": "Go on to wave {wave} in {environment}?",
     "production-rollback": "Roll {instance} back?",
     "production-pause": "Pause {instance}?",
     "production-resume": "Resume {instance}?",
+    "production-settings": "Open a PR for this change?",
 }
+CONFIRM_LABELS = {"production-settings": "Open the PR"}  # the yes button, when "Yes, do it" says too little
 
 
 def confirm_preview(settings: EngineSettings, says: str, action: str, preview: dict[str, Any], fields: dict[str, str],
                     form: str, back: str) -> str:
     """A change shown before it is made, from its own preview: what it does, then what it would change, then what the
     person gives with their yes (CONFIRM_INPUTS)."""
-    body = f"<p>{e(says[0].upper() + says[1:])}.</p>" + preview_rows(preview)
+    changes = preview.get("changes")
+    if isinstance(changes, list) and changes and all(isinstance(c, dict) and "after" in c for c in changes):
+        preview = {k: v for k, v in preview.items() if k != "changes"}
+        body = f"<p>{e(says[0].upper() + says[1:])}.</p>" + changes_html(changes) + preview_rows(preview)
+    else:
+        body = f"<p>{e(says[0].upper() + says[1:])}.</p>" + preview_rows(preview)
     try:
         title = CONFIRM_TITLES[action].format(**fields)
-    except (KeyError, IndexError):
+    except (KeyError, IndexError, ValueError):
         title = says[0].upper() + says[1:] + "?"
-    return confirm_page(settings, title, body, action, fields, "Yes, do it", form, back,
+    return confirm_page(settings, title, body, action, fields, CONFIRM_LABELS.get(action, "Yes, do it"), form, back,
                         CONFIRM_INPUTS.get(action, ""))
+
+
+def changes_html(changes: list[dict[str, str]]) -> str:
+    """Setting changes before → after, each with what it will mean (a delivery policy change, deploy/write.py)."""
+    return table([Col("Where"), Col("Setting"), Col("Now"), Col("After")],
+                 [[e(c.get("where", "")), e(c.get("setting", "")), e(c.get("before", "—")),
+                   f"<strong>{e(c['after'])}</strong>" + (f'<div class="note">{e(c["means"])}</div>'
+                                                         if c.get("means") else "")] for c in changes])
 
 
 ROLLOUT_RUN_MARK = {"running": ("running", "Rolling out"), "waiting": ("waiting", "Waits for you"),
@@ -2636,7 +2646,7 @@ def rollout_run_html(run: Any, settings: EngineSettings, project: str = "", envi
     return f"<p>{line}</p>{yes}"
 
 
-def instance_actions(project: str, v: Any, deployer: str, form: str) -> str:
+def instance_actions(project: str, v: Any, form: str) -> str:
     """What a person may do to an instance from its row: pause (with why) or resume; roll back to the release before."""
     if not form or v.paused is None:
         return ""
@@ -2649,7 +2659,109 @@ def instance_actions(project: str, v: Any, deployer: str, form: str) -> str:
     elif v.paused.value is not None:
         out.append(confirm_button("production-pause", {"project": project, "instance": v.instance.key}, "Pause…",
                                   quiet=True))
-    if deployer == "requests" and v.previous is not None:
+    if v.previous is not None:
         out.append(confirm_button("production-rollback", {"project": project, "instance": v.instance.key},
                                   f"Roll back to {v.previous.release}…", quiet=True))
     return "".join(out)
+
+
+# ---- delivery: how releases reach each environment, and what ships next (engine/delivery.py, deploy/policy.py) -----
+
+NEXT_MARK = {"ships": ("running", "Ships next"), "waits": ("waiting", "Waits for you"), "rolling": ("running", "Rolling out"),
+             "current": ("done", "Up to date"), "held": ("stopped", "Held"), "paused": ("paused", "Paused"),
+             "nothing": ("drained", "Nothing to ship"), "unknown": ("unknown", "Unknown"),
+             "elsewhere": ("drained", "Deploys itself")}
+
+
+def next_of(p: Any, environment: str) -> Any:
+    return next((n for n in p.next if n.environment == environment), None)
+
+
+def next_html(n: Any) -> str:
+    """An environment's next release: a word and a shape, then why (delivery.Next); a dash before it is decided."""
+    if n is None:
+        return "—"
+    key, word = NEXT_MARK.get(n.state, NEXT_MARK["unknown"])
+    return f'{mark(key, word)} <span class="note">{e(n.says)}</span>'
+
+
+def next_sentence(p: Any, environment: str) -> str:
+    """The lede's words for what ships next: only what is not already said by what runs."""
+    n = next_of(p, environment)
+    if n is None or n.state in ("current", "elsewhere"):
+        return ""
+    return e(n.says[0].upper() + n.says[1:]) + ". "
+
+
+def setting_input(s: Any, name: str, value: Any, follows: str = "") -> str:
+    """One delivery setting as a form field, from its registry entry: a choice is a list of its options, a number a
+    number box; `follows` names what an instance's setting follows when it has none of its own."""
+    fid = "set-" + re.sub(r"[^a-z0-9-]", "-", name)
+    if s.options:
+        opts = ([f'<option value="">Same as {e(follows)}</option>'] if follows else []) + [
+            f'<option value="{e(o.value)}"{" selected" if o.value == value else ""}>{e(o.label)}</option>'
+            for o in s.options]
+        control = f'<select name="{e(name)}" id="{fid}">{"".join(opts)}</select>'
+    else:
+        control = (f'<input type="number" name="{e(name)}" id="{fid}" min="{s.least}" step="1" inputmode="numeric" '
+                   f'value="{e(str(value))}">')
+    unit = f" ({e(s.unit)})" if s.unit else ""
+    return (f'<div class="setting"><label for="{fid}">{e(s.label)}{unit}</label>{control}'
+            f'<span class="help">{e(s.question)}</span></div>')
+
+
+def policy_form(project: str, inputs: str) -> str:
+    """A change to the delivery policy: the fields, then its before → after on the confirm page, then a PR."""
+    body = (f'<form method="get" action="/confirm" class="settings-form">'
+            f'{hidden({"action": "production-settings", "project": project})}<div class="settings">{inputs}</div>'
+            '<div class="actions"><button type="submit" class="secondary">Review the change…</button></div>'
+            '<p class="note">Nothing changes here: the next page shows before → after, then opens a PR. It applies '
+            'once the PR merges.</p></form>')
+    return details("Change…", body)
+
+
+def releases_html(p: Any, form: str) -> str:
+    """What becomes a release, once for the product (a project-level setting), with CI's gate by name."""
+    if p.releases is None:
+        return ""
+    s = deploy_policy.RELEASE
+    gate = f" (CI's gate: “{e(p.ci_gate)}”)" if p.ci_gate else " (every check on the commit)"
+    said = f"<strong>{e(s.words(p.deploy.release))}</strong>{gate}<div class=\"note\">{e(s.means(p.deploy.release))}</div>"
+    change = (policy_form(p.project, setting_input(s, "release", p.deploy.release))
+              if form and len(s.options) > 1 else "")
+    return part("Releases", facts([(e(s.label), said)]) + change)
+
+
+def delivery_html(p: Any, env: Any, before: Any, form: str) -> str:
+    """How releases reach an environment, as its settings say (each from the registry, with what it means), where
+    they come from, and what ships next; with `form`, the yes a held release needs and a change to the settings."""
+    if p.releases is None:  # its record takes no requests: it is delivered another way
+        n = next_of(p, env.name)
+        return f"<p><strong>Next release:</strong> {next_html(n)}</p>" if n else ""
+    rows = [("Comes from", (f"<strong>{e(before.name.capitalize())}</strong><div class=\"note\">a release whose "
+                            f"rollout through {e(before.name)} finished, healthy for its bake time</div>") if before else
+             f"<strong>Releases</strong><div class=\"note\">the newest one that passed CI</div>")]
+    inputs = []
+    for s in deploy_policy.at(deploy_policy.ENVIRONMENT):
+        value = getattr(env, s.key)
+        own = [i for i in env.instances if s.key in i.own and getattr(i, s.key) != value]
+        rows.append((e(s.label), f"<strong>{e(s.words(value))}</strong>"
+                     + (f'<div class="note">{e(s.means(value))}</div>' if s.means(value) else "")
+                     + "".join(f'<div class="note">{e(i.name)} has its own: {e(s.words(getattr(i, s.key)))}</div>'
+                               for i in own)))
+        inputs.append(setting_input(s, f"{env.name}.{s.key}", value))
+        if len(env.instances) > 1 and deploy_policy.INSTANCE in s.levels:
+            inputs += [setting_input(s, f"{env.name}/{i.name}.{s.key}", getattr(i, s.key) if s.key in i.own else "",
+                                     follows=env.name) for i in env.instances]
+    if len(env.instances) > 1:
+        rows.append(("Waves", " · ".join(f"{n}: {e(', '.join(w))}" for n, w in enumerate(env.waves, 1))))
+    n = next_of(p, env.name)
+    release = (actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name,
+                                                            "version": n.version}, f"Release {n.label}…"))
+               if form and n is not None and n.state == "waits" else "")
+    nxt = live_region(f"next-{env.name}", readings.every(p.releases),
+                      f"<p><strong>Next release:</strong> {next_html(n)}</p>{release}")
+    change = policy_form(p.project, "".join(inputs)) if form else ""
+    return (nxt + f'<h3>How releases reach {e(env.name)}</h3>' + facts(rows)
+            + '<p class="note">These settings live in .factory.toml: a change is a PR, reviewed like code. Pause, '
+              'resume and roll back act at once, from each instance\'s row.</p>' + change)

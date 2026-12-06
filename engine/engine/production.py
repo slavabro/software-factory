@@ -8,7 +8,7 @@ runs (D-4), so software-factory shows on the same page the same way.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -16,7 +16,8 @@ from collections.abc import Callable
 from typing import Any
 
 from engine import ops, schedules
-from engine.factory import deploy_health, deploy_model, deploy_records, deploy_settings, identity, install
+from engine.factory import (config as config_mod, deploy_health, deploy_model, deploy_records, deploy_releases,
+                            deploy_settings, deploy_write, flow as factory_flow, identity, install)
 from engine.readings import Reading, Readings
 from engine.settings import EngineSettings
 
@@ -88,6 +89,9 @@ class ProductView:
     instances: tuple[InstanceView, ...] = ()
     problem: str = ""  # why its [deploy] can't be read
     rollouts: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → its rollout run (models.RolloutProgress), or None
+    releases: Reading[Any] | None = None  # what can ship, newest first (deploy/releases.py); None: its record takes no requests
+    ci_gate: str = ""  # the CI job a release must pass ([ci] gate; "" = every check)
+    next: tuple[Any, ...] = ()  # each environment's next release (delivery.Next), in order
 
     def environment(self, name: str) -> list[InstanceView]:
         return [i for i in self.instances if i.instance.environment == name]
@@ -102,7 +106,8 @@ class Production:
 def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str], Any] | None = None) -> Production:
     """Every project's production, as its default branch declares it; each read kept and refreshed (readings).
     `runs(project, environment)`: an environment's rollout run (rollout_run, on the engine), for a record that takes
-    requests."""
+    requests; with it, each environment's next release is decided (delivery.decide), which needs its runs."""
+    from engine import delivery
     products, undeclared = [], []
     for root, project in ops.ci_projects(settings):
         repo = schedules.read_committed(root)
@@ -127,7 +132,13 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
             views.append(InstanceView(inst, rollouts, health, paused))
         runs_of = ({env.name: readings.get("rollout.run", (project, env.name), partial(runs, project, env.name))
                     for env in deploy.environments} if runs and record.takes_requests else {})
-        products.append(ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of))
+        releases = (readings.get("deploy.releases", project, partial(deploy_releases.SOURCES[deploy.release], root,
+                                                                     repo.cfg.default_branch, repo.cfg.ci.gate))
+                    if record.takes_requests else None)
+        view = ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of,
+                           releases=releases, ci_gate=repo.cfg.ci.gate)
+        products.append(replace(view, next=tuple(delivery.decide(view))) if runs or not record.takes_requests
+                        else view)
     return Production(tuple(products), tuple(undeclared))
 
 
@@ -158,20 +169,18 @@ def instance(deploy: Any, key: str) -> Any:
     return found
 
 
-def asks(record: Any, deploy: Any, what: str) -> None:
-    """Refused (ProductionError) unless the record and its deployer take this ask."""
+def asks(record: Any, deploy: Any) -> None:
+    """Refused (ProductionError) unless the record takes requests (the factory engine's own deploys from its Engine
+    page)."""
     if not record.takes_requests:
         raise ProductionError(f"its record ({deploy.record}) takes no requests: it deploys another way")
-    if what != "pause" and deploy.deployer != "requests":
-        raise ProductionError("its deployer ships what passes CI by itself and acts on no request "
-                              '(deployer = "polls"): deploys and rollbacks need deployer = "requests"')
 
 
 def releasable(settings: EngineSettings, project: str, environment: str) -> Any:
     """The environment a release may go into: its deployer takes requests and no instance of it is paused, read
     fresh from the record (a kept reading may be a minute old). Else refused, saying why."""
     root, deploy, record = setup(settings, project)
-    asks(record, deploy, "deploy")
+    asks(record, deploy)
     env = next((e for e in deploy.environments if e.name == environment), None)
     if env is None:
         raise ProductionError(f"no environment {environment!r}")
@@ -195,8 +204,10 @@ def deploy_preview(settings: EngineSettings, readings: Readings, project: str, e
 
 
 async def deploy(client: Any, settings: EngineSettings, project: str, environment: str, version: str,
-                 who: str) -> dict[str, Any]:
-    """Start the release's rollout through the environment, wave by wave (workflows/rollout.py); logged."""
+                 who: str, asked: bool = True) -> dict[str, Any]:
+    """Start the release's rollout through the environment, wave by wave (workflows/rollout.py); logged. `asked`: a
+    person said yes, which covers its first wave; delivery control starts a release no one asked for (gate auto),
+    so a first wave whose own gate asks still waits."""
     from engine.models import RolloutInput
     from engine.settings import TASK_QUEUE
     from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -206,7 +217,7 @@ async def deploy(client: Any, settings: EngineSettings, project: str, environmen
     wid = rollout_id(project, environment)
     try:
         await client.start_workflow("RolloutWorkflow", RolloutInput(project=project, environment=environment,
-                                                                     version=version, by=who),
+                                                                     version=version, by=who, yes=1 if asked else 0),
                                     id=wid, task_queue=TASK_QUEUE)
     except WorkflowAlreadyStartedError:
         raise ProductionError(f"a rollout is already going through {environment}: one at a time "
@@ -217,7 +228,7 @@ async def deploy(client: Any, settings: EngineSettings, project: str, environmen
 
 def rollback_preview(settings: EngineSettings, readings: Readings, project: str, key: str) -> dict[str, Any]:
     _, deploy, record = setup(settings, project)
-    asks(record, deploy, "rollback")
+    asks(record, deploy)
     view = product(settings, readings, project)
     v = next((x for x in (view.instances if view else ()) if x.instance.key == key), None)
     if v is None or v.running is None or v.previous is None:
@@ -237,7 +248,7 @@ def pause(settings: EngineSettings, project: str, key: str, reason: str | None, 
     """Pause (a reason) or resume (None) an instance: its record keeps the state, which its deployer reads before
     every rollout; logged."""
     root, deploy, record = setup(settings, project)
-    asks(record, deploy, "pause")
+    asks(record, deploy)
     inst = instance(deploy, key)
     before = record.paused(root, inst.record_name)
     record.set_paused(root, inst.record_name, reason)
@@ -294,3 +305,50 @@ async def approve(client: Any, settings: EngineSettings, project: str, environme
     await client.get_workflow_handle(rollout_id(project, environment)).signal("approve", wave)
     ops.log_action(settings, who, "production-approve", f"{project}/{environment}", run.version, f"wave {wave}")
     return {"environment": environment, "wave": wave, "release": run.version}
+
+
+# ---- the delivery policy: how releases reach each environment (deploy/policy.py), changed by PR ------------------
+
+def policy_preview(settings: EngineSettings, project: str, fields: dict[str, str]) -> dict[str, Any]:
+    """What a change to the project's delivery policy would change, against its default branch, before anything is
+    written: each change's place, setting, before, after and what it will mean."""
+    root, _, _ = setup(settings, project)
+    cfg = config_mod.load_committed(root)
+    try:
+        _, changes = deploy_write.apply(config_mod.text_at(root, f"origin/{cfg.default_branch}") or "", fields)
+    except deploy_settings.DeploySettingsError as e:
+        raise ProductionError(str(e)) from None
+    if not changes:
+        raise ProductionError("nothing to change: the form matches the project's [deploy]")
+    return {"changes": [c.words() for c in changes],
+            "applies": "once its PR merges: delivery reads the default branch"}
+
+
+def policy_save(settings: EngineSettings, project: str, fields: dict[str, str], who: str) -> dict[str, str]:
+    """The change as one PR off the default branch (only `.factory.toml` changes); logged with each setting's before
+    and after."""
+    shown = policy_preview(settings, project, fields)
+    root, _, _ = setup(settings, project)
+    cfg = config_mod.load_committed(root)
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / config_mod.CONFIG_NAME
+        text, changes = deploy_write.apply(path.read_text(), fields)
+        path.write_text(text)
+        said = [c.words() for c in changes]
+        lines = "\n".join(f"- **{w['where']} · {w['setting']}:** {w['before']} → {w['after']}"
+                          + (f" ({w['means']})" if w["means"] else "") for w in said)
+        title = (f"deploy({said[0]['where']}): {said[0]['setting'].lower()} → {said[0]['after'].lower()}"
+                 if len(said) == 1 else f"deploy: {len(said)} changes to the delivery policy")
+        body = (f"Changes how releases reach {identity.label(project)}'s environments, from the Factory Desk:\n\n"
+                f"{lines}\n\nOnly `.factory.toml` changes. Delivery reads the default branch, so it applies once "
+                "this merges.")
+        return [config_mod.CONFIG_NAME], title, body
+
+    try:
+        made: dict[str, str] = dict(factory_flow.publish_change(cfg, "factory/deploy-policy", change))
+    except (deploy_settings.DeploySettingsError, factory_flow.FlowError) as e:
+        raise ProductionError(str(e)) from None
+    ops.log_action(settings, who, "production-settings", project,
+                   [[c["where"], c["setting"], c["before"], c["after"]] for c in shown["changes"]], {"pr": made["url"]})
+    return made

@@ -36,7 +36,7 @@ What the principal needs from production, in order:
 | **Instance** | one running copy of the product: its own place, address, health, data and running release. Id `<owner>/<repo>/<environment>/<instance>` | `slavabro/FamilyOffice/production/default` |
 | **Place** | where an instance runs, by kind: `machine` (a fleet machine id), `kubernetes` (a cluster id the product names, and a namespace), `cloud` (provider, service, region). Only `kind` is generic until a product first uses it. | `machine = "home-mbp"` |
 | **Service** | a part of the product inside an instance, declared with whether it holds data | api, worker, frontend; db and temporal hold data |
-| **Release** | a git tag plus a GitHub Release (version, commit, PR, CI verdict; image digests in its body), cut once and promoted | today the release is main's head (D-21); §6 |
+| **Release** | what can ship, by the project's `release` setting: today each merge to main whose CI gate passed; next, a git tag plus a GitHub Release (image digests in its body), cut once and promoted | each merge to main that passes "CI OK"; §6 |
 | **Deployment** | a release requested for an instance, created in the record | "#205 → production/default" |
 | **Rollout** | what happened on one instance: steps with times, outcome, replay check, place, and the data facts the deployer reports | 5 steps, deployed, check passed (report) |
 | **Health** | the instance's health probe, read from outside, per service, with its age | healthy: database, Temporal, worker, LLM |
@@ -57,7 +57,7 @@ hosts many things (`home-mbp`: FamilyOffice production, the factory's control pl
 | Fact | Owner |
 |---|---|
 | Machines, their labels, roles and load | the registry and the machines' reports (fleet.md) |
-| Environments, instances, places, services, health probes, gates, waves | the product's `.factory.toml [deploy]`, changed by PR from the Desk |
+| Environments, instances, places, services, health probes, and the delivery policy (release, gates, bake time, replay check, waves) | the product's `.factory.toml [deploy]`, changed by PR from the Desk |
 | Releases | the product's repository: tags and GitHub Releases, cut by the product's release process |
 | Deployments, rollouts and their steps, data facts | **the record** (first provider: GitHub Deployments, which FamilyOffice already writes) |
 | Paused or not | the record, as an instance's state (for GitHub, an environment variable `FACTORY_DEPLOY_PAUSED` with its reason) |
@@ -67,7 +67,7 @@ hosts many things (`home-mbp`: FamilyOffice production, the factory's control pl
 # the product's .factory.toml
 [deploy]
 record = "github-deployments"
-deployer = "polls"              # requests | polls: whether the product's deployer acts on deployments it is sent
+release = "main"                # what becomes a release: each merge to main that passes CI
 order = ["production"]          # the promotion order; each name must have its table below
 
 [deploy.services]
@@ -78,10 +78,10 @@ db = { data = true }
 temporal = { data = true }
 
 [deploy.environments.production]
-gate = "auto"                   # auto | ask: the step into this environment
+gate = "auto"                   # auto | ask: a release ships by itself, or waits for a person's yes
 replay_check = "report"         # report | enforce: what the deployer does with a failing check
 waves = [["default"]]           # instances in order; "*" is every instance not named before
-soak_minutes = 30               # healthy this long before the next wave starts
+soak_minutes = 30               # bake time: healthy this long before the next wave, or environment, gets it
 
 [deploy.environments.production.instances.default]
 places = [{ kind = "machine", machine = "home-mbp", serving = true }]
@@ -100,7 +100,44 @@ replay check while another reports). A validator checks every name: `order` agai
 against instances, places' machines against the registry. Health parts are the product's own checks, shown as it names
 them; services name what is deployed and what holds data.
 
-## 4. How the factory acts without reaching in
+## 4. Continuous delivery, and how the factory acts without reaching in
+
+**One CD flow for every product.** CI proves a commit; the delivery policy decides where it goes and when. The
+policy is a few settings, each declared once in a registry (`sfactory/deploy/policy.py`) with its words: what it
+decides, each option and what it means. The reader, the writer, the Desk's form and its before → after, the API
+(`GET /production/policy`) and this table all come from it, so a new option or a new setting is one entry there
+(plus, for a new release source, one function in `releases.py`).
+
+| Setting | Where | Options | What it decides |
+|---|---|---|---|
+| `release` | the project | `main`: each merge to main that passes CI | which commits can ship; next: release tags |
+| `gate` | an environment, or one of its instances | `auto` ships by itself · `ask` waits for a person's yes | when a release goes out |
+| `soak_minutes` | an environment | minutes | bake time: healthy this long before the next wave or environment gets it |
+| `replay_check` | an environment, or one of its instances | `report` · `enforce` | what the deployer does with a failing replay check |
+
+Where a release comes from is not a setting: the first environment in `order` takes the newest release that passed
+CI ([ci] `gate`, the job merge and deploy wait for); each later one takes the release whose rollout through the one
+before it finished, healthy for its bake time (build once, promote the same release).
+
+**Delivery control** (`engine/delivery.py`, the schedule `delivery/control`, every minute) decides each
+environment's next release, the one way every face shows it:
+
+| State | When |
+|---|---|
+| Ships next | a newer release is ready and the gate is `auto`: its rollout starts within a minute |
+| Waits for you | a newer release is ready and the gate is `ask`: the Desk offers "Release #N…" |
+| Rolling out | a rollout is going through it (one at a time; the newest release goes next) |
+| Paused | an instance is paused: nothing ships there until it is resumed |
+| Held | the release already went out here and failed, stopped or was rolled back: it is never retried by itself; the next release ships |
+| Up to date · Nothing to ship · Unknown | it runs the newest release · nothing is ready · a read failed, said with why |
+
+A rollout no person asked for has no yes: a first wave whose instance's gate asks waits for one too. If the
+control plane is down, nothing new ships and production keeps running what it runs.
+
+**A change to the policy is a PR,** like code: the Desk's "Change…" under each environment (or `factory engine do
+production-settings production.gate=ask`) shows each change before → after with what it will mean, then opens a PR
+that changes only `.factory.toml`; it applies once merged. Pause, resume, release and roll back are actions, not
+settings: they act at once and are logged.
 
 GitHub Deployments was built for this: whoever wants a change creates a **deployment** (ref, environment, payload),
 and the environment's deployer, watching for them, does the work and posts **statuses** back.
@@ -127,21 +164,15 @@ and the environment's deployer, watching for them, does the work and posts **sta
   facts (backup, migration level).
 
 **The trust boundary:**
-- The factory acts with a GitHub App installed per repository. Permissions: Deployments (write), Environments
-  (write, for the paused state), Contents (read, for tags and releases), Checks (read, for CI's verdict) and Metadata
-  (read). Its private key lives only on the control plane (`~/.config/software-factory/github-app.pem`, mode 0600), is
-  never shown, and is replaced from the CLI.
-- A deployer that honours `gate = "ask"` acts only on deployments created by that App. Anyone else with write
-  access can't bypass the gate through the record.
+- **Every deployer acts on the deployments it is sent,** and on nothing else: it never picks a commit by itself. It
+  takes the newest pending deployment (older pending ones are marked replaced) and ships it only if its commit is on
+  the default branch and CI's gate passed on it; otherwise it fails it, saying why. So what ships is always merged,
+  reviewed and tested code, whoever asked. That is the boundary that matters: anyone who could create a deployment
+  can already merge to main, so no separate identity for the factory (a GitHub App) is needed.
+- The factory asks through the control plane's `gh` login.
 - **A yes is a person's:** the Desk's confirm page, or the API with a token that may act (`act` scope, made by a
   person; agent sessions get `read` tokens). The yes that starts a rollout covers its first wave; a later wave with an
   instance whose own `gate = "ask"` waits for its own yes (`production-approve`, a button where the rollout waits).
-- **Until the App exists** (the principal creates it), requests go through the control plane's `gh` login: a
-  deployer can't tell the factory's requests from those of anyone with write access to the repository, so the gate
-  holds on the factory's side only.
-- Waves and the gate need a **request-driven deployer** (`deployer = "requests"`), one that acts on deployments rather
-  than polling main. While a product's `deployer = "polls"`, its `[deploy]` validates only with one instance,
-  `gate = "auto"` and one wave, and the Desk says why.
 
 The record is a provider behind an interface (`Record.read`, `Record.request`), so another forge, or the factory's
 own store for products off GitHub, can be added without touching the pages.
@@ -152,17 +183,18 @@ own store for products off GitHub, can be added without touching the pages.
   are several instances they fold into the row ("5 instances: 1 on #48, 4 on #47; all healthy"), and the row opens
   to them. Columns: release and age, where it runs, health with its age, next release and what it waits for.
 - **One product** (`/production/<owner>/<repo>`), in the three layers:
-  1. **The decision:** "Production runs #205 on Home MacBook Pro, healthy (read 20 s ago). #206 ships next once CI
-     passes; no gate stops it."
+  1. **The decision:** "Production runs #205 on Home MacBook Pro, healthy (read 20 s ago). #206 ships by itself
+     within a minute."
   2. **The meaning:**
      - the lane: main → gate → each environment, each with its instances and the waves in progress;
      - the instances (release, place, health);
      - the services and their data facts;
      - the last rollout as progress;
      - the rollout history with its place;
-     - findings;
-     - settings, per environment and instance (form → review → PR).
-  3. **The mechanics,** folded: record, App, deployer, digests.
+     - each environment's next release, and how releases reach it: where they come from and each policy setting
+       with what it means, changed through "Change…" (form → before → after → PR);
+     - findings.
+  3. **The mechanics,** folded: record, delivery control, record names, health checks.
 - **Machines** are the Fleet page's (fleet.md `/fleet`). This page links to them.
 - **A move** is read off the history, because each rollout keeps its place. During a cutover the instance shows two
   places, serving and warming.
@@ -177,7 +209,6 @@ Read against the principles, the model shows these as findings, not as settings:
 
 - **Production builds its images on the host that serves users** (build once). The 2026-12-03 outage was that host
   under load. The fix, in FamilyOffice: CI builds and pushes images by digest, and the deployer pulls them.
-- **Its deployer polls main** instead of acting on requests, so neither a gate nor waves can hold it (D-21).
 - **It shares its machine** with the factory's control plane and every agent session.
 - **Its health answers only on its own machine** (`localhost:8000`). It works today because the
   control plane is the same machine; the instance needs a URL its users and the control plane can reach anywhere.
@@ -193,7 +224,8 @@ The order is platform.md §6, which covers all three designs.
 - **A project has environments; an environment has instances; an instance has places.** Rings are waves of
   instances.
 - **A release is a tag and a GitHub Release,** built once and promoted.
-- **Gates and waves need a request-driven deployer,** and only the factory's GitHub App can create the deployments a
-  gate lets through.
+- **One CD flow for every product:** delivery control ships each release by its environment's policy (one registry
+  of settings, changed by PR); every deployer acts on the deployments it is sent, and ships only merged code whose CI
+  passed (2026-12-06, the principal: "we should have a CI and configurable CD"). No GitHub App.
 - **The deploy strategy** (rolling, blue-green, canary) is the deployer's, and stays out of `[deploy]` until a
   deployer reads it.

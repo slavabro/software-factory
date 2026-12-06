@@ -534,7 +534,9 @@ class Desk:
                     "production-approve": "Yes given: the wave's instances are being asked for the release.",
                     "production-rollback": "Asked its deployer to roll back.",
                     "production-pause": "Paused: its deployer starts no rollout until it is resumed.",
-                    "production-resume": "Resumed."}.get(args.get("done", ""), "")
+                    "production-resume": "Resumed.",
+                    "production-settings": f"PR opened ({args.get('pr', '')}); the change applies once you merge it."
+                    }.get(args.get("done", ""), "")
             return Response(200, pages.product_production_page(settings, chosen, machines, control, form,
                                                                pages.notice("done", "Done", said) if said else ""))
         if path == "/fleet":
@@ -867,7 +869,8 @@ class Desk:
             for kind in ("deploy.record", "deploy.paused", "rollout.run"):
                 for key in [k for k in self.readings.of(kind).keys() if isinstance(k, tuple) and k[0] == project]:
                     self.readings.of(kind).forget(key)  # read again: the next page shows what it did
-            return pages.production_url(project) + "&" + urlencode({"done": action})
+            pr = {"pr": result["url"]} if action == "production-settings" and isinstance(result, dict) else {}
+            return pages.production_url(project) + "&" + urlencode({"done": action, **pr})
         if action in ("fleet-set", "fleet-remove"):
             return "/fleet?" + urlencode({"done": action})
         return back

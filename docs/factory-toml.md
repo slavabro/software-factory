@@ -125,8 +125,8 @@ never deploys (docs/designs/deployments.md). The Desk's Production page and `fac
 
 ```toml
 [deploy]
-record = "github-deployments"   # where rollouts are read from: github-deployments | factory-engine
-deployer = "polls"              # requests | polls: polls = it ships every merge that passes CI by itself
+record = "github-deployments"   # where rollouts are read from and asked for: github-deployments | factory-engine
+release = "main"                # what becomes a release: each merge to main that passes CI
 order = ["production"]          # the promotion order; each name has its table below
 
 [deploy.services]               # an instance's parts; data = true for the ones that hold data
@@ -134,10 +134,10 @@ api = {}
 db = { data = true }
 
 [deploy.environments.production]
-gate = "auto"                   # auto | ask (ask, and more than one instance, need deployer = "requests")
+gate = "auto"                   # auto: a release ships by itself · ask: it waits for a person's yes
 replay_check = "report"         # report | enforce
 waves = [["default"]]           # instances in order; "*" is every instance not named before
-soak_minutes = 30
+soak_minutes = 30               # bake time: healthy this long before the next wave or environment gets it
 
 [deploy.environments.production.instances.default]
 places = [{ kind = "machine", machine = "home-mbp" }]   # a fleet machine; or kubernetes (cluster, namespace),
@@ -154,9 +154,15 @@ parts = "services"              # where in its JSON each service's state is
 timeout_seconds = 5
 ```
 
-A deployer that takes requests acts on the factory's deployments and reports each step as a status; every deployer
-honours a pause by reading its environment's variable `FACTORY_DEPLOY_PAUSED` before a rollout, and sets it for its
-own pauses (docs/designs/deployments.md §4).
+`release`, `gate`, `soak_minutes` and `replay_check` are the delivery policy: each is declared once, with its options
+and what they mean, in `sfactory/deploy/policy.py` (`factory engine get /production/policy` lists them), and changed
+from the Desk's Production page or `factory engine do production-settings <environment>.<setting>=<value>` as a PR.
+The first environment in `order` takes the newest release that passed CI; each later one takes what finished its
+rollout in the one before. Delivery control on the engine ships each release whose gate lets it, every minute.
+
+The product's deployer acts on the deployments it is sent, and only ships a commit on the default branch whose CI
+passed; it reports each step as a status, honours a pause by reading its environment's variable
+`FACTORY_DEPLOY_PAUSED` before a rollout, and sets it for its own pauses (docs/designs/deployments.md §4).
 
 ## Capability specs (`[specs]`)
 

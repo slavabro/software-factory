@@ -22,6 +22,7 @@ from temporalio.client import Client
 
 from engine import backlog, ops, production, registry, tokens
 from engine.factory import board as factory_board
+from engine.factory import deploy_policy
 from engine.factory import gh as factory_gh
 from engine.readings import Readings
 from engine.factory import identity as factory_identity
@@ -184,6 +185,14 @@ def _ci_use(ctx: Ctx, f: dict[str, str]) -> Any:
 
 def _ci_settings_fields(f: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in f.items() if k != "project"}
+
+
+def _policy() -> list[dict[str, Any]]:
+    """Every delivery setting (deploy/policy.py), as a client chooses one: its key, where it may be set, its
+    question, its options and what each means (or its unit, for a number)."""
+    return [{"key": s.key, "label": s.label, "question": s.question, "levels": list(s.levels), "default": s.default,
+             "options": [{"value": o.value, "label": o.label, "means": o.means} for o in s.options],
+             **({"unit": s.unit} if s.unit else {})} for s in deploy_policy.SETTINGS]
 
 
 def _rows(rows: list[tuple[str, str, str]]) -> list[dict[str, str]]:
@@ -448,6 +457,14 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            _prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0], None,
                                                  ctx.who)), (P, INSTANCE),
            preview=lambda ctx, f: {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"}),
+    Action("production-settings", "/projects/{project}/production/settings",
+           "change how releases reach the product's environments (its delivery policy, in .factory.toml): opens a PR",
+           _prod(lambda ctx, f: production.policy_save(ctx.settings, _project(ctx, f), _ci_settings_fields(f),
+                                                       ctx.who)),
+           (P, Field("<where>.<setting>", "e.g. production.gate=ask, production/eu.gate= (follows its environment "
+                                          "again), release=main; GET /production/policy lists them", False)),
+           preview=_prod(lambda ctx, f: production.policy_preview(ctx.settings, _project(ctx, f),
+                                                                  _ci_settings_fields(f)))),
     Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged",
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))}),
     Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,
@@ -542,8 +559,11 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),
-    Read("production", "/production", "every product's production: instances, releases, health, rollouts",
+    Read("production", "/production",
+         "every product's production: instances, releases, health, rollouts, and each environment's next release",
          lambda ctx, p: production.read(ctx.settings, ctx.readings, _runs(ctx))),
+    Read("production-policy", "/production/policy",
+         "every delivery setting: where it may be set, its options and what each means", lambda ctx, p: _policy()),
     Read("product-production", "/projects/{project}/production", "one product's production",
          lambda ctx, p: production.product(ctx.settings, ctx.readings, _project(ctx, p), _runs(ctx))),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),

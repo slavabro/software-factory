@@ -13,7 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory.deploy import health, model, records, settings  # noqa: E402
+from sfactory import tomledit  # noqa: E402
+from sfactory.deploy import health, model, policy, records, releases, settings, write  # noqa: E402
 
 FO = '''
 [deploy]
@@ -45,17 +46,35 @@ class SettingsTest(unittest.TestCase):
                           {"api": False, "db": True}))
         self.assertFalse(parse("").declared)
 
-    def test_waves_and_a_gate_that_asks_need_a_deployer_that_acts_on_requests(self):
+    def test_an_environment_has_instances_in_waves_and_each_may_keep_its_own_gate(self):
         two = FO + '''
+[deploy.environments.production]
+gate = "auto"
+waves = [["default"], ["*"]]
 [deploy.environments.production.instances.eu]
 places = [{ kind = "cloud", provider = "fly", service = "app", region = "fra" }]
+gate = "ask"
 '''
-        with self.assertRaises(settings.DeploySettingsError) as caught:
-            parse(two)
-        self.assertIn('deployer = "requests"', str(caught.exception))
-        waves = parse(two.replace('order = ["production"]', 'deployer = "requests"\norder = ["production"]') +
-                      '[deploy.environments.production]\nwaves = [["default"], ["*"]]\n')
-        self.assertEqual(waves.environments[0].waves, (("default",), ("eu",)))
+        env = parse(two).environments[0]
+        self.assertEqual(env.waves, (("default",), ("eu",)))
+        self.assertEqual([(i.name, i.gate, i.own) for i in env.instances],
+                         [("default", "auto", ()), ("eu", "ask", ("gate",))])
+
+    def test_the_delivery_settings_come_from_one_registry(self):
+        d = parse(FO)
+        env = d.environments[0]
+        self.assertEqual((d.release, env.gate, env.soak_minutes, env.replay_check), ("main", "auto", 30, "report"))
+        self.assertEqual(settings.ENV_KEYS - {"waves", "instances"}, {s.key for s in policy.at(policy.ENVIRONMENT)})
+        for s in policy.SETTINGS:  # every setting says what it decides, and every option what it does
+            self.assertTrue(s.label and s.question.endswith("?"), s.key)
+            self.assertTrue(all(o.label and o.means for o in s.options) and (s.options or s.explains), s.key)
+            self.assertEqual(s.check(s.default), s.default)
+        self.assertEqual(policy.GATE.words("ask"), "Waits for your yes")
+        self.assertEqual(policy.SOAK.words(45), "45 min")
+        with self.assertRaises(ValueError):
+            policy.GATE.check("maybe")
+        with self.assertRaises(ValueError):
+            policy.SOAK.check(-1)
 
     def test_every_name_is_checked(self):
         for broken, words in ((FO.replace('order = ["production"]', 'order = ["staging"]'), "order"),
@@ -66,6 +85,9 @@ places = [{ kind = "cloud", provider = "fly", service = "app", region = "fra" }]
                               (FO + "[deploy.environments.production]\nwaves = [[\"default\"], [\"default\"]]\n",
                                "more than one wave"),
                               (FO + "[deploy.environments.production]\nsoak_minutes = true\n", "soak_minutes"),
+                              (FO + "[deploy.environments.production]\ngate = \"maybe\"\n", "one of auto, ask"),
+                              (FO.replace('order = ["production"]', 'deployer = "polls"\norder = ["production"]'),
+                               "unknown key deployer"),
                               (FO.replace('parts = "services"', 'expect = "abc"'), "HTTP status"),
                               (FO.replace('parts = "services"', 'timeout_seconds = 0'), "timeout_seconds"),
                               (FO.replace('record_name = "production"', 'record_name = "prod uction"'), "record_name")):
@@ -76,6 +98,75 @@ places = [{ kind = "cloud", provider = "fly", service = "app", region = "fra" }]
 
 def status(state: str, at: str, says: str = "") -> dict:
     return {"state": state, "created_at": at, "description": says, "log_url": ""}
+
+
+class PolicyWriteTest(unittest.TestCase):
+    """A change to the delivery policy is written in place, read back by the reader every run uses."""
+
+    TEXT = FO.replace("[deploy.services]", "# how releases reach production\n[deploy.environments.production]\n"
+                      'gate = "auto"     # auto | ask\n\n[deploy.services]')
+
+    def test_a_change_keeps_the_rest_of_the_file_and_says_what_it_means(self):
+        new, changes = write.apply(self.TEXT, {"production.gate": "ask", "production.soak_minutes": "45",
+                                               "release": "main"})
+        self.assertIn('gate = "ask"      # auto | ask\n', new)  # its comment kept, at its column
+        self.assertIn("# how releases reach production", new)
+        self.assertEqual(parse(new).environments[0].soak_minutes, 45)
+        self.assertEqual([c.words() for c in changes], [
+            {"where": "production", "setting": "Release gate", "before": "Ships by itself",
+             "after": "Waits for your yes",
+             "means": "a release waits until a person says yes, on the Desk or through the API"},
+            {"where": "production", "setting": "Bake time", "before": "30 min", "after": "45 min",
+             "means": policy.SOAK.explains}])
+        self.assertEqual(write.apply(new, {"production.gate": "ask"}), (new, []))  # already so: nothing changes
+
+    def test_an_instance_keeps_its_own_value_only_while_it_differs(self):
+        own, [c] = write.apply(self.TEXT, {"production/default.gate": "ask"})
+        self.assertEqual((c.where, c.after, parse(own).instances()[0].own), ("production/default", "ask", ("gate",)))
+        back, [c] = write.apply(own, {"production/default.gate": ""})  # "": follows its environment again
+        self.assertEqual((c.after, parse(back).instances()[0].own, back), ("auto", (), self.TEXT))
+
+    def test_a_change_that_cant_be_made_is_refused_with_why(self):
+        for fields, words in (({"production.gate": "maybe"}, "one of auto, ask"),
+                              ({"production.soak_minutes": "soon"}, "whole number"),
+                              ({"production/default.soak_minutes": "5"}, "not a setting that can be set there"),
+                              ({"staging.gate": "ask"}, "no environment"),
+                              ({"production.waves": "x"}, "not a setting")):
+            with self.assertRaises(settings.DeploySettingsError) as caught:
+                write.apply(self.TEXT, fields)
+            self.assertIn(words, str(caught.exception), fields)
+
+
+class TomlEditTest(unittest.TestCase):
+    def test_one_key_is_set_added_or_removed_in_its_table(self):
+        text = '[a]\nx = 1  # one\n\n[a.b]\ny = "z"\n'
+        self.assertEqual(tomledit.set_key(text, ("a",), "x", 2), '[a]\nx = 2  # one\n\n[a.b]\ny = "z"\n')
+        self.assertEqual(tomledit.set_key(text, ("a", "b"), "w", "v"), '[a]\nx = 1  # one\n\n[a.b]\ny = "z"\nw = "v"\n')
+        self.assertEqual(tomledit.set_key(text, ("a",), "x", None), '[a]\n\n[a.b]\ny = "z"\n')
+        self.assertEqual(tomledit.set_key(text, ("a",), "gone", None), text)
+
+    def test_what_cant_be_written_in_place_is_refused(self):
+        with self.assertRaises(tomledit.TomlEditError):
+            tomledit.set_key("[a]\nx = 1\n", ("b",), "x", 2)
+        with self.assertRaises(tomledit.TomlEditError):  # spans lines: read back, it isn't what was asked
+            tomledit.set_key("[a]\nx = [\n  1,\n]\n", ("a",), "x", 2)
+
+
+class ReleasesTest(unittest.TestCase):
+    def test_ci_says_a_release_passed_only_when_its_gate_did(self):
+        def run(name, status="completed", conclusion="success", id_=1):
+            return {"name": name, "status": status, "conclusion": conclusion, "id": id_}
+        v = releases.verdict
+        self.assertEqual(v([run("CI OK"), run("lint", conclusion="failure")], "CI OK"), "passed")  # the gate decides
+        self.assertEqual(v([run("CI OK", "in_progress", None)], "CI OK"), "running")
+        self.assertEqual(v([run("CI OK", conclusion="failure")], "CI OK"), "failed")
+        self.assertEqual(v([run("CI OK", conclusion="skipped")], "CI OK"), "failed")  # only a success passes
+        self.assertEqual(v([run("CI OK", conclusion="failure"), run("CI OK", id_=2)], "CI OK"), "passed")  # re-run
+        self.assertEqual(v([run("lint", "in_progress", None)], "CI OK"), "running")  # the gate isn't there yet
+        self.assertEqual(v([run("lint", conclusion="failure")], "CI OK"), "failed")
+        self.assertEqual(v([], "CI OK"), "none")  # CI skipped the commit (docs only): not a release
+        self.assertEqual(v([run("a"), run("b", conclusion="skipped")], ""), "passed")
+        self.assertEqual(set(releases.SOURCES), {o.value for o in policy.RELEASE.options})
 
 
 class RecordTest(unittest.TestCase):

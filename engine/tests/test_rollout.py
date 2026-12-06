@@ -22,19 +22,20 @@ class World:
     stays unhealthy, `paused` is paused, `undone` is rolled back after it deployed, `unaskable` can't be asked."""
 
     def __init__(self, bad: str = "", sick: str = "", paused: str = "", undone: str = "", unaskable: str = "",
-                 asks: bool = False, soak: int = 30, replaced: str = "", blip: str = "", unknown: str = "") -> None:
+                 asks: bool = False, soak: int = 30, replaced: str = "", blip: str = "", unknown: str = "",
+                 first_asks: bool = False) -> None:
         self.asked: list[str] = []
         self.attempts: dict[str, int] = {}
         self.replaced, self.blip, self.unknown = replaced, blip, unknown
         self.reads: dict[str, int] = {}
         self.ended: list[RolloutProgress] = []
         self.bad, self.sick, self.paused, self.undone, self.unaskable = bad, sick, paused, undone, unaskable
-        self.asks, self.soak = asks, soak
+        self.asks, self.soak, self.first_asks = asks, soak, first_asks
 
     def activities(self) -> list:
         @activity.defn(name="production_plan")
         async def plan(project: str, environment: str) -> RolloutPlan:
-            return RolloutPlan(waves=[RolloutWave(instances=["production/internal"]),
+            return RolloutPlan(waves=[RolloutWave(instances=["production/internal"], asks=self.first_asks),
                                       RolloutWave(instances=["production/eu", "production/us"], asks=self.asks)],
                                soak_minutes=self.soak)
 
@@ -76,13 +77,14 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.env = await time_skipping_env()  # the shared data converter
         self.addAsyncCleanup(self.env.shutdown)
 
-    async def start(self, world: World, version: str = "v1.4"):
+    async def start(self, world: World, version: str = "v1.4", yes: int = 1):
         queue = f"rollout-{uuid.uuid4().hex[:6]}"
         worker = Worker(self.env.client, task_queue=queue, workflows=[RolloutWorkflow], activities=world.activities())
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         return await self.env.client.start_workflow(
-            RolloutWorkflow.run, RolloutInput(project="acme/app", environment="production", version=version, by="desk"),
+            RolloutWorkflow.run, RolloutInput(project="acme/app", environment="production", version=version, by="desk",
+                                              yes=yes),
             id=rollout_id("acme/app", f"production-{uuid.uuid4().hex[:6]}"), task_queue=queue)
 
     async def roll(self, world: World, version: str = "v1.4") -> RolloutProgress:
@@ -97,6 +99,16 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(world.asked, ["production/internal", "production/eu", "production/us"])
         self.assertGreater(world.reads["production/internal"], 30)  # read through its 30 minutes' soak first
         self.assertEqual([p.outcome for p in world.ended], ["done"])  # logged how it ended
+
+    async def test_a_rollout_no_one_asked_for_waits_at_a_first_wave_whose_gate_asks(self):
+        world = World(first_asks=True)
+        handle = await self.start(world, yes=0)  # started by delivery control: no person's yes yet
+        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":
+            await self.env.sleep(60)
+        got = await handle.query(RolloutWorkflow.progress)
+        self.assertEqual((got.doing, got.wave, world.asked), ("waiting", 1, []))
+        await handle.signal(RolloutWorkflow.approve, 1)
+        self.assertEqual((await handle.result()).outcome, "done")
 
     async def test_a_soak_longer_than_the_deploy_deadline_still_finishes(self):
         got = await self.roll(World(soak=180))

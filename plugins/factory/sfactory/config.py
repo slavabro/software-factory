@@ -288,10 +288,15 @@ def load(root: Path, project: str | None = None) -> Config:
     return parse(root, path.read_text() if path.is_file() else None, path, project)
 
 
+def text_at(root: Path, ref: str) -> str | None:
+    """`.factory.toml`'s text as committed at `ref`; None when it has none."""
+    shown = subprocess.run(["git", "show", f"{ref}:{CONFIG_NAME}"], cwd=root, capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else None
+
+
 def load_ref(root: Path, ref: str) -> Config:
     """The config as committed at `ref` (e.g. origin/main) — what a run will use, whatever the checkout holds."""
-    shown = subprocess.run(["git", "show", f"{ref}:{CONFIG_NAME}"], cwd=root, capture_output=True, text=True)
-    return parse(root, shown.stdout if shown.returncode == 0 else None, Path(f"{ref}:{CONFIG_NAME}"))
+    return parse(root, text_at(root, ref), Path(f"{ref}:{CONFIG_NAME}"))
 
 
 def _lenient_repo_key(root: Path, key: str) -> str:

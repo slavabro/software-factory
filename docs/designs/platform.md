@@ -199,17 +199,16 @@ Each step is one or more PRs, each landing with its own review and green CI.
    production-deploy (a `RolloutWorkflow` per environment: waves, each after the last stayed healthy for its soak; it
    stops, saying why, on a failure, a pause or a rollback by hand), production-approve (a later wave whose instance
    asks), production-rollback, production-pause and production-resume, each previewed; the Desk's buttons in each
-   instance's row, and each environment's rollout as it goes. Deploys and rollbacks are refused, with why, for a
-   deployer that polls main. FamilyOffice's deployer reports each step and owns its pause on the record. Still the
-   principal's to decide: D-21 (FamilyOffice's deployer acting on requests instead of main) and the GitHub App that
-   keeps the gate to the factory's own requests (until then the gate holds on the factory's side only). Was planned
-   as:
-   - the GitHub App;
-   - deploy, roll back, pause and resume;
-   - waves as an engine workflow;
-   - the gate (D-21).
+   instance's row, and each environment's rollout as it goes. FamilyOffice's deployer reports each step and owns its
+   pause on the record.
+7. **Continuous delivery**, built 2026-12-06: one CD flow for every product (deployments.md §4). The delivery policy
+   is one registry (`deploy/policy.py`: what becomes a release, each environment's gate, bake time and replay check,
+   each with its words) that the reader, the writer, the Desk's form, the API and the docs all use; delivery control
+   on the engine every minute ships each release whose gate lets it; the Desk shows each environment's next release
+   and changes the policy through a before → after preview and a PR. Every deployer acts on the deployments it is
+   sent (FamilyOffice's too); the `deployer` setting and the GitHub App are gone.
 
-   Then FamilyOffice's own changes: request-driven deployer, build once, releases as tags.
+   Then FamilyOffice's own changes: build once, releases as tags.
 
 ## Decided here (D-37, for the principal to confirm)
 

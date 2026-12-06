@@ -56,7 +56,7 @@ class ProductionActivities:
         def ask() -> str:
             root, deploy, record = _setup(self.load(), project)
             try:
-                production.asks(record, deploy, "deploy")
+                production.asks(record, deploy)
             except production.ProductionError as e:
                 raise ApplicationError(str(e), non_retryable=True) from None
             inst = _instance(deploy, key)

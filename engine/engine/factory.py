@@ -19,7 +19,8 @@ from sfactory.ci import cli as ci_words, control as ci, graph as ci_graph, model
 from sfactory.ci import providers as ci_providers, settings as ci_settings, view as ci_view, write as ci_write  # noqa: E402
 from sfactory.ui import fmt as ui_fmt, html as ui, tokens as ui_tokens  # noqa: E402
 from sfactory.deploy import health as deploy_health, model as deploy_model, records as deploy_records  # noqa: E402
+from sfactory.deploy import policy as deploy_policy, releases as deploy_releases, write as deploy_write  # noqa: E402
 from sfactory.deploy import settings as deploy_settings  # noqa: E402
 
-__all__ = ["agent", "board", "org", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_settings", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_fmt", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "config", "cost", "events", "flow", "identity", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status",
+__all__ = ["agent", "board", "org", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_settings", "deploy_policy", "deploy_releases", "deploy_write", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_fmt", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "config", "cost", "events", "flow", "identity", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status",
            "templates", "usage"]
