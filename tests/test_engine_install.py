@@ -352,7 +352,7 @@ class EngineInstallTest(unittest.TestCase):
             engine.main(["stop"])
         workers = [c for c in calls if c[:2] == ["launchctl", "bootout"] and not c[2].endswith(".desk")]
         self.assertEqual([c[2].rpartition("/")[2] for c in workers],
-                         [f"{engine.LABEL}.b1", f"{engine.LABEL}.b2"])
+                         [f"{engine.LABEL}.b1", f"{engine.LABEL}.b2", f"{engine.LABEL}.b3"])
         self.assertTrue([c for c in calls if c[:2] == ["launchctl", "bootout"] and c[2].endswith("/" + engine.DESK_LABEL)])
 
     def test_start_starts_the_desk_on_the_current_build(self):
