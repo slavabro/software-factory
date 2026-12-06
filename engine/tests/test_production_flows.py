@@ -221,7 +221,7 @@ class WatchTest(WithRecord):
         self.assertEqual(turn(), [])
         self.assertEqual(turn(), [])
         self.assertEqual(len(sent), 1)
-        kept = json.loads((settings.state / "production-events" / "local~demo.json").read_text())
+        kept = json.loads((settings.state / watch.SEEN_DIR / "local~demo.json").read_text())
         self.assertEqual(kept["production/us"]["failed"], ["51"])
 
     def test_no_product_is_read_when_no_flow_listens(self):

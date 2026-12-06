@@ -150,7 +150,7 @@ and their data: [factory-sdlc.md](../factory-sdlc.md).
 
 **Production events** come from delivery control (below and [deployments.md](deployments.md) §4): each minute it
 reads the products some flow listens to production for and sends `production.down`, `production.degraded`,
-`rollout.failed` and `release.paused` once per change, with what it saw kept in `<state>/production-events/`, so
+`rollout.failed` and `release.paused` once per change, with what it saw kept in `<state>/production-events.v1/`, so
 neither the next turn nor a restart sends one twice (`engine/watch.py`). Delivery control runs while a project's
 [deploy] takes requests or such a flow listens.
 

@@ -94,7 +94,7 @@ or `release.paused`, the engine's delivery control (every minute, `engine/watch.
 production as the Production page does and sends each change once: an instance's health getting worse into down or
 degraded (from healthy, unknown or not read; not while it stays there, and not when it gets better), a rollout its
 deploy record says failed and that wasn't seen failed before, an instance's releases becoming paused (by a person,
-a flow or its deployer). What was seen is kept in the engine's state (`production-events/<project>.json`) and
+a flow or its deployer). What was seen is kept in the engine's state (`production-events.v1/<project>.json`, its format's version in its name) and
 written before the events go out, so a later turn, a restart or a retry never sends one twice; the first read of an
 instance only takes stock, and a read that failed changes nothing. Each names its `environment` and `instance`
 (with `health`, `was`, `says`; `release`, `version`, `says`, `url`; or `reason`), so a trigger

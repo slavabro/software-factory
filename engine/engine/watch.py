@@ -11,7 +11,7 @@ each instance against what it saw last:
     release.paused        its releases became paused (by a person, a flow or its deployer)
 
 Each fires once per change, never per read: what was seen is kept in the engine's state
-(`<state>/production-events/<project>.json`), written before the events are sent, so a later turn, a restart or a
+(`<state>/production-events.v1/<project>.json`, its format's version in its name), written before the events are sent, so a later turn, a restart or a
 retry never sends one twice. The first read of an instance only takes stock. A read that failed changes nothing.
 Every event names its `environment` and `instance`, so a trigger `"on": "environment"` runs on it; each is in the
 action log (who `engine`).
@@ -43,12 +43,15 @@ def listening(processes: dict[str, dict[str, Any]]) -> set[str]:
     return found
 
 
+SEEN_DIR = "production-events.v1"  # what was seen, by project; the format's version is in the folder's name
+
+
 def _state(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
+    """What was seen of a project's instances; nothing before its first turn."""
+    if not path.is_file():
         return {}
-    return data if isinstance(data, dict) else {}
+    data: dict[str, Any] = json.loads(path.read_text())
+    return data
 
 
 def changes(views: Iterable[Any], seen: dict[str, Any]) -> tuple[list[tuple[str, dict[str, str]]], dict[str, Any]]:
@@ -111,7 +114,7 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
         if p.problem or p.project not in roots:
             continue
         try:
-            path = settings.state / "production-events" / f"{identity.slug(p.project)}.json"
+            path = settings.state / SEEN_DIR / f"{identity.slug(p.project)}.json"
             events, now = changes(p.instances, _state(path))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(now, indent=1, sort_keys=True))  # before sending: never sent twice
