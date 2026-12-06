@@ -2292,6 +2292,26 @@ def machine_report(m: Any, now: float) -> Reading[dict[str, Any]]:
                    readings.READERS["machine.report"])
 
 
+def overloaded(report: dict[str, Any]) -> bool:
+    """Its load (the last minute's average of runnable work) past its cores: work waits; a deploy or a test may fail
+    for no fault of its own. The one owner of the rule."""
+    cores, load = report.get("cores"), report.get("load")
+    return isinstance(load, (int, float)) and isinstance(cores, (int, float)) and cores > 0 and load > cores
+
+
+def machine_state(m: Any, now: float) -> tuple[str, str, int]:
+    """A machine's state in one word, as Fleet and the Production page say it: (status key, word, how bad, 0 best):
+    Never reported, Silent for 5 min, Overloaded, or OK."""
+    r = machine_report(m, now)
+    if r.read_at is None:
+        return "unknown", "Never reported", 3
+    if r.stale(now):
+        return "degraded", f"Silent for {ui_fmt.ago(r.age(now)).removesuffix(' ago')}", 2
+    if overloaded(r.value or {}):
+        return "degraded", "Overloaded", 1
+    return "done", "OK", 0
+
+
 def machine_load(report: dict[str, Any]) -> str:
     """Its load (the last minute's average of runnable work) against its cores: past them it is overloaded, which a
     page says in a word and a shape (work waits; a deploy or a test may fail for no fault of its own)."""
@@ -2301,7 +2321,7 @@ def machine_load(report: dict[str, Any]) -> str:
     if not isinstance(load, (int, float)):
         return f'—<div class="note">{e(size or "size not reported")}</div>'
     said = f"{load:.1f}" if load < 10 else f"{load:.0f}"
-    over = f' {mark("degraded", "Overloaded")}' if cores and load > cores else ""
+    over = f' {mark("degraded", "Overloaded")}' if overloaded(report) else ""
     return f'{e(said)}{over}<div class="note">{e(size or "size not reported")}</div>'
 
 
@@ -2328,9 +2348,8 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
         roles = "".join(f'<div>{e(role.replace("-", " "))} <span class="note">{e(registry.ROLES[role])}</span></div>'
                         for role in m.roles) or '<span class="note">no role yet</span>'
         roles += change_machine(m, form) if form else ""
-        reported = (mark("unknown", "Never reported") if r.read_at is None else
-                    mark("degraded", f"Silent for {ui_fmt.ago(r.age(now)).removesuffix(' ago')}") if r.stale(now)
-                    else mark("done", ui_fmt.ago(r.age(now))))
+        key, word, rank = machine_state(m, now)
+        reported = mark(key, word) if rank >= 2 else mark("done", ui_fmt.ago(r.age(now)))
         remove = (confirm_button("fleet-remove", {"machine": m.id}, "Remove…", quiet=True)
                   if form and not m.control_plane else "")
         report = r.value or {}
@@ -2365,7 +2384,7 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
 # ---- production: every product's environments, instances, releases and health (docs/designs/deployments.md) -------
 
 ROLLOUT_MARK = {"deployed": ("done", "Deployed"), "running": ("running", "Deploying"), "failed": ("failed", "Failed"),
-                "superseded": ("drained", "Replaced since"), "rolled-back": ("drained", "Rolled back")}
+                "superseded": ("drained", "Replaced"), "rolled-back": ("drained", "Rolled back")}
 HEALTH_MARK = {"healthy": ("done", "Healthy"), "degraded": ("degraded", "Degraded"), "down": ("stopped", "Down"),
                "unknown": ("unknown", "Unknown")}
 
@@ -2397,13 +2416,14 @@ def health_html(view: Any, quiet: bool = True) -> str:
 
 
 COMMIT = re.compile(r"\b[0-9a-f]{7,40}\b")  # a commit as a deployer's words quote it
+Labels = dict[str, tuple[str, str]]  # commit → (its name, its title): delivery.names, the one owner
 
 
-def release_link(project: str, version: str, labels: dict[str, tuple[str, str]] | None = None) -> str:
-    """A release as every page names it (delivery.names: its PR, else its short commit), linked to its PR, else to
-    its commit, on the project's forge: the commit is only ever a link's target (and its tooltip), never the name
-    shown. A project with no forge page shows the short commit as code."""
-    label, _ = (labels or {}).get(version) or (version[:7], "")
+def release_link(project: str, version: str, labels: Labels) -> str:
+    """A release by its short name (delivery.names: its PR, else its short commit), linked to its PR, else to its
+    commit, on the project's forge: the commit is only ever a link's target (and its tooltip), never the name shown.
+    A project with no forge page shows the short commit as code."""
+    label, _ = labels.get(version) or (version[:7], "")
     pr = int(label[1:]) if label.startswith("#") and label[1:].isdigit() else None
     href = identity.web(project, pr=pr) if pr else identity.web(project, commit=version)
     text = f"<strong>{e(label)}</strong>" if pr else f"<code>{e(label)}</code>"
@@ -2412,11 +2432,23 @@ def release_link(project: str, version: str, labels: dict[str, tuple[str, str]] 
     return f'<a href="{e(href)}" title="commit {e(version[:7])}">{text}</a>'
 
 
-def said(text: str, project: str, labels: dict[str, tuple[str, str]] | None = None) -> str:
+def release_title(version: str, labels: Labels, chars: int = 70) -> str:
+    """A release's title, clipped, with the whole of it as its tooltip; "" when its title isn't known."""
+    title = (labels.get(version) or ("", ""))[1]
+    return f'<span title="{e(title)}">{e(ui_fmt.clip(title, chars))}</span>' if title else ""
+
+
+def release_named(project: str, version: str, labels: Labels, chars: int = 70) -> str:
+    """A release in words: its title first, then its PR as a small link; its PR alone when its title isn't known."""
+    title = release_title(version, labels, chars)
+    link_html = release_link(project, version, labels)
+    return f'{title}<div class="note">{link_html}</div>' if title else link_html
+
+
+def said(text: str, project: str, labels: Labels) -> str:
     """A deployer's or delivery's own words (HTML-escaped), each release's commit they quote named as the release
-    (release_link): "already running 34ac5a3" reads "already running" and the release by its PR. Other hex (a
-    build's id) stays as said."""
-    known = list(labels or {})
+    (release_link). Other hex (a build's id) stays as said."""
+    known = list(labels)
     out, at = [], 0
     for m in COMMIT.finditer(text):
         version = next((v for v in known if v.startswith(m.group())), None)
@@ -2427,15 +2459,18 @@ def said(text: str, project: str, labels: dict[str, tuple[str, str]] | None = No
     return "".join(out) + e(text[at:])
 
 
-def release_html(view: Any, project: str = "", labels: dict[str, tuple[str, str]] | None = None) -> str:
-    """What an instance runs: its release by name (release_link), since when, and the PR's title."""
-    if view.rollouts.value is None:
-        return shown(view.rollouts, "")  # the record can't be read: said, never "nothing deployed"
-    r = view.running
-    if r is None:
-        return '<span class="note">nothing deployed yet</span>'
-    title = f'<div class="note">{e(ui_fmt.clip(r.title, 70))}</div>' if r.title else ""
-    return f"{release_link(project, r.version, labels or {r.version: (r.release, r.title)})} {since_html(r)}{title}"
+RESTATES = {"already", "running", "runs", "deployed", "verified", "live", "healthy", "ok", "done", "and", "it", "is"}
+
+
+def deployer_note(r: Any, project: str, labels: Labels) -> str:
+    """A rollout's own last words as a quiet second line; nothing when they only restate its outcome ("already
+    running 34ac5a3; verified") or name a step its progress already shows."""
+    if not r.says or r.says.strip().lower() in {s.name.lower() for s in r.steps}:
+        return ""
+    words = re.findall(r"[a-z]+", COMMIT.sub(" ", r.says.lower()))
+    if all(w in RESTATES for w in words):
+        return ""
+    return f'<div class="note">{said(r.says, project, labels)}</div>'
 
 
 def since_html(r: Any) -> str:
@@ -2444,14 +2479,27 @@ def since_html(r: Any) -> str:
     return f'<span class="note">since {e(ui_fmt.ago(time.time() - datetime.fromisoformat(r.ended).timestamp()))}</span>'
 
 
-def rollout_progress(r: Any, project: str = "", labels: dict[str, tuple[str, str]] | None = None) -> str:
-    """A rollout's outcome first, then its steps as the deployer reported them, else its own last words."""
+def release_html(view: Any, project: str, labels: Labels) -> str:
+    """What an instance runs: its release in words (release_named) and since when."""
+    if view.rollouts.value is None:
+        return shown(view.rollouts, "")  # the record can't be read: said, never "nothing deployed"
+    r = view.running
+    if r is None:
+        return '<span class="note">nothing deployed yet</span>'
+    return f"{release_named(project, r.version, labels)} {since_html(r)}"
+
+
+def rollout_progress(r: Any, project: str, labels: Labels, replaced_by: str = "") -> str:
+    """A rollout's outcome first (a replaced one says by what, linked), then its steps as the deployer reported them,
+    and its own words when they say more than its outcome."""
     key, word = ROLLOUT_MARK.get(r.outcome, ("unknown", r.outcome))
+    head = mark(key, word)
+    if r.outcome == "superseded" and replaced_by:
+        head += f" by {release_link(project, replaced_by, labels)}"
     if r.steps:
-        return mark(key, word) + "<div>" + str(ui.progress([(s.name, s.state if s.state in ("passed", "running",
-                                                                                               "failed") else "unknown",
-                                                              False) for s in r.steps])) + "</div>"
-    return mark(key, word) + (f' <span class="note">{said(r.says, project, labels)}</span>' if r.says else "")
+        head += "<div>" + str(ui.progress([(s.name, s.state if s.state in ("passed", "running", "failed")
+                                             else "unknown", False) for s in r.steps])) + "</div>"
+    return head + deployer_note(r, project, labels)
 
 
 def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str]) -> str:
@@ -2506,22 +2554,33 @@ def production_page(settings: EngineSettings, prod: Any, machines: dict[str, str
 HEALTH_ORDER = ("down", "degraded", "unknown", "healthy")  # worst first: an environment is as healthy as its worst
 
 
+def serving_state(views: list[Any]) -> str:
+    """The environment's health, as its worst instance's: a reading that failed or is stale is unknown."""
+    states = ["unknown" if v.health.value is None or v.health.error or v.health.stale() else v.health.value.state
+              for v in views if v.health is not None]
+    if not states:
+        return "unchecked"
+    return min(states, key=lambda s: HEALTH_ORDER.index(s) if s in HEALTH_ORDER else 2)
+
+
 def serving_cell(views: list[Any]) -> tuple[str, str]:
     """Whether the environment serves: its worst instance's health as a word and a shape, then what says so (the
-    services that aren't healthy, or that all are), where to open it, and when it was read."""
+    services that aren't healthy, or that all are), when it was read, and the app's address. A failed or stale read
+    is Unknown, with the last value and its age. Down or degraded points at the machine too (its load can cause it)."""
     checked = [v for v in views if v.health is not None]
     if not checked:
         return mark("drained", "Not checked"), "no health check in [deploy]"
-    states = [v.health.value.state if v.health.value else "unknown" for v in checked]
-    worst = min(states, key=lambda s: HEALTH_ORDER.index(s) if s in HEALTH_ORDER else 2)
+    worst = serving_state(views)
     key, word = HEALTH_MARK.get(worst, HEALTH_MARK["unknown"])
     notes = []
     if len(views) > 1:
-        notes.append(f"{sum(s == 'healthy' for s in states)} of {len(views)} instances healthy")
+        healthy = sum(1 for v in checked if serving_state([v]) == "healthy")
+        notes.append(f"{healthy} of {len(views)} instances healthy")
     for v in checked:
         h = v.health.value
-        if h is None:
-            notes.append(e(v.health.error.split(" (")[0]) if v.health.error else "being read")
+        if h is None or v.health.error or v.health.stale():
+            last = mark(*HEALTH_MARK.get(h.state, HEALTH_MARK["unknown"])) if h else ""
+            notes.append(("last: " if h else "") + shown(v.health, last))
             continue
         sick = {k: s for k, s in h.parts.items() if s != "healthy"}
         if sick:
@@ -2532,18 +2591,20 @@ def serving_cell(views: list[Any]) -> tuple[str, str]:
                          f"{e(next(iter(h.parts)))} healthy")
         if h.says and h.state != "healthy":
             notes.append(e(h.says))
-    oldest = max(checked, key=lambda v: v.health.age() or 0.0).health
-    if oldest.age() is not None:
-        notes.append(f"read {e(ago(oldest.age()))}")
+    fine = [v.health for v in checked if v.health.value is not None and not v.health.error and not v.health.stale()]
+    if fine:
+        notes.append(f"read {e(ago(max(r.age() or 0.0 for r in fine)))}")
+    if worst in ("down", "degraded"):
+        notes.append(f'its machine may be the cause: {link("/fleet", "Fleet")}')
     if len(views) == 1 and views[0].instance.url:
         notes.append(link(views[0].instance.url, "open it", external=True))
     return mark(key, word), " · ".join(notes)
 
 
-def releases_cell(p: Any, env: Any, views: list[Any], labels: dict[str, tuple[str, str]]) -> tuple[str, str]:
+def releases_cell(p: Any, env: Any, views: list[Any], labels: Labels) -> tuple[str, str]:
     """Where releases into the environment stand, apart from whether it serves (so "Rolling out" never hides
-    "Degraded"): a rollout going through (its wave), releases paused (why), a release that waits for a yes, one held,
-    or up to date. Pausing holds releases; the app keeps serving."""
+    "Degraded"): a rollout going through (its wave), then what delivery says ships next, in its own words. Pausing
+    holds releases; the app keeps serving."""
     run_r = p.rollouts.get(env.name)
     run = run_r.value if run_r else None
     if run is not None and run.outcome == "running":
@@ -2560,16 +2621,13 @@ def releases_cell(p: Any, env: Any, views: list[Any], labels: dict[str, tuple[st
     if n is None:
         return mark("unknown", "Unknown"), "not decided yet"
     key, word = NEXT_MARK.get(n.state, NEXT_MARK["unknown"])
-    if n.state == "current":
-        return mark(key, word), "runs the newest release"
-    if n.state == "elsewhere":
-        return mark(key, word), f'from its {link("/engine", "Engine page")}'
     return mark(key, word), said(n.says[0].upper() + n.says[1:], p.project, labels)
 
 
-def running_cell(p: Any, views: list[Any], labels: dict[str, tuple[str, str]]) -> tuple[str, str]:
-    """The release the environment runs, by its PR (linked), with its title and since when; with several instances,
-    the newest and how many run it."""
+def running_cell(p: Any, views: list[Any], labels: Labels) -> tuple[str, str]:
+    """The release the environment runs, in words: its title (the whole of it as a tooltip), then its PR as a small
+    link and since when; its PR alone when its title isn't known. With several instances, the newest and how many
+    run it."""
     if any(v.rollouts.value is None for v in views):
         bad = next(v for v in views if v.rollouts.value is None)
         return "—", shown(bad.rollouts, "")
@@ -2577,57 +2635,40 @@ def running_cell(p: Any, views: list[Any], labels: dict[str, tuple[str, str]]) -
     if not running:
         return "—", "nothing deployed yet"
     newest = max(running, key=lambda r: r.started)
-    title = (labels.get(newest.version) or ("", ""))[1] or newest.title
-    notes = [e(ui_fmt.clip(title, 60))] if title else []
+    title = release_title(newest.version, labels, 48)
+    notes = [release_link(p.project, newest.version, labels)] if title else []
     if len(views) > 1:
         notes.append(f"on {sum(r.version == newest.version for r in running)} of {len(views)} instances")
     if newest.ended:
         notes.append(f"since {e(ui_fmt.ago(time.time() - datetime.fromisoformat(newest.ended).timestamp()))}")
-    return release_link(p.project, newest.version, labels), " · ".join(notes)
+    return (f'<span class="words">{title}</span>' if title else release_link(p.project, newest.version,
+                                                                                      labels)), " · ".join(notes)
 
 
 def machine_cell(views: list[Any], fleet: Iterable[Any], now: float) -> tuple[str, str] | None:
-    """The fleet machine the environment runs on: one word and a shape on it (OK; Overloaded when its load passes its
-    cores; Silent when it stopped reporting), then its name, linked to Fleet, which owns its numbers. None when it
-    runs on no machine of the fleet (a cloud service)."""
+    """The fleet machine the environment runs on: one word and a shape on it (machine_state), then its name, linked
+    to Fleet, which owns its numbers. None when it runs on no machine of the fleet (a cloud service)."""
     by_id = {m.id: m for m in fleet}
     ids = list(dict.fromkeys(pl.machine for v in views for pl in v.instance.places if pl.kind == "machine"))
     if not ids:
         return None
-    worst: tuple[int, str, str, str] | None = None
-    for mid in ids:
-        m = by_id.get(mid)
-        why = ""
-        if m is None:
-            word, rank = mark("unknown", "Not in the fleet"), 3
-        else:
-            r = machine_report(m, now)
-            report = r.value or {}
-            cores, load = report.get("cores"), report.get("load")
-            if r.read_at is None:
-                word, rank = mark("unknown", "Never reported"), 3
-            elif r.stale(now):
-                word, rank = mark("degraded", f"Silent for {ui_fmt.ago(r.age(now)).removesuffix(' ago')}"), 2
-            elif isinstance(load, (int, float)) and cores and load > cores:
-                word, rank, why = mark("degraded", "Overloaded"), 1, "work waits there"
-            else:
-                word, rank = mark("done", "OK"), 0
-        if worst is None or rank > worst[0]:
-            worst = (rank, mid, word, why)
-    assert worst is not None
-    names = [link("/fleet", by_id[i].label if i in by_id else i) for i in ids]
-    note = " and ".join(names) + (f" · {e(worst[3])}" if worst[3] else "")
-    if len(ids) > 1 and worst[0]:
-        note += f" · {e(by_id[worst[1]].label if worst[1] in by_id else worst[1])} is the one"
-    return worst[2], note
+    states = {i: machine_state(by_id[i], now) if i in by_id else ("unknown", "Not in the fleet", 3) for i in ids}
+    worst = max(ids, key=lambda i: states[i][2])
+    key, word, rank = states[worst]
+    note = " and ".join(link("/fleet", by_id[i].label if i in by_id else i) for i in ids)
+    if word == "Overloaded":
+        note += " · work waits there"
+    if len(ids) > 1 and rank:
+        note += f" · {e(by_id[worst].label if worst in by_id else worst)} is the one"
+    return mark(key, word), note
 
 
 def spend_cell(project: str, spend: Reading[Any]) -> tuple[str, str]:
-    """The factory's agent spend on the project over the last 7 days, against the 7 before: what its flows and
-    sessions cost, never its hosting."""
+    """The factory's agent spend on the project over the last 7×24 hours, against the 7×24 hours before: what its
+    flows and sessions cost, never its hosting."""
     if spend.value is None:
         return "—", shown(spend, "")
-    this, before = spend.value.project_weeks(project)
+    this, before = spend.value.weeks.get(project, (0.0, 0.0))
     if not this and not before:
         against = "none the 7 days before either"
     elif not before:
@@ -2642,7 +2683,7 @@ def spend_cell(project: str, spend: Reading[Any]) -> tuple[str, str]:
     return f"<span>{e(ui_fmt.usd(this))}</span>", e(against) + " · agents, not hosting"
 
 
-def env_strip(p: Any, env: Any, views: list[Any], labels: dict[str, tuple[str, str]], fleet: Iterable[Any],
+def env_strip(p: Any, env: Any, views: list[Any], labels: Labels, fleet: Iterable[Any],
               spend: Reading[Any] | None, now: float) -> str:
     cells: list[tuple[str, str, str] | tuple[str, str, str, str]] = [
         ("Serving", *serving_cell(views)), ("Releases", *releases_cell(p, env, views, labels)),
@@ -2655,90 +2696,115 @@ def env_strip(p: Any, env: Any, views: list[Any], labels: dict[str, tuple[str, s
     return str(ui.strip(cells))
 
 
-def env_actions(p: Any, env: Any, views: list[Any], form: str, labels: dict[str, tuple[str, str]]) -> str:
-    """The environment's actions in one bar, one primary by its state: release the next release when it waits for a
-    yes; resume when releases are paused; else none. Pause and roll back stay quiet. With several instances, each
-    instance's pause and roll back are on its row instead."""
+def recent(v: Any, env: Any, now: float) -> bool:
+    """Whether the instance's release went live within the environment's bake time: a likely cause of trouble."""
+    r = v.running
+    return bool(r and r.ended and now - datetime.fromisoformat(r.ended).timestamp() < env.soak_minutes * 60)
+
+
+def env_actions(p: Any, env: Any, views: list[Any], form: str, now: float) -> str:
+    """The environment's actions in one bar, one primary by its state: resume when releases are paused (the whole
+    environment); roll back when it serves badly and its release went live within the bake time; release the next
+    release when it waits for a yes; else none. The rest stay quiet. With several instances, each instance's pause and
+    roll back are on its row."""
     if not form or p.releases is None:
         return ""
     n = next_of(p, env.name)
-    out = []
-    if n is not None and n.state in ("waits", "held") and n.version:
-        again = " again" if n.tried else ""
-        out.append(confirm_button("production-deploy", {"project": p.project, "environment": env.name,
-                                                        "version": n.version}, f"Release {n.label}{again}…",
-                                  quiet=bool(again)))
-    if len(views) == 1:
-        out += instance_buttons(p.project, views[0], primary_resume=not out)
-    return actions(*out) if out else ""
+    paused = [v for v in views if v.paused is not None and v.paused.value]
+    one = views[0] if len(views) == 1 else None
+    primary, quiet = "", []
+    if paused:
+        fields = ({"instance": one.instance.key} if one is not None else {"environment": env.name})
+        primary = confirm_button("production-resume", {"project": p.project, **fields}, "Resume…")
+    elif (one is not None and one.previous is not None and serving_state(views) in ("down", "degraded")
+          and recent(one, env, now)):
+        primary = confirm_button("production-rollback", {"project": p.project, "instance": one.instance.key},
+                                 f"Roll back to {one.previous.release}…")
+    if not paused and n is not None and n.state in ("waits", "held") and n.version:
+        button = confirm_button("production-deploy", {"project": p.project, "environment": env.name,
+                                                      "version": n.version},
+                                f"Release {n.label}{' again' if n.tried else ''}…", quiet=bool(primary or n.tried))
+        if primary or n.tried:
+            quiet.append(button)
+        else:
+            primary = button
+    if one is not None:
+        if one.paused is not None and one.paused.value is not None and not one.paused.value:
+            quiet.append(confirm_button("production-pause", {"project": p.project, "instance": one.instance.key},
+                                        "Pause…", quiet=True))
+        if one.previous is not None and "production-rollback" not in primary:
+            quiet.append(confirm_button("production-rollback", {"project": p.project, "instance": one.instance.key},
+                                        f"Roll back to {one.previous.release}…", quiet=True))
+    return actions(primary, *quiet) if primary or quiet else ""
 
 
-def instance_buttons(project: str, v: Any, primary_resume: bool = False) -> list[str]:
-    """Pause (with why) or resume an instance; roll it back to the release before. Resume may be the primary."""
+def instance_actions(project: str, v: Any, form: str) -> str:
+    """An instance's row in a table of several: its pause state, then its pause or resume and roll back, quiet."""
+    if not form or v.paused is None:
+        return ""
     out = []
-    if v.paused is not None and v.paused.value:
+    if v.paused.value:
+        out.append(f'<div>{mark("paused", "Releases paused")} <span class="note">{e(v.paused.value)}</span></div>')
         out.append(confirm_button("production-resume", {"project": project, "instance": v.instance.key}, "Resume…",
-                                  quiet=not primary_resume))
-    elif v.paused is not None and v.paused.value is not None:
+                                  quiet=True))
+    elif v.paused.value is not None:
         out.append(confirm_button("production-pause", {"project": project, "instance": v.instance.key}, "Pause…",
                                   quiet=True))
     if v.previous is not None:
         out.append(confirm_button("production-rollback", {"project": project, "instance": v.instance.key},
                                   f"Roll back to {v.previous.release}…", quiet=True))
-    return out
+    return "".join(out)
 
 
-def instance_actions(project: str, v: Any, form: str) -> str:
-    """An instance's row in a table of several: its pause state, then its pause or resume and roll back."""
-    if not form or v.paused is None:
-        return ""
-    state = (f'<div>{mark("paused", "Releases paused")} <span class="note">{e(v.paused.value)}</span></div>'
-             if v.paused.value else "")
-    return state + "".join(instance_buttons(project, v))
-
-
-def flow_runs_now_html(project: str, runs: Iterable[Any]) -> str:
+def flow_runs_now_html(project: str, runs: Reading[Any]) -> str:
     """The flow runs open on the project, each in words: its flow (linked to its run), the step it is at, and
-    whether it waits for you; since when."""
+    whether it waits for you; since when. A run log that can't be read says so."""
+    if runs.value is None:
+        return f'<p>Open flow runs: {shown(runs, "—")}</p>' if runs.error else ""
     rows = []
-    for r in runs:
+    for r in runs.value:
         state = mark("waiting", "Waits for you") if r.waits_for_you else mark("running", "Running")
         task = f'<div class="note">{e(r.task)}</div>' if r.task else ""
         rows.append([link(run_url_of(project, r.process, r.id), r.flow) + task, e(r.step) if r.step else
                      '<span class="note">between steps</span>', state, since_words(r.since)])
-    return table([Col("Flow", phone=False), Col("At step"), Col("State"), Col("Since")], rows)
+    return table([Col("Flow", phone=False), Col("At step"), Col("State"), Col("Since")], rows) if rows else ""
 
 
-def running_now_html(p: Any, env: Any, settings: EngineSettings, form: str, labels: dict[str, tuple[str, str]],
-                     runs: Iterable[Any]) -> str:
+def running_now_html(p: Any, env: Any, settings: EngineSettings, form: str, labels: Labels,
+                     runs: Reading[Any] | None) -> str:
     """What runs in the environment now: its rollout (where it is, with the yes a waiting wave needs) and the flow
     runs open on the project. Nothing at all when nothing runs: no empty section."""
     run = p.rollouts.get(env.name)
     rolling = run is not None and run.value is not None and run.value.outcome == "running"  # unread: the strip says
     line = rollout_run_html(run, settings, p.project, env.name, form, labels) if rolling and run else ""
-    flows = flow_runs_now_html(p.project, runs) if runs else ""
+    flows = flow_runs_now_html(p.project, runs) if runs is not None else ""
     if not (line or flows):
         return ""
     return f'<h3>Running now</h3>{line}{flows}'
 
 
-def flows_on_html(flows: list[Any]) -> str:
-    """The flows a person may run on the environment (production.production_flows): each with what it does, how it
-    last went, whether it runs agents, and its start or why it can't start. Nothing when there are none."""
-    if not flows:
-        return ""
+def flows_on_html(flows: Iterable[Any]) -> str:
+    """The flows a person may run on the environment (production.environment_flows): each with what it does, how its
+    last run ended and when, whether it runs agents, and its start or why it can't start. Nothing when there are
+    none."""
     rows = []
     for f in flows:
-        last = link(f.last_run_url, f.last_run) if f.last_run and f.last_run_url else e(f.last_run) or "never"
+        if f.last_outcome:
+            ended = since_words(f.last_ended) if f.last_ended else "still running"
+            outcome = f'{mark(f.last_outcome)} <span class="note">{e(ended)}</span>'
+            last = f'<a href="{e(f.last_run_url)}">{outcome}</a>' if f.last_run_url else outcome
+        else:
+            last = '<span class="note">never run</span>'
         start = link(f.start_url, "Start…") if f.start_url else f'<span class="note">{e(f.refused)}</span>'
         rows.append([f"<strong>{e(f.name)}</strong><div class=\"note\">{e(f.does)}</div>", last,
                      "Runs agents" if f.runs_agents else "No agents", start])
+    if not rows:
+        return ""
     return '<h3>Flows on this environment</h3>' + table([Col("Flow", phone=False), Col("Last run"), Col("Agents"),
                                                           Col("")], rows)
 
 
-def instances_html(p: Any, views: list[Any], machines: dict[str, str], form: str,
-                   labels: dict[str, tuple[str, str]]) -> str:
+def instances_html(p: Any, views: list[Any], machines: dict[str, str], form: str, labels: Labels) -> str:
     """The environment's instances, when it has several (one is folded into the strip)."""
     rows = []
     for v in views:
@@ -2754,7 +2820,14 @@ def instances_html(p: Any, views: list[Any], machines: dict[str, str], form: str
                                          Col("Release"), Col("Health"), Col("")], rows)
 
 
-def product_finding(p: Any, machines: dict[str, str], labels: dict[str, tuple[str, str]]) -> str:
+def lede_release(project: str, version: str, labels: Labels) -> str:
+    """A release in the lede: “its title” (#N), else #N."""
+    title = (labels.get(version) or ("", ""))[1]
+    link_html = release_link(project, version, labels)
+    return f'“{e(ui_fmt.clip(title, 60))}” ({link_html})' if title else link_html
+
+
+def product_finding(p: Any, machines: dict[str, str], labels: Labels) -> str:
     """The lede: each environment in a sentence, what it runs where and whether it serves, then what ships next."""
     finding = ""
     for env in p.deploy.environments:
@@ -2763,16 +2836,17 @@ def product_finding(p: Any, machines: dict[str, str], labels: dict[str, tuple[st
             v = views[0]
             where = place_words(v.instance, machines).replace("<br>", " and ")
             rel = ("— its record can't be read" if v.rollouts.value is None else
-                   release_link(p.project, v.running.version, labels) if v.running else "nothing yet")
-            h = (" its health isn't checked" if v.health is None else
-                 f" {HEALTH_MARK.get(v.health.value.state if v.health.value else 'unknown', HEALTH_MARK['unknown'])[1].lower()}")
+                   lede_release(p.project, v.running.version, labels) if v.running else "nothing yet")
+            state = serving_state(views)
+            h = (" its health isn't checked" if state == "unchecked" else
+                 f" {HEALTH_MARK.get(state, HEALTH_MARK['unknown'])[1].lower()}")
             finding += f"{e(env.name.capitalize())} runs {rel} on {where},{e(h)}. "
         else:
             newest = max((v.running for v in views if v.running), key=lambda r: r.started, default=None)
             on_newest = sum(1 for v in views if newest and v.running and v.running.version == newest.version)
-            healthy = sum(1 for v in views if v.health and v.health.value and v.health.value.state == "healthy")
+            healthy = sum(1 for v in views if serving_state([v]) == "healthy")
             finding += (f"{e(env.name.capitalize())}: {on_newest} of {len(views)} instances on "
-                        f"{release_link(p.project, newest.version, labels) if newest else 'no release'}; "
+                        f"{lede_release(p.project, newest.version, labels) if newest else 'no release'}; "
                         f"{healthy} of {len(views)} healthy. ")
         n = next_of(p, env.name)
         if n is not None and n.state not in ("current", "elsewhere"):
@@ -2780,10 +2854,14 @@ def product_finding(p: Any, machines: dict[str, str], labels: dict[str, tuple[st
     return finding
 
 
+def replacements(rollouts: list[Any]) -> dict[int, str]:
+    """Each replaced rollout (by its place, newest first) → the release that replaced it: the next one after it."""
+    return {i: rollouts[i - 1].version for i, r in enumerate(rollouts) if r.outcome == "superseded" and i > 0}
+
+
 def product_production_page(settings: EngineSettings, p: Any, machines: dict[str, str], control_plane: str,
-                            form: str = "", notice_html: str = "", fleet: Iterable[Any] = (),
-                            spend: Reading[Any] | None = None, runs_now: Iterable[Any] = (),
-                            now: float | None = None) -> str:
+                            form: str, notice_html: str, fleet: Iterable[Any], spend: Reading[Any] | None,
+                            runs_now: Reading[Any] | None, now: float | None = None) -> str:
     """One product's production as a console, an environment at a time: the finding; a strip of where it stands
     (serving, releases, running, machine, agent spend); its actions, one primary by its state; what runs now; the
     flows that run on it; its instances when it has several. Then the rollouts, how releases reach each environment,
@@ -2794,7 +2872,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         return layout(f"{p.label} · Production", "/production", settings, None, empty(e(p.problem or "nothing declared")),
                       crumbs)
     at = time.time() if now is None else now
-    fleet, runs_now = list(fleet), list(runs_now)
+    fleet = list(fleet)
     labels = delivery.names(p)  # how each release is named, once for the page
     body = notice_html + live_region("product-now", readings.every(*reads),
                                      lede(product_finding(p, machines, labels)) + as_of(*reads))
@@ -2806,8 +2884,8 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         if run is not None and run.value is not None and run.value.outcome in ("failed", "stopped"):
             last = rollout_run_html(run, settings, p.project, env.name, form, labels)
         now_html = (env_strip(p, env, views, labels, fleet, spend if first else None, at)
-                    + env_actions(p, env, views, form, labels) + last
-                    + running_now_html(p, env, settings, form, labels, runs_now if first else []))
+                    + env_actions(p, env, views, form, at) + last
+                    + running_now_html(p, env, settings, form, labels, runs_now if first else None))
         every = readings.every(*[x for v in views for x in ([v.rollouts] + ([v.health] if v.health else []))],
                                *([run] if run is not None else []))
         other = ""  # a form being filled: outside the live part, which is redrawn
@@ -2821,17 +2899,17 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                                                                            "environment": env.name},
                                                      "Review the release…", quiet=True, inputs=field_html)))
         body += part(env.name.capitalize(), live_region(f"env-{env.name}", every, now_html) + other
-                     + flows_on_html(production.production_flows(p, env.name))
+                     + flows_on_html(p.flows.get(env.name, ()))
                      + (instances_html(p, views, machines, form, labels) if len(views) > 1 else ""),
                      anchor=f"env-{env.name}")
     history = []
     for v in p.instances:
-        for r in (v.rollouts.value or []):
-            title = (labels.get(r.version) or ("", ""))[1] or r.title
-            history.append([when(datetime.fromisoformat(r.started), settings), release_link(p.project, r.version, labels)
-                            + (f'<div class="note">{e(ui_fmt.clip(title, 70))}</div>' if title else ""),
-                            e(v.instance.key) if len(p.instances) > 1 else "", rollout_progress(r, p.project, labels),
-                            took(r.took())])
+        rollouts = v.rollouts.value or []
+        replaced = replacements(rollouts)
+        for j, r in enumerate(rollouts):
+            history.append([when(datetime.fromisoformat(r.started), settings), release_named(p.project, r.version, labels),
+                            e(v.instance.key) if len(p.instances) > 1 else "",
+                            rollout_progress(r, p.project, labels, replaced.get(j, "")), took(r.took())])
     cols = [Col("Started"), Col("Release", phone=False)] + ([Col("Instance")] if len(p.instances) > 1 else []) + \
         [Col("Outcome"), Col("Took", num=True)]
     if len(p.instances) == 1:
@@ -2841,7 +2919,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     for i, env in enumerate(p.deploy.environments):
         before = p.deploy.environments[i - 1] if i else None
         body += part(f"How releases reach {env.name}", (releases_html(p, form) if i == 0 else "")
-                     + delivery_html(p, env, before, form), anchor=f"delivery-{env.name}")
+                     + delivery_html(p, env, before, form, labels), anchor=f"delivery-{env.name}")
     findings = []
     for v in p.instances:
         if v.instance.health and urlsplit(v.instance.health.url).hostname in ("localhost", "127.0.0.1"):
@@ -2900,7 +2978,7 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "production-approve": "Go on to wave {wave} in {environment}?",
     "production-rollback": "Roll {instance} back?",
     "production-pause": "Pause {instance}?",
-    "production-resume": "Resume {instance}?",
+    "production-resume": "Resume releases into {where}?",
     "production-settings": "Open a PR for this change?",
 }
 CONFIRM_LABELS = {"production-settings": "Open the PR"}  # the yes button, when "Yes, do it" says too little
@@ -2917,7 +2995,8 @@ def confirm_preview(settings: EngineSettings, says: str, action: str, preview: d
     else:
         body = f"<p>{e(says[0].upper() + says[1:])}.</p>" + preview_rows(preview)
     try:
-        title = CONFIRM_TITLES[action].format(**fields)
+        title = CONFIRM_TITLES[action].format(**{"where": fields.get("instance") or fields.get("environment", ""),
+                                                  **fields})
     except (KeyError, IndexError, ValueError):
         title = says[0].upper() + says[1:] + "?"
     return confirm_page(settings, title, body, action, fields, CONFIRM_LABELS.get(action, "Yes, do it"), form, back,
@@ -2936,8 +3015,8 @@ ROLLOUT_RUN_MARK = {"running": ("running", "Rolling out"), "waiting": ("waiting"
                     "done": ("done", "Rolled out"), "failed": ("failed", "Failed"), "stopped": ("stopped", "Stopped")}
 
 
-def rollout_run_html(run: Any, settings: EngineSettings, project: str = "", environment: str = "", form: str = "",
-                     labels: dict[str, tuple[str, str]] | None = None) -> str:
+def rollout_run_html(run: Any, settings: EngineSettings, project: str, environment: str, form: str,
+                     labels: Labels) -> str:
     """An environment's rollout as a line: where a running one is (its wave, what it does, since when), or how the
     last one ended; with `form`, the yes a waiting wave needs. The release is named as every page names it (`labels`:
     delivery.names: commit → its PR), else by its short commit. A reading; "" when it never had one."""
@@ -2949,7 +3028,7 @@ def rollout_run_html(run: Any, settings: EngineSettings, project: str = "", envi
         return ""
     waiting = r.outcome == "running" and r.doing == "waiting"
     icon, word = ROLLOUT_RUN_MARK["waiting" if waiting else r.outcome if r.outcome in ROLLOUT_RUN_MARK else "stopped"]
-    release = release_link(project, r.version, labels) if r.version else ""
+    release = lede_release(project, r.version, labels) if r.version else ""
     if r.outcome == "running":
         wave = f"wave {r.wave} of {r.waves}" if r.waves else ""
         doing = {"planning": "planning its waves", "asking": "asking its instances",
@@ -2978,7 +3057,7 @@ def next_of(p: Any, environment: str) -> Any:
     return next((n for n in p.next if n.environment == environment), None)
 
 
-def next_html(n: Any, project: str = "", labels: dict[str, tuple[str, str]] | None = None) -> str:
+def next_html(n: Any, project: str, labels: Labels) -> str:
     """An environment's next release: a word and a shape, then why (delivery.Next), each release it names by its
     name (said); a dash before it is decided."""
     if n is None:
@@ -3027,11 +3106,11 @@ def releases_html(p: Any, form: str) -> str:
     return facts([(e(s.label), said_html)]) + change
 
 
-def delivery_html(p: Any, env: Any, before: Any, form: str) -> str:
+def delivery_html(p: Any, env: Any, before: Any, form: str, labels: Labels) -> str:
     """How releases reach an environment, as its settings say (each from the registry, with what it means) and where
     they come from; with `form`, a change to the settings. What ships next is the environment's strip's."""
-    if p.releases is None:  # its record takes no requests: it is delivered another way
-        return '<p class="note">It deploys another way: the factory deploys itself, from its Engine page.</p>'
+    if p.releases is None:  # its record takes no requests: delivered another way, as delivery says
+        return f"<p>{next_html(next_of(p, env.name), p.project, labels)}</p>"
     rows = [("Comes from", (f"<strong>{e(before.name.capitalize())}</strong><div class=\"note\">the release it runs on "
                             f"every instance, healthy, past its bake time</div>") if before else
              "<strong>Releases</strong><div class=\"note\">the newest one that passed CI</div>")]

@@ -1616,15 +1616,7 @@ class CostsView:
     by_task: list[tuple[str, dict[str, Any]]]  # "project · task"
     meters: list[dict[str, Any]]
     project_names: dict[str, str] = field(default_factory=dict)  # each project as a page names it (identity.labels)
-    project_days: dict[str, dict[str, float]] = field(default_factory=dict)  # project → YYYY-MM-DD → cost, days spent
-
-    def project_weeks(self, project: str, today: str | None = None) -> tuple[float, float]:
-        """(the project's agent spend over the last 7 days, today included; over the 7 days before them)."""
-        days = [d for d, _ in self.by_day]
-        end = days.index(today) + 1 if today in days else len(days)
-        spent = self.project_days.get(project, {})
-        return (sum(spent.get(d, 0.0) for d in days[max(0, end - 7):end]),
-                sum(spent.get(d, 0.0) for d in days[max(0, end - 14):max(0, end - 7)]))
+    weeks: dict[str, tuple[float, float]] = field(default_factory=dict)  # project → (last 7×24 h, the 7×24 h before)
 
 
 def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
@@ -1633,16 +1625,22 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
     now = datetime.now().astimezone()
     since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     cs = cost.load()
-    records = [r for r in cost.session_records(cs, since=since) if r.source == "session"]
+    week = timedelta(days=7)
+    read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week)) if r.source == "session"]
+    records = [r for r in read if r.ts >= since]
     _, found = cost.evaluate(cs, now)
     per_day: dict[str, float] = {(since + timedelta(days=i)).strftime("%Y-%m-%d"): 0.0 for i in range(days)}
-    project_days: dict[str, dict[str, float]] = {}
     for r in records:
         day = r.ts.astimezone(now.tzinfo).strftime("%Y-%m-%d")
         if day in per_day:
             per_day[day] += r.cost_usd
-            spent = project_days.setdefault(r.project, {})
-            spent[day] = spent.get(day, 0.0) + r.cost_usd
+    weeks: dict[str, tuple[float, float]] = {}  # two equal windows by the record's time, so a flat week reads flat
+    for r in read:
+        this, before = weeks.get(r.project, (0.0, 0.0))
+        if now - week < r.ts <= now:
+            weeks[r.project] = (this + r.cost_usd, before)
+        elif now - 2 * week < r.ts <= now - week:
+            weeks[r.project] = (this, before + r.cost_usd)
 
     names = {d.id: d.name or d.id for d in cs.org.departments}
 
@@ -1657,7 +1655,7 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
         by_department=[(names.get(n, n), t) for n, t in grouped("department")], by_project=grouped("project"),
         by_model=grouped("model"), by_task=[(name, t.as_dict()) for name, t in cost.group(
             tasks, lambda r: f"{shown_as.get(r.project, r.project)} · {r.task}")[:10]],
-        project_names=shown_as, project_days=project_days,
+        project_names=shown_as, weeks=weeks,
         meters=[{"label": m.label, "window": m.window, "state": m.state, "word": m.word, "shape": m.shape,
                  "used": m.figure(m.used), "limit": m.figure(m.limit), "pct": m.pct, "hard": m.hard} for m in found])
 

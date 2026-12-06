@@ -193,23 +193,25 @@ own store for products off GitHub, can be added without touching the pages.
   1. **The decision:** "Production runs #205 on Home MacBook Pro, healthy (read 20 s ago). #206 ships by itself
      within a minute."
   2. **Where it stands,** one strip per environment (label, figure, note), each state a word and a shape:
-     - **Serving:** its health (Healthy, Degraded, Down, Unknown, Not checked), the services that aren't healthy,
-       when it was read, and the app's address;
+     - **Serving:** its health (Healthy, Degraded, Down, Not checked; Unknown when the read failed or is stale,
+       with the last value and its age), the services that aren't healthy, when it was read, and the app's address;
+       down or degraded points at the machine too;
      - **Releases,** apart from Serving so "Rolling out" never hides "Degraded": Rolling out (wave n of m), Waits for
        you, Releases paused (why; the app keeps serving), Held, Ships next, Up to date;
-     - **Running:** the release by its PR (linked) with its title and since when;
-     - **Machine:** one word on the fleet machine it runs on (OK, Overloaded, Silent for 5 min) and its name, linked to
-       Fleet, which owns its numbers;
-     - **Agent spend, last 7 days:** the factory's agent spend on the project against the 7 days before (▲/▼ and a
-       word), linked to Costs; never its hosting.
-  3. **Its actions** in one bar under the strip, one primary by its state: "Release #N…" when the next release waits
-     for a yes, "Resume…" when releases are paused; pause and roll back quiet. With several instances, each instance's
-     pause and roll back are on its row.
+     - **Running:** the release by its title, its PR a small link under it, and since when;
+     - **Machine:** one word on the fleet machine it runs on (OK, Overloaded, Silent for 5 min, Never reported: the
+       same words Fleet uses, from one function) and its name, linked to Fleet, which owns its numbers;
+     - **Agent spend, last 7 days:** the factory's agent spend on the project over the last 7×24 hours against the
+       7×24 hours before (▲/▼ and a word), linked to Costs; never its hosting.
+  3. **Its actions** in one bar under the strip, one primary by its state: "Resume…" when releases are paused (the
+     whole environment); "Roll back to #N…" when it is down or degraded and its release went live within the bake
+     time; "Release #N…" when the next release waits for a yes; else none. The rest stay quiet. With several
+     instances, each instance's pause and roll back are on its row.
   4. **Running now,** only when something runs: the rollout (its wave, with the yes a waiting wave needs) and the
      flow runs open on the project, each by its flow and step, "Waits for you" or "Running".
-  5. **Flows on this environment** (`production.production_flows`): the flows that target an environment, each with
-     what it does, its last run, whether it runs agents and its start or why it can't; empty until flows target
-     environments, and then not shown.
+  5. **Flows on this environment** (`ProductView.flows`, read by `production.environment_flows`): the flows that
+     target an environment, each with what it does, its last run's outcome and when, whether it runs agents and its
+     start or why it can't; empty until flows target environments, and then not shown.
   6. Then the instances (when there are several), the rollout history, how releases reach each environment (each
      policy setting with what it means, changed through "Change…": form → before → after → PR), the findings, and
      the mechanics folded: the commits each instance runs, the record, delivery control, record names, addresses and
@@ -217,9 +219,10 @@ own store for products off GitHub, can be added without touching the pages.
 - **Machines** are the Fleet page's (fleet.md `/fleet`). This page links to them.
 - **A move** is read off the history, because each rollout keeps its place. During a cutover the instance shows two
   places, serving and warming.
-- **A release on a page** is its PR ("#205"), linked to it; a commit is only a link's target or a technical detail,
-  never the name shown (a deployer's words that quote a commit read with its PR). A release with no PR is its short
-  commit, linked to the commit.
+- **A release on a page** is its title, with its PR ("#205") as a small link beside it; its PR alone when its title
+  isn't known. A commit is only a link's target or a technical detail, never the name shown (a deployer's words that
+  quote a commit read with its PR, and words that only restate the outcome are dropped). A release with no PR is its
+  short commit, linked to the commit. A replaced rollout says by what.
 - **One way to draw a run:** CI runs, flow runs, rollouts and the factory's own upgrades all use one
   `ui.progress(steps)` (name, state, time, an optional gate), the "same chain everywhere" of F-69.
 

@@ -64,7 +64,10 @@ class IdentityTest(unittest.TestCase):
     def test_a_pr_and_a_commit_link_to_the_forge_only_where_one_is_known(self):
         self.assertEqual(identity.web("acme/shop", pr=12), "https://github.com/acme/shop/pull/12")
         self.assertEqual(identity.web("acme/shop", commit="abc1234"), "https://github.com/acme/shop/commit/abc1234")
+        self.assertEqual(identity.web("acme/shop", file="docs/a.md", ref="dev"),
+                         "https://github.com/acme/shop/blob/dev/docs/a.md")
         self.assertEqual(identity.web("local/tool", pr=12), "")  # a local checkout has no page
+        self.assertEqual(identity.web("local/tool", file="a.md"), "")
         self.assertEqual(identity.web("gitlab.com/g/app", pr=12), "")  # a forge whose pages the factory doesn't know
 
     def test_the_project_is_not_a_setting(self):

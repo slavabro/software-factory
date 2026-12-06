@@ -82,6 +82,30 @@ class InstanceView:
 
 
 @dataclass(frozen=True)
+class EnvironmentFlow:
+    """A flow a person may run on an environment (a catalog action or a process with `on = "environment"`), as the
+    Production page offers it: what it is, what it does, how its last run ended and when, whether it runs agents, and
+    how to start it, or why it can't start now."""
+
+    name: str
+    does: str
+    last_outcome: str = ""  # its last run's status key (sfactory/status.py: done, failed, running…); "" never ran
+    last_ended: str = ""  # ISO time its last run ended ("" still running, or never ran)
+    last_run_url: str = ""  # its run page
+    runs_agents: bool = False
+    start_url: str = ""  # its confirm page; "" when it can't start
+    refused: str = ""  # why it can't start now
+
+
+def environment_flows(settings: EngineSettings, readings: Readings, root: Path, project: str,
+                      environment: str) -> tuple[EnvironmentFlow, ...]:
+    """The flows that run on an environment, read with the rest of its production. None yet: flows that target an
+    environment are being added, and fill this from the project's catalog and processes (read through `readings`);
+    the page shows the section only when there is one."""
+    return ()
+
+
+@dataclass(frozen=True)
 class ProductView:
     project: str
     label: str
@@ -92,6 +116,7 @@ class ProductView:
     releases: Reading[Any] | None = None  # what can ship, newest first (deploy/releases.py); None: its record takes no requests
     ci_gate: str = ""  # the CI job a release must pass ([ci] gate; "" = every check)
     next: tuple[Any, ...] = ()  # each environment's next release (delivery.Next), in order
+    flows: dict[str, tuple[EnvironmentFlow, ...]] = field(default_factory=dict)  # environment → the flows run on it
 
     def environment(self, name: str) -> list[InstanceView]:
         return [i for i in self.instances if i.instance.environment == name]
@@ -139,32 +164,12 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
         releases = (readings.get("deploy.releases", project, partial(deploy_releases.SOURCES[deploy.release], root,
                                                                      repo.cfg.default_branch, repo.cfg.ci.gate))
                     if record.takes_requests else None)
+        flows = {env.name: environment_flows(settings, readings, root, project, env.name) for env in deploy.environments}
         view = ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of,
-                           releases=releases, ci_gate=repo.cfg.ci.gate)
+                           releases=releases, ci_gate=repo.cfg.ci.gate, flows=flows)
         products.append(replace(view, next=tuple(delivery.decide(view))) if runs or not record.takes_requests
                         else view)
     return Production(tuple(products), tuple(undeclared))
-
-
-@dataclass(frozen=True)
-class EnvironmentFlow:
-    """A flow a person may run on an environment (a catalog action or a process with `on = "environment"`), as the
-    Production page offers it: what it is, what it does, how it last went, whether it runs agents, and how to start
-    it, or why it can't start now."""
-
-    name: str
-    does: str
-    last_run: str = ""  # how it last went, in words ("" never)
-    last_run_url: str = ""  # its run page
-    runs_agents: bool = False
-    start_url: str = ""  # its confirm page; "" when it can't start
-    refused: str = ""  # why it can't start now
-
-
-def production_flows(p: ProductView, environment: str) -> list[EnvironmentFlow]:
-    """The flows that run on an environment. None yet: flows that target an environment are being added, and fill
-    this from the project's catalog and processes; the page shows the section only when there is one."""
-    return []
 
 
 def product(settings: EngineSettings, readings: Readings, project: str,
@@ -280,6 +285,26 @@ def pause(settings: EngineSettings, project: str, key: str, reason: str | None, 
     ops.log_action(settings, who, "production-pause" if reason else "production-resume", f"{project}/{key}",
                    before, reason)
     return {"instance": key, "paused": reason or ""}
+
+
+def paused_in(settings: EngineSettings, project: str, environment: str) -> dict[str, str]:
+    """Each paused instance of the environment (its key → why), read fresh from the record."""
+    root, deploy, record = setup(settings, project)
+    asks(record, deploy)
+    env = next((e for e in deploy.environments if e.name == environment), None)
+    if env is None:
+        raise ProductionError(f"no environment {environment!r}")
+    return {i.key: why for i in env.instances if (why := record.paused(root, i.record_name))}
+
+
+def resume_environment(settings: EngineSettings, project: str, environment: str, who: str) -> dict[str, Any]:
+    """Resume every paused instance of the environment, each logged as its own resume."""
+    paused = paused_in(settings, project, environment)
+    if not paused:
+        raise ProductionError(f"nothing in {environment} is paused")
+    for key in paused:
+        pause(settings, project, key, None, who)
+    return {"environment": environment, "resumed": list(paused)}
 
 
 async def rollout_run(client: Any, project: str, environment: str) -> Any:

@@ -194,7 +194,7 @@ def as_of(age: float | None, source: str, error: str = "", stale: bool = False) 
                 f'the last try failed: {e(error)}</span></p>')
     if stale:
         return f'<p class="as-of">{mark("degraded", "Stale")} <span class="note">read from {e(source)} {e(when)}</span></p>'
-    return f'<p class="as-of note">Read from {e(source)} {e(when)}.</p>'
+    return f'<p class="as-of note">Read {"from " + e(source) + " " if source else ""}{e(when)}.</p>'
 
 
 def progress(steps: Sequence[tuple[str, str, bool]]) -> str:
@@ -243,6 +243,7 @@ border-bottom:1px solid var(--border);margin:0 0 var(--space-l)}
 .stat .label{font-size:var(--size-label);color:var(--muted)}
 .stat .value{font-family:var(--serif);font-size:var(--size-figure);font-variant-numeric:tabular-nums;line-height:1.2}
 .stat .value .mark{white-space:normal}
+.stat .value .words{font-size:var(--size-finding);line-height:1.3;display:block}
 dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
 dl.facts dt{color:var(--muted);font-size:var(--size-note);padding-top:2px}
 dl.facts dd{margin:0;min-width:0;overflow-wrap:anywhere}

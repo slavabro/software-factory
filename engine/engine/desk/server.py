@@ -541,7 +541,9 @@ class Desk:
             costs = self.readings.ask("costs", "costs", lambda: ops.costs_view(settings))  # never waits for it
             return Response(200, pages.product_production_page(
                 settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else "",
-                fleet=fleet, spend=costs, runs_now=ops.open_flow_runs(settings, chosen.project)))
+                fleet=fleet, spend=costs,
+                runs_now=self.readings.ask("flow.runs", chosen.project,
+                                           partial(ops.open_flow_runs, settings, chosen.project))))
         if path == "/fleet":
             done = args.get("done", "")
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
