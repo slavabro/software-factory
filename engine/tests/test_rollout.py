@@ -110,6 +110,22 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         await handle.signal(RolloutWorkflow.approve, 1)
         self.assertEqual((await handle.result()).outcome, "done")
 
+    async def test_the_page_reads_a_finished_rollout_from_the_engine(self):
+        from engine import production
+        world = World()
+        queue = f"rollout-{uuid.uuid4().hex[:6]}"
+        env_name = f"production-{uuid.uuid4().hex[:6]}"
+        worker = Worker(self.env.client, task_queue=queue, workflows=[RolloutWorkflow], activities=world.activities())
+        await worker.__aenter__()
+        self.addAsyncCleanup(worker.__aexit__, None, None, None)
+        handle = await self.env.client.start_workflow(
+            RolloutWorkflow.run, RolloutInput(project="acme/app", environment=env_name, version="v1.4", by="desk"),
+            id=rollout_id("acme/app", env_name), task_queue=queue)
+        await handle.result()
+        got = await production.rollout_run(self.env.client, "acme/app", env_name)  # as the Desk reads it, ended
+        self.assertEqual((type(got).__name__, got.outcome, got.version), ("RolloutProgress", "done", "v1.4"))
+        self.assertIsNone(await production.rollout_run(self.env.client, "acme/app", "never"))
+
     async def test_a_soak_longer_than_the_deploy_deadline_still_finishes(self):
         got = await self.roll(World(soak=180))
         self.assertEqual(got.outcome, "done")

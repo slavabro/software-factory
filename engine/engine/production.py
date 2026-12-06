@@ -269,7 +269,7 @@ async def rollout_run(client: Any, project: str, environment: str) -> Any:
 
     from engine.models import RolloutProgress
     from engine.workflows.rollout import rollout_id
-    handle = client.get_workflow_handle(rollout_id(project, environment))
+    handle = client.get_workflow_handle(rollout_id(project, environment), result_type=RolloutProgress)
     quick = timedelta(seconds=5)  # a page waits on this read: never on an engine that is down or a worker that is away
     try:
         desc = await handle.describe(rpc_timeout=quick)
@@ -280,7 +280,7 @@ async def rollout_run(client: Any, project: str, environment: str) -> Any:
     if desc.status == WorkflowExecutionStatus.RUNNING:
         return await handle.query("progress", result_type=RolloutProgress, rpc_timeout=quick)
     if desc.status == WorkflowExecutionStatus.COMPLETED:
-        return await handle.result(result_type=RolloutProgress, rpc_timeout=quick)
+        return await handle.result(rpc_timeout=quick)  # typed by its handle: result() takes no result_type
     said = {WorkflowExecutionStatus.TERMINATED: "it was stopped by hand on the engine",
             WorkflowExecutionStatus.CANCELED: "it was cancelled",
             WorkflowExecutionStatus.TIMED_OUT: "it ran out of time",
