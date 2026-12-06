@@ -188,7 +188,9 @@ factory machine resume PART                             lift production's pause 
 factory machine step                                    the factory:machine block's command ($FACTORY_IN_DIRECTION, _PARTS)
 ```
 
-`setup <owner>/<repo>:production` refuses when the repo's `[deploy]` places name another machine, and says to change
+Setup reads a project's `[machine]` and `[deploy]` as merged on its default branch (a checkout on the machine may
+lag, as a deploy clone does); teardown reads the checkout the machine runs. `setup <owner>/<repo>:production`
+refuses when the repo's `[deploy]` places name another machine, and says to change
 `places` first. This is where a move starts.
 
 ## 7. As a step in a flow

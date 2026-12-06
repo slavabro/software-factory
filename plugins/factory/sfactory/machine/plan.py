@@ -67,9 +67,6 @@ def _project(direction: str, part_id: str, host: Host, opts: Options, machine: s
     if settings is None:
         raise MachineError(f"{project} has no [machine.{role}] in its .factory.toml")
     checkout = Path(written or settings.checkout).expanduser()
-    if direction == SETUP and not written and checkout.exists():
-        cfg = _config(project, checkout, direction)  # the checkout's own, now that it is here
-        settings = cfg.machine.roles.get(role) or settings
     part = Part(part_id, checkout, backups / part_id.replace("/", "~").replace(":", "-"), machine,
                 list(settings.pieces), settings.skip)
     instances = _here(cfg, machine) if role == "production" else []
@@ -111,8 +108,9 @@ def _project(direction: str, part_id: str, host: Host, opts: Options, machine: s
 
 
 def _config(project: str, checkout: Path | None, direction: str) -> config_mod.Config:
-    """The project's config: its checkout's when there is one, else its default branch's on GitHub (setup)."""
-    if checkout is not None and checkout.is_dir():
+    """Setup reads what is merged on the default branch (a checkout here may lag, as a deploy clone does); teardown
+    reads the checkout this machine runs."""
+    if direction == TEARDOWN and checkout is not None and checkout.is_dir():
         return config_mod.load(checkout, project)
     if direction == TEARDOWN:
         raise MachineError(f"no checkout of {project} at {checkout} (factory machine adopt {project}:… --checkout PATH)"
