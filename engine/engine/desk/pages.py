@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from engine import ops, registry, schedules
+from engine import delivery, ops, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
@@ -2495,6 +2495,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                         + next_sentence(p, env.name))
     body = notice_html + live_region("product-now", readings.every(*reads), lede(finding) + as_of(*reads))
     body += releases_html(p, form)
+    labels = delivery.names(p)  # how each release is named, once for the page
     for i, env in enumerate(p.deploy.environments):
         rows = []
         for v in p.environment(env.name):
@@ -2510,7 +2511,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         run = p.rollouts.get(env.name)
         if run is not None:  # a button and no field: it may change with the rollout (ui.live)
             release += live_region(f"rollout-{env.name}", readings.every(run),
-                                   rollout_run_html(run, settings, p.project, env.name, form))
+                                   rollout_run_html(run, settings, p.project, env.name, form, labels))
         before = p.deploy.environments[i - 1] if i else None
         body += part(f"{env.name.capitalize()}", table([Col("Instance", phone=False), Col("Runs on"), Col("Address"),
                                                          Col("Release"), Col("Health"), Col("")], rows) + release
@@ -2618,9 +2619,11 @@ ROLLOUT_RUN_MARK = {"running": ("running", "Rolling out"), "waiting": ("waiting"
                     "done": ("done", "Rolled out"), "failed": ("failed", "Failed"), "stopped": ("stopped", "Stopped")}
 
 
-def rollout_run_html(run: Any, settings: EngineSettings, project: str = "", environment: str = "", form: str = "") -> str:
+def rollout_run_html(run: Any, settings: EngineSettings, project: str = "", environment: str = "", form: str = "",
+                     labels: dict[str, tuple[str, str]] | None = None) -> str:
     """An environment's rollout as a line: where a running one is (its wave, what it does, since when), or how the
-    last one ended; with `form`, the yes a waiting wave needs. A reading; "" when it never had one."""
+    last one ended; with `form`, the yes a waiting wave needs. The release is named as every page names it (`labels`:
+    delivery.names: commit → its PR), else by its short commit. A reading; "" when it never had one."""
     if run.error and run.value is None:
         why = run.error.split(" (")[0]  # the words, not the transport's details
         return f'<p class="note">{mark("unknown", "Unknown")} its rollout can\'t be read: {e(why)}</p>'
@@ -2629,7 +2632,8 @@ def rollout_run_html(run: Any, settings: EngineSettings, project: str = "", envi
         return ""
     waiting = r.outcome == "running" and r.doing == "waiting"
     icon, word = ROLLOUT_RUN_MARK["waiting" if waiting else r.outcome if r.outcome in ROLLOUT_RUN_MARK else "stopped"]
-    release = f"<strong>{e(r.version[:7])}</strong>" if r.version else ""
+    named = (labels or {}).get(r.version)
+    release = f"<strong>{e(named[0] if named else r.version[:7])}</strong>" if r.version else ""
     if r.outcome == "running":
         wave = f"wave {r.wave} of {r.waves}" if r.waves else ""
         doing = {"planning": "planning its waves", "asking": "asking its instances",
@@ -2771,8 +2775,9 @@ def delivery_html(p: Any, env: Any, before: Any, form: str) -> str:
                            + actions(confirm_button("production-deploy", {"project": p.project,
                                                                           "environment": env.name},
                                                     "Review the release…", quiet=True, inputs=field)))
-    nxt = live_region(f"next-{env.name}", readings.every(p.releases),
-                      f"<p><strong>Next release:</strong> {next_html(n)}</p>{release}") + other
+    # while a rollout goes through, its own line above says what ships: the next release isn't said twice
+    said = "" if n is not None and n.state == "rolling" else f"<p><strong>Next release:</strong> {next_html(n)}</p>"
+    nxt = live_region(f"next-{env.name}", readings.every(p.releases), said + release) + other
     change = policy_form(p.project, "".join(inputs)) if form else ""
     return (nxt + f'<h3>How releases reach {e(env.name)}</h3>' + facts(rows)
             + '<p class="note">These settings live in .factory.toml: a change is a PR, reviewed like code. Pause, '
