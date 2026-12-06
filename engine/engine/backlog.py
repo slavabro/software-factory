@@ -208,17 +208,34 @@ def board(settings: EngineSettings, project_id: str, filters: Any) -> BoardView:
     """The project's board as its default branch defines it, from the projection and the run log."""
     _, ref = _project(settings, project_id)
     with flow_acts.merged(ref) as project:
+        return _board_of(project, project_id, filters)
+
+
+def board_if_any(settings: EngineSettings, project_id: str, filters: Any) -> BoardView | None:
+    """The board, or None when the project keeps no tasks in a tracker: one read of its default branch (the Backlog
+    page reads every project this way)."""
+    _, ref = _project(settings, project_id)
+    with flow_acts.merged(ref) as project:
         try:
-            built, task_settings, bindings = factory_board.load(project, filters)
-        except factory_board.BoardError as e:
+            if tasks_settings.load(project.cfg) is None:
+                return None
+        except tasks_settings.SettingsError as e:
             raise ops.OpError(str(e)) from None
-        try:
-            can = tasks_port.open_tracker(task_settings, project.cfg.root, project_id).can
-        except tasks_port.TrackerError:
-            can = frozenset()
-        return BoardView(board=built, settings=task_settings, bindings=bindings,
-                         actions=dict(project.catalog.actions),
-                         default_flow=str(project.catalog.actions.get("task.start", {}).get("flow", "review")), can=can)
+        return _board_of(project, project_id, filters)
+
+
+def _board_of(project: Any, project_id: str, filters: Any) -> BoardView:
+    try:
+        built, task_settings, bindings = factory_board.load(project, filters)
+    except factory_board.BoardError as e:
+        raise ops.OpError(str(e)) from None
+    try:
+        can = tasks_port.open_tracker(task_settings, project.cfg.root, project_id).can
+    except tasks_port.TrackerError:
+        can = frozenset()
+    return BoardView(board=built, settings=task_settings, bindings=bindings,
+                     actions=dict(project.catalog.actions),
+                     default_flow=str(project.catalog.actions.get("task.start", {}).get("flow", "review")), can=can)
 
 
 def runnable(view: BoardView, card: Any) -> list[tuple[Any, bool]]:
