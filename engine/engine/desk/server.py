@@ -540,8 +540,10 @@ class Desk:
                     "production-settings": f"PR opened ({args.get('pr', '')}); the change applies once you merge it."
                     }.get(args.get("done", ""), "")
             costs = self.readings.ask("costs", "costs", lambda: ops.costs_view(settings))  # never waits for it
+            started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
+                                    "now; Running now shows where it is.") if args.get("done") == "act" else "")
             return Response(200, pages.product_production_page(
-                settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else "",
+                settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else started,
                 fleet=fleet, spend=costs,
                 runs_now=self.readings.ask("flow.runs", chosen.project,
                                            partial(ops.open_flow_runs, settings, chosen.project))))

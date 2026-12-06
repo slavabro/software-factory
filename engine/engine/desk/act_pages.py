@@ -18,6 +18,11 @@ def input_html(i: Any, value: str) -> str:
     req = " required" if i.required else ""
     label = f'<label for="in-{e(i.name)}">{e(i.label)}{"" if i.required else " <span class=note>(optional)</span>"}</label>'
     help_ = f'<span class="help">{e(i.help)}</span>' if i.help else ""
+    if i.type == "flag":
+        box = (f'<input type="checkbox" id="in-{e(i.name)}" name="in.{e(i.name)}" value="yes"'
+               f'{" checked" if value == "yes" else ""}>')
+        help_ = f'<span class="help">{e(i.help)}</span>' if i.help else ""
+        return f'<div class="setting wide"><label class="check" for="in-{e(i.name)}">{box} {e(i.label)}</label>{help_}</div>'
     if i.type == "choice":
         opts = '<option value="">—</option>' + "".join(
             f'<option value="{e(v)}"{" selected" if v == value else ""}>{e(t)}</option>' for v, t in i.options)
@@ -37,7 +42,10 @@ def plan_words(p: Plan) -> str:
         "It runs in a fresh worktree" + (" and its agents spend money." if p.spends else "."))
     held = (f' {mark("paused", "Waits")} It runs agents and the spend switch is off: its agent steps will wait until '
             "it is on (the Engine page)." if p.held_for_spend else "")
-    return (f"<p>{e(p.does[:1].upper() + p.does[1:])}. It runs {who}: {steps}. {how}{held}</p>"
+    prod = (f'<p>{mark("degraded", "Touches production")} {e(", ".join(p.production))}: '
+            f"{'it changes' if len(p.production) == 1 else 'they change'} {e(p.subject or 'production')} through its "
+            "deploy record, and only once you started the run or approved a step of it.</p>" if p.production else "")
+    return (f"<p>{e(p.does[:1].upper() + p.does[1:])}. It runs {who}: {steps}. {how}{held}</p>" + prod
             + f'<p class="note">{link(flow_url(p.project, p.flow), "See the flow")}.</p>')
 
 

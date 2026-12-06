@@ -1017,6 +1017,8 @@ def input_words(item: Any, names: dict[str, str]) -> str:
         return f"the text “{item}”"
     if "from" in item:
         return f"📄 {item['file']} from {names.get(item['from'], item['from'])}"
+    if "data" in item:
+        return f"the run's {item['data']}" + (f", else “{item['default']}”" if item.get("default") else "")
     kind = next(iter(item))
     return {"template": "template", "source": "source", "path": "repo file"}[kind] + f" {item[kind]}"
 

@@ -81,7 +81,7 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 | next | `flow_next` | 2 min, 3 attempts | read only: the next step (with an agent step's prompt, model and time budget) or `done` |
 | spend switch | `flow_hold` | 2 min, 3 attempts | before every agent step: reads the switch; off, the run log marks the run held (`held = "spend"`) and the workflow waits for the `spend_on` signal (`ops.release_held`, sent when the switch turns on) or reads it again every 30 minutes; on, the hold is cleared |
 | agent step | `flow_begin` → `run_agent_session` → `flow_end` | begin/end 2 min, 3 attempts; the session: start-to-close = the step's `budget_minutes` (default 30), schedule-to-close = budget + 30 min, heartbeat timeout 3 min, 2 attempts, `WAIT_CANCELLATION_COMPLETED`; non-retryable: `AgentFailed` (the agent exited non-zero), `AgentMissing` | begin checks the run's cost cap (`limits.budget_usd`) and runs `before` actions; end runs `after` actions and records the result in the run log; one session per worktree (an exclusive lock); the pidfile records pid and start time, so a stale agent is stopped and a reused pid never is |
-| check / command | `flow_exec` | 2 h, 3 attempts | each command has its own timeout |
+| check / command | `flow_exec` | 2 h, 3 attempts | each command has its own timeout; a production block runs no command: the activity checks the safety rule, then asks the deploy record through engine/production.py (a release starts its rollout on this engine), once, its failure said in the step's result |
 | event step | `flow_emit` | 2 min, 3 attempts | starts every flow listening for the event, one level deeper (section 5) |
 | human step | `flow_wait` | 2 min, 3 attempts | opens the step in the run log and the workflow ends (below); asking again changes nothing |
 | deliver | `deliver_report` | 5 min, 5 attempts, backoff | once, when the run had an agent step: collects the run's digest and sends it (`[report] with`); a report that can't be sent never changes the run's result. PRs are opened by the agent's skill through the repo's own landing |
@@ -147,6 +147,12 @@ an event step of another run, or by the GitHub event reader, the schedule `event
 two minutes while some flow listens for a GitHub event (and deleted when none does). Every listening flow in the repo
 starts with the event's data; a chain of flows starting each other stops at the catalog's `chain_depth`. The events
 and their data: [factory-sdlc.md](../factory-sdlc.md).
+
+**Production events** come from delivery control (below and [deployments.md](deployments.md) §4): each minute it
+reads the products some flow listens to production for and sends `production.down`, `production.degraded`,
+`rollout.failed` and `release.paused` once per change, with what it saw kept in `<state>/production-events.v1/`, so
+neither the next turn nor a restart sends one twice (`engine/watch.py`). Delivery control runs while a project's
+[deploy] takes requests or such a flow listens.
 
 **CI control** is the schedule `ci/control`, running `CiControl` every minute while some served project declares
 `[ci]` (kept when a project can't be read, deleted when none declares it): for each such project it routes CI by its

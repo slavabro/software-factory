@@ -53,16 +53,22 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since", "review"}),
 }
-COMMON_KEYS = frozenset({"id", "block", "stage", "description"})
+COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "touches", "takes",
-                        "defaults", "checkout"})
+                        "defaults", "checkout", "production"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
-INPUT_KINDS = ("from", "template", "source", "path")  # besides plain text
+INPUT_KINDS = ("from", "template", "source", "path", "data")  # besides plain text
+# What a production block does through the deploy record (engine/production.py, the same code as the Production
+# page's): only the factory's blocks declare one, the engine runs it itself, and its block touches `production`.
+PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
+                   "resume": "resumes releases into the run's environment",
+                   "request": "asks the deploy record to roll a release out through the run's environment"}
+PRODUCTION = "production"  # the resource a production block touches: no other block may name it
 PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps"})
 ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs"})
 ACTION_TARGETS = targets.KEYS  # what an action acts on (sfactory/targets.py)
-ACTION_INPUT_TYPES = ("text", "long", "choice")
+ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") or not ("")
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
 ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
 TRIGGER_KINDS = ("event", "schedule", "manual")
@@ -110,6 +116,7 @@ class Block:
     takes: list[str] = field(default_factory=list)  # inputs every step of it must be given (e.g. template)
     defaults: dict[str, Any] = field(default_factory=dict)
     checkout: bool = True  # its step needs the repo's code checked out (False: a light step, e.g. a task block)
+    production: str = ""  # a factory production block: what it does through the deploy record (PRODUCTION_ACTS)
 
 
 @dataclass
@@ -272,6 +279,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         problems.append("only an agent has a `skill`")
     if "checkout" in raw and (not isinstance(raw["checkout"], bool) or (kind == "agent" and not raw["checkout"])):
         problems.append("`checkout` is true or false (false: its step needs no checkout; never an agent)")
+    problems += _production_problems(raw, ref)
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
         problems.append("`defaults` must be a table")
@@ -286,8 +294,31 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         skill=str(raw.get("skill", "")), run=list(raw.get("run", [])), run_from=str(raw.get("run_from", "")),
         runs_in=list(raw.get("runs_in", [])), needs=list(raw.get("needs", [])), touches=str(raw.get("touches", "")),
         takes=list(raw.get("takes", [])), defaults=dict(defaults), checkout=raw.get("checkout", True) is not False,
+        production=str(raw.get("production", "")),
     )
     return block, [f"{path}: {p}" for p in problems]
+
+
+def _production_problems(raw: dict[str, Any], ref: str) -> list[str]:
+    """Only the factory's production blocks change production: each names what it does (`production`), touches the
+    `production` resource, runs no commands (the engine runs it itself) and runs only in the engine. A project's
+    block can do neither, so no script of a project's can be the step that changes production."""
+    act, touches = raw.get("production"), raw.get("touches")
+    if act is None and touches != PRODUCTION:
+        return []
+    if not ref.startswith("factory:"):
+        return ["only the factory's production blocks (factory:production-*) change production: a project's block "
+                "neither declares `production` nor touches it"]
+    found = []
+    if act not in PRODUCTION_ACTS:
+        found.append(f"`production` is one of {', '.join(PRODUCTION_ACTS)}")
+    if touches != PRODUCTION:
+        found.append(f'a production block touches "{PRODUCTION}"')
+    if raw.get("kind") != "script" or raw.get("run") or raw.get("run_from"):
+        found.append("a production block is a script with no commands: the engine runs it itself")
+    if raw.get("runs_in") != ["engine"]:
+        found.append('a production block runs only in the engine (runs_in = ["engine"])')
+    return found
 
 
 def load_blocks(directory: Path, prefix: str, catalog: Catalog) -> tuple[dict[str, Block], list[str]]:
@@ -510,7 +541,8 @@ def cron_problem(cron: Any) -> str | None:
 
 def input_shape_problems(value: Any) -> list[str]:
     """`inputs`: {name: an input}. An input is plain text, or exactly one of {"from": an earlier step, "file": a file
-    it makes}, {"template": a name}, {"source": a name}, {"path": a repo path}."""
+    it makes}, {"template": a name}, {"source": a name}, {"path": a repo path}, {"data": a name of the run's data,
+    "default": text when the run has none}."""
     if not isinstance(value, dict):
         return ['inputs: {name: input}, e.g. {"notes": {"from": "write", "file": "notes.md"}}']
     found = []
@@ -526,6 +558,11 @@ def input_shape_problems(value: Any) -> list[str]:
                 found.append(f"inputs.{name}: a file from an earlier step is {{\"from\": step, \"file\": name}}")
             elif not FILE_NAME.fullmatch(given["file"]):
                 found.append(f"inputs.{name}: `{given['file']}` is not a file name")
+        elif "data" in given:
+            if not (set(given) <= {"data", "default"} and all(isinstance(v, str) for v in given.values())
+                    and INPUT.fullmatch(given["data"])):
+                found.append(f"inputs.{name}: the run's data is {{\"data\": a name, \"default\": text when it has "
+                             "none}")
         elif len(given) != 1 or not isinstance(next(iter(given.values())), str):
             found.append(f"inputs.{name}: {{\"{next(iter(set(given) & set(INPUT_KINDS)))}\": text}}")
         elif "path" in given:
@@ -693,7 +730,38 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
             earlier.append(step["id"])
     problems += _stage_problems(steps)
     problems += input_problems(process, project)
+    problems += production_problems(process, project)
     return problems
+
+
+def production_problems(process: dict[str, Any], project: Project) -> list[str]:
+    """The production safety rule, as far as a file shows it (the engine checks the rest when the step runs,
+    flow.production_refusal): a production step acts on the run's environment, so every trigger of its flow is on an
+    environment; and a run no person started (a schedule's, an event's) reaches it only after a person's decision, so
+    a flow with such a trigger has a human step that always asks before it."""
+    found: list[str] = []
+    triggers = [t for t in process.get("triggers", []) if isinstance(t, dict)] \
+        if isinstance(process.get("triggers"), list) else []
+    unattended = [k for t in triggers for k in ("schedule", "event") if k in t]
+    asked = False  # a human step that always asks came before
+    for step in _all_steps(process):
+        block = project.blocks.get(step.get("block", ""))
+        if block is None or "steps" in step:
+            continue
+        if block.kind == "human":
+            asks = resolve(step, block, project.catalog).get("asks", ("always", ""))[0]
+            asked = asked or asks == "always"
+            continue
+        if not block.production:
+            continue
+        label = f"step `{step.get('id')}`"
+        if any(targets.trigger_target(t).key != targets.ENVIRONMENT.key for t in triggers):
+            found.append(f"{label}: it changes production (`{block.ref}`), which acts on the run's environment: "
+                         f'every trigger of its flow is on one ("on": "environment")')
+        if unattended and not asked:
+            found.append(f"{label}: it changes production, and a {unattended[0]} can start this flow with no person "
+                         "there: put a human step that always asks (e.g. factory:approve) before it")
+    return found
 
 
 def _trigger_problems(triggers: Any, known_events: set[str], cfg: Config | None = None) -> list[str]:
@@ -809,7 +877,10 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
         found += _setting_problems(kind, key, step[key], cat, ids)
     if kind == "human" and "trusted_since" in step and resolve(step, block, cat)["asks"][0] != "until-trusted":
         found.append("`trusted_since` belongs only to a step that asks until-trusted (D-7)")
-    if kind == "script" and not (block.run or block.run_from) and "announce" not in step and "announce" not in block.defaults:
+    if "when" in step and not (isinstance(step["when"], str) and INPUT.fullmatch(step["when"])):
+        found.append("when: the name of the run's data that must be set for the step to run (e.g. \"hold_releases\")")
+    if kind == "script" and not (block.run or block.run_from or block.production) and "announce" not in step \
+            and "announce" not in block.defaults:
         found.append("a script with no commands of its own announces an event (`announce`)")
     if kind == "script" and block.touches == "deploy" and "env" not in step and "env" not in block.defaults:
         found.append("a deploy step names its `env`")

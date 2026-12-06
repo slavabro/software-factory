@@ -184,6 +184,17 @@ and the environment's deployer, watching for them, does the work and posts **sta
 The record is a provider behind an interface (`Record.read`, `Record.request`), so another forge, or the factory's
 own store for products off GitHub, can be added without touching the pages.
 
+**Flows operate production** (the principal, 2026-12-06: "the flows are the main conceptual business block for the
+systems operations"). A flow pauses, resumes or asks for a release only through the factory's production blocks
+(`factory:production-pause`, `-resume`, `-request`), which call the same functions as the page's buttons, and only in
+a run a person started or once a person approved a step of it; no script of a project's may change production
+([factory-sdlc.md](../factory-sdlc.md), Production blocks). **Production's changes are events:** delivery control
+sends `production.down`, `production.degraded`, `rollout.failed` and `release.paused` once per change, each naming
+its environment, so a flow can start on them (`{"event": "rollout.failed", "on": "environment"}`). The factory's
+`incident` flow writes up an incident from the environment's facts, holds releases if asked once its report is
+approved, and lands the report as a PR; a project binds it to these events in its own copy. This adds no alerting:
+production stays watched by the product when the factory is down.
+
 ## 5. On the Desk
 
 - **Production** (`/production`): one sentence from the data, then one row per product and environment. When there
@@ -209,9 +220,15 @@ own store for products off GitHub, can be added without touching the pages.
      instances, each instance's pause and roll back are on its row.
   4. **Running now,** only when something runs: the rollout (its wave, with the yes a waiting wave needs) and the
      flow runs open on the project, each by its flow and step, "Waits for you" or "Running".
-  5. **Flows on this environment** (`ProductView.flows`, read by `production.environment_flows`): the flows that
-     target an environment, each with what it does, its last run's outcome and when, whether it runs agents and its
-     start or why it can't; empty until flows target environments, and then not shown.
+  5. **Flows on this environment** (`ProductView.flows`, read by `production.environment_flows` as a reading behind
+     the page): every catalog action on an environment whose flow takes this one (Write up an incident), then every
+     flow of the project's that a person may run on it (a manual trigger `on = "environment"` whose filter lets it
+     in) and no action names, started through `environment.run`. Each row: its name and what it does, its last run
+     here (a word and a shape, linked to the run, and when), whether it runs agents, whether it touches production,
+     and **Start…**, quiet, to the act confirm page (its inputs and what will happen); or, in its place, why it can't
+     start now (already running, its record can't do what it needs, the flow doesn't take it), and a note when its
+     agents will wait for the spend switch. A new flow on an environment shows with no change to the page; a read
+     that fails is Unknown, with why.
   6. Then the instances (when there are several), the rollout history, how releases reach each environment (each
      policy setting with what it means, changed through "Change…": form → before → after → PR), the findings, and
      the mechanics folded: the commits each instance runs, the record, delivery control, record names, addresses and

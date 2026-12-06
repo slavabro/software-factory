@@ -1,0 +1,8 @@
+kind = "script"
+name = "Gather production facts"
+does = "Reads the run's environment as the Production page does and keeps it as facts.md: each instance's running release, its health from its probe, whether it is paused, and its recent rollouts with their outcomes. It only reads: nothing in production changes."
+run = ["factory step production-facts"]
+runs_in = ["session", "engine"]
+checkout = false
+[defaults]
+makes = ["facts.md"]

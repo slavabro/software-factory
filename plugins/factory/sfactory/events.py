@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 GITHUB_EVENTS = ("pr.opened", "pr.merged", "ci.failed", "ci.passed", "issue.opened", "issue.labeled")
+# Production's changes, sent by the engine's delivery control as it sees them (engine/watch.py), once per change
+PRODUCTION_EVENTS = ("production.down", "production.degraded", "rollout.failed", "release.paused")
 SEEN_LIMIT = 2000  # event ids a repo remembers
 FIRST_READ = "__read__"  # marks a repo that has been read once: its later reads fire what is new
 

@@ -26,7 +26,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -63,9 +63,15 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
     }
     value = {k: v for k, (v, _) in values.items()}
-    production = block.touches == "deploy" and (value.get("env") or "production") == "production"
+    production = block.touches == sdlc.PRODUCTION or (
+        block.touches == "deploy" and (value.get("env") or "production") == "production")
     entry["face"] = "production" if production else {"human": "gate"}.get(block.kind, block.kind)
-    entry["touches"] = (f"{block.touches}: {value.get('env') or 'production'}" if block.touches == "deploy" else "")
+    entry["touches"] = (f"{block.touches}: {value.get('env') or 'production'}" if block.touches == "deploy"
+                        else sdlc.PRODUCTION if block.touches == sdlc.PRODUCTION else "")
+    if block.production:  # the engine runs it itself, through the deploy record (engine/production.py)
+        entry["production"] = block.production
+    if step.get("when"):
+        entry["when"] = step["when"]
     entry["makes"] = list(value.get("makes", []))
     entry["inputs"] = dict(value.get("inputs", {}))
     entry["takes"] = list(block.takes)
@@ -108,9 +114,26 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
 
 
 def session_problems(entries: list[dict[str, Any]]) -> list[str]:
-    """What a developer's session can't run: a script that announces an event (the engine delivers events)."""
+    """What a developer's session can't run: a script that announces an event (the engine delivers events), or one
+    that changes production (the engine runs it, through the deploy record)."""
     return [f"step `{e['id']}`: it announces `{e['announce']}`, and only the engine delivers events" for e in entries
-            if e.get("announce")]
+            if e.get("announce")] + [
+        f"step `{e['id']}`: it changes production, and only the engine does that" for e in entries
+        if e.get("production")]
+
+
+def production_refusal(run: runlog.Run, kinds: dict[str, str]) -> str:
+    """Why a production step may not run in this run, in words; "" when it may. It runs only in a run a person
+    started by hand (trigger manual, a person's token or face), or once a person approved a human step of the run:
+    a self-approval (asks never, a trusted step) is no person's yes. `kinds`: each step's kind, by id."""
+    if run.trigger == "manual" and run.person:
+        return ""
+    if any(kinds.get(s.step) == "human" and s.result == "approved" and not s.auto for s in run.steps):
+        return ""
+    started = ("a script's token started this run" if run.trigger == "manual"
+               else f"{'an event' if run.trigger == 'event' else 'a schedule'} started this run, not a person")
+    return (f"it changes production, and {started}; it runs only in a run a person started, or after a person "
+            "approved a step of it")
 
 
 # ---- what runs next ------------------------------------------------------------------------------------------------
@@ -135,6 +158,8 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
     result, kind = last.result or "", entry["kind"]
     if result == "interrupted":  # the machine slept, not the step: the run ends without a verdict on it
         return ("end", "interrupted")
+    if result == "skipped":  # its `when` wasn't set: the run goes on
+        return _following(order, last.step) or ("end", "ok")
     if kind == "human":
         target = (entry.get("exits") or {}).get(result, "next" if result == "approved" else "end")
         if target == "end":
@@ -171,6 +196,11 @@ def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             miss(run, by)
             continue
         entry = by[target]
+        if entry.get("when") and not run.data.get(entry["when"]):  # not asked for in this run: passed over
+            runlog.begin(run.id, target)
+            runlog.end(run.id, "skipped")
+            run = _reload(run.id)
+            continue
         if entry["kind"] == "human" and passes(entry):
             runlog.begin(run.id, target)
             runlog.end(run.id, "approved", auto=True)
@@ -295,6 +325,8 @@ def input_values(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], 
             out[name] = str(folder / f"{item['template']}.md")
         elif "source" in item:
             out[name] = str(folder / f"{item['source']}.md")
+        elif "data" in item:
+            out[name] = str(run.data.get(item["data"]) or item.get("default", ""))
         else:
             out[name] = str(Path(run.root) / item["path"])
     return out
@@ -305,7 +337,7 @@ def prepare_inputs(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
     an earlier step found. (the values, a problem that stops the step or "")"""
     values = input_values(project, run, entry, attempt)
     for name, item in entry.get("inputs", {}).items():
-        if isinstance(item, str):
+        if isinstance(item, str) or "data" in item:
             continue
         target = Path(values[name])
         if "from" in item and not target.is_file():
@@ -336,6 +368,7 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
             what = ("" if isinstance(item, str) else f" (the template {item['template']})" if "template" in item
                     else f" ({sources.SOURCES[item['source']].does})" if "source" in item and item["source"] in sources.SOURCES
                     else f" ({item['file']} from step {item['from']})" if "from" in item
+                    else f" (the run's {item['data']})" if "data" in item
                     else " (a path in the repo)")
             lines.append(f"- {name}: {values[name]}{what}")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
@@ -471,9 +504,14 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str,
     return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
 
 
-def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
+Act = Callable[[dict[str, Any], runlog.Run, dict[str, str]], tuple[bool, str]]  # (entry, run, inputs) → (ok, summary)
+
+
+def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = None) -> dict[str, Any]:
     """A script step: its commands, in order, in the repo's root; ok when all pass. What it announces is the
-    engine's to deliver (the entry's `announce`), once the step is ok."""
+    engine's to deliver (the entry's `announce`), once the step is ok. A production step runs no commands: `act`,
+    the engine's, does it through the deploy record, once the safety rule lets it (`production_refusal`); with no
+    `act` (a session) it fails, saying only the engine does that. Its summary is the step's result."""
     run = _reload(run_id)
     entry = _expect(project, run, step, ("script",))
     row = run.open_step
@@ -481,8 +519,17 @@ def execute(project: sdlc.Project, run_id: str, step: str) -> dict[str, Any]:
         row = runlog.begin(run_id, step)
         _open_outputs(run, row)
     given, problem = prepare_inputs(project, run, entry, row.attempt)
-    actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
-    ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
+    results: list[dict[str, Any]] = []
+    if entry.get("production"):
+        if not problem:
+            kinds = {e["id"]: e["kind"] for e in plan(project, run.process)}
+            problem = ("only the engine changes production" if act is None
+                       else production_refusal(_reload(run_id), kinds))
+        ok, said = (False, f"Not done: {problem}") if problem else act(entry, _reload(run_id), given)
+        outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
+    else:
+        actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
+        ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
     ok, found = _close_outputs(project, run, row, entry, ok, problem)
     runlog.end(run_id, "ok" if ok else "failed")
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
