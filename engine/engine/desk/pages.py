@@ -2495,7 +2495,8 @@ def rollout_progress(r: Any, project: str, labels: Labels, replaced_by: str = ""
     key, word = ROLLOUT_MARK.get(r.outcome, ("unknown", r.outcome))
     head = mark(key, word)
     if r.outcome == "superseded" and replaced_by:
-        head += f" by {release_link(project, replaced_by, labels)}"
+        head += (" by a later rollout" if replaced_by == r.version
+                 else f" by {release_link(project, replaced_by, labels)}")
     if r.steps:
         head += "<div>" + str(ui.progress([(s.name, s.state if s.state in ("passed", "running", "failed")
                                              else "unknown", False) for s in r.steps])) + "</div>"

@@ -663,6 +663,10 @@ class ConsoleTest(unittest.TestCase, Isolated):
         self.assertIn('<span title="change 2">change 2</span><div class="note"><strong>#42</strong></div>', page)
         self.assertIn("Replaced by #43", visible(page))  # the history says by what, never "since"
         self.assertNotIn("already running", page)  # the deployer's words only restated its outcome
+        self.record.kept["production/internal"].insert(1, rollout("3333333", "superseded", 3))  # deployed twice
+        again = visible(self.page())
+        self.assertIn("Replaced by a later rollout", again)  # the same release: never "by" itself
+        self.assertEqual(again.count("Replaced by #43"), 1)  # the rollout of #42, replaced by the first #43
         self.record.kept["production/internal"][0] = rollout("3333333", "deployed", 4, says="smoke test took 3 tries")
         self.assertIn('<div class="note">smoke test took 3 tries</div>', self.page())
 
