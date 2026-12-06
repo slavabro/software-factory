@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
+from pydantic import BaseModel
 from temporalio.client import Client
 
 from engine import backlog, ops, production, registry, tokens
@@ -40,12 +41,14 @@ NOTE_CHARS = 300  # a schedule's pause note: enough to say why
 # ---- the one encoder -----------------------------------------------------------------------------------------------
 
 def encode(value: Any) -> Any:
-    """Any value the service returns, as JSON-ready data: dataclasses by their fields, paths and times as text,
-    a Reading as its value with where it came from and how old it is."""
+    """Any value the service returns, as JSON-ready data: dataclasses and the engine's models by their fields, paths
+    and times as text, a Reading as its value with where it came from and how old it is."""
     if isinstance(value, Reading):
         return {"value": encode(value.value), "reading": reading_meta(value)}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {f.name: encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, BaseModel):  # the engine's own models (a rollout run): by their fields, never their repr
+        return encode(value.model_dump(mode="json"))
     if isinstance(value, dict):
         return {str(k): encode(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
