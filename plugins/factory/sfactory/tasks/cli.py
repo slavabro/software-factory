@@ -169,6 +169,7 @@ def parser() -> argparse.ArgumentParser:
     nw.add_argument("--title", required=True)
     for name in ("kind", "bucket", "priority", "size"):
         nw.add_argument(f"--{name}", default="")
+    nw.add_argument("--parent", default="", help="the key of the task this is a part of")
     nw.add_argument("--body-file", type=Path)
     rn = sub.add_parser("run", help="start the task (its kind's flow), or run another flow that takes it")
     rn.add_argument("key")
@@ -228,7 +229,8 @@ def main(argv: list[str], cfg: Config) -> int:
     if a.cmd == "new":
         body = a.body_file.read_text() if a.body_file else ""
         return _act(cfg, "task.create", "", {"title": a.title, "kind": a.kind, "bucket": a.bucket,
-                                             "priority": a.priority, "size": a.size, "body": body},
+                                             "priority": a.priority, "size": a.size, "body": body,
+                                             "parent": a.parent.lstrip("#")},
                     preview=a.preview, as_json=a.json)
     if a.cmd == "run":
         return _act(cfg, "task.start", a.key.lstrip("#"), {}, flow=a.flow, preview=a.preview, as_json=a.json)

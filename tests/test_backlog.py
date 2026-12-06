@@ -222,6 +222,20 @@ class Board(unittest.TestCase):
         self.assertEqual([(lane["name"], lane["cards"]) for lane in data["lanes"]],
                          [("Now", {}), ("M1", {}), ("No bucket", {"open": ["1"]})])  # the plan's buckets, even empty
 
+    def test_a_design_is_found_as_a_file_or_as_a_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("docs/designs/12-vault.md", "docs/designs/123-other.md",
+                         "docs/designs/7-docket/design.md", "docs/designs/7-docket/mockup.html"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("x")
+            self.assertEqual(board.find_design(root, "docs/designs/{key}-{slug}.md", task("12")),
+                             "docs/designs/12-vault.md")  # not 123-other
+            self.assertEqual(board.find_design(root, "docs/designs/{key}-{slug}/design.md", task("7")),
+                             "docs/designs/7-docket/design.md")
+            self.assertEqual(board.find_design(root, "docs/designs/{key}-{slug}/design.md", task("12")), "")
+            self.assertEqual(board.find_design(None, "docs/designs/{key}-{slug}.md", task("12")), "")
+
 
 class Steps(unittest.TestCase):
     """The task blocks inside a run: they change the task in the tracker, refresh the projection and leave the event."""

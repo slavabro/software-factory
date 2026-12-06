@@ -916,6 +916,17 @@ def write_process(project: Project, pid: str, process: dict[str, Any]) -> Path:
     return target
 
 
+def run_data(pairs: list[str]) -> dict[str, str]:
+    """`--data NAME=VALUE` pairs: what a session run is given, named as the action's inputs are."""
+    data = {}
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        if not sep or not INPUT.fullmatch(name):
+            raise SdlcError(f"--data takes NAME=VALUE with a lower-case name, not `{pair}`")
+        data[name] = value
+    return data
+
+
 def main(argv: list[str], cfg: Config) -> int:
     ap = argparse.ArgumentParser(prog="factory sdlc", description="the project's SDLC: blocks and processes")
     sub = ap.add_subparsers(dest="action", required=True)
@@ -955,6 +966,8 @@ def main(argv: list[str], cfg: Config) -> int:
     r1.add_argument("--task", default="")
     r1.add_argument("--billing", choices=["plan", "billed"], default="plan")
     r1.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    r1.add_argument("--data", action="append", default=[], metavar="NAME=VALUE",
+                    help="what the run is given, as an engine run is given an action's inputs ($FACTORY_DATA_<NAME>)")
     for name, help_text in (("next", "what the run does next"), ("status", "the run and its recorded steps"),
                             ("outputs", "what each step left: result, commit, files by kind, kept files"),
                             ("stop", "end the run where it is")):
@@ -1212,7 +1225,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 if problems := flow.session_problems(entries):
                     raise flow.FlowError("; ".join(problems))
                 run = runlog.start(cfg.project, str(cfg.root), args.process, task=args.task, session=args.session,
-                                   executor="session", billing=args.billing)
+                                   executor="session", billing=args.billing, data=run_data(args.data))
                 out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
             return 0
         run = runlog.get(args.run)

@@ -145,6 +145,7 @@ inputs = [
   { name = "priority", label = "Priority", type = "choice", of = "priorities" },
   { name = "size", label = "Size", type = "choice", of = "sizes" },
   { name = "body", label = "The ask", type = "long", help = "the problem, the outcome, how we know it's done" },
+  { name = "parent", label = "Part of", type = "text", help = "the key of the task this is a part of" },
 ]
 
 [actions."task.update"]

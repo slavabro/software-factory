@@ -14,7 +14,7 @@ query parameters of the Desk and the API and the flags of the CLI.
 from __future__ import annotations
 
 import datetime as dt
-import fnmatch
+import glob
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
@@ -233,14 +233,13 @@ def bucket_order(settings: TaskSettings, buckets: Iterable[Bucket], tasks: Itera
 
 
 def find_design(root: Path | None, pattern: str, task: Task) -> str:
+    """The repo path of the task's design: `pattern` (tasks.toml's `designs`) with its key, any slug. The slug may
+    name a file (`docs/designs/{key}-{slug}.md`) or a folder (`docs/designs/{key}-{slug}/design.md`)."""
     if root is None:
         return ""
-    glob = pattern.replace("{key}", task.key).replace("{slug}", "*")
-    folder = (root / glob).parent
-    if not folder.is_dir():
-        return ""
-    found = sorted(p for p in folder.iterdir() if fnmatch.fnmatch(p.name, Path(glob).name))
-    return str(found[0].relative_to(root)) if found else ""
+    path = pattern.replace("{key}", glob.escape(task.key)).replace("{slug}", "*")
+    found = sorted(p for p in root.glob(path) if p.is_file())
+    return found[0].relative_to(root).as_posix() if found else ""
 
 
 def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list[Bucket], feed: Feed | None,
