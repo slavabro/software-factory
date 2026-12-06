@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
+import plistlib
 import stat
 import subprocess
 import sys
@@ -173,7 +175,7 @@ class EngineInstallTest(unittest.TestCase):
              mock.patch.object(engine, "start_worker", return_value="launchd w"), \
              mock.patch.object(engine, "engine_cli", cli), \
              mock.patch.object(engine, "start_desk", lambda build: order.append(f"desk on {build}") or "launchd d"), \
-             mock.patch.object(engine, "retire", lambda python, keep: order.append("retire") or []):
+             mock.patch.object(engine, "retire", lambda python, keep, wait=True: order.append("retire") or []):
             out = engine.deploy()
         # upkeep moved, then retire, then the server's records of the retired builds
         self.assertEqual(order, ["set-current", "desk on b2", "reconcile", "retire", "forget-versions"])
@@ -269,7 +271,7 @@ class EngineInstallTest(unittest.TestCase):
              mock.patch.object(engine, "current_build", return_value="b1"), \
              mock.patch.object(engine, "engine_cli", lambda python, *a, capture=False: order.append(a[0]) or
                                subprocess.CompletedProcess(a, 0, "", "")), \
-             mock.patch.object(engine, "retire", lambda python, keep: order.append("retire") or []):
+             mock.patch.object(engine, "retire", lambda python, keep, wait=True: order.append("retire") or []):
             out = engine.deploy()
         self.assertEqual(order, ["set-current", "reconcile", "retire", "forget-versions"])
         self.assertTrue(any(line.startswith("desk: did not start on build b1") for line in out), out)
@@ -339,20 +341,24 @@ class EngineInstallTest(unittest.TestCase):
         for build in ("b1", "b2"):
             engine.worker_log(build).parent.mkdir(parents=True, exist_ok=True)
             engine.worker_log(build).write_text("started\n")
-        drained = subprocess.CompletedProcess([], 0, "", "")
+        drained = subprocess.CompletedProcess([], 0, json.dumps({"b1": {"may_stop": True, "said": "drained"}}), "")
         with mock.patch.object(engine, "engine_cli", return_value=drained) as cli:
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"), ["retired build b1 (drained)"])
-        # upkeep moving off it is waited for; a person's or a flow's run is not (engine/ops.py, wait_drained)
-        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b1", "--wait",
-                                    str(engine.UPKEEP_PATIENCE), capture=True)
+        # every old build asked at once, waited for by the engine against one deadline (engine/ops.py, wait_drained)
+        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b1", "--wait", "--json", capture=True)
         self.assertFalse(engine.worker_log("b1").exists())  # a retired build leaves no log behind
         self.assertTrue(engine.worker_log("b2").exists())
         (engine.BUILDS / "b3").mkdir(parents=True)
         engine.worker_log("b3").write_text("started\n")
-        pinned = subprocess.CompletedProcess([], 1, "", "")
-        with mock.patch.object(engine, "engine_cli", return_value=pinned):
+        pinned = subprocess.CompletedProcess([], 1, json.dumps({"b3": {"may_stop": False, "said": "1 open run(s)"}}), "")
+        with mock.patch.object(engine, "engine_cli", return_value=pinned) as cli:
+            self.assertEqual(engine.retire(self.tmp / "py", keep="b2", wait=False),
+                             ["build b3 kept: 1 open run(s); it is retired at an upgrade after that"])
+        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b3", "--json", capture=True)  # no wait
+        unreadable = subprocess.CompletedProcess([], 2, "", "no server")
+        with mock.patch.object(engine, "engine_cli", return_value=unreadable):
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"),
-                             ["build b3 still has runs pinned to it; it keeps running until they finish"])
+                             ["builds b3 kept: whether they are drained could not be read (no server)"])
         self.assertTrue(engine.worker_log("b3").exists())  # a build that still runs keeps its log
         with mock.patch.object(engine, "compose"):
             engine.main(["stop"])
@@ -369,30 +375,76 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_an_upgrade_deletes_the_stores_files_no_installed_build_uses_and_says_which(self):
         own = (ROOT / "plugins/factory/sfactory/stores.py").read_text()
+        runs = stores.BY_NAME["runs"].version
         state = engine.state_dir()
         state.mkdir(parents=True)
         current = {s.name: s.file for s in stores.STORES}
-        for name in ("runs.v3.db", "runs.v3.db-wal", "runs.v3.db-shm", current["runs"], "api.db", current["api"],
-                     "tasks.db", "registry.db", "actions.jsonl"):
+        for name in (f"runs.v{runs - 1}.db", f"runs.v{runs - 1}.db-wal", f"runs.v{runs - 1}.db-shm", current["runs"],
+                     "api.db", current["api"], "tasks.db", "registry.db", "actions.jsonl"):
             (state / name).write_text("x")
         (state / current["production-events"]).mkdir()
         self.build_with_stores("b2", own)
-        older = own.replace(f'Store("runs", {stores.BY_NAME["runs"].version}, ', 'Store("runs", 3, ')
+        older = own.replace(f'Store("runs", {runs}, ', f'Store("runs", {runs - 1}, ')
         self.assertNotEqual(older, own)
-        self.build_with_stores("b1", older)  # an older build still installed: runs.v3.db is its run log
-        self.assertEqual(engine.prune_stores(), ["deleted old store files: api.db"])
-        self.assertTrue((state / "runs.v3.db").exists())
+        self.build_with_stores("b1", older)  # an older build still installed: its run log stays
+        self.assertEqual(engine.prune_stores("b2"), ["deleted old store files: api.db"])
+        self.assertTrue((state / f"runs.v{runs - 1}.db").exists())
         self.build_with_stores("b0", None)  # a build older than stores.py: which files it uses can't be told
-        self.assertEqual(engine.prune_stores(), ["store files kept: build b0 can't say which it uses"])
-        self.assertTrue((state / "runs.v3.db-wal").exists())
-        for build in ("b0", "b1"):
+        self.assertEqual(engine.prune_stores("b2"), ["store files kept: build b0 can't say which it uses"])
+        self.build_with_stores("bx", "class Store:\n    pass\nSTORES = (Store(),)\n")  # another shape of Store
+        subprocess.run(["rm", "-rf", str(engine.BUILDS / "b0")], check=True)
+        self.assertEqual(engine.prune_stores("b2"), ["store files kept: build bx can't say which it uses"])
+        self.assertEqual(engine.prune_stores("b0"), ["store files kept: build b0's stores can't be read"])
+        self.assertTrue((state / f"runs.v{runs - 1}.db-wal").exists())
+        for build in ("bx", "b1"):
             subprocess.run(["rm", "-rf", str(engine.BUILDS / build)], check=True)
-        self.assertEqual(engine.prune_stores(),  # only the current build is left: nothing of another version stays
-                         ["deleted old store files: runs.v3.db, runs.v3.db-shm, runs.v3.db-wal"])
+        self.assertEqual(engine.prune_stores("b2"),  # only the current build is left: nothing older stays
+                         [f"deleted old store files: runs.v{runs - 1}.db, runs.v{runs - 1}.db-shm, "
+                          f"runs.v{runs - 1}.db-wal"])
         self.assertEqual(sorted(p.name for p in state.iterdir()),
                          sorted([current["runs"], current["api"], current["production-events"], "tasks.db",
                                  "registry.db", "actions.jsonl"]))
-        self.assertEqual(engine.prune_stores(), [])  # nothing left to delete: nothing said
+        self.assertEqual(engine.prune_stores("b2"), [])  # nothing left to delete: nothing said
+
+    def test_a_store_file_a_services_environment_names_is_never_deleted(self):
+        self.build_with_stores("b2", (ROOT / "plugins/factory/sfactory/stores.py").read_text())
+        state = engine.state_dir()
+        state.mkdir(parents=True)
+        (state / "runs.db").write_text("x")
+        (state / "api.db").write_text("x")
+        spec = engine.worker_service("b2", engine.BUILDS / "b2", self.tmp / "py")
+        spec["EnvironmentVariables"]["FACTORY_RUNS_DB"] = str(state / "runs.db")
+        plists, units = self.tmp / "LaunchAgents", self.tmp / "systemd"
+        plists.mkdir()
+        units.mkdir()
+        label = engine.service_label("b2")
+        (plists / f"{label}.plist").write_bytes(plistlib.dumps(spec))
+        (units / f"{label}.service").write_text(engine.systemd_unit("b2", spec))
+        for platform in ("darwin", "linux"):
+            with mock.patch.object(engine.sys, "platform", platform), \
+                 mock.patch.object(engine, "_plist_for", lambda lbl: plists / f"{lbl}.plist"), \
+                 mock.patch.object(engine, "_unit_for", lambda lbl: units / f"{lbl}.service"):
+                self.assertEqual(engine._service_env(label)["FACTORY_RUNS_DB"], str(state / "runs.db"))
+                self.assertEqual(engine._engine_labels(), [label])
+                if platform == "darwin":
+                    self.assertEqual(engine.prune_stores("b2"), ["deleted old store files: api.db"])
+        self.assertTrue((state / "runs.db").exists())  # the service's run log, though no longer this one's name
+
+    def test_a_deploy_skips_the_upkeep_wait_when_reconcile_failed_and_says_so(self):
+        waited = []
+        with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \
+             mock.patch.object(engine, "ensure_venv", return_value=self.tmp / "py"), \
+             mock.patch.object(engine, "_service_present", return_value=True), \
+             mock.patch.object(engine, "current_build", return_value="b1"), \
+             mock.patch.object(engine, "engine_cli", lambda python, *a, capture=False: subprocess.CompletedProcess(
+                               a, 1 if a[0] == "reconcile" else 0, "", "no server" if a[0] == "reconcile" else "")), \
+             mock.patch.object(engine, "start_desk", return_value=None), \
+             mock.patch.object(engine, "retire", lambda python, keep, wait=True: waited.append(wait) or []), \
+             mock.patch.object(engine, "prune_stores", return_value=[]):
+            out = engine.deploy()
+        self.assertEqual(waited, [False])
+        self.assertIn("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept, not "
+                      "waited for", out)
 
     def test_a_deploy_ends_by_deleting_old_store_files(self):
         with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \

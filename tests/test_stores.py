@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -44,34 +46,74 @@ class StoresTest(unittest.TestCase):
         self.assertEqual(stores.path(self.state, "runs"), self.state / f"runs.v{stores.BY_NAME['runs'].version}.db")
         self.assertEqual(runlog.db_path().name, stores.BY_NAME["runs"].file)
 
-    def test_stale_is_every_other_version_and_the_unversioned_name_with_sqlites_companions(self):
-        self.touch("runs.v3.db", "runs.v3.db-wal", "runs.v3.db-shm", "runs.v4.db", "runs.v4.db-wal", "runs.db",
-                   "runs.db-journal", "api.db", "api.v1.db", "tasks.db", "registry.db", "runs.v3.db.bak", "runsx.db",
-                   "actions.jsonl")
-        (self.state / "production-events.v1").mkdir()
-        (self.state / "production-events.v0").mkdir()
-        (self.state / "runs.v2").mkdir()  # not a database: not one of the run log's files
-        keep = {"runs.v4.db", "api.v1.db", "production-events.v1"}
-        families = {"runs": ".db", "api": ".db", "production-events": ""}
-        gone = stores.stale(self.state, keep, families)
-        self.assertEqual([p.name for p in gone], ["api.db", "production-events.v0", "runs.db", "runs.db-journal",
-                                                  "runs.v3.db", "runs.v3.db-shm", "runs.v3.db-wal"])
-        stores.delete(gone)
-        self.assertEqual(sorted(p.name for p in self.state.iterdir()),
-                         ["actions.jsonl", "api.v1.db", "production-events.v1", "registry.db", "runs.v2",
-                          "runs.v3.db.bak", "runs.v4.db", "runs.v4.db-wal", "runsx.db", "tasks.db"])
+    def db(self, name: str, *ids: str) -> None:
+        with closing(sqlite3.connect(self.state / name)) as con:
+            con.execute("CREATE TABLE runs(id TEXT PRIMARY KEY)")
+            con.executemany("INSERT INTO runs VALUES(?)", [(i,) for i in ids])
+            con.commit()
 
-    def test_a_file_an_environment_variable_names_is_never_deleted(self):
-        self.touch("runs.db", "runs.db-wal", "runs.v1.db")
-        with mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.state / "runs.db")}):
-            self.assertEqual(stores.path(self.state, "runs"), self.state / "runs.db")
-            self.assertEqual([p.name for p in stores.stale(self.state, {"runs.v4.db"}, {"runs": ".db"})],
-                             ["runs.v1.db"])
+    def outputs(self, *ids: str) -> None:
+        for i in ids:
+            (self.state / "outputs" / i / "step-1").mkdir(parents=True)
+
+    def left(self) -> list[str]:
+        return sorted(str(p.relative_to(self.state)) for p in self.state.rglob("*") if p.parent == self.state
+                      or p.parent == self.state / "outputs")
+
+    def test_older_versions_and_the_unversioned_name_go_with_sqlites_companions_newer_ones_stay(self):
+        runs, api = stores.BY_NAME["runs"].version, stores.BY_NAME["api"].version
+        self.touch(f"runs.v{runs - 1}.db", f"runs.v{runs - 1}.db-wal", f"runs.v{runs - 1}.db-shm", f"runs.v{runs}.db",
+                   f"runs.v{runs}.db-wal", f"runs.v{runs + 1}.db", "runs.db", "runs.db-journal", "api.db",
+                   f"api.v{api}.db", "tasks.db", "registry.db", f"runs.v{runs - 1}.db.bak", "runsx.db", "actions.jsonl")
+        (self.state / f"production-events.v{stores.BY_NAME['production-events'].version}").mkdir()
+        (self.state / "production-events").mkdir()
+        (self.state / "runs.v2").mkdir()  # not a database: not one of the run log's files
+        gone = stores.prune(self.state, set(), {})
+        self.assertEqual([p.name for p in gone], sorted(["api.db", "production-events", "runs.db", "runs.db-journal",
+                                                         f"runs.v{runs - 1}.db", f"runs.v{runs - 1}.db-shm",
+                                                         f"runs.v{runs - 1}.db-wal"]))
+        stores.delete(gone)
+        self.assertIn(f"runs.v{runs + 1}.db", self.left())  # a newer schema's (a rollback): never deleted
 
     def test_files_an_older_build_uses_are_kept(self):
-        self.touch("runs.v3.db", "runs.v4.db")
-        self.assertEqual(stores.stale(self.state, {"runs.v3.db", "runs.v4.db"}, {"runs": ".db"}), [])
-        self.assertEqual(stores.stale(self.state / "missing", set(), {"runs": ".db"}), [])
+        runs = stores.BY_NAME["runs"].version
+        self.touch(f"runs.v{runs - 1}.db", f"runs.v{runs}.db")
+        self.assertEqual(stores.prune(self.state, {f"runs.v{runs - 1}.db"}, {}), [])
+        self.assertEqual(stores.prune(self.state / "missing", set(), {}), [])
+
+    def test_a_file_an_environment_variable_names_is_never_deleted_and_its_runs_keep_their_outputs(self):
+        self.db("runs.db", "r-env")
+        self.db("runs.v1.db", "r-old")
+        self.outputs("r-env", "r-old")
+        protect = stores.named([{}, {"FACTORY_RUNS_DB": str(self.state / "runs.db")}])
+        self.assertEqual(protect, {"runs": {(self.state / "runs.db").resolve()}})
+        with mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.state / "runs.db")}):
+            self.assertEqual(stores.path(self.state, "runs"), self.state / "runs.db")
+        gone = stores.prune(self.state, set(), protect)
+        self.assertEqual([str(p.relative_to(self.state)) for p in gone], ["outputs/r-old", "runs.v1.db"])
+
+    def test_a_runs_outputs_go_with_the_last_log_that_names_it(self):
+        runs = stores.BY_NAME["runs"].version
+        self.db(f"runs.v{runs - 1}.db", "r-old", "r-both")
+        self.db(f"runs.v{runs}.db", "r-new", "r-both")
+        self.outputs("r-old", "r-both", "r-new")
+        gone = stores.prune(self.state, set(), {})
+        self.assertEqual([str(p.relative_to(self.state)) for p in gone], ["outputs/r-old", f"runs.v{runs - 1}.db"])
+        self.assertEqual(stores.prune(self.state / "x", set(), {}), [])
+
+    def test_outputs_stay_when_a_remaining_log_cant_be_read(self):
+        runs = stores.BY_NAME["runs"].version
+        self.db(f"runs.v{runs - 1}.db", "r-old")
+        self.touch(f"runs.v{runs}.db")  # not a database: which runs it holds can't be told
+        self.outputs("r-old")
+        self.assertEqual([p.name for p in stores.prune(self.state, set(), {})], [f"runs.v{runs - 1}.db"])
+
+    def test_outputs_are_left_alone_when_no_run_log_goes(self):
+        runs = stores.BY_NAME["runs"].version
+        self.db(f"runs.v{runs}.db")
+        self.outputs("r-gone")
+        self.touch(f"runs.v{runs - 1}.db-wal")  # only a companion left behind
+        self.assertEqual([p.name for p in stores.prune(self.state, set(), {})], [f"runs.v{runs - 1}.db-wal"])
 
 
 if __name__ == "__main__":

@@ -35,8 +35,9 @@ import json
 import os
 import plistlib
 import secrets
-import shutil
 import re
+import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -48,8 +49,6 @@ import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
-
-from . import stores
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/software-factory")).expanduser()
@@ -77,8 +76,6 @@ BOOTSTRAP_TRIES = 4  # launchd: bootstrap attempts after a bootout
 DESK_STOP_WAIT = 20.0  # seconds launchd may take to let the desk go
 LOCK_PATIENCE = 2.0  # seconds a deploy, start or stop waits for the deploy lock before it is refused
 SHUTDOWN_ALLOWANCE = 90  # seconds a stopping worker gets: 10 s graceful + 30 s agent kill grace + margin
-UPKEEP_PATIENCE = 660  # seconds a deploy waits for the engine's upkeep to leave an old build: a pass's longest
-# (EventPoll: two tries of 5 minutes) and a minute more (engine/ops.py, wait_drained)
 
 # Build ID: the code the worker runs (docs/designs/engine.md, section 6): the engine, the runtime and the factory's
 # own package its activities use. engine/worker.py uses this.
@@ -787,11 +784,14 @@ def deploy() -> list[str]:
     said = reconcile.stdout.strip() or reconcile.stderr.strip()
     if said:  # an unchanged schedule says nothing
         out.append(said)
-    out += retire(python, keep=build)
+    moved = reconcile.returncode == 0
+    if not moved:
+        out.append("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept, not waited for")
+    out += retire(python, keep=build, wait=moved)
     forget = engine_cli(python, "forget-versions", capture=True)  # the server's records of the builds gone
     if said := (forget.stdout.strip() or (forget.stderr.strip() if forget.returncode else "")):
         out.append(said)
-    out += prune_stores()
+    out += prune_stores(keep=build)
     return out
 
 
@@ -801,28 +801,37 @@ def _service_present(build: str) -> bool:
     return _unit_path(build).is_file()
 
 
-def retire(python: Path, keep: str) -> list[str]:
-    """Stop and delete builds other than `keep` that nothing open is pinned to any more, with their worker logs. A
-    build only the engine's upkeep holds (a feed moving off it, a scheduled pass ending) is waited for, at most
-    UPKEEP_PATIENCE; one a person's or a flow's run holds is kept until that run ends."""
+def retire(python: Path, keep: str, wait: bool = True) -> list[str]:
+    """Stop and delete builds other than `keep` that nothing open is pinned to any more, with their worker logs. All
+    are asked at once (`drained`, one shared deadline); with `wait`, a build only the engine's upkeep holds, or one
+    replaced moments ago (the server's visibility lags), is waited for, at most the engine's upkeep_patience()
+    (engine/ops.py); one a person's or a flow's run holds is kept until that run ends."""
+    old = [b for b in installed_builds() if b != keep]
+    if not old:
+        return []
+    args = [a for b in old for a in ("--build-id", b)]
+    asked = engine_cli(python, "drained", *args, *(["--wait"] if wait else []), "--json", capture=True)
+    try:
+        verdicts = json.loads(asked.stdout)
+    except ValueError:
+        why = (asked.stderr or asked.stdout).strip()[-300:]
+        return [f"builds {', '.join(old)} kept: whether they are drained could not be read ({why})"]
     out = []
-    for build in installed_builds():
-        if build == keep:
-            continue
-        drained = engine_cli(python, "drained", "--build-id", build, "--wait", str(UPKEEP_PATIENCE), capture=True)
-        if drained.returncode == 0:
+    for build in old:
+        verdict = verdicts.get(build) or {"may_stop": False, "said": "not asked"}
+        if verdict["may_stop"]:
             stop_worker(build)
             shutil.rmtree(BUILDS / build, ignore_errors=True)
             worker_log(build).unlink(missing_ok=True)
             out.append(f"retired build {build} (drained)")
         else:
-            out.append(f"build {build} still has runs pinned to it; it keeps running until they finish")
+            out.append(f"build {build} kept: {verdict['said']}; it is retired at an upgrade after that")
     return out
 
 
-def _build_stores(build: str) -> tuple | None:
-    """The versioned stores an installed build uses: its own frozen copy of sfactory/stores.py, loaded by its path
-    (STORES); None when it has none (a build older than that file) or it can't be read."""
+def _build_stores(build: str):
+    """An installed build's own frozen copy of sfactory/stores.py, loaded by its path; None when it has none (a build
+    older than that file) or it can't be loaded."""
     path = BUILDS / build / "plugins" / "factory" / "sfactory" / "stores.py"
     if not path.is_file():
         return None
@@ -833,28 +842,51 @@ def _build_stores(build: str) -> tuple | None:
     sys.modules[spec.name] = module  # a dataclass looks its module up while it is made
     try:
         spec.loader.exec_module(module)
-        return tuple(module.STORES)
+        return module
     except Exception:  # noqa: BLE001 — another build's code: what can't be read is kept, never guessed
         return None
     finally:
         sys.modules.pop(spec.name, None)
 
 
-def prune_stores() -> list[str]:
-    """Delete the state folder's files of a store's other versions (sfactory/stores.py) that no installed build
-    uses; what was deleted, in words. While a build's stores can't be told (one older than stores.py), nothing is
-    deleted: its files may be any of them."""
-    keep: set[str] = set()
-    families: dict[str, str] = {}
+def _service_env(label: str) -> dict[str, str]:
+    """The environment an installed engine service runs with, from its service file ({} when it can't be read)."""
+    try:
+        if sys.platform == "darwin":
+            env = plistlib.loads(_plist_for(label).read_bytes()).get("EnvironmentVariables", {})
+            return {str(k): str(v) for k, v in env.items()}
+        for line in _unit_for(label).read_text().splitlines():
+            if line.startswith("Environment="):
+                pairs = shlex.split(line.removeprefix("Environment=").replace("%%", "%"))
+                return dict(p.partition("=")[::2] for p in pairs)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        pass
+    return {}
+
+
+def prune_stores(keep: str) -> list[str]:
+    """Delete the state folder's older store files (sfactory/stores.py, `prune`, as the current build `keep` has
+    it): older than its versions, used by no other installed build, named by no store's environment variable in
+    this process or any engine service. What was deleted, in words. Whatever can't be told (a build older than
+    stores.py, a copy that doesn't load or read) keeps everything and says so; the upgrade goes on."""
+    current = _build_stores(keep)
+    if current is None:
+        return [f"store files kept: build {keep}'s stores can't be read"]
+    used: set[str] = set()
     for build in installed_builds():
-        used = _build_stores(build)
-        if used is None:
+        module = _build_stores(build)
+        try:
+            used |= {str(s.file) for s in module.STORES}  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001 — none, or another build's shape: its files may be any of them
             return [f"store files kept: build {build} can't say which it uses"]
-        keep |= {s.file for s in used}
-        families |= {s.name: s.suffix for s in used}
-    gone = stores.stale(state_dir(), keep, families)
-    stores.delete(gone)
-    return [f"deleted old store files: {', '.join(p.name for p in gone)}"] if gone else []
+    try:
+        protect = current.named([os.environ, *(_service_env(label) for label in _engine_labels())])
+        gone = current.prune(state_dir(), used, protect)
+        current.delete(gone)
+    except Exception as e:  # noqa: BLE001 — the upgrade itself is done: say it, never fail it here
+        return [f"store files kept: pruning them failed ({e})"]
+    state = state_dir()
+    return [f"deleted old store files: {', '.join(str(p.relative_to(state)) for p in gone)}"] if gone else []
 
 
 @contextmanager

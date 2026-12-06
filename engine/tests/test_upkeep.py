@@ -13,7 +13,9 @@ from unittest import mock
 
 from temporalio import activity
 from temporalio.api.enums.v1 import VersioningBehavior, WorkflowExecutionStatus
-from temporalio.api.workflowservice.v1 import DescribeWorkerDeploymentRequest
+from temporalio.api.common.v1 import WorkflowExecution
+from temporalio.api.workflowservice.v1 import (DescribeWorkerDeploymentRequest, DescribeWorkflowExecutionRequest,
+                                              PauseWorkflowExecutionRequest)
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError
@@ -38,7 +40,8 @@ async def eventually(check: Callable[[], Awaitable[bool]], what: str, tries: int
 
 class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter(),
+                                   dev_server_extra_args=["--dynamic-config-value", "frontend.WorkflowPauseEnabled=true"])
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.settings = EngineSettings()
@@ -113,17 +116,58 @@ class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
                                  (self.b2, VersioningBehavior.VERSIONING_BEHAVIOR_PINNED))
                 self.assertEqual(await ops.move_upkeep(self.client), [])  # on the current build: left alone
 
-                waiting = asyncio.create_task(ops.wait_drained(self.client, self.b1, patience=60, every=0.2))
+                waiting = asyncio.create_task(ops.wait_drained(self.client, [self.b1], patience=60, every=0.2,
+                                                               grace=0))
                 await asyncio.sleep(1)
                 self.assertFalse(waiting.done())  # the CI pass still runs on the old build: waited for
                 self.ci_go.set()
                 await ci.result()
-                drained = await asyncio.wait_for(waiting, 60)
+                drained = (await asyncio.wait_for(waiting, 60))[self.b1]
                 self.assertTrue(drained.may_stop)
                 self.assertEqual((drained.pinned, drained.upkeep), (0, 0))
 
                 current = await ops.build_status(self.client, self.b2)
                 self.assertFalse(current.may_stop)  # the current build never stops
+
+    async def test_a_paused_run_holds_its_build(self):
+        async with self.worker(self.b1):
+            await self.current(self.b1)
+            ci = await self.client.start_workflow(CiControl.run, id="ci/control-run", task_queue=TASK_QUEUE)
+
+            async def started() -> bool:
+                return (await ops.build_status(self.client, self.b1)).pinned == 1
+
+            await eventually(started, "the pass pinned to the first build")
+            await self.client.workflow_service.pause_workflow_execution(PauseWorkflowExecutionRequest(
+                namespace=NAMESPACE, workflow_id=ci.id, reason="test", identity="test"))
+
+            async def paused() -> bool:
+                described = await self.client.workflow_service.describe_workflow_execution(  # the SDK's own
+                    DescribeWorkflowExecutionRequest(namespace=NAMESPACE,  # describe can't name Paused yet
+                                                     execution=WorkflowExecution(workflow_id=ci.id)))
+                status = described.workflow_execution_info.status
+                return status == WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_PAUSED
+
+            await eventually(paused, "the pass paused")
+            async with self.worker(self.b2):
+                await self.current(self.b2)
+                status = (await ops.wait_drained(self.client, [self.b1], patience=2, every=0.2, grace=0))[self.b1]
+                self.assertEqual(status.pinned, 1)  # paused is open: it holds the build
+                self.assertFalse(status.may_stop)
+            self.ci_go.set()
+
+    async def test_a_build_replaced_moments_ago_is_not_trusted_until_the_grace_is_over(self):
+        async with self.worker(self.b1):
+            await self.current(self.b1)
+            async with self.worker(self.b2):
+                await self.current(self.b2)
+                status = await ops.build_status(self.client, self.b1)  # the real grace: minutes
+                self.assertEqual((status.pinned, status.settled, status.settling, status.may_stop),
+                                 (0, False, True, False))
+                started = asyncio.get_running_loop().time()
+                status = (await ops.wait_drained(self.client, [self.b1], patience=30, every=0.2, grace=2))[self.b1]
+                self.assertTrue(status.may_stop)  # waited out the grace, then free
+                self.assertGreaterEqual(asyncio.get_running_loop().time() - started, 1)
 
     async def test_a_feed_outlives_a_read_that_fails(self):
         feed = FeedRef(repo="/nowhere", project_id="o/f", pull_seconds=3600)
@@ -213,14 +257,14 @@ class WaitDrainedTest(unittest.IsolatedAsyncioTestCase):
         calls = iter(seq)
         seen = 0
 
-        async def build_status(client: Client, build: str) -> ops.BuildStatus:
+        async def build_status(client: Client, build: str, grace: float) -> ops.BuildStatus:
             nonlocal seen
             seen += 1
             return next(calls)
 
         with mock.patch.object(ops, "build_status", build_status):
-            got = await ops.wait_drained(mock.Mock(), "b1", patience=30, every=0)
-        return got, seen
+            got = await ops.wait_drained(mock.Mock(), ["b1"], patience=30, every=0)
+        return got["b1"], seen
 
     async def test_only_upkeep_is_waited_for(self):
         upkeep = ops.BuildStatus("b1", True, False, pinned=1, upkeep=1)
@@ -235,6 +279,31 @@ class WaitDrainedTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.statuses(current), (current, 1))
         self.assertFalse(current.may_stop)
         self.assertTrue(ops.BuildStatus("b1", False, False).may_stop)  # never ran: nothing to wait for
+
+    async def test_a_build_replaced_moments_ago_is_waited_for(self):
+        settling = ops.BuildStatus("b1", True, False, settled=False)
+        done = ops.BuildStatus("b1", True, False)
+        self.assertEqual(await self.statuses(settling, done), (done, 2))
+
+    async def test_builds_share_one_deadline(self):
+        held = ops.BuildStatus("b", True, False, pinned=1, upkeep=1)
+
+        async def build_status(client: Client, build: str, grace: float) -> ops.BuildStatus:
+            return held
+
+        started = asyncio.get_running_loop().time()
+        with mock.patch.object(ops, "build_status", build_status):
+            got = await ops.wait_drained(mock.Mock(), ["b1", "b2", "b3"], patience=1, every=0.1)
+        self.assertLess(asyncio.get_running_loop().time() - started, 2)  # in parallel, not 1 s each
+        self.assertEqual(set(got), {"b1", "b2", "b3"})
+
+    def test_the_patience_is_the_longest_upkeep_run_and_a_minute(self):
+        import sys
+        from engine.workflows import UPKEEP, UPKEEP_LONGEST
+
+        longest = [sys.modules[w.__module__].LONGEST for w in UPKEEP]
+        self.assertEqual(UPKEEP_LONGEST, max(longest))
+        self.assertEqual(ops.upkeep_patience(), UPKEEP_LONGEST.total_seconds() + 60)
 
 
 if __name__ == "__main__":

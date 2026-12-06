@@ -185,13 +185,18 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   worker on the new Build ID next to the old one; set it **Current** in Worker Deployment `factory-engine`; restart
   the desk's service onto it (so no build is deleted from under the desk); reconcile, which moves the engine's upkeep
   onto it (below); retire each old build nothing open is pinned to; delete the server's records of old builds
-  (below); delete the old stores' files (below). This is the
-  rainbow deployment Worker Versioning requires (rolling replacement isn't supported).
-- **Retire:** a build may stop once it isn't Current and no open run is pinned to it, counted at that moment from the
-  server's visibility (`ops.build_status`; the server's own drainage status is re-checked only every few minutes, so
-  it is not used). Its worker is stopped and its directory and worker log deleted. A build only the engine's upkeep
-  still holds is waited for, at most 11 minutes (a scheduled pass's longest); a build a person's or a flow's run is
-  pinned to is kept, and retired at the first upgrade after that run ends (runs are bounded by their steps' budgets).
+  (below); delete the old stores' files (below). This is the rainbow deployment Worker Versioning requires (rolling
+  replacement isn't supported).
+- **Retire:** a build may stop once it isn't Current, stopped being Current at least `VISIBILITY_GRACE` ago (3
+  minutes, from its version's routing change: the server's visibility can lag a run just started on it), and no open
+  run is pinned to it, counted at that moment from the server's visibility in every open status (Running, Paused,
+  and any other that isn't closed: `ops.pinned_query`); the server's own drainage status is re-checked only every
+  few minutes, so it is not used. Its worker is stopped and its directory and worker log deleted. Every old build is
+  asked at once against one deadline (`drained --wait`): a build only the engine's upkeep holds, or one replaced
+  within the grace, is waited for, at most `ops.upkeep_patience()` (the longest upkeep run, `workflows.UPKEEP_LONGEST`
+  from each workflow's own activity timeouts, and a minute); a build a person's or a flow's run is pinned to is kept,
+  and retired at the first upgrade after that run ends (runs are bounded by their steps' budgets). When reconcile
+  failed, upkeep wasn't moved, so nothing is waited for and the output says so.
 - **The server forgets old builds** (`factory engine forget-versions`, `ops.forget_versions`, run by upgrade after
   retire): every version of Worker Deployment `factory-engine` that is neither Current nor installed on this machine,
   drained (or never Current) and with no run pinned to it is deleted from the server. The server refuses a version
@@ -211,11 +216,17 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   (`<name>.v<N>`), never a migration, so a build still finishing its runs keeps its own file. `sfactory/stores.py`
   owns every versioned store's name and version (`runs`, the run log; `api`, the API's tokens; `production-events`,
   what delivery control saw), and code takes the path from it (a test refuses a `.v<N>` name built anywhere else).
-  After retire, upgrade reads which files each installed build uses (its own frozen `stores.py`) and deletes every
-  other version's files in the state folder, a database with its `-wal`, `-shm` and `-journal`, and the unversioned
-  name a store had before its name carried a version; it says what it deleted. While a build older than
-  `stores.py` is installed, nothing is deleted. Stores rebuilt in place from their source (the tasks projection, the
-  usage cache) and the registry aren't versioned by name.
+  After retire, upgrade deletes, by the current build's own frozen `stores.py`, each store's files in the state
+  folder older than its version there (a database with its `-wal`, `-shm` and `-journal`, and the unversioned name a
+  store had before its name carried a version), except what another installed build uses (read from its own
+  `stores.py`) and any file a store's environment variable (`FACTORY_RUNS_DB`) names in the upgrading process or any
+  engine service's environment (engine.toml names no store path). A newer version is never deleted, so a rollback to
+  older code never loses a newer schema's run log. When a run log goes, so does each `outputs/<run>` folder no
+  remaining run log names (all kept when one can't be read). Nothing is backed up: in development a session's CLI
+  that isn't upgraded starts a new file at the next upgrade. Upgrade says what it deleted; while any build's
+  `stores.py` can't be read (one older than that file, another shape), nothing is deleted, it says so, and the
+  upgrade goes on. Stores rebuilt in place from their source (the tasks projection, the usage cache) and the
+  registry aren't versioned by name.
 - **First install** sets the first version Current; without that, no workflow tasks reach a versioned worker.
 
 ## 7. Observability and failure

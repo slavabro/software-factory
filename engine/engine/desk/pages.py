@@ -693,6 +693,8 @@ def build_rows(live: Live) -> str:
             state = mark("unknown") + ' <span class="note">the server could not say</span>'
         elif server.may_stop:
             state = mark("drained") + ' <span class="note">nothing open on it; retired at the next upgrade</span>'
+        elif server.settling:
+            state = mark("draining") + ' <span class="note">replaced moments ago; retired at the next upgrade</span>'
         elif server.held_by_upkeep:
             state = mark("draining") + (' <span class="note">only the engine\'s upkeep is on it; it moves off at the '
                                         'next upgrade</span>')

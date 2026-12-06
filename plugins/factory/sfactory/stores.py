@@ -1,14 +1,18 @@
 """The factory's versioned stores in its state folder: the one owner of their names and versions.
 
 A store's format is never migrated. A change to it is a new version, and the version is in the file's name
-(`<name>.v<N><suffix>`), so code of another version (an older build still finishing the runs pinned to it, a
-session's CLI not yet upgraded) keeps its own file and nothing reads across versions. Every store whose format has a
-version is listed in STORES, and its code takes its path from `path` (a test refuses a `.v<N>` name built anywhere
-else), so a new store is cleaned up like the others without anyone remembering to.
+(`<name>.v<N><suffix>`), so code of another version (an older build still finishing the runs pinned to it) keeps its
+own file and nothing reads across versions. Every store whose format has a version is listed in STORES, and its code
+takes its path from `path` (a test refuses a `.v<N>` name built anywhere else), so a new store is cleaned up like the
+others without anyone remembering to.
 
-`factory engine upgrade` deletes the files of a store's other versions once no installed build uses them
-(sfactory/engine.py, `prune_stores`): `<name>.v<N><suffix>` for each N not kept, and `<name><suffix>`, the name a store
-had before its name carried a version. A database goes with its SQLite companions (-wal, -shm, -journal).
+`factory engine upgrade` deletes a store's older files (sfactory/engine.py, `prune_stores`; `prune` here): every
+version older than the current build's that no installed build uses, and `<name><suffix>`, the name a store had before
+its name carried a version, a database with its SQLite companions (-wal, -shm, -journal). A newer version is never
+deleted (a rollback to older code leaves a newer schema's file alone), nor a file an environment variable names for a
+store (`env`). A store with `children` (the run log's `outputs/<run>` folders) loses, with an older file, each child
+no remaining file of the store still names. Nothing is backed up and nothing is moved across: in development, a
+session's CLI that isn't upgraded loses its old file at the next upgrade and starts a new one.
 
 Standard library only and imports nothing of the factory: an upgrade loads an installed build's own copy of this file
 by its path to learn which files that build uses.
@@ -19,6 +23,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sqlite3
+from collections.abc import Iterable, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +39,8 @@ class Store:
     suffix: str = ""  # ".db": a SQLite database; "": a folder
     owner: str = ""  # the code that reads and writes it
     env: str = ""  # an environment variable that names another file for it (tests, a second log)
+    children: str = ""  # a folder beside it with one entry per row of `ids` (the run log's outputs/<run>)
+    ids: str = ""  # the SQL that lists the ids its children are named by
 
     @property
     def file(self) -> str:
@@ -39,7 +48,8 @@ class Store:
 
 
 STORES = (
-    Store("runs", 4, ".db", "sfactory/runlog.py", "FACTORY_RUNS_DB"),  # a change to runlog.SCHEMA is a new version
+    # a change to runlog.SCHEMA is a new version
+    Store("runs", 4, ".db", "sfactory/runlog.py", "FACTORY_RUNS_DB", "outputs", "SELECT id FROM runs"),
     Store("api", 1, ".db", "engine/tokens.py"),
     Store("production-events", 1, "", "engine/watch.py"),  # what was seen, by project: one JSON file each
 )
@@ -54,28 +64,70 @@ def path(state: Path, name: str) -> Path:
     return Path(named).expanduser() if named else state / store.file
 
 
-def _family(store: str, suffix: str) -> re.Pattern[str]:
-    """Every file of one store, whatever its version: `<name>[.v<N>]<suffix>[<sidecar>]`; group 1 is the store's file."""
-    sidecars = "|".join(map(re.escape, SIDECARS)) if suffix == ".db" else ""
-    tail = f"(?:{sidecars})?" if sidecars else ""
-    return re.compile(rf"({re.escape(store)}(?:\.v\d+)?{re.escape(suffix)}){tail}")
+def named(envs: Iterable[Mapping[str, str]]) -> dict[str, set[Path]]:
+    """Each store's files that its environment variable names in any of `envs` (resolved): never deleted."""
+    out: dict[str, set[Path]] = {}
+    for env in envs:
+        for s in STORES:
+            if s.env and env.get(s.env):
+                out.setdefault(s.name, set()).add(Path(env[s.env]).expanduser().resolve())
+    return out
 
 
-def stale(state: Path, keep: set[str], families: dict[str, str]) -> list[Path]:
-    """The entries of `state` that belong to a store in `families` (name → suffix) but to none of the files in `keep`
-    (a store's file, as `Store.file`) nor to a file this code uses (`path`, which an environment variable may name),
-    sorted. Nothing outside those stores' names is ever matched."""
+def _family(store: Store) -> re.Pattern[str]:
+    """Every file of one store, whatever its version: `<name>[.v<N>]<suffix>[<sidecar>]`; `file` is the store's file,
+    `v` its version (none: the name before names carried one)."""
+    tail = "(?:" + "|".join(map(re.escape, SIDECARS)) + ")?" if store.suffix == ".db" else ""
+    return re.compile(rf"(?P<file>{re.escape(store.name)}(?:\.v(?P<v>\d+))?{re.escape(store.suffix)}){tail}")
+
+
+def _ids(db: Path, sql: str) -> set[str] | None:
+    try:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)) as con:
+            return {str(row[0]) for row in con.execute(sql)}
+    except sqlite3.Error:
+        return None
+
+
+def prune(state: Path, keep: set[str], protect: Mapping[str, set[Path]]) -> list[Path]:
+    """What an upgrade deletes in `state`, sorted: each store's files older than its version here, except the files
+    in `keep` (`Store.file` of what an installed build uses) and the paths in `protect` (`named`); and, for a store
+    with children, the children no remaining file of it names, its protected files included (all kept when one can't
+    be read). Deletes nothing."""
     if not state.is_dir():
         return []
-    keep = keep | {p.name for p in (path(state, s.name) for s in STORES) if p.parent.resolve() == state.resolve()}
-    found = []
-    for entry in state.iterdir():
-        for name, suffix in families.items():
-            m = _family(name, suffix).fullmatch(entry.name)
-            if m and m.group(1) not in keep:
-                found.append(entry)
+    entries = sorted(state.iterdir())
+    guarded = set().union(*protect.values()) if protect else set()
+    gone: list[Path] = []
+    for store in STORES:
+        family = _family(store)
+        older, remaining, dropped = [], set(), False
+        for entry in entries:
+            m = family.fullmatch(entry.name)
+            if not m:
+                continue
+            base = m.group("file")
+            if (int(m.group("v") or 0) < store.version and base not in keep
+                    and (state / base).resolve() not in guarded):
+                older.append(entry)
+                dropped |= entry.name == base  # the store's file itself, not only a companion left behind
+            elif entry.name == base:
+                remaining.add(state / base)
+        gone += older
+        children = state / store.children if store.children else None
+        if not dropped or children is None or not children.is_dir():
+            continue
+        remaining |= {p for p in protect.get(store.name, set()) if p.parent == state.resolve() and p.is_file()}
+        listed = sorted(children.iterdir())  # before the ids: a run's row is written before its folder
+        known: set[str] = set()
+        for db in remaining:
+            ids = _ids(db, store.ids)
+            if ids is None:
+                known = {c.name for c in listed}  # can't tell: every child stays
                 break
-    return sorted(found)
+            known |= ids
+        gone += [c for c in listed if c.name not in known]
+    return sorted(gone)
 
 
 def delete(paths: list[Path]) -> None:
