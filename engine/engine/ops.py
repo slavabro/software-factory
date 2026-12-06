@@ -1481,6 +1481,33 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
     return items
 
 
+ANSWERED_DAYS = 7  # how far back the Inbox lists what was answered
+
+
+def answered(settings: EngineSettings, days: int = ANSWERED_DAYS) -> list[dict[str, Any]]:
+    """The decisions answered through ops (the Desk, the CLI, the API) in the last `days`, newest first, from the
+    action log: when, who, the run and step, and the answer. A run in a developer's session is answered there."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    out = []
+    for c in reversed(read_actions(settings)):
+        if c.action != "flow-answer":
+            continue
+        try:
+            at = datetime.fromisoformat(c.time)
+        except ValueError:
+            continue
+        if at < since:
+            break  # the log is oldest first
+        where, _, step = str(c.target).rpartition(".")  # <project>/<process>/<run>.<step>, as answer_flow logs it
+        parts = where.rsplit("/", 2)  # a project id holds a slash of its own
+        if len(parts) != 3 or not step:
+            continue
+        project, process, run_id = parts
+        out.append({"time": c.time, "who": c.who, "project": project, "process": process, "run": run_id,
+                    "step": step, "outcome": str(c.after)})
+    return out
+
+
 def decision_brief(settings: EngineSettings, run_id: str, step: str) -> dict[str, Any]:
     """What a waiting decision shows (sfactory/brief.py): as kept when the run started waiting, else built now from
     the record alone (no agent pass) where the run's checkout still is."""

@@ -122,7 +122,8 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]],
         order = " → ".join(e(t) for t in snap.order) + (' <span class="note">(live)</span>'
                                                          if snap.order_source == "live" else "")
         projects.append([link(project_url(name), project_label(name)) + stale
-                         + f'<div class="note">{link(project_url(name) + "#settings", "Settings")}</div>',
+                         + (f'<div class="note">{link(project_url(name) + "#settings", "Settings")}</div>'
+                            if has_settings(snap) else ""),
                          target_word(snap, snap.current) + " " + (health_mark(snap, snap.current) if h else ""),
                          order + ("" if snap.steered else ' <span class="note">shown only: no [ci]</span>'),
                          mark("stuck", f"{len(snap.stuck)} stuck") if snap.stuck else mark("passed", "None"),
@@ -238,10 +239,15 @@ SETTINGS_INFO = ("Saved as one PR to the project's .factory.toml ([ci]), which a
                  "buttons above switch where CI runs at once instead. Each change is shown before and after first.")
 
 
+def has_settings(snap: Snapshot) -> bool:
+    """Whether the project's CI page has a Settings section: only a project whose .factory.toml has [ci]."""
+    return bool(snap.steered and snap.fields)
+
+
 def settings_section(snap: Snapshot, name: str, form: str) -> str:
     """The project's [ci] as one form: change any field, review the changes, save them as one PR."""
     f = snap.fields
-    if not snap.steered or not f:
+    if not has_settings(snap):
         return ""
     if not form:
         return part("Settings", empty("Sign in with the link <code>factory engine desk</code> prints to change them."),

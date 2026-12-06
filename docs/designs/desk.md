@@ -15,7 +15,7 @@ the Desk listens and which Host it accepts.)*
 |------|-------|---------|
 | Header | engine health in words (running / stopped / degraded) and the current build; link to Temporal's UI | — |
 | Spend | the spend switch (`engine.toml` `unattended`) and, once F-33 lands, budgets near or over their limit | turn the switch on / off |
-| Waiting for you | the decisions flow runs wait for (human steps), with one-click answers; why a trusted step asks again | answer; trust it… |
+| Inbox (`/inbox`, in the nav) | the decisions flow runs wait for (human steps), oldest first, with one-click answers; why a trusted step asks again; what was answered from the Desk, the CLI or the API in the last 7 days (the action log). The Overview shows the oldest of them in its Waiting for you window, answered the same way, and every "waits for you" link opens the Inbox (D-19, amended 2026-12-05) | answer; trust it… |
 | Needs you | a repo the engine can't read (its settings or flows refused, its checkout gone, not opted in), in the reader's words and with what to do; flows whose schedule is paused waiting for their first run, or after three failed runs in a row (with the note); budgets over their limit | run once now…, resume |
 | Projects | each repo in `engine.toml`: why it can't be read, first, when it can't; its flows ("none yet" when it has none, "not read" while it can't be read); main's CI; open factory PRs; its flows' schedules (paused, or the next run; kept and shown while it can't be read) | open a flow; add a flow; add a repo; remove a repo |
 | Flow (per process) | the process as its building blocks; a block opens on one sentence (what runs, on what, for how long), then parts that each show one fact closed: settings (open), the skill (its whole SKILL.md on its own page), what it's asked, the checks around it, spend, recent runs. Flow settings closed to one line: schedules, cost cap, time budget, where it runs, what its agents may use | any setting a person controls (`ops.step_fields`, `ops.flow_fields`): model, context, time budget, instructions, name; a check's failure handling; how a human step asks; add or remove a check; the flow's schedule, cost cap, time budget and where it runs. Every change goes into the flow's draft: settings, checks, and its structure (**Add a step** from a grouped, filterable picker; move a step earlier, later or to another stage; remove it; rename, start or join stages). The page shows the draft applied, with each change marked and undoable; **Review and open the PR…** shows before → after and opens one PR (`ops.add_to_draft`, `publish_draft`; drafts are lists of `sfactory/flow.py` ops in `<state>/drafts/`, replayed on what is merged). Stop trusting and pause / resume act at once |
@@ -165,5 +165,10 @@ The desk can spend money and deploy, so:
   whole-page snapshots, which would break on every wording change.
 - **Security:** a wrong Host is refused, as are a request without the cookie, a cross-origin POST and a POST without
   the form token.
+- **Links** (`engine/tests/test_desk_links.py`): a crawl from the Overview, on a real local engine with a run waiting
+  for a decision, follows every link, GET form and redirect, and fails on a page that doesn't answer 200, a
+  `#fragment` its page doesn't have, a link that lands on the Overview without being meant to, and a nav item that
+  doesn't open its own page. A refused change offers the way back to the page it was sent from (its same-origin
+  Referer), never the Overview by default.
 - **Deploy:** the desk service is restarted onto the new build before `retire()`. A second deploy is refused while
   one runs.

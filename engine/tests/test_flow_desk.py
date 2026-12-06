@@ -305,7 +305,7 @@ class InboxRenderTest(unittest.TestCase):
                 "outcomes": ["approved", "changes", "rejected", "timeout"], "exits": {}, "executor": "engine",
                 "since": "2026-11-29T10:00:00+00:00"}
         html = pages.inbox_html([item, dict(item, run="demo-2", executor="session")], settings, form="tok")
-        self.assertIn('Waiting for you <span class="count">2</span>', html)
+        self.assertIn('<a href="/inbox">Waiting for you</a> <span class="count">2</span>', html)
         self.assertIn("<strong>Approve the design</strong>", html)
         self.assertEqual(html.count('action="/act/answer"'), 3)  # approve, changes, reject: the engine run only
         self.assertIn("answer it there", html)

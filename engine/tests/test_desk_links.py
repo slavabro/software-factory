@@ -1,0 +1,200 @@
+"""Every link on the Factory Desk goes where it says: a crawl from the Overview through every page, following each
+link, GET form and redirect, that fails on a page that doesn't answer 200, a `#fragment` its page doesn't have, a link
+that lands on the Overview without being meant to, and a nav item that doesn't open its own page."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import unittest
+import uuid
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from unittest import mock
+from urllib.parse import urlencode, urljoin, urlsplit
+
+from factory_runtime.temporal import data_converter
+from factory_runtime.testing import local_env
+from engine import ops
+from engine import settings as settings_mod
+from engine.desk import pages, repos
+from engine.factory import flow as factory_flow, install, runlog
+from engine.settings import NAMESPACE
+from tests.repo_fixture import PROJECT, git, make_repo
+from tests.test_desk import Isolated, Served
+
+LIMIT = 400  # pages a crawl reads at most: every kind of page, many times over
+
+
+class Links(HTMLParser):
+    """A page's links (`<a href>`), its GET forms (action plus their fields, as a browser would send them unchanged),
+    its element ids and its title."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hrefs: list[tuple[str, str]] = []  # (href, what the link says)
+        self.ids: set[str] = set()
+        self.title = ""
+        self._a: list[str] | None = None
+        self._href = ""
+        self._form: tuple[str, list[tuple[str, str]]] | None = None
+        self._in_title = False
+        self._select: str | None = None
+        self._option_seen = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k: v or "" for k, v in attrs}
+        if a.get("id"):
+            self.ids.add(a["id"])
+        if tag == "title" and not self.title:
+            self._in_title = True  # the page's own: an SVG's <title> is a tooltip
+        elif tag == "a" and "href" in a:
+            self._a, self._href = [], a["href"]
+        elif tag == "form" and a.get("method", "get").lower() == "get":
+            self._form = (a.get("action", ""), [])
+        elif self._form is not None and tag == "input" and a.get("name"):
+            if a.get("type") not in ("checkbox", "radio", "submit") or "checked" in a:
+                self._form[1].append((a["name"], a.get("value", "")))
+        elif self._form is not None and tag == "select" and a.get("name"):
+            self._select, self._option_seen = a["name"], False
+        elif self._form is not None and tag == "option" and self._select and not self._option_seen:
+            self._form[1].append((self._select, a.get("value", "")))  # a select sends its first option unless chosen
+            self._option_seen = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_title = False
+        elif tag == "a" and self._a is not None:
+            self.hrefs.append((self._href, " ".join("".join(self._a).split())))
+            self._a = None
+        elif tag == "select":
+            self._select = None
+        elif tag == "form" and self._form is not None:
+            action, fields = self._form
+            self.hrefs.append((action.split("?")[0] + "?" + urlencode(fields), "a form"))
+            self._form = None
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+        if self._a is not None:
+            self._a.append(data)
+
+
+class Crawl:
+    """Reads the Desk the way a person clicks through it, and lists what is wrong."""
+
+    def __init__(self, get, origin: str, start: str = "/") -> None:  # type: ignore[no-untyped-def]
+        self.get = get
+        self.origin = origin  # host:port of the Desk: a link anywhere else isn't the Desk's to answer
+        self.pages: dict[str, Links] = {}  # where a link landed → what that page holds
+        self.landed: dict[str, str] = {}  # a link → where it landed (after redirects)
+        self.problems: list[str] = []
+        self.fragments: list[tuple[str, str, str, str]] = []  # (link, #fragment, the page it is on, what it says)
+        self.queue: deque[tuple[str, str, str]] = deque([(start, "(start)", "")])
+
+    def follow(self, target: str) -> tuple[int, str, str]:
+        """GET, following redirects within the Desk: (status, where it landed, body)."""
+        for _ in range(5):
+            status, headers, body = self.get(target)
+            if status in (301, 302, 303, 307) and "location" in headers:
+                target = urljoin(target, headers["location"])
+                continue
+            return status, target, body
+        return 0, target, "too many redirects"
+
+    def run(self) -> "Crawl":
+        while self.queue and len(self.landed) < LIMIT:
+            target, came_from, says = self.queue.popleft()
+            if target in self.landed:
+                continue
+            status, landed, body = self.follow(target)
+            self.landed[target] = landed
+            where = f"{target} (from {came_from}: {says!r})"
+            if status != 200:
+                self.problems.append(f"{status}: {where}")
+                continue
+            page = Links()
+            page.feed(body)
+            self.pages[landed] = page
+            if urlsplit(target).path != "/" and page.title == "Overview · Factory Desk":
+                self.problems.append(f"lands on the Overview: {where}")
+            for href, text in page.hrefs:
+                url = urlsplit(urljoin(landed, href))
+                if url.scheme not in ("http", "") or url.netloc not in ("", self.origin):
+                    continue  # GitHub, Temporal's own UI
+                path = url.path + (f"?{url.query}" if url.query else "")
+                if url.path.startswith("/act/"):
+                    self.problems.append(f"a link to a change (changes are POSTs): {path} on {landed}")
+                    continue
+                if url.fragment:
+                    self.fragments.append((path, url.fragment, landed, text))
+                self.queue.append((path, landed, text))
+        for path, fragment, came_from, text in self.fragments:
+            target = self.pages.get(self.landed.get(path, path))
+            if target is not None and fragment not in target.ids:
+                self.problems.append(f"#{fragment} is not on {path} (from {came_from}: {text!r})")
+        return self
+
+
+def crawl(get, origin: str, start: str = "/") -> Crawl:  # type: ignore[no-untyped-def]
+    return Crawl(get, origin, start).run()
+
+
+class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
+    """The Desk against a real local Temporal server, with a run in the log, one waiting for a person's decision,
+    GitHub answering, and every page reached from the Overview."""
+
+    async def asyncSetUp(self) -> None:
+        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.addAsyncCleanup(self.env.shutdown)
+        self.isolate(self)
+        self.repo, self.state, tmp = make_repo("true")
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        gate = {"name": "Gate", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                "steps": [{"id": "approve", "block": "factory:approve"}]}  # a flow that waits for a person
+        (self.repo / ".factory/processes/gate.json").write_text(json.dumps(gate))
+        git("add", ".", cwd=self.repo)
+        git("commit", "-q", "-m", "a gate", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        host, port = self.env.client.service_client.config.target_host.rsplit(":", 1)
+        install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_host = "{host}"\n'
+                                    f"server_port = {port}\n")
+        self.settings = settings_mod.load()
+        await ops.reconcile(self.env.client, self.settings)
+        done = runlog.start(PROJECT, str(self.repo), "qa", task="T-1", executor="engine")
+        runlog.finish(done.id, "ok")
+        waits = runlog.start(PROJECT, str(self.repo), "gate", task="T-2", executor="engine")
+        runlog.begin(waits.id, "approve")
+        self.serve(self)
+        await asyncio.to_thread(self.sign_in)
+
+    async def crawled(self) -> Crawl:
+        ci = repos.CI("passing", "c0ffee", "https://github.com/x/y/actions/runs/1")
+        prs = (repos.PR(7, "Open PR", "https://github.com/x/y/pull/7", "factory/upgrade-1", False),)
+        costs = ops.CostsView(30, {"cost": 0.0, "tokens": 0, "sessions": 0, "cache_hit": 0}, 0.0, [], [], [], [], [], [])
+        with mock.patch.object(repos, "read_ci", return_value=ci), \
+                mock.patch.object(repos, "read_prs", return_value=prs), \
+                mock.patch.object(repos, "run_gh", side_effect=repos.GhError("gh: offline in tests")), \
+                mock.patch.object(ops, "costs_view", return_value=costs), \
+                mock.patch.object(ops, "flow_usage", return_value=factory_flow.Usage(  # not this machine's transcripts
+                    datetime.now(timezone.utc) - timedelta(days=30), ())):
+            return await asyncio.to_thread(lambda: crawl(lambda t: self.get(t), f"localhost:{self.port}"))
+
+    async def test_every_link_lands_where_it_says(self) -> None:
+        c = await self.crawled()
+        self.assertEqual(c.problems, [], "\n".join(c.problems))
+        self.assertLess(len(c.landed), LIMIT, "the crawl stopped at its limit: raise it, or it misses pages")
+        reached = {urlsplit(t).path for t in c.landed.values()}
+        for path in ("/", "/inbox", "/projects", "/backlog", "/runs", "/ci", "/production", "/fleet", "/costs",
+                     "/engine", "/flow", "/run", "/decide", "/confirm"):
+            self.assertIn(path, reached, f"the crawl never reached {path}")
+        for href, name in pages.NAV:  # each nav item opens its own page, never the Overview by another name
+            page = c.pages[c.landed[href]]
+            self.assertEqual(page.title, f"{name} · Factory Desk", f"the nav's {name} opened {page.title!r}")
+
+if __name__ == "__main__":
+    unittest.main()
