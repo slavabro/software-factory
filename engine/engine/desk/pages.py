@@ -2040,7 +2040,6 @@ text-decoration:none}
 header.top nav a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:600}
 .health{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-left:auto;font-size:var(--size-body);color:var(--muted)}
 section{margin:22px 0}
-.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
 .alert{border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;background:var(--card)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
 .grid .card{margin:0}

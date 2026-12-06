@@ -48,6 +48,7 @@ _DASHED = ('<path d="M10.1 2.2a10 10 0 0 1 3.8 0"/><path d="M17.6 3.9a10 10 0 0 
            '<path d="M21.8 10.1a10 10 0 0 1 0 3.8"/><path d="M20.1 17.6a10 10 0 0 1-2.9 2.5"/>'
            '<path d="M13.9 21.8a10 10 0 0 1-3.8 0"/><path d="M6.4 20.1a10 10 0 0 1-2.5-2.9"/>'
            '<path d="M2.2 13.9a10 10 0 0 1 0-3.8"/><path d="M3.9 6.4a10 10 0 0 1 2.9-2.5"/>')
+_FUNNEL = '<path d="M3 4h18l-7 8.5V19l-4 2v-8.5Z"/>'
 _QUESTION = _CIRCLE + '<path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>'
 
 
@@ -84,6 +85,7 @@ STATUSES: dict[str, Status] = {s.key: s for s in (
     Status("stuck", "Stuck", "!", NEGATIVE, _TRIANGLE),
     Status("blocked", "Blocked", "⊘", ATTENTION, _BAN),  # a task waiting on another (docs/designs/backlog.md)
     Status("waiting", "Waits for you", "◆", ATTENTION, _DIAMOND),  # a run at a person's decision
+    Status("bottleneck", "Longest wait", "▽", ATTENTION, _FUNNEL),  # where work has waited longest (a rail)
     Status("planned", "Not built yet", "◌", NEUTRAL, _DASHED),  # a placeholder: what will fill it, and who owns it
     Status("unknown", "Unknown", "?", NEUTRAL, _QUESTION),
 )}

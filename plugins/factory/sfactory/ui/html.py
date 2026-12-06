@@ -60,9 +60,10 @@ def tile(title: str, href: str, body: str, fact: str = "", cls: str = "") -> str
     return f'<div class="tile{" " + e(cls) if cls else ""}"><h2>{head}</h2>{key}{body}</div>'
 
 
-def tiles(*windows: str) -> str:
-    """Windows side by side on a desk, one under another on a phone, in the order given."""
-    return f'<div class="tiles">{"".join(w for w in windows if w)}</div>'
+def tiles(*windows: str, two: bool = False) -> str:
+    """Windows side by side on a desk, one under another on a phone, in the order given. `two`: two across on a desk
+    (small multiples a reader compares, each wide enough for its chart)."""
+    return f'<div class="tiles{" two" if two else ""}">{"".join(w for w in windows if w)}</div>'
 
 
 def planned(title: str, fills: str, owner_html: str) -> str:
@@ -72,20 +73,92 @@ def planned(title: str, fills: str, owner_html: str) -> str:
                 fact=mark("planned"), cls="planned")
 
 
-def bars(values: Sequence[float], label: str, last: str = "") -> str:
-    """A small run of bars on one scale, oldest first, the last one in the heaviest ink (today, the newest): a
-    figure's recent history beside it. `label` says what they are to a screen reader; `last` names the last bar."""
+def bars(values: Sequence[float], label: str, last: str = "", hollow: Sequence[float] = (), wide: bool = False,
+         now: bool = True) -> str:
+    """A small run of bars on one scale, oldest first, the last one in the heaviest ink (today, the newest; `now`
+    False: none is, and every solid bar takes the ink): a figure's recent history beside it. `hollow`, when given, is a second part of each bar drawn
+    outlined on top of the solid one (didn't finish on top of finished; the wait for a runner on top of the run): the
+    two read apart by shape, never by colour. `label` says what they are to a screen reader; `last` names the last
+    bar (`legend` says what solid and hollow are). `wide`: the bars fill their window (a trend), else they sit beside a
+    figure."""
     if not values:
         return ""
-    top = max(values) or 1.0
-    w, h, gap = 140, 28, 2
+    tops = [v + (hollow[i] if i < len(hollow) else 0.0) for i, v in enumerate(values)]
+    top = max(tops) or 1.0
+    w, h = (300, 64) if wide else (140, 28)
+    gap = 2
     bar = (w - gap * (len(values) - 1)) / len(values)
-    now = ' class="now"'
-    rects = "".join(f'<rect x="{i * (bar + gap):.1f}" y="{h - max(v / top * h, 1 if v else 0):.1f}" '
-                    f'width="{bar:.1f}" height="{max(v / top * h, 1 if v else 0):.1f}"'
-                    f'{now if i == len(values) - 1 else ""}/>' for i, v in enumerate(values))
-    return (f'<svg class="bars" viewBox="0 0 {w} {h}" preserveAspectRatio="none" role="img" '
-            f'aria-label="{e(label)}">{rects}</svg>' + (f'<span class="note">{e(last)}</span>' if last else ""))
+
+    def height(v: float) -> float:
+        return max(v / top * h, 1 if v else 0)
+
+    rects = []
+    for i, v in enumerate(values):
+        x, solid = i * (bar + gap), height(v)
+        cls = ' class="now"' if now and i == len(values) - 1 else ""
+        rects.append(f'<rect x="{x:.1f}" y="{h - solid:.1f}" width="{bar:.1f}" height="{solid:.1f}"{cls}/>')
+        extra = hollow[i] if i < len(hollow) else 0.0
+        if extra:
+            out = max(extra / top * h, 2)
+            rects.append(f'<rect class="hollow" x="{x + .5:.1f}" y="{h - solid - out + .5:.1f}" width="{bar - 1:.1f}" '
+                         f'height="{out - 1:.1f}"/>')
+    kind = ("bars" + (" wide" if wide else "") + ("" if now else " ink"))
+    return (f'<svg class="{kind}" viewBox="0 0 {w} {h}" preserveAspectRatio="none" role="img" '
+            f'aria-label="{e(label)}">{"".join(rects)}</svg>' + (f'<span class="note">{e(last)}</span>' if last else ""))
+
+
+def legend(*parts: tuple[str, str]) -> str:
+    """What a chart's shapes mean, in words beside each shape: ("solid", "finished"), ("hollow", "didn't finish")."""
+    keys = "".join(f'<span class="key"><span class="swatch {e(k)}" aria-hidden="true"></span>{e(w)}</span>'
+                   for k, w in parts)
+    return f'<span class="legend note">{keys}</span>'
+
+
+def shares(rows: Sequence[tuple[str, float, str]], label: str) -> str:
+    """Parts of a whole as a sorted bar each (never a pie): (name HTML, value, note HTML), largest first, each bar's
+    length its share of the largest, its note saying the share in words."""
+    if not rows:
+        return ""
+    top = max(v for _, v, _ in rows) or 1.0
+    items = "".join(f'<li><span class="share-name">{name}</span><svg class="share" viewBox="0 0 100 8" '
+                    f'preserveAspectRatio="none" aria-hidden="true"><rect width="{max(v / top * 100, 1 if v else 0):.1f}" '
+                    f'height="8"/></svg><span class="note">{note}</span></li>'
+                    for name, v, note in sorted(rows, key=lambda r: -r[1]))
+    return f'<ul class="shares" aria-label="{e(label)}">{items}</ul>'
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One stage of a rail (`rail`): its name, the page that owns it, what sits in it now (HTML, in the serif), a
+    line under (HTML), and its flag (a mark: the longest wait, stuck), if any."""
+
+    name: str
+    href: str
+    figure: str
+    note: str = ""
+    flag: str = ""
+
+
+def rail(stages: Sequence[Stage], label: str) -> str:
+    """Work moving through stages, left to right on a desk and top to bottom on a phone, each stage's name opening
+    the page that owns it: where work waits is seen at a glance. Hairlines between, never boxes."""
+    items = "".join(f'<li class="rail-stage{" flagged" if s.flag else ""}"><a class="rail-name" href="{e(s.href)}">'
+                    f'{e(s.name)}</a><div class="rail-figure">{s.figure}</div>'
+                    + (f'<div class="note">{s.note}</div>' if s.note else "")
+                    + (f'<div class="rail-flag">{s.flag}</div>' if s.flag else "") + "</li>" for s in stages)
+    return f'<ol class="rail" aria-label="{e(label)}">{items}</ol>'
+
+
+def split(main: str, side: str) -> str:
+    """Two columns on a desk, the main one two thirds wide; the side one stacks under it on a phone."""
+    return f'<div class="split"><div class="split-main">{main}</div><div class="split-side">{side}</div></div>'
+
+
+def card(title: str, body: str, anchor: str = "", info_html: str = "") -> str:
+    """The part of a page you act from, boxed so it stands apart from what you read: a page's actions, a confirm
+    step. At most one on a page that is read; everything else is grouped by space and hairlines."""
+    ident = f' id="{e(anchor)}"' if anchor else ""
+    return f'<section class="card"{ident}><h2>{e(title)}{info_html}</h2>{body}</section>'
 
 
 @dataclass(frozen=True)
@@ -119,8 +192,11 @@ def table(cols: Sequence[Col], rows: Iterable[Sequence[str] | Wide], cls: str = 
     head = "".join(f'<th{" class=num" if c.num else ""}>{e(c.label)}</th>' for c in cols)
     total = ""
     if foot is not None:  # the totals row: figures right-aligned like their columns
-        total = "<tfoot><tr>" + "".join(f'<td{" class=num" if c.num else ""}>{cell}</td>'
-                                         for c, cell in zip(cols, foot)) + "</tr></tfoot>"
+        cells = []
+        for col, cell in zip(cols, foot):  # labelled like the body's cells, so they stack the same on a phone
+            label = f' data-label="{e(col.label)}"' if col.label and col.phone else ""
+            cells.append(f'<td{" class=num" if col.num else ""}{label}>{cell}</td>')
+        total = f'<tfoot><tr>{"".join(cells)}</tr></tfoot>'
     return (f'<div class="scroll"><table class="t{" " + e(cls) if cls else ""}"><thead><tr>{head}</tr></thead>'
             f'<tbody>{"".join(body)}</tbody>{total}</table></div>')
 
@@ -277,11 +353,52 @@ font-variant-numeric:tabular-nums;margin:0 0 var(--space-xs)}
 .tile p{margin:var(--space-xs) 0}
 .tile.planned{border-top-style:dashed}
 svg.bars{width:140px;height:28px;display:block;margin:var(--space-xs) 0}
+svg.bars.wide{width:100%;height:64px}
 svg.bars rect{fill:var(--track)}
 svg.bars rect.now{fill:var(--ink)}
+svg.bars.ink rect{fill:var(--ink)}
+svg.bars rect.hollow{fill:none;stroke:var(--ink);stroke-width:1;vector-effect:non-scaling-stroke}
+.legend{display:flex;flex-wrap:wrap;gap:var(--space-xs) var(--space-m)}
+.legend .key{display:inline-flex;align-items:center;gap:var(--space-xs)}
+.swatch{display:inline-block;width:10px;height:10px;background:var(--track)}
+.swatch.now{background:var(--ink)}
+.swatch.hollow{background:none;border:1px solid var(--ink)}
+ul.shares{list-style:none;padding:0;margin:var(--space-xs) 0;display:grid;
+grid-template-columns:minmax(8em,max-content) minmax(60px,1fr) max-content;gap:var(--space-xs) var(--space-s);align-items:center}
+ul.shares li{display:contents}
+.share-name{overflow-wrap:anywhere}
+svg.share{width:100%;height:8px;display:block}
+svg.share rect{fill:var(--ink)}
+ol.rail{list-style:none;padding:0;margin:var(--space-s) 0 var(--space-l);display:grid;
+grid-template-columns:repeat(auto-fit,minmax(120px,1fr));border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.rail-stage{position:relative;padding:var(--space-s) var(--space-m) var(--space-m) 0;min-width:0}
+.rail-stage+.rail-stage{padding-left:var(--space-m);border-left:1px solid var(--border)}
+.rail-stage+.rail-stage::before{content:"›";position:absolute;left:-0.35em;top:var(--space-s);background:var(--bg);color:var(--muted);
+padding:0 2px}
+.rail-name{font-size:var(--size-label);color:var(--muted);font-weight:600}
+.rail-figure{font-family:var(--serif);font-size:var(--size-figure);line-height:1.2;font-variant-numeric:tabular-nums}
+.rail-figure .mark{font-family:var(--sans);font-size:var(--size-body)}
+.rail-flag{margin-top:var(--space-xs)}
+.rail-stage.flagged .rail-figure{font-weight:600}
+.split{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:0 var(--space-l);align-items:start}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+section.card{margin:var(--space-l) 0}
+section.card h2{font-size:var(--size-body)}
+.card dl.facts{grid-template-columns:minmax(0,1fr);gap:0}
+.card dl.facts dt{padding-top:var(--space-s)}
+.card select{max-width:100%;min-width:0}
+.tiles.two{grid-template-columns:repeat(2,minmax(0,1fr))}
 """ + status.MARK_CSS + """
+@media (max-width:900px){
+.split{grid-template-columns:minmax(0,1fr)}
+}
 @media (max-width:640px){
+.tiles.two{grid-template-columns:minmax(0,1fr)}
 .stats{grid-template-columns:1fr 1fr}
+ol.rail{grid-template-columns:1fr}
+.rail-stage,.rail-stage+.rail-stage{padding:var(--space-s) 0;border-left:0}
+.rail-stage+.rail-stage{border-top:1px solid var(--border)}
+.rail-stage+.rail-stage::before{content:"↓";left:auto;right:0}
 .stat,.stat+.stat{padding:10px 8px 10px 0;border-left:0}
 dl.facts{grid-template-columns:1fr;gap:0}
 dl.facts dd{margin-bottom:8px}

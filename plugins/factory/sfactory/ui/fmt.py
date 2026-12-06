@@ -55,6 +55,18 @@ def duration(seconds: float | None) -> str:
     return f"{s // 3600} h {s % 3600 // 60:02d} min"
 
 
+def age(seconds: float | None) -> str:
+    """How long something has waited, at the precision a decision needs: `40 s`, `12 min`, `5 h`, `2 days`."""
+    if seconds is None:
+        return DASH
+    s = max(0, int(seconds))
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min"
+    return f"{s // 3600} h" if s < 48 * 3600 else f"{s // 86400} days"
+
+
 def ago(seconds: float | None) -> str:
     if seconds is None:
         return "never"

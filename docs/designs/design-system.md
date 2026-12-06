@@ -20,15 +20,16 @@ The same faults ran across pages, so they are fixed in the base, not page by pag
 | Tokens defined twice (the Desk and the costs page); money, durations and "ago" formatted two or three ways | status.py, costpage.py, pages.py, ci | `tokens.py`, `fmt.py` |
 | Grammar from code: "1 steps", "1 sessions"; a finding saying "from Upgrade to Upgrade" | Flow, Costs | `fmt.plural`, findings that read the shape |
 | A disclosure (ⓘ) inside a paragraph, pushed onto its own line | Templates | `lede()` is a block |
+| Boxes for reading, none for acting: the Overview's actions a row among the figures (2026-12-06: "the quick actions could be a card") | Overview, costs | `card()`: the one box, for the part you act from; the costs page's unused card rules removed |
 
 ## The parts
 
 | Module | Owns |
 |---|---|
 | `ui/tokens.py` | every colour (light and dark), font stack, type size, space, radius (`--radius`, and `--radius-s` for what sits in a line of text), tap size; `css_vars()` |
-| `ui/fmt.py` | how a figure reads: `usd`, `usd_exact`, `tokens`, `duration`, `ago`, `plural`, `share`, `commit`, `usual`, `against` |
-| `ui/html.py` | the components and their stylesheet `CSS`: `lede`, `strip` (a label may open its page), `table` (`Col`, `Wide`, totals), `facts`, `section`, `details`, `mechanics`, `actions`, `empty`, `mark`, `reading` (a live value and how current it is: read, stale, not current, being read), `tiles` and `tile` (windows onto other pages, hairlines, never boxes), `planned` (a window not built yet: a word, a shape and its owner, never a figure), `bars` (a small series, today darkest) |
-| `status.py` | the states' words and shapes (`mark`, `MARK_CSS`), which `ui.CSS` includes |
+| `ui/fmt.py` | how a figure reads: `usd`, `usd_exact`, `tokens`, `duration`, `age` (how long something has waited: `12 min`, `5 h`, `2 days`), `ago`, `plural`, `share`, `commit`, `usual`, `against` |
+| `ui/html.py` | the components and their stylesheet `CSS`: `lede`, `strip` (a label may open its page), `table` (`Col`, `Wide`, totals), `facts`, `section`, `details`, `mechanics`, `actions`, `empty`, `mark`, `reading` (a live value and how current it is: read, stale, not current, being read), `tiles` and `tile` (windows onto other pages, hairlines, never boxes), `planned` (a window not built yet: a word, a shape and its owner, never a figure), `bars` (a small series, today darkest; `hollow`, a second part outlined on top, read apart by shape; `wide`, a trend filling its window) and `legend` (what solid and hollow mean, in words), `shares` (parts of a whole as sorted bars, never a pie), `rail` and `Stage` (work moving through stages: each stage's count, its oldest item, a flag; left to right on a desk, stacked with ↓ on a phone), `split` (a main column and a side column, one under the other below 900 px), `card` (the part a page is acted from, its actions, and a confirm step: the one box) |
+| `status.py` | the states' words and shapes (`mark`, `MARK_CSS`), which `ui.CSS` includes; ▽ **Longest wait** marks where work has waited longest (a rail's bottleneck) |
 
 A page is three layers, in order:
 
@@ -50,6 +51,7 @@ owns it (`ci.model.Kind.words`, `status.STATUSES`).
 `tests/test_design_system.py` fails a page module that writes a colour, a font stack, a type size or a radius
 (`999px`, fully round, is a shape and allowed), builds a `<table>` by hand or boxes a section as a card; it parses every
 stylesheet (a brace left open or a fragment with no selector fails) and fails a page stylesheet that restates a rule
-`ui.CSS` owns (change it there, for every page); it checks that every token reaches the stylesheet in both themes and that a table stacks
-into labelled rows on a phone. A page that needs something the system lacks adds it to `sfactory/ui` for every page. The Overview's tests
-(`engine/tests/test_overview.py`) hold that a placeholder shows no figure and that every window opens its page.
+`ui.CSS` owns (change it there, for every page); it checks that every token reaches the stylesheet in both themes, that a table stacks
+into labelled rows on a phone, that a rail and a split stack on one, that a bar's second part reads by its shape (an outline in the same ink), and that parts of a whole are sorted bars. A page that needs something the system lacks adds it to `sfactory/ui` for every page. The Overview's tests
+(`engine/tests/test_overview.py`) hold that a placeholder shows no figure, that every window and stage opens its page, that
+the stage where work waited longest is the one marked, and that a run past twice its step's usual is called slow.
