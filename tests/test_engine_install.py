@@ -333,14 +333,26 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(engine.installed_builds(), ["b1", "b2"])
         with self.assertRaises(ValueError):
             engine.service_label("desk")
+        for build in ("b1", "b2"):
+            engine.worker_log(build).parent.mkdir(parents=True, exist_ok=True)
+            engine.worker_log(build).write_text("started\n")
         drained = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.object(engine, "engine_cli", return_value=drained):
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"), ["retired build b1 (drained)"])
+        self.assertFalse(engine.worker_log("b1").exists())  # a retired build leaves no log behind
+        self.assertTrue(engine.worker_log("b2").exists())
+        (engine.BUILDS / "b3").mkdir(parents=True)
+        engine.worker_log("b3").write_text("started\n")
+        pinned = subprocess.CompletedProcess([], 1, "", "")
+        with mock.patch.object(engine, "engine_cli", return_value=pinned):
+            self.assertEqual(engine.retire(self.tmp / "py", keep="b2"),
+                             ["build b3 still has runs pinned to it; it keeps running until they finish"])
+        self.assertTrue(engine.worker_log("b3").exists())  # a build that still runs keeps its log
         with mock.patch.object(engine, "compose"):
             engine.main(["stop"])
         workers = [c for c in calls if c[:2] == ["launchctl", "bootout"] and not c[2].endswith(".desk")]
         self.assertEqual([c[2].rpartition("/")[2] for c in workers],
-                         [f"{engine.LABEL}.b1", f"{engine.LABEL}.b2"])
+                         [f"{engine.LABEL}.b1", f"{engine.LABEL}.b2", f"{engine.LABEL}.b3"])
         self.assertTrue([c for c in calls if c[:2] == ["launchctl", "bootout"] and c[2].endswith("/" + engine.DESK_LABEL)])
 
     def test_start_starts_the_desk_on_the_current_build(self):
