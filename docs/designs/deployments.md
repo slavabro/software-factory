@@ -189,24 +189,37 @@ own store for products off GitHub, can be added without touching the pages.
 - **Production** (`/production`): one sentence from the data, then one row per product and environment. When there
   are several instances they fold into the row ("5 instances: 1 on #48, 4 on #47; all healthy"), and the row opens
   to them. Columns: release and age, where it runs, health with its age, next release and what it waits for.
-- **One product** (`/production/<owner>/<repo>`), in the three layers:
+- **One product** (`/production/project?project=<owner>/<repo>`): a production console, an environment at a time.
   1. **The decision:** "Production runs #205 on Home MacBook Pro, healthy (read 20 s ago). #206 ships by itself
      within a minute."
-  2. **The meaning:**
-     - the lane: main → gate → each environment, each with its instances and the waves in progress;
-     - the instances (release, place, health);
-     - the services and their data facts;
-     - the last rollout as progress;
-     - the rollout history with its place;
-     - each environment's next release, and how releases reach it: where they come from and each policy setting
-       with what it means, changed through "Change…" (form → before → after → PR);
-     - findings.
-  3. **The mechanics,** folded: record, delivery control, record names, health checks.
+  2. **Where it stands,** one strip per environment (label, figure, note), each state a word and a shape:
+     - **Serving:** its health (Healthy, Degraded, Down, Unknown, Not checked), the services that aren't healthy,
+       when it was read, and the app's address;
+     - **Releases,** apart from Serving so "Rolling out" never hides "Degraded": Rolling out (wave n of m), Waits for
+       you, Releases paused (why; the app keeps serving), Held, Ships next, Up to date;
+     - **Running:** the release by its PR (linked) with its title and since when;
+     - **Machine:** one word on the fleet machine it runs on (OK, Overloaded, Silent for 5 min) and its name, linked to
+       Fleet, which owns its numbers;
+     - **Agent spend, last 7 days:** the factory's agent spend on the project against the 7 days before (▲/▼ and a
+       word), linked to Costs; never its hosting.
+  3. **Its actions** in one bar under the strip, one primary by its state: "Release #N…" when the next release waits
+     for a yes, "Resume…" when releases are paused; pause and roll back quiet. With several instances, each instance's
+     pause and roll back are on its row.
+  4. **Running now,** only when something runs: the rollout (its wave, with the yes a waiting wave needs) and the
+     flow runs open on the project, each by its flow and step, "Waits for you" or "Running".
+  5. **Flows on this environment** (`production.production_flows`): the flows that target an environment, each with
+     what it does, its last run, whether it runs agents and its start or why it can't; empty until flows target
+     environments, and then not shown.
+  6. Then the instances (when there are several), the rollout history, how releases reach each environment (each
+     policy setting with what it means, changed through "Change…": form → before → after → PR), the findings, and
+     the mechanics folded: the commits each instance runs, the record, delivery control, record names, addresses and
+     health checks.
 - **Machines** are the Fleet page's (fleet.md `/fleet`). This page links to them.
 - **A move** is read off the history, because each rollout keeps its place. During a cutover the instance shows two
   places, serving and warming.
-- **A release on a page** is its tag, with its PR beside it ("v2026.12.05-1 · #205"). Until a product tags releases,
-  it is its PR and commit ("#205 `a0d2903`"), and the findings say why.
+- **A release on a page** is its PR ("#205"), linked to it; a commit is only a link's target or a technical detail,
+  never the name shown (a deployer's words that quote a commit read with its PR). A release with no PR is its short
+  commit, linked to the commit.
 - **One way to draw a run:** CI runs, flow runs, rollouts and the factory's own upgrades all use one
   `ui.progress(steps)` (name, state, time, an optional gate), the "same chain everywhere" of F-69.
 

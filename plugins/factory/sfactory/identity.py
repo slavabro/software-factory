@@ -104,6 +104,15 @@ def is_local(project: str) -> bool:
     return project.startswith(f"{LOCAL}/")
 
 
+def web(project: str, pr: int | None = None, commit: str = "") -> str:
+    """Where a person reads the project's pull request `pr` or its commit `commit` on its forge; "" where the id
+    names no forge page the factory knows (a local checkout, a forge other than GitHub)."""
+    if is_local(project) or project.count("/") != 1 or not is_id(project):
+        return ""
+    base = f"https://{GITHUB}/{project}"
+    return f"{base}/pull/{pr}" if pr else f"{base}/commit/{commit}" if commit else base
+
+
 def slug(project: str) -> str:
     """The id as one file or folder name: `owner~repo`."""
     return check(project).replace("/", "~")

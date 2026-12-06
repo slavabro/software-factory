@@ -1481,6 +1481,44 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
     return items
 
 
+@dataclass(frozen=True)
+class FlowRunNow:
+    """A flow run open on a project, in a page's words: its flow and its step by name, and whether it waits for a
+    person (its open step is a human step)."""
+
+    id: str
+    process: str
+    flow: str  # the process's name
+    task: str
+    step: str  # the open step's name; "" between steps
+    waits_for_you: bool
+    since: str  # ISO time the open step began, else the run's start
+
+
+def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
+    """The project's flow runs that have not ended, oldest first, each named from its process as merged. A process
+    that can't be read leaves its ids as the names; the run is never hidden."""
+    runs = [r for r in factory_runlog.open_runs() if r.project == project]
+    root = next((root for root, name in flow_acts.repo_refs(settings) if name == project), None) if runs else None
+    out = []
+    for run in runs:
+        step = run.open_step
+        flow, step_name, human = run.process, step.step if step else "", False
+        if root is not None:
+            try:
+                with flow_acts.merged(FlowRef(repo=str(root), project_id=project, process=run.process)) as merged:
+                    flow = merged.processes.get(run.process, {}).get("name", run.process)
+                    entry = next((x for x in factory_flow.plan(merged, run.process) if step and x["id"] == step.step),
+                                 None)
+                    if entry is not None:
+                        step_name, human = entry["name"], entry["kind"] == "human"
+            except Exception:  # noqa: BLE001 — its ids stand in for its names
+                pass
+        out.append(FlowRunNow(run.id, run.process, flow, run.task, step_name, human,
+                              step.begun if step else run.started))
+    return out
+
+
 ANSWERED_DAYS = 7  # how far back the Inbox lists what was answered
 
 
@@ -1578,6 +1616,15 @@ class CostsView:
     by_task: list[tuple[str, dict[str, Any]]]  # "project · task"
     meters: list[dict[str, Any]]
     project_names: dict[str, str] = field(default_factory=dict)  # each project as a page names it (identity.labels)
+    project_days: dict[str, dict[str, float]] = field(default_factory=dict)  # project → YYYY-MM-DD → cost, days spent
+
+    def project_weeks(self, project: str, today: str | None = None) -> tuple[float, float]:
+        """(the project's agent spend over the last 7 days, today included; over the 7 days before them)."""
+        days = [d for d, _ in self.by_day]
+        end = days.index(today) + 1 if today in days else len(days)
+        spent = self.project_days.get(project, {})
+        return (sum(spent.get(d, 0.0) for d in days[max(0, end - 7):end]),
+                sum(spent.get(d, 0.0) for d in days[max(0, end - 14):max(0, end - 7)]))
 
 
 def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
@@ -1589,10 +1636,13 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
     records = [r for r in cost.session_records(cs, since=since) if r.source == "session"]
     _, found = cost.evaluate(cs, now)
     per_day: dict[str, float] = {(since + timedelta(days=i)).strftime("%Y-%m-%d"): 0.0 for i in range(days)}
+    project_days: dict[str, dict[str, float]] = {}
     for r in records:
         day = r.ts.astimezone(now.tzinfo).strftime("%Y-%m-%d")
         if day in per_day:
             per_day[day] += r.cost_usd
+            spent = project_days.setdefault(r.project, {})
+            spent[day] = spent.get(day, 0.0) + r.cost_usd
 
     names = {d.id: d.name or d.id for d in cs.org.departments}
 
@@ -1607,7 +1657,7 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
         by_department=[(names.get(n, n), t) for n, t in grouped("department")], by_project=grouped("project"),
         by_model=grouped("model"), by_task=[(name, t.as_dict()) for name, t in cost.group(
             tasks, lambda r: f"{shown_as.get(r.project, r.project)} · {r.task}")[:10]],
-        project_names=shown_as,
+        project_names=shown_as, project_days=project_days,
         meters=[{"label": m.label, "window": m.window, "state": m.state, "word": m.word, "shape": m.shape,
                  "used": m.figure(m.used), "limit": m.figure(m.limit), "pct": m.pct, "hard": m.hard} for m in found])
 

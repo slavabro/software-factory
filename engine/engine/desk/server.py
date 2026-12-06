@@ -523,13 +523,14 @@ class Desk:
         if path in ("/production", "/production/project"):
             prod = production.read(settings, self.readings, lambda project, env: self.on_engine(
                 settings, lambda c: production.rollout_run(c, project, env), READ_TIMEOUT, "reads"))
-            machines = {m.id: m.label for m in ops.fleet(settings)}
+            fleet = ops.fleet(settings)
+            machines = {m.id: m.label for m in fleet}
             if path == "/production":
                 return Response(200, pages.production_page(settings, prod, machines))
             chosen = next((p for p in prod.products if p.project == args.get("project", "")), None)
             if chosen is None:
                 return Response(404, pages.message_page(settings, "Not found", "No such product declares [deploy]."))
-            control = next((m.id for m in ops.fleet(settings) if m.control_plane), settings.machine)
+            control = next((m.id for m in fleet if m.control_plane), settings.machine)
             said = {"production-deploy": "The rollout started; it goes wave by wave.",
                     "production-approve": "Yes given: the wave's instances are being asked for the release.",
                     "production-rollback": "Asked its deployer to roll back.",
@@ -537,8 +538,10 @@ class Desk:
                     "production-resume": "Resumed.",
                     "production-settings": f"PR opened ({args.get('pr', '')}); the change applies once you merge it."
                     }.get(args.get("done", ""), "")
-            return Response(200, pages.product_production_page(settings, chosen, machines, control, form,
-                                                               pages.notice("done", "Done", said) if said else ""))
+            costs = self.readings.ask("costs", "costs", lambda: ops.costs_view(settings))  # never waits for it
+            return Response(200, pages.product_production_page(
+                settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else "",
+                fleet=fleet, spend=costs, runs_now=ops.open_flow_runs(settings, chosen.project)))
         if path == "/fleet":
             done = args.get("done", "")
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "

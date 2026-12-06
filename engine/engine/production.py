@@ -146,6 +146,27 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
     return Production(tuple(products), tuple(undeclared))
 
 
+@dataclass(frozen=True)
+class EnvironmentFlow:
+    """A flow a person may run on an environment (a catalog action or a process with `on = "environment"`), as the
+    Production page offers it: what it is, what it does, how it last went, whether it runs agents, and how to start
+    it, or why it can't start now."""
+
+    name: str
+    does: str
+    last_run: str = ""  # how it last went, in words ("" never)
+    last_run_url: str = ""  # its run page
+    runs_agents: bool = False
+    start_url: str = ""  # its confirm page; "" when it can't start
+    refused: str = ""  # why it can't start now
+
+
+def production_flows(p: ProductView, environment: str) -> list[EnvironmentFlow]:
+    """The flows that run on an environment. None yet: flows that target an environment are being added, and fill
+    this from the project's catalog and processes; the page shows the section only when there is one."""
+    return []
+
+
 def product(settings: EngineSettings, readings: Readings, project: str,
             runs: Callable[[str, str], Any] | None = None) -> ProductView | None:
     return next((p for p in read(settings, readings, runs).products if p.project == project), None)
