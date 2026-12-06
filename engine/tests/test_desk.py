@@ -31,7 +31,7 @@ from temporalio.service import RPCError
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import ops, schedules, settings as settings_mod
-from engine.desk import pages, repos
+from engine.desk import overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, make_server
@@ -124,7 +124,7 @@ class RenderTest(unittest.TestCase):
         ]
         for live, key, word in cases:
             self.assertEqual(pages.health(live)[:2], (key, word))
-            html = pages.overview(self.settings, live, {}, {})
+            html = overview.page(self.settings, overview.Reads(live))
             self.assertIn(f'data-state="{key}"><svg', html)
             self.assertIn(f"<span>{word}</span>", html)
 
@@ -133,17 +133,14 @@ class RenderTest(unittest.TestCase):
         paused = pages.schedule_words([schedule(paused=True, note="by hand")], self.settings, "")
         self.assertIn('data-state="paused"', paused)
         self.assertIn("by hand", paused)
-        off = pages.spend_card(EngineSettings(unattended=False))
-        self.assertIn('data-state="paused"', off)
-        self.assertIn("<span>Off</span>", off)
-        self.assertIn("stops runs that have not started", off)
 
     def test_agent_written_text_renders_escaped(self):
         live = pages.Live(snapshot((schedule(True, note=SCRIPT),)), pollers={"b1": NOW})
         runs = [flow_run("failed", task=SCRIPT), flow_run(None, task=SCRIPT, event=SCRIPT)]
         gh = repos.RepoGitHub(repos.Reading(repos.CI("failing", "abc", "https://x/1", (SCRIPT,)), 1.0),
                               repos.Reading((repos.PR(7, SCRIPT, "https://x/7", "factory/qa/x", False),), 1.0))
-        for html in (pages.overview(self.settings, live, {"/r/demo": gh}, {}, "f", runs=runs),
+        reads = overview.Reads(live, github={"/r/demo": gh}, runs=runs, now=NOW.timestamp())
+        for html in (overview.page(self.settings, reads, "f"),
                      pages.projects(self.settings, live, {"/r/demo": gh}, {}),
                      pages.runs_page(self.settings, runs),
                      pages.text_page(self.settings, "Log", "/", SCRIPT)):
@@ -159,22 +156,12 @@ class RenderTest(unittest.TestCase):
                      pages.engine_page(self.settings, live, plan, [deploy], "f"),
                      pages.confirm_remove_repo(self.settings, live, SCRIPT, "f"),
                      pages.error_page(self.settings, "Not done", SCRIPT),
-                     pages.needs_you(live.snap, "f")):
+                     overview.needs_html(overview.problems(overview.Reads(live), self.settings, "f"))):
             self.assertNotIn("<script>", html)  # no inline script; desk.js is the one, from the desk
             self.assertLessEqual(html.count("<script"), 1)
             self.assertIn("&lt;script&gt;", html)
         self.assertIn('data-state="failed"><svg', pages.deploy_page(self.settings, deploy))
         self.assertIn("<span>Failed (exit 2)</span>", pages.deploy_page(self.settings, deploy))
-
-    def test_needs_you_lists_new_flows_and_flows_paused_after_failures_with_the_note(self):
-        new = schedule(True, note=schedules.NEW_FLOW_NOTE)
-        failing = schedule(True, note="paused after 3 failed runs in a row; last: run qa-1", process="upgrade")
-        html = pages.needs_you(snapshot((new, failing)), "f")
-        self.assertIn("demo · qa", html)
-        self.assertIn("waits for a first run by hand", html)
-        self.assertIn("demo · upgrade", html)
-        self.assertIn("paused after 3 failed runs in a row; last: run qa-1", html)
-        self.assertIn("Nothing needs you", pages.needs_you(snapshot((schedule(False),))))
 
     def test_a_gh_failure_reads_unknown_with_the_reason_and_the_last_value(self):
         never = pages.ci_mark(repos.Reading(error="gh failed: no network"))

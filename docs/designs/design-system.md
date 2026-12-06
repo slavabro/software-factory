@@ -25,9 +25,9 @@ The same faults ran across pages, so they are fixed in the base, not page by pag
 
 | Module | Owns |
 |---|---|
-| `ui/tokens.py` | every colour (light and dark), font stack, type size, space, radius, tap size; `css_vars()` |
+| `ui/tokens.py` | every colour (light and dark), font stack, type size, space, radius (`--radius`, and `--radius-s` for what sits in a line of text), tap size; `css_vars()` |
 | `ui/fmt.py` | how a figure reads: `usd`, `usd_exact`, `tokens`, `duration`, `ago`, `plural`, `share`, `commit`, `usual`, `against` |
-| `ui/html.py` | the components and their stylesheet `CSS`: `lede`, `strip`, `table` (`Col`, `Wide`, totals), `facts`, `section`, `details`, `mechanics`, `actions`, `empty`, `mark` |
+| `ui/html.py` | the components and their stylesheet `CSS`: `lede`, `strip` (a label may open its page), `table` (`Col`, `Wide`, totals), `facts`, `section`, `details`, `mechanics`, `actions`, `empty`, `mark`, `reading` (a live value and how current it is: read, stale, not current, being read), `tiles` and `tile` (windows onto other pages, hairlines, never boxes), `planned` (a window not built yet: a word, a shape and its owner, never a figure), `bars` (a small series, today darkest) |
 | `status.py` | the states' words and shapes (`mark`, `MARK_CSS`), which `ui.CSS` includes |
 
 A page is three layers, in order:
@@ -47,6 +47,9 @@ owns it (`ci.model.Kind.words`, `status.STATUSES`).
 
 ## Held by tests
 
-`tests/test_design_system.py` fails a page module that writes a colour or a font stack, builds a `<table>` by hand or
-boxes a section as a card; it checks that every token reaches the stylesheet in both themes and that a table stacks
-into labelled rows on a phone. A page that needs something the system lacks adds it to `sfactory/ui` for every page.
+`tests/test_design_system.py` fails a page module that writes a colour, a font stack, a type size or a radius
+(`999px`, fully round, is a shape and allowed), builds a `<table>` by hand or boxes a section as a card; it parses every
+stylesheet (a brace left open or a fragment with no selector fails) and fails a page stylesheet that restates a rule
+`ui.CSS` owns (change it there, for every page); it checks that every token reaches the stylesheet in both themes and that a table stacks
+into labelled rows on a phone. A page that needs something the system lacks adds it to `sfactory/ui` for every page. The Overview's tests
+(`engine/tests/test_overview.py`) hold that a placeholder shows no figure and that every window opens its page.

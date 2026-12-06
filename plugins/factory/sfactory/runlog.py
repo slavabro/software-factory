@@ -373,6 +373,17 @@ def recent(limit: int = 20) -> list[Run]:
         con.close()
 
 
+def started_since(when: dt.datetime) -> list[Run]:
+    """Every run of every project and process on this machine that started at `when` or later, newest first."""
+    con = connect()
+    try:
+        return [_load(con, row) for row in con.execute(
+            f"SELECT {RUN_COLUMNS} FROM runs WHERE started >= ? ORDER BY started DESC",
+            (when.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"),)).fetchall()]
+    finally:
+        con.close()
+
+
 def runs(project: str, process: str | None = None, since: dt.datetime | None = None) -> list[Run]:
     con = connect()
     try:
