@@ -941,7 +941,7 @@ def backup(to: Path | None = None) -> tuple[Path, list[str]]:
         build = current_build()
         (root / "MANIFEST.txt").write_text(
             f"machine: {machine_id()}\ntaken: {time.strftime('%Y-%m-%d %H:%M:%S %z')}\n"
-            f"build: {build or 'none'}\ncommit: {(build and build_commit(build)) or 'unknown'}\n"
+            f"build: {build or 'none'}\ncommit: {build_commit(build) if build else 'none'}\n"
             + "".join(f"- {line}\n" for line in said)
             + "restore Temporal: docker compose -p software-factory exec -T db psql -U temporal -d postgres < temporal.sql\n")
         archive = dest / f"{name}.tar.gz"

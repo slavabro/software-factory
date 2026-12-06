@@ -586,6 +586,7 @@ class EngineLeaveTest(unittest.TestCase):
         engine.ENV_FILE.write_text("ENGINE_DB_PASSWORD=secret\n")
         engine.DESK_TOKEN.write_text("token\n")
         (engine.BUILDS / "b1").mkdir(parents=True)
+        (engine.BUILDS / "b1" / engine.COMMIT).write_text("c0ffee\n")
         engine.CURRENT.write_text("b1")
         agents.mkdir()
         for label in (f"{engine.LABEL}.b1", engine.DESK_LABEL, "com.other.app"):
