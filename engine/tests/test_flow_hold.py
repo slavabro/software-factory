@@ -4,6 +4,7 @@ its recheck reads the switch on. A time-skipping server and stand-in activities:
 
 from __future__ import annotations
 
+import asyncio
 import unittest
 import uuid
 
@@ -21,8 +22,9 @@ PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
 class World:
     """One agent step, then done; the spend switch as `on`."""
 
-    def __init__(self, on: bool) -> None:
+    def __init__(self, on: bool, client: object = None) -> None:
         self.on = on
+        self.client = client  # set: the switch turns on, and the signal comes, while the first read is under way
         self.holds = 0
         self.agents: list[str] = []
         self.nexts = 0
@@ -43,6 +45,11 @@ class World:
         @activity.defn(name="flow_hold")
         async def hold(inp: FlowStepInput) -> FlowHold:
             self.holds += 1
+            if self.client is not None and self.holds == 1:  # read off; turned on and told before the read returns
+                self.on = True
+                await self.client.get_workflow_handle(activity.info().workflow_id).signal(  # type: ignore[attr-defined]
+                    "spend_on")
+                return FlowHold(go=False, held="spend", says="waits for the spend switch")
             return FlowHold(go=self.on, held="" if self.on else "spend",
                             says="" if self.on else "waits for the spend switch")
 
@@ -109,6 +116,13 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         await self.env.sleep(HOLD_RECHECK.total_seconds() + 60)
         got = await handle.result()
         self.assertEqual((got.state, world.agents), ("ok", ["/write-plan T-1"]))
+
+    async def test_a_go_on_that_comes_while_the_switch_is_read_is_not_lost(self):
+        world = World(on=False, client=self.env.client)
+        with self.env.auto_time_skipping_disabled():  # no 30 minutes pass: only the signal can let it go on
+            handle = await self.start(world)
+            got = await asyncio.wait_for(handle.result(), timeout=60)
+        self.assertEqual((got.state, world.holds, world.agents), ("ok", 2, ["/write-plan T-1"]))
 
     async def test_with_the_switch_on_a_run_goes_straight_through(self):
         world = World(on=True)

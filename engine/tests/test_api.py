@@ -156,7 +156,7 @@ class CliTableTest(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["data"][0]["id"], "home-mbp")
         token = io.StringIO()
         with contextlib.redirect_stdout(token), contextlib.redirect_stderr(io.StringIO()):
-            cli.cmd_token(settings, cli.parser().parse_args(["token", "new", "phone", "--scope", "read"]))
+            cli.cmd_token(settings, cli.parser().parse_args(["token", "new", "phone", "--scope", "read", "--kind", "person"]))
         self.assertTrue(token.getvalue().startswith(tokens.PREFIX))
         self.assertEqual([t.name for t in tokens.listed(settings)], ["phone"])
 

@@ -255,10 +255,14 @@ def answer_command(run: runlog.Run, step: str) -> str:
     return f"factory sdlc run answer {run.id} {step} OUTCOME --repo {run.root}"
 
 
+SPEND_OFF = "not written: the spend switch was off when the decision opened (its written views are an agent pass)"
+
+
 def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = True,
-          records: list[Any] | None | bool = True) -> dict[str, Any]:
-    """The brief for the decision `step` of `run`. `write=False` leaves the written views out (no agent pass);
-    `records`: the run's usage records for Cost (True: read them; None: no Cost)."""
+          records: list[Any] | None | bool = True, unwritten: str = "") -> dict[str, Any]:
+    """The brief for the decision `step` of `run`. `write=False` leaves the written views out (no agent pass), and
+    `unwritten` says why on each of them and in the brief (SPEND_OFF); `records`: the run's usage records for Cost
+    (True: read them; None: no Cost)."""
     from . import flow
 
     plan = flow.plan(project, run.process)
@@ -271,7 +275,8 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
     root = Path(run.root)
     form = templates.resolve(project.dir, review["form"]) if review["form"] else None
     wants_written = any(project.catalog.views[v]["made"] == "written" for v in review["views"]) or form is not None
-    texts, why = written(project, run, rec, kept, form) if write and wants_written else ({}, "")
+    texts, why = (written(project, run, rec, kept, form) if write and wants_written
+                  else ({}, unwritten if wants_written else ""))
     used = _records(run) if records is True and "cost" in review["views"] else (records or None)
     views = []
     for vid in review["views"]:

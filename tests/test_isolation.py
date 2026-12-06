@@ -13,7 +13,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import engine, runlog  # noqa: E402
+from sfactory import costconfig, engine, runlog  # noqa: E402
 from sfactory.tasks import store  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +24,12 @@ class Isolation(unittest.TestCase):
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
         for path in (runlog.db_path(), store.db_path(), engine.state_dir()):
             self.assertFalse(path.resolve().is_relative_to(USERS.resolve()), path)
+            self.assertTrue(path.resolve().is_relative_to(Path(isolation.STATE).resolve()), path)
+
+    def test_the_engines_settings_builds_and_the_users_config_are_the_tests_own(self):
+        users = [Path(p).expanduser().resolve() for p in ("~/.config/software-factory", "~/.local/share/software-factory")]
+        for path in (engine.SETTINGS, engine.CONFIG_DIR, engine.SHARE, costconfig.USER_CONFIG):
+            self.assertFalse(any(path.resolve().is_relative_to(u) for u in users), path)
             self.assertTrue(path.resolve().is_relative_to(Path(isolation.STATE).resolve()), path)
 
     def test_every_test_module_takes_the_isolation_before_the_factory(self):
@@ -39,6 +45,8 @@ class Isolation(unittest.TestCase):
         text = (ROOT / "engine" / "tests" / "__init__.py").read_text()
         self.assertIn('os.environ["FACTORY_ENGINE_STATE"] = STATE', text)
         self.assertIn("FACTORY_RUNS_DB", text)
+        for name in ("FACTORY_ENGINE_CONFIG", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_HOME", "FACTORY_USER_CONFIG"):
+            self.assertIn(f'os.environ["{name}"]', text)
 
 
 if __name__ == "__main__":

@@ -169,6 +169,7 @@ class Inputs(unittest.TestCase):
             self.assertFalse(done["ok"])
             self.assertIn("“Highlights” is missing", done["outputs"]["summary"])
         # the second attempt of write keeps a better draft; the check reads the latest
+        runlog.finish(run.id, "failed")  # one open run on a task at a time
         run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2")
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "write")

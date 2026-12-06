@@ -15,3 +15,9 @@ atexit.register(shutil.rmtree, STATE, True)
 os.environ["FACTORY_ENGINE_STATE"] = STATE
 for name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB"):  # an override in the user's shell names the user's files
     os.environ.pop(name, None)
+# the engine's settings (engine.toml: the spend switch, the repos), its builds and the user's factory.toml: the
+# tests' own, never the ones the installed engine and the user read
+os.environ["FACTORY_ENGINE_CONFIG_DIR"] = os.path.join(STATE, "config")
+os.environ["FACTORY_ENGINE_CONFIG"] = os.path.join(STATE, "config", "engine.toml")
+os.environ["FACTORY_ENGINE_HOME"] = os.path.join(STATE, "share")
+os.environ["FACTORY_USER_CONFIG"] = os.path.join(STATE, "config", "factory.toml")

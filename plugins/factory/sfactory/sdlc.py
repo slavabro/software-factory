@@ -669,7 +669,7 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
         problems.append(f"`runs_in` lists where it may run ({', '.join(cat.executors)})")
         runs_in = []
     problems += [f"runs_in: unknown executor `{x}`" for x in runs_in if x not in cat.executors]
-    problems += _trigger_problems(process.get("triggers"), known_events)
+    problems += _trigger_problems(process.get("triggers"), known_events, project.cfg)
     limits = process.get("limits", {})
     if not isinstance(limits, dict):
         problems.append("`limits` must be an object")
@@ -696,7 +696,7 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
     return problems
 
 
-def _trigger_problems(triggers: Any, known_events: set[str]) -> list[str]:
+def _trigger_problems(triggers: Any, known_events: set[str], cfg: Config | None = None) -> list[str]:
     if not isinstance(triggers, list) or not triggers:
         return ["`triggers` lists what starts it: {\"event\": …}, {\"schedule\": …} or {\"manual\": true}, each "
                 "with `on` for what it acts on"]
@@ -707,7 +707,7 @@ def _trigger_problems(triggers: Any, known_events: set[str]) -> list[str]:
         if len(kinds) != 1:
             found.append(f"{where}: exactly one of event, schedule, manual")
             continue
-        found += [f"{where}: {p}" for p in _on_problems(trigger)]
+        found += [f"{where}: {p}" for p in _on_problems(trigger, cfg)]
         if "event" in trigger:
             event = trigger["event"]
             if event not in known_events:
@@ -720,9 +720,10 @@ def _trigger_problems(triggers: Any, known_events: set[str]) -> list[str]:
     return found
 
 
-def _on_problems(trigger: dict[str, Any]) -> list[str]:
-    """A trigger's target (`on`, sfactory/targets.py) and its filter: the target's own key, a list of names. A
-    schedule on a target starts one run, so it names the one subject it runs on."""
+def _on_problems(trigger: dict[str, Any], cfg: Config | None = None) -> list[str]:
+    """A trigger's target (`on`, sfactory/targets.py) and its filter: the target's own key, a list of names the
+    project has (its kinds in tasks.toml, its environments in [deploy]). A schedule on a target starts one run, so it
+    names the one subject it runs on."""
     on = trigger.get("on", targets.PROJECT.key)
     target = targets.BY_KEY.get(on) if isinstance(on, str) else None
     if target is None:
@@ -733,6 +734,10 @@ def _on_problems(trigger: dict[str, Any]) -> list[str]:
                                      if target.filter else "") for k in sorted(set(trigger) - allowed)]
     if target.filter and target.filter in trigger and not (_strs(trigger[target.filter]) and trigger[target.filter]):
         found.append(f"`{target.filter}`: a list of names")
+    elif target.filter and target.filter in trigger and cfg is not None:
+        have = target.values(cfg)
+        found += [f"`{target.filter}`: `{v}` is not one of the project's ({', '.join(have) or 'none'})"
+                  for v in trigger[target.filter] if have is not None and v not in have]
     if kind == "schedule" and target.key != targets.PROJECT.key:
         names = trigger.get(target.filter) if target.filter else None
         if not target.filter_names_subjects or not (isinstance(names, list) and len(names) == 1):
@@ -1268,10 +1273,18 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 if len(on) > 1:
                     raise flow.FlowError("a run is on one subject: give one of " + ", ".join(
                         f"--{t.data}" for t in on))
-                run = runlog.start(cfg.project, str(cfg.root), args.process,
-                                   target=on[0].key if on else targets.PROJECT.key,
-                                   subject=getattr(args, on[0].data) if on else "", who="cli", session=args.session,
-                                   executor="session", billing=args.billing, data=run_data(args.data))
+                target = on[0].key if on else targets.PROJECT.key
+                subject = getattr(args, on[0].data) if on else ""
+                try:  # the one check every start passes: the subject exists and the flow takes it
+                    targets.check(merged.cfg, merged.processes[args.process], args.process, target, subject)
+                except targets.TargetError as e:
+                    raise flow.FlowError(str(e)) from None
+                try:
+                    run = runlog.start(cfg.project, str(cfg.root), args.process, target=target, subject=subject,
+                                       who="cli", person=True, session=args.session, executor="session",
+                                       billing=args.billing, data=run_data(args.data))
+                except runlog.Busy as e:
+                    raise flow.FlowError(f"{e} (`factory sdlc run stop {e.run.id}` ends it)") from None
                 out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
             return 0
         run = runlog.get(args.run)

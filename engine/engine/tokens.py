@@ -3,6 +3,10 @@
 Issued by the control plane, each with a name (what it is for: a laptop, a script, a machine) and a scope: `read`,
 `act` (read and act) or `machine` (only its own reports and work, step 4). Stored only as a hash in `<state>/api.db`:
 the token itself is shown once, when it is made, and never again. Every action records the token's name as who.
+
+Each token is a person's or a script's (its `kind`, said when it is made; a machine's is a machine's): a run a
+person's token starts is a person's (the run log's `person`), which what only a person may do relies on. A token
+whose kind was never said is a script's.
 """
 
 from __future__ import annotations
@@ -21,11 +25,14 @@ from engine.settings import EngineSettings
 
 SCOPES = {"read": "reads everything", "act": "reads and acts, as a person at the Desk would",
           "machine": "a joined machine: its own reports and work only"}
+KINDS = {"person": "a person's: what it starts, a person started", "script": "a script's or another system's",
+         "machine": "a joined machine's own"}
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 PREFIX = "sft_"  # recognisable in a leak scan, never a secret by itself
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
                                    made_at TEXT NOT NULL, used_at TEXT);
+CREATE TABLE IF NOT EXISTS kinds (name TEXT PRIMARY KEY, kind TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS done (token TEXT NOT NULL, key TEXT NOT NULL, action TEXT NOT NULL, asked TEXT NOT NULL,
                                  status INTEGER, body TEXT, at TEXT NOT NULL, PRIMARY KEY (token, key));
@@ -43,6 +50,11 @@ class Token:
     scope: str
     made_at: str
     used_at: str | None = None
+    kind: str = "script"  # person, script or machine (KINDS)
+
+    @property
+    def person(self) -> bool:
+        return self.kind == "person"
 
 
 def _now() -> str:
@@ -72,29 +84,39 @@ def _db(settings: EngineSettings) -> Iterator[sqlite3.Connection]:
         con.close()
 
 
-def make(settings: EngineSettings, name: str, scope: str) -> str:
-    """A new token named `name`; returns it, the one time it is ever shown."""
+COLUMNS = "t.name, t.scope, t.made_at, t.used_at, COALESCE(k.kind, 'script')"
+FROM = "tokens t LEFT JOIN kinds k ON k.name = t.name"
+
+
+def make(settings: EngineSettings, name: str, scope: str, kind: str = "script") -> str:
+    """A new token named `name`, a person's or a script's (`kind`; a machine scope's is a machine's); returns it, the
+    one time it is ever shown."""
     if not NAME.fullmatch(name):
         raise TokenError(f"{name!r}: a token's name is lowercase letters, digits and hyphens")
     if scope not in SCOPES:
         raise TokenError(f"unknown scope {scope!r} (known: {', '.join(SCOPES)})")
     if (scope == "machine") != name.startswith("machine-"):  # a machine's name is reserved for its own token
         raise TokenError("machine-<id> names a joined machine's own token, and only that")
+    kind = "machine" if scope == "machine" else kind
+    if kind not in KINDS or (kind == "machine") != (scope == "machine"):
+        raise TokenError(f"unknown kind {kind!r} (a token is a person's or a script's: person, script)")
     token = PREFIX + secrets.token_urlsafe(32)
     with _db(settings) as con:
         if con.execute("SELECT 1 FROM tokens WHERE name = ?", (name,)).fetchone():
             raise TokenError(f"a token named {name} exists: revoke it first")
         con.execute("INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)", (name, _hash(token), scope, _now()))
+        con.execute("INSERT OR REPLACE INTO kinds VALUES (?, ?)", (name, kind))
     return token
 
 
 def listed(settings: EngineSettings) -> list[Token]:
     with _db(settings) as con:
-        return [Token(*r) for r in con.execute("SELECT name, scope, made_at, used_at FROM tokens ORDER BY name")]
+        return [Token(*r) for r in con.execute(f"SELECT {COLUMNS} FROM {FROM} ORDER BY t.name")]
 
 
 def revoke(settings: EngineSettings, name: str) -> bool:
     with _db(settings) as con:
+        con.execute("DELETE FROM kinds WHERE name = ?", (name,))
         return con.execute("DELETE FROM tokens WHERE name = ?", (name,)).rowcount > 0
 
 
@@ -103,7 +125,7 @@ def check(settings: EngineSettings, token: str) -> Token | None:
     if not token.startswith(PREFIX):
         return None
     with _db(settings) as con:  # looked up by its hash: what is compared is a digest, never the token
-        row = con.execute("SELECT name, scope, made_at, used_at FROM tokens WHERE hash = ?", (_hash(token),)).fetchone()
+        row = con.execute(f"SELECT {COLUMNS} FROM {FROM} WHERE t.hash = ?", (_hash(token),)).fetchone()
         if row is None:
             return None
         con.execute("UPDATE tokens SET used_at = ? WHERE name = ?", (_now(), row[0]))

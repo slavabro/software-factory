@@ -12,8 +12,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from engine import actions
-from engine.factory import runlog, sdlc
+import asyncio
+from typing import Any
+
+from engine import actions, ops, tokens
+from engine.activities import flows as flow_acts
+from engine.factory import install, runlog, sdlc
+from engine.models import EmitInput, FlowInput, FlowRef
 from engine.settings import EngineSettings
 from tests.repo_fixture import git
 
@@ -35,7 +40,12 @@ places = [{{ kind = "machine", machine = "us-1" }}]
 APPROVE = [{"id": "approve", "block": "factory:approve"}]
 FLOWS = {
     "restart": {"name": "Restart", "runs_in": ["engine"], "steps": APPROVE,
-                "triggers": [{"manual": True, "on": "environment", "environments": ["production"]}]},
+                "triggers": [{"manual": True, "on": "environment", "environments": ["production"]},
+                             {"event": "rollout.failed", "on": "environment"}]},
+    "nightly": {"name": "Nightly", "runs_in": ["engine"], "steps": APPROVE,
+                "triggers": [{"schedule": "0 6 * * 1", "on": "environment", "environments": ["staging"]}]},
+    "watch": {"name": "Watch", "runs_in": ["engine"], "steps": [{"id": "look", "block": "repo:look"}],
+              "triggers": [{"event": "rollout.failed", "on": "environment"}]},
     "careful": {"name": "Careful restart", "runs_in": ["engine"], "steps": APPROVE,
                 "triggers": [{"manual": True, "on": "environment"}]},
     "probe": {"name": "Probe", "runs_in": ["engine"], "steps": [{"id": "look", "block": "repo:look"}],
@@ -73,7 +83,26 @@ def make_repo(base: Path, record: str) -> Path:
     return repo
 
 
-class ActionPlanTest(unittest.TestCase):
+class Engine:
+    """A stand-in Temporal client: it keeps every workflow started, and every one terminated."""
+
+    def __init__(self) -> None:
+        self.started: list[tuple[str, Any]] = []
+        self.terminated: list[str] = []
+
+    async def start_workflow(self, fn: Any, inp: Any, id: str, **_: Any) -> None:  # noqa: A002
+        self.started.append((id, inp))
+
+    def get_workflow_handle(self, workflow_id: str) -> Any:
+        engine = self
+
+        class Handle:
+            async def terminate(self, reason: str = "") -> None:
+                engine.terminated.append(workflow_id)
+        return Handle()
+
+
+class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -97,6 +126,8 @@ class ActionPlanTest(unittest.TestCase):
         repo = make_repo(self.base, record)
         return EngineSettings(repos=(str(repo),), time_zone="UTC", unattended=unattended)
 
+
+class ActionPlanTest(Base):
     def test_an_environment_action_runs_its_flow_on_a_named_environment_with_its_instances(self):
         settings = self.settings()
         p = actions.plan(settings, PROJECT, "env.restart", "production", given={"instance": "eu"})
@@ -130,12 +161,13 @@ class ActionPlanTest(unittest.TestCase):
                       actions.plan(settings, PROJECT, "task.create", given={"title": "x"}).refused)
         self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "production").refused, "")
 
-    def test_one_run_per_subject_at_a_time(self):
+    def test_an_environment_keeps_back_only_the_same_flow_on_it(self):
         settings = self.settings()
         runlog.start(PROJECT, "/x", "careful", target="environment", subject="production", executor="engine")
+        self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "production").refused, "")  # not exclusive
+        runlog.start(PROJECT, "/x", "restart", target="environment", subject="production", executor="engine")
         busy = actions.plan(settings, PROJECT, "env.restart", "production")
-        self.assertIn("careful is running on production", busy.refused)
-        self.assertIn("one run on an environment at a time", busy.refused)
+        self.assertIn("restart is still running on environment production", busy.refused)
         self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "staging").refused, "")
 
     def test_the_spend_switch_off_holds_agent_steps_and_refuses_nothing(self):
@@ -148,6 +180,97 @@ class ActionPlanTest(unittest.TestCase):
     def test_the_workflow_key_is_the_subject(self):
         p = actions.plan(self.settings(), PROJECT, "env.restart", "production")
         self.assertEqual(actions.workflow_key(p), "environment-production")
+
+
+class StartTest(Base):
+    """Every start of a run passes the one check; a trigger's run with agents doesn't start with the switch off; an
+    open run can be stopped; an event a person sends is that person's."""
+
+    def run_flow(self, settings: EngineSettings, process: str, *args: Any, **kw: Any) -> Engine:
+        engine = Engine()
+        asyncio.run(ops.run_flow(engine, settings, settings.repos[0], process, *args, **kw))  # type: ignore[arg-type]
+        return engine
+
+    def test_a_run_by_hand_on_a_missing_environment_or_one_the_flow_doesnt_take_never_starts(self):
+        settings = self.settings()
+        with self.assertRaisesRegex(ops.OpError, "names no environment 'qa'"):
+            self.run_flow(settings, "restart", "environment", "qa")
+        with self.assertRaisesRegex(ops.OpError, "doesn't take an environment \\(staging\\)"):
+            self.run_flow(settings, "restart", "environment", "staging")
+        [(_, inp)] = self.run_flow(settings, "restart", "environment", "production", who="desk").started
+        self.assertEqual((inp.target, inp.subject, inp.who, inp.person), ("environment", "production", "desk", True))
+
+    def test_run_once_now_runs_as_its_schedule_would(self):
+        [(_, inp)] = self.run_flow(self.settings(), "nightly", schedule=0).started
+        self.assertEqual((inp.target, inp.subject, inp.trigger), ("environment", "staging", "manual"))
+        with self.assertRaisesRegex(ops.OpError, "no schedule 3"):
+            self.run_flow(self.settings_again(), "nightly", schedule=3)
+
+    def settings_again(self) -> EngineSettings:
+        return EngineSettings(repos=(str(self.base / "demo"),), time_zone="UTC")
+
+    def test_a_triggers_run_with_agents_doesnt_start_with_the_switch_off_and_says_why(self):
+        settings = self.settings()
+        install.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        install.SETTINGS.write_text("unattended = false\n")  # the tests' own engine.toml (tests/__init__.py)
+        self.addCleanup(install.SETTINGS.unlink)
+        ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="watch")
+        got = asyncio.run(flow_acts.FlowActivities(None, settings).flow_start(  # type: ignore[arg-type]
+            FlowInput(ref=ref, trigger="event", event="rollout.failed", target="environment", subject="production",
+                      who="factory")))
+        self.assertFalse(got.ok)
+        self.assertIn("the spend switch is off", got.reason)
+        [run] = runlog.runs(PROJECT, "watch")
+        self.assertEqual((run.result, run.trigger, run.subject, run.says),
+                         ("skipped", "event", "production", got.reason))
+
+    def test_an_open_run_is_stopped_where_it_is(self):
+        settings = self.settings()
+        run = runlog.start(PROJECT, "", "restart", target="environment", subject="production", executor="engine",
+                           workflow="flow/local/demo/restart/environment-production")
+        runlog.begin(run.id, "approve")
+        said = ops.stop_preview(settings, run.id)
+        self.assertEqual((said["on"], said["at"]), ("environment production", "approve"))
+        engine = Engine()
+        asyncio.run(ops.stop_run(engine, settings, run.id, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(engine.terminated, ["flow/local/demo/restart/environment-production"])
+        got = runlog.get(run.id)
+        self.assertEqual((got.result, got.steps[-1].result), ("stopped", "stopped"))
+        with self.assertRaisesRegex(ops.OpError, "has ended"):
+            ops.stop_preview(settings, run.id)
+
+    def test_an_event_a_person_sends_starts_runs_recorded_as_theirs(self):
+        settings = self.settings()
+        engine = Engine()
+        asyncio.run(flow_acts.emit(engine, settings, EmitInput(  # type: ignore[arg-type]
+            event="rollout.failed", repo=settings.repos[0], data={"environment": "production", "pr": "9"},
+            who="token:ops", person=True)))
+        got = {inp.ref.process: inp for _, inp in engine.started}
+        self.assertEqual(sorted(got), ["restart", "watch"])
+        self.assertEqual((got["watch"].who, got["watch"].person, got["watch"].subject),
+                         ("token:ops", True, "production"))
+
+
+class PromptTest(unittest.TestCase):
+    def test_what_started_an_event_run_keeps_every_subject_but_its_own(self):
+        run = runlog.Run(id="r", project=PROJECT, root="", process="watch", target="environment",
+                         subject="production", who="factory", session="", executor="engine", billing="plan",
+                         started="", event="rollout.failed", data={"environment": "production", "task": "7",
+                                                                   "run": "x"})
+        self.assertEqual(flow_acts.started_by(run), "\n\nStarted by rollout.failed: task 7")
+
+
+class TokenKindTest(unittest.TestCase):
+    def test_a_token_is_a_persons_or_a_scripts_and_what_it_starts_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = EngineSettings(state=Path(tmp))
+            mine, theirs = tokens.make(settings, "laptop", "act", "person"), tokens.make(settings, "ci", "act")
+            self.assertEqual([(t.name, t.kind) for t in tokens.listed(settings)],
+                             [("ci", "script"), ("laptop", "person")])
+            self.assertTrue(tokens.check(settings, mine).person)
+            self.assertFalse(tokens.check(settings, theirs).person)
+            with self.assertRaises(tokens.TokenError):
+                tokens.make(settings, "x", "act", "robot")
 
 
 if __name__ == "__main__":

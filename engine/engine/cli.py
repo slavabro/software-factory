@@ -174,6 +174,10 @@ async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespa
         if not settings_mod.load().unattended:
             print("the spend switch is off (factory engine spend on): the run waits at its first agent step")
         return 0
+    if a.flow_action == "stop":
+        said = await ops.stop_run(client, settings, a.run)
+        print(f"{said['run']} ({said['flow']} on {said['on']}): stopped at {said['at']}")
+        return 0
     if a.flow_action == "untrust":
         ops.stop_trusting(settings, a.repo, a.process, a.step)
         print(f"{a.step} asks you again from its next run")
@@ -321,13 +325,15 @@ def cmd_token(settings: EngineSettings, a: argparse.Namespace) -> int:
     """API tokens: `new NAME --scope read|act|machine` prints it once; `list`; `revoke NAME`."""
     try:
         if a.token_action == "new":
-            print(tokens.make(settings, a.name, a.scope))
+            if not a.kind and a.scope != "machine":
+                raise SystemExit("factory engine: say whose token it is: --kind person or --kind script")
+            print(tokens.make(settings, a.name, a.scope, a.kind or "machine"))
             print(f"(shown once; it can {tokens.SCOPES[a.scope]})", file=sys.stderr)
         elif a.token_action == "revoke":
             print("revoked" if tokens.revoke(settings, a.name) else f"no token named {a.name}")
         else:
             for t in tokens.listed(settings):
-                print(f"{t.name}  {t.scope}  made {t.made_at}  last used {t.used_at or 'never'}")
+                print(f"{t.name}  {t.scope}  {t.kind}  made {t.made_at}  last used {t.used_at or 'never'}")
     except tokens.TokenError as e:
         raise SystemExit(f"factory engine: {e}") from None
     return 0
@@ -397,6 +403,7 @@ def parser() -> argparse.ArgumentParser:
     fa.add_argument("step")
     fa.add_argument("outcome")
     fa.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
+    fs.add_parser("stop", help="end an open run where it is: its session stops, it ends stopped").add_argument("run")
     fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")
     fu.add_argument("--repo", required=True)
     fu.add_argument("--process", required=True)
@@ -446,6 +453,8 @@ def parser() -> argparse.ArgumentParser:
     tn = tks.add_parser("new")
     tn.add_argument("name")
     tn.add_argument("--scope", choices=sorted(tokens.SCOPES), default="read")
+    tn.add_argument("--kind", choices=["person", "script"], help="whose it is: a person's (what it starts, a person "
+                                                                   "started) or a script's; required but for a machine")
     tr = tks.add_parser("revoke")
     tr.add_argument("name")
     tks.add_parser("list")

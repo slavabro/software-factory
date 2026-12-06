@@ -223,10 +223,10 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run", "template-override", "ci-use", "ci-tick", "ci-settings",
+           "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause",
-           "production-resume", "production-settings", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run",
+           "production-resume", "production-settings", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "tasks-settings")
 
 
@@ -1432,6 +1432,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     body = body.replace("</div><section>", f" {explain}</div><section>", 1)
     if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
         body += f'<p>{link("/log?" + urlencode({"run": run["id"]}), "The run’s log")}</p>'
+    if not run["ended"]:  # quiet: ending a run is never the page's main thing
+        body += actions(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
     return layout(f"Run · {run['subject'] or run['id']}", "/projects", settings, None, body, crumbs)
 
 
@@ -1985,14 +1987,25 @@ def confirm_spend_on(settings: EngineSettings, form: str) -> str:
     return confirm_page(settings, "Turn unattended agent runs on?", body, "spend-on", {}, "Turn on", form, "/")
 
 
-def confirm_flow_run(settings: EngineSettings, project_id: str, process: str, form: str) -> str:
+def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, back: str) -> str:
+    body = (f"<p>Stop the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in {e(project_label(said['project']))}"
+            f", now at <strong>{e(said['at'])}</strong>. Then {e(said['then'])}.</p>")
+    return confirm_page(settings, f"Stop run {said['run']}?", body, "flow-stop", {"run": said["run"]}, "Stop the run",
+                        form, back)
+
+
+def confirm_flow_run(settings: EngineSettings, project_id: str, process: str, form: str,
+                     schedule: str = "") -> str:
     body = (f"<p>Run the flow <strong>{e(project_id)} · {e(process)}</strong> now in the engine, past its schedule's "
             "pause. Its agent steps start sessions: this spends money.</p>")
     if not settings.unattended:
         body += (f'<p class="alert">{mark("paused", "Spend switch off")} The run starts, and its agent steps wait '
                  "until the spend switch is on (the Engine page).</p>")
+    if schedule:
+        body += "<p>It runs as its schedule would: on what that schedule names.</p>"
     return confirm_page(settings, f"Run {project_label(project_id)} · {process} now?", body, "flow-run",
-                        {"project": project_id, "process": process}, "Run now", form, flow_url(project_id, process))
+                        {"project": project_id, "process": process, **({"schedule": schedule} if schedule else {})},
+                        "Run now", form, flow_url(project_id, process))
 
 
 def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: str) -> str:

@@ -293,7 +293,7 @@ class RunTests(Base):
                 code = sdlc.main(list(argv), cfg)
             return code, json.loads(buf.getvalue()) if buf.getvalue().strip().startswith(("{", "[")) else buf.getvalue()
 
-        code, started = call("run", "start", "feature", "--task", "T-1", "--session", "s1")
+        code, started = call("run", "start", "feature", "--session", "s1")
         self.assertEqual((code, started["next"]["step"]["id"]), (0, "design"))
         rid = started["run"]
         code, began = call("run", "begin", rid, "design", "--model", "opus")
@@ -307,7 +307,7 @@ class RunTests(Base):
         self.assertEqual((code, verified["ok"], verified["next"]["step"]["id"]), (1, False, "build"))
         code, status = call("run", "status", rid)
         self.assertEqual((status["subject"], status["session"], len(status["steps"]), status["billing"]),
-                         ("T-1", "s1", 4, "plan"))
+                         ("", "s1", 4, "plan"))
         code, stopped = call("run", "stop", rid)
         self.assertEqual(stopped["result"], "stopped")
         self.assertEqual(call("run", "next", "nope")[0], 1)
@@ -690,6 +690,7 @@ class EventTests(Base):
                 flow.begin(p, run.id, "design")
                 flow.end(p, run.id, "design", "ok")
                 flow.answer(p, run.id, "approve", answer)
+            runlog.finish(run.id, "stopped")  # one open run of a flow at a time: the next starts once this one ends
         self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 2)
         run = runlog.start(SHOP, str(repo), "feature")
         with flow.at_ref(repo, "origin/main") as p:
@@ -697,6 +698,7 @@ class EventTests(Base):
             flow.end(p, run.id, "design", "ok")
             item = flow.waiting(p, runlog.get(run.id)) or {}
             self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "approve")  # still asks
+        runlog.finish(run.id, "stopped")
         trusting["steps"][1]["trusted_since"] = "2026-11-30"
         trusted = make_project(self.base / "t", {"feature": trusting})
         run = runlog.start(SHOP, str(trusted), "feature")
@@ -713,6 +715,7 @@ class EventTests(Base):
         lost = runlog.trust_lost(SHOP, "feature", "approve")
         self.assertIn(f"run {run.id} ended failed after this step approved itself", lost["reason"])
         self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 0)  # the streak starts again
+        runlog.finish(run.id, "failed")
         run = runlog.start(SHOP, str(trusted), "feature")
         with flow.at_ref(trusted, "origin/main") as p:
             flow.begin(p, run.id, "design")
@@ -723,6 +726,7 @@ class EventTests(Base):
             self.assertFalse(flow.passes(gate))
             flow.answer(p, run.id, "approve", "approved")
         self.assertEqual(runlog.streak(SHOP, "feature", "approve"), 1)
+        runlog.finish(run.id, "stopped")
         # a run stopped by hand says nothing about the checkpoint
         flow_run = runlog.start(SHOP, str(trusted), "feature")
         runlog.finish(flow_run.id, "stopped")

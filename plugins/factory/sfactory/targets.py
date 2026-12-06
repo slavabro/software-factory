@@ -8,9 +8,13 @@ A new kind of subject is one entry here, with its port, and every face takes it 
     environment   an environment in its [deploy]   its name (the run's data: environment) filter: environments
 
 Each target names the port an action's `needs` is checked against (the task tracker's capabilities, the deploy
-record's), how a subject is found and what its filter value is (a task's kind, an environment's own name), and the
-Desk page that lists its flows. An action on the project names a port by what it needs (`task.create` needs the
-tracker's `create`), and a choice input names its port by the list it comes from (`kinds` is the tracker's).
+record's), how a subject is found and what its filter value is (a task's kind, an environment's own name), the values
+its filter may name in a project, whether a subject takes one run at a time (`exclusive`), how a page names a subject,
+and the Desk page that lists its flows. An action on the project names a port by what it needs (`task.create` needs
+the tracker's `create`), and a choice input names its port by the list it comes from (`kinds` is the tracker's).
+
+`check` is the one test every start of a run passes (by hand, through an action, on a schedule, on an event, in a
+session): the subject exists and the flow takes it.
 """
 
 from __future__ import annotations
@@ -61,9 +65,22 @@ class Target:
     data: str  # the run's data name of its subject ($FACTORY_DATA_<DATA>); "" when it has none
     filter: str  # a trigger's key narrowing which subjects it takes ("kinds"); "" when it takes no filter
     filter_names_subjects: bool  # its filter's values are subjects themselves (a schedule on it names one)
-    page: str  # the Desk page that lists its flows: backlog, production; "" for none
+    exclusive: bool  # one open run on a subject at a time, whatever its flow (else one per flow and subject)
+    page: str  # the Desk page that lists its flows (its nav path): /backlog, /production
+    page_url: str  # that page for a project: "/backlog?project={project}"
     port: Port | None  # what an action on it is checked against; None: the port its `needs` names
     find: Callable[[Config, str], Subject] | None = None  # a subject by id; TargetError when there is none
+    values: Callable[[Config], list[str] | None] = lambda cfg: []  # what its filter may name; None: can't be read
+    show: Callable[[str], str] = lambda subject: subject  # a subject as a page names it
+
+    def display(self, subject: str) -> str:
+        """A subject as a page names it: "#12" for a numbered task, an environment by its name."""
+        return self.show(subject) if subject else ""
+
+    def url(self, project: str) -> str:
+        from urllib.parse import quote
+
+        return self.page_url.format(project=quote(project, safe=""))
 
 
 # ---- the ports ------------------------------------------------------------------------------------------------------
@@ -95,9 +112,6 @@ def _environment(cfg: Config, name: str) -> Any:
     return env
 
 
-RECORD_CAPABILITIES = {"request": "take a deploy request", "pause": "pause and resume an environment's deploys"}
-
-
 def _record(cfg: Config, subject: str) -> Opened:
     from .deploy import records
 
@@ -106,8 +120,8 @@ def _record(cfg: Config, subject: str) -> Opened:
     elif not cfg.deploy.declared:
         raise TargetError(f"{cfg.project} declares no [deploy] in .factory.toml")
     record = records.RECORDS.get(cfg.deploy.record)
-    can = frozenset(RECORD_CAPABILITIES) if record is not None and record.takes_requests else frozenset()
-    return Opened(can=can, where=f"its deploy record ({cfg.deploy.record})")
+    return Opened(can=frozenset(record.can) if record is not None else frozenset(),
+                  where=f"its deploy record ({cfg.deploy.record})")
 
 
 def _tracker_capabilities() -> Mapping[str, str]:
@@ -116,8 +130,14 @@ def _tracker_capabilities() -> Mapping[str, str]:
     return port.CAPABILITIES
 
 
+def _record_capabilities() -> Mapping[str, str]:
+    from .deploy import records
+
+    return records.CAPABILITIES
+
+
 TRACKER = Port("tracker", "the task tracker", _tracker_capabilities(), _tracker)
-RECORD = Port("record", "the deploy record", RECORD_CAPABILITIES, _record)
+RECORD = Port("record", "the deploy record", _record_capabilities(), _record)
 PORTS: tuple[Port, ...] = (TRACKER, RECORD)
 
 
@@ -138,10 +158,31 @@ def _env_subject(cfg: Config, name: str) -> Subject:
     return Subject(id=env.name, title=env.name, value=env.name)
 
 
-PROJECT = Target("project", "the project", "", "", "", False, "", None)
-TASK = Target("task", "a task", "a task id", "task", "kinds", False, "backlog", TRACKER, _task)
+def _kinds(cfg: Config) -> list[str] | None:
+    from .tasks import settings
+
+    try:
+        found = settings.load(cfg)
+    except settings.SettingsError:
+        return None  # its own check says why
+    return found.kind_ids if found else []
+
+
+def _environments(cfg: Config) -> list[str] | None:
+    return [e.name for e in cfg.deploy.environments]
+
+
+def _task_key(key: str) -> str:
+    return f"#{key}" if key.isdigit() else key
+
+
+PROJECT = Target("project", "the project", "", "", "", False, exclusive=False, page="/projects",
+                 page_url="/projects", port=None)
+TASK = Target("task", "a task", "a task id", "task", "kinds", False, exclusive=True, page="/backlog",
+              page_url="/backlog?project={project}", port=TRACKER, find=_task, values=_kinds, show=_task_key)
 ENVIRONMENT = Target("environment", "an environment", "an environment name", "environment", "environments", True,
-                     "production", RECORD, _env_subject)
+                     exclusive=False, page="/production", page_url="/production/project?project={project}",
+                     port=RECORD, find=_env_subject, values=_environments)
 
 TARGETS: tuple[Target, ...] = (PROJECT, TASK, ENVIRONMENT)
 BY_KEY = {t.key: t for t in TARGETS}
@@ -228,10 +269,37 @@ def scheduled_on(trigger: Mapping[str, Any]) -> tuple[str, str]:
     return (target.key, str(names[0])) if isinstance(names, list) and names else (PROJECT.key, "")
 
 
-def takes(process: Mapping[str, Any], target: str, value: str = "") -> bool:
-    """Whether a flow can be run by hand on a subject of `target` whose filter value is `value` (a task's kind, an
-    environment's name): one of its manual triggers is on that target and lets the value in."""
+BY_HAND = ("manual", "schedule")  # a person may start a flow as its manual triggers or its schedules would
+
+
+def takes(process: Mapping[str, Any], target: str, value: str = "", kinds: tuple[str, ...] = ("manual",)) -> bool:
+    """Whether a flow can be run on a subject of `target` whose filter value is `value` (a task's kind, an
+    environment's name): one of its triggers of these kinds (manual, schedule, event) is on that target and lets the
+    value in."""
     tgt = BY_KEY.get(target)
     return tgt is not None and any(
-        isinstance(t, dict) and t.get("manual") is True and opens_to(t, tgt, value)
+        isinstance(t, dict) and any(t.get(k) not in (None, False) for k in kinds) and opens_to(t, tgt, value)
         for t in process.get("triggers", []))
+
+
+def check(cfg: Config, process: Mapping[str, Any], name: str, target: str, subject: str,
+          kinds: tuple[str, ...] = BY_HAND) -> Subject | None:
+    """The one check before a run starts, on every path: the target is known, a subject is named exactly when the
+    target has subjects, the subject exists in the project, and the flow `name` takes it (a trigger of `kinds` on its
+    target whose filter lets it in). Returns the subject found (None for the project); TargetError says why not."""
+    tgt = BY_KEY.get(target)
+    if tgt is None:
+        raise TargetError(f"`{target}` is not a target ({', '.join(KEYS)})")
+    if tgt.data and not subject:
+        raise TargetError(f"a run on {tgt.label} names it ({tgt.names})")
+    if subject and not tgt.data:
+        raise TargetError(f"a run on {tgt.label} names no subject, not {subject}")
+    found = tgt.find(cfg, subject) if subject and tgt.find else None
+    value = found.value if found else ""
+    if not takes(process, tgt.key, value, kinds):
+        on = f', "on": "{tgt.key}"' if tgt.key != PROJECT.key else ""
+        what = f"{tgt.label} ({tgt.display(subject)})" if subject else tgt.label
+        narrow = f', "{tgt.filter}": [...]' if tgt.filter else ""
+        raise TargetError(f"flow `{name}` doesn't take {what}: none of its triggers is on it and lets it in "
+                          f'(e.g. {{"manual": true{on}{narrow}}})')
+    return found

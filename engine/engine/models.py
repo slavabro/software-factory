@@ -50,7 +50,8 @@ class FlowInput(BaseModel):
     run_id: str = ""  # "" starts a new run; set when an answer continues one
     target: str = "project"  # what the run acts on (sfactory/targets.py): project, task, environment
     subject: str = ""  # which one: a task's id, an environment's name
-    who: str = ""  # who started it: the action log's principal; "engine" for a trigger
+    who: str = ""  # who started it: the action log's principal; "factory" for a schedule or an event no person sent
+    person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
     trigger: Trigger = "manual"
     event: str = ""  # the event that started it, with `data`
     data: dict[str, str] = Field(default_factory=dict)
@@ -108,6 +109,8 @@ class FlowResult(BaseModel):
 
 class EmitInput(BaseModel):
     event: str
+    who: str = "factory"  # who sent it: a person (desk, cli, token:<name>) or the factory (a flow, GitHub)
+    person: bool = False
     repo: str = ""  # a repo's path: only its flows; "" = every repo the engine serves
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0

@@ -19,7 +19,6 @@ from temporalio.client import Client
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import ops
-from engine import production  # noqa: F401 — puts the engine's own deploy record beside the products' ones
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import flow as factory_flow
@@ -150,10 +149,8 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
         process = project.processes.get(chosen)
         if not refused and process is None:
             refused = f"{project_id} has no flow `{chosen}`"
-        elif not refused and process is not None and not factory_targets.takes(process, target.key, value):
-            on = f', "on": "{target.key}"' if target.key != factory_targets.PROJECT.key else ""
-            refused = (f"flow `{chosen}` doesn't take {target.label}" + (f" ({value})" if value else "")
-                       + f' (a manual trigger: {{"manual": true{on}}})')
+        elif not refused and process is not None and (taken := _takes(cfg, process, chosen, target.key, subject)):
+            refused = taken
         elif not refused and process is not None and "engine" not in process.get("runs_in", []):
             refused = f"flow `{chosen}` doesn't run in the engine (runs_in)"
         unknown = sorted(set(given) - {i.name for i in inputs})
@@ -177,12 +174,8 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             light = not factory_flow.needs_checkout(project, chosen)
             spends = factory_flow.has_agents(project, chosen)
             steps = tuple(str(e["name"]) for e in factory_flow.plan(project, chosen))
-        if not refused and subject:
-            busy = [r for r in factory_runlog.open_runs()
-                    if r.project == project_id and r.target == target.key and r.subject == subject]
-            if busy:
-                refused = (f"{busy[0].process} is running on {subject} ({busy[0].id}): one run on "
-                           f"{target.label} at a time")
+        if not refused and (holder := factory_runlog.busy(project_id, chosen, target.key, subject)):
+            refused = str(factory_runlog.Busy(holder))
         return Plan(
             project=project_id, action=action, action_name=spec["name"], does=spec["does"], target=target.key,
             target_label=target.label, subject=subject, subject_title=found.title if found else "", flow=chosen,
@@ -191,16 +184,26 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             spend_switch=settings.unattended, inputs=tuple(inputs), given=given, refused=refused)
 
 
+def _takes(cfg: object, process: dict[str, object], name: str, target: str, subject: str) -> str:
+    """Why the flow can't be run on the subject by hand (targets.check, a manual trigger on it), or ""."""
+    try:
+        factory_targets.check(cfg, process, name, target, subject, ("manual",))
+    except factory_targets.TargetError as e:
+        return str(e)
+    return ""
+
+
 def workflow_key(plan_: Plan) -> str:
-    """The run's workflow key: one per subject (a second start on it is refused by Temporal while it runs), or a
-    fresh one for an action on the project."""
+    """The run's workflow key under its flow (`flow/<project>/<process>/<key>`): `<target>-<subject>` for a run on a
+    subject, so Temporal refuses a second start of the same flow on it while one runs; a fresh key for an action on
+    the project. Which runs may be open together across flows is the run log's rule (runlog.busy)."""
     if plan_.subject:
         return f"{plan_.target}-{plan_.subject}"
     return f"{plan_.action.split('.')[-1]}-{uuid.uuid4().hex[:8]}"
 
 
 async def act(client: Client, settings: EngineSettings, project_id: str, action: str, subject: str = "",
-              flow: str = "", given: dict[str, str] | None = None, who: Who = "cli") -> Acted:
+              flow: str = "", given: dict[str, str] | None = None, who: Who = "cli", person: bool = True) -> Acted:
     """Start the flow bound to the action (or `flow`) on the subject, with the action, the target, the subject and
     what it was given as the run's data; logged."""
     checked = await asyncio.to_thread(plan, settings, project_id, action, subject, flow, given)
@@ -213,7 +216,8 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
     try:
         workflow_id = await flow_acts.start_flow(
             client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
-                              subject=subject, who=who, trigger="manual", data=data), workflow_key(checked))
+                              subject=subject, who=who, person=person, trigger="manual", data=data),
+            workflow_key(checked))
     except RPCError as e:
         if e.status == RPCStatusCode.ALREADY_EXISTS:
             raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None

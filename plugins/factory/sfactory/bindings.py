@@ -83,21 +83,6 @@ def load(cfg: Config, ref: str = "") -> Bindings:
     return Bindings(path=rel) if text is None else parse(text, rel)
 
 
-def _values(cfg: Config, target: targets.Target) -> list[str] | None:
-    """The filter values a target has in this project (None when they can't be read: its own check says why)."""
-    if target.key == "task":
-        from .tasks import settings
-
-        try:
-            found = settings.load(cfg)
-        except settings.SettingsError:
-            return None
-        return found.kind_ids if found else []
-    if target.key == "environment":
-        return [e.name for e in cfg.deploy.environments]
-    return []
-
-
 def problems(cfg: Config, project: "Project") -> list[str]:
     """Everything wrong with the project's bindings; empty when they hold (or it has none)."""
     try:
@@ -112,7 +97,7 @@ def problems(cfg: Config, project: "Project") -> list[str]:
             found.append(f"{where}: no action `{action}` (the catalog's: {', '.join(sorted(actions))})")
             continue
         target = targets.BY_KEY[actions[action]["on"]]
-        values = _values(cfg, target)
+        values = target.values(cfg)  # None when they can't be read: their own check says why
         for value, flow in bound.items():
             if value != ANY and not target.filter:
                 found.append(f"{where}: an action on {target.label} binds one flow, under `\"{ANY}\"`")

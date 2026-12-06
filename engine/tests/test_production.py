@@ -126,7 +126,7 @@ def releases(*passed: str, running: str = "") -> list:
 class Record:
     """A record that takes requests, kept in memory: its rollouts per environment, its pauses, what it was asked."""
 
-    takes_requests = True
+    can = frozenset({"request", "pause"})
 
     def __init__(self) -> None:
         self.kept = {"production/internal": [rollout("3333333", "deployed", 4), rollout("2222222", "superseded", 3),

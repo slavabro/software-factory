@@ -21,7 +21,7 @@ from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import ops, schedules
 from engine.cli import COMMANDS, parser
-from engine.factory import brief, install, runlog
+from engine.factory import brief, install, runlog, tasks_model, tasks_store
 from engine.models import CiControlResult, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
@@ -34,7 +34,7 @@ BLOCKS = {
     "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "build-note"\nruns_in = ["engine", "session"]\n',
 }
 DEMO = {
-    "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True}],
+    "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True, "on": "task"}],
     "steps": [
         {"id": "plan", "block": "repo:plan",
          "before": [{"name": "has a task", "run": "test -n \"$FACTORY_SUBJECT\""}]},
@@ -112,6 +112,8 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
+        tasks_store.TaskStore().apply("local/demo", "memory", [  # the tasks its runs are on (targets.check finds them)
+            tasks_model.Task(key=f"T-{n}", title=f"Task {n}", updated="2026-12-01T00:00:00Z") for n in range(1, 5)])
         self.build = f"test-{uuid.uuid4().hex[:8]}"
         self.worker = make_worker(self.client, self.settings, build=self.build)  # Pinned workflows need versioning
 
@@ -163,7 +165,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             # a second run of the same task waits its turn: the first is still open (waiting for a person)
             again = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1"))
             self.assertEqual(again["state"], "skipped")
-            self.assertIn(f"a run of task T-1 is still open ({run_id})", again["summary"])
+            self.assertIn(f"demo is still running on task T-1 ({run_id})", again["summary"])
             with self.assertRaises(ops.OpError):
                 await ops.answer_flow(self.client, self.settings, run_id, "build", "approved")  # not what it waits for
             with self.assertRaisesRegex(ops.OpError, "tick every box of the form before you approve: No rule"):

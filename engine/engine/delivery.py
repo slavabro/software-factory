@@ -63,7 +63,7 @@ def _label(version: str, known: dict[str, tuple[str, str]]) -> tuple[str, str]:
 def decide(p: production.ProductView, now: float | None = None) -> list[Next]:
     """Each environment's next release, in `order`. Reads only what the view holds: nothing is fetched here."""
     record = production.RECORDS[p.deploy.record]
-    if not record.takes_requests:
+    if "request" not in record.can:
         return [Next(e.name, ELSEWHERE, "the factory deploys itself, from its Engine page")
                 for e in p.deploy.environments]
     at = time.time() if now is None else now
@@ -163,7 +163,7 @@ def ships_alone(deploy: Any) -> bool:
 
 
 def _wanted(project: str, deploy: Any) -> bool:
-    return bool(production.RECORDS[deploy.record].takes_requests) and ships_alone(deploy)
+    return bool("request" in production.RECORDS[deploy.record].can) and ships_alone(deploy)
 
 
 async def _runs(client: Any, p: production.ProductView) -> dict[str, Reading[Any]]:

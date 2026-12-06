@@ -78,6 +78,7 @@ class Ctx:
     on_engine: Callable[[Callable[[Client], Coroutine[Any, Any, Any]]], Any]
     sent: dict[str, Any] | None = None  # the request's JSON as sent (a machine's report keeps its numbers)
     readings: Readings = field(default_factory=Readings)  # kept reads: the Desk's own (shared with its pages)
+    person: bool = True  # a person asks (the Desk, the CLI, a person's token), not a script's or a machine's token
 
 
 class Refused(Exception):
@@ -159,8 +160,14 @@ def _flow_run(ctx: Ctx, f: dict[str, str]) -> Any:
     project, (process,) = _project(ctx, f), _need(f, "process")
     root = ops.flow_root(ctx.settings, project)
     data = {k[5:]: v for k, v in f.items() if k.startswith("data.") and v}
-    return {"workflow": ctx.on_engine(lambda c: ops.run_flow(c, ctx.settings, str(root), process, data=data,
-                                                             who=ctx.who))}
+    subject = subject_of(f)
+    target = next((t.key for t in factory_targets.TARGETS if t.data and f.get(t.data, "").strip()), "project")
+    schedule = f.get("schedule", "").strip()
+    if schedule and not schedule.isdigit():
+        raise Refused("schedule: the index of the flow's schedule trigger, from 0")
+    return {"workflow": ctx.on_engine(lambda c: ops.run_flow(
+        c, ctx.settings, str(root), process, target, subject, data=data, who=ctx.who, person=ctx.person,
+        schedule=int(schedule) if schedule else None))}
 
 
 def _answer(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -257,7 +264,7 @@ def _emit(ctx: Ctx, f: dict[str, str]) -> Any:
     if not isinstance(data, dict):
         raise Refused("data: give a JSON object of strings")
     return ctx.on_engine(lambda c: ops.emit_event(c, ctx.settings, event, root, {k: str(v) for k, v in data.items()},
-                                                  who=ctx.who))
+                                                  who=ctx.who, person=ctx.person))
 
 
 def _fleet_code(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -373,7 +380,7 @@ def _act(ctx: Ctx, f: dict[str, str]) -> Any:
     if checked.refused:
         raise Refused(checked.refused, 409, "refused")
     return ctx.on_engine(lambda c: actions.act(c, ctx.settings, checked.project, checked.action, checked.subject,
-                                               f.get("flow", ""), _given(f), who=ctx.who))
+                                               f.get("flow", ""), _given(f), who=ctx.who, person=ctx.person))
 
 
 def _settings_form(f: dict[str, str]) -> dict[str, str]:
@@ -404,9 +411,15 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
            (Field("schedule", "the schedule's id"), Field("note", "a note", False))),
     Action("flow-run", "/projects/{project}/flows/run", "start a flow's run now", _flow_run,
-           (P, FLOW, Field("data.<name>", "what the run is given, e.g. data.tag=v1.4.0", False)),
+           (P, FLOW, *(Field(t.data, f"{t.names}: run it on {t.label}", False) for t in factory_targets.TARGETS
+                       if t.data),
+            Field("schedule", "run it as this schedule trigger would (its index): on that schedule's subject", False),
+            Field("data.<name>", "what the run is given, e.g. data.tag=v1.4.0", False)),
            preview=lambda ctx, f: {"starts": f"a run of {f.get('process', '')}",
                                    "spend_switch_on": ctx.settings.unattended}),
+    Action("flow-stop", "/runs/stop", "end an open run where it is: its session stops, it ends stopped",
+           lambda ctx, f: ctx.on_engine(lambda c: ops.stop_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
+           (Field("run", "the run's id"),), preview=lambda ctx, f: ops.stop_preview(ctx.settings, _need(f, "run")[0])),
     Action("answer", "/decisions/answer", "answer a decision a run waits for", _answer,
            (Field("run", "the run's id"), STEP, Field("outcome", "the answer, as the decision lists it"))),
     Action("trust-stop", "/projects/{project}/flows/trust-stop", "a trusted human step asks again, at once",

@@ -49,11 +49,16 @@ class Registry(unittest.TestCase):
     def test_each_target_says_its_subject_filter_port_and_page(self):
         self.assertEqual(targets.KEYS, ("project", "task", "environment"))
         got = {t.key: (t.label, t.data, t.filter, t.port.key if t.port else "", t.page) for t in targets.TARGETS}
-        self.assertEqual(got, {"project": ("the project", "", "", "", ""),
-                               "task": ("a task", "task", "kinds", "tracker", "backlog"),
+        self.assertEqual(got, {"project": ("the project", "", "", "", "/projects"),
+                               "task": ("a task", "task", "kinds", "tracker", "/backlog"),
                                "environment": ("an environment", "environment", "environments", "record",
-                                               "production")})
+                                               "/production")})
         self.assertEqual(sdlc.ACTION_TARGETS, targets.KEYS)  # the catalog's `on` comes from the registry
+        self.assertEqual({t.key: t.exclusive for t in targets.TARGETS},
+                         {"project": False, "task": True, "environment": False})  # an incident never blocks a flow
+        self.assertEqual((targets.TASK.display("12"), targets.TASK.display("F-1"), targets.ENVIRONMENT.display("eu")),
+                         ("#12", "F-1", "eu"))
+        self.assertEqual(targets.ENVIRONMENT.url("o/r"), "/production/project?project=o%2Fr")
         self.assertIn("instances", sdlc.ACTION_CHOICES)
 
     def test_a_needs_names_its_port_by_its_target_else_by_what_it_offers(self):
@@ -198,6 +203,97 @@ class Project(unittest.TestCase):
         self.assertEqual(flow.listeners(project, "rollout.failed", {"environment": "staging"}), [])
         self.assertEqual(flow.listeners(project, "rollout.failed", {}), [])  # no subject named: nothing to act on
         self.assertEqual(flow.listeners(project, "task.created", {"task": "7"}), [("triage", "task", "7")])
+
+
+class StartCheck(Project):
+    """Item: every start passes one check (targets.check): the subject exists and the flow takes it."""
+
+    def test_a_missing_environment_or_one_the_flow_doesnt_take_is_refused(self):
+        project = self.project()
+        cfg, restart = project.cfg, project.processes["restart"]
+        self.assertEqual(targets.check(cfg, restart, "restart", "environment", "production").id, "production")
+        with self.assertRaisesRegex(targets.TargetError, "names no environment 'qa'"):
+            targets.check(cfg, restart, "restart", "environment", "qa")
+        with self.assertRaisesRegex(targets.TargetError, "doesn't take an environment \\(staging\\)"):
+            targets.check(cfg, restart, "restart", "environment", "staging")
+        with self.assertRaisesRegex(targets.TargetError, "names it \\(an environment name\\)"):
+            targets.check(cfg, restart, "restart", "environment", "")
+        with self.assertRaisesRegex(targets.TargetError, "doesn't take the project"):
+            targets.check(cfg, restart, "restart", "project", "")
+        with self.assertRaisesRegex(targets.TargetError, "`galaxy` is not a target"):
+            targets.check(cfg, restart, "restart", "galaxy", "x")
+
+    def test_a_tasks_kind_must_be_one_the_flow_takes_and_a_schedule_counts_as_by_hand(self):
+        project = self.project()
+        TaskStore().apply(project.cfg.project, "memory", [task("7", kind="bug"), task("8", kind="feature")])
+        triage = project.processes["triage"]
+        self.assertEqual(targets.check(project.cfg, triage, "triage", "task", "7").value, "bug")
+        with self.assertRaisesRegex(targets.TargetError, "doesn't take a task \\(#8\\)"):
+            targets.check(project.cfg, triage, "triage", "task", "8")
+        nightly = {"triggers": [{"schedule": "0 6 * * 1", "on": "environment", "environments": ["staging"]}]}
+        self.assertIsNotNone(targets.check(project.cfg, nightly, "nightly", "environment", "staging"))  # Run once now
+        with self.assertRaises(targets.TargetError):
+            targets.check(project.cfg, nightly, "nightly", "environment", "staging", ("manual",))
+
+
+class FilterValues(Project):
+    def test_a_triggers_filter_names_only_what_the_project_has(self):
+        project = self.project()
+        found = sdlc._trigger_problems([{"manual": True, "on": "environment", "environments": ["prod"]},
+                                        {"manual": True, "on": "task", "kinds": ["bug", "chore"]},
+                                        {"manual": True, "on": "environment", "environments": ["production"]}],
+                                       EVENTS, project.cfg)
+        self.assertEqual(found, ["triggers[1]: `environments`: `prod` is not one of the project's (staging, production)",
+                                 "triggers[2]: `kinds`: `chore` is not one of the project's (feature, bug)"])
+        self.assertEqual(targets.ENVIRONMENT.values(project.cfg), ["staging", "production"])
+        self.assertEqual(targets.TASK.values(project.cfg), ["feature", "bug"])
+
+
+class Busy(unittest.TestCase):
+    """One owner of the one-at-a-time rule (runlog.busy), checked with the insert."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(tmp.name) / "runs.db")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_task_takes_one_run_at_a_time_whatever_its_flow(self):
+        first = runlog.start("o/r", "/x", "review", target="task", subject="7")
+        with self.assertRaises(runlog.Busy) as e:
+            runlog.start("o/r", "/x", "build", target="task", subject="7")
+        self.assertEqual(e.exception.run.id, first.id)
+        self.assertIsNotNone(runlog.busy("o/r", "build", "task", "7"))
+        runlog.start("o/r", "/x", "build", target="task", subject="8")  # another task: its own
+        runlog.finish(first.id, "ok")
+        runlog.start("o/r", "/x", "build", target="task", subject="7")
+
+    def test_an_environment_keeps_back_only_the_same_flow(self):
+        runlog.start("o/r", "/x", "incident", target="environment", subject="production")
+        runlog.start("o/r", "/x", "restart", target="environment", subject="production")  # another flow goes on
+        with self.assertRaises(runlog.Busy):
+            runlog.start("o/r", "/x", "incident", target="environment", subject="production")
+
+    def test_an_events_run_is_never_kept_back_and_keeps_none_back(self):
+        runlog.start("o/r", "/x", "review", target="task", subject="7", trigger="event", event="task.created")
+        runlog.start("o/r", "/x", "review", target="task", subject="7", trigger="event", event="task.created")
+        runlog.start("o/r", "/x", "review", target="task", subject="7")  # by hand: the events' runs don't count
+        self.assertIsNone(runlog.busy("o/r", "review", "task", "7", trigger="event"))
+
+    def test_a_run_keeps_what_started_it_and_who_and_a_refused_one_says_why(self):
+        run = runlog.start("o/r", "/x", "qa", trigger="schedule", who="factory")
+        got = runlog.get(run.id)
+        self.assertEqual((got.trigger, got.who, got.person), ("schedule", "factory", False))
+        mine = runlog.get(runlog.start("o/r", "/x", "deploy", who="token:laptop", person=True).id)
+        self.assertTrue(mine.person)
+        no = runlog.refused("o/r", "nightly", target="project", subject="", who="factory", trigger="schedule",
+                            says="the spend switch is off")
+        got = runlog.get(no.id)
+        self.assertEqual((got.result, got.says, got.trigger, got.ended is not None),
+                         ("skipped", "the spend switch is off", "schedule", True))
+        with self.assertRaises(runlog.RunLogError):
+            runlog.start("o/r", "/x", "qa", trigger="answer")
 
 
 class RunLog(unittest.TestCase):

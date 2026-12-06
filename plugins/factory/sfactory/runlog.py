@@ -45,7 +45,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
     subject TEXT, who TEXT, session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT,
     event TEXT DEFAULT '', data TEXT DEFAULT '{}', depth INTEGER DEFAULT 0, workflow TEXT DEFAULT '',
-    held TEXT DEFAULT '');
+    held TEXT DEFAULT '', trigger TEXT DEFAULT 'manual', person INTEGER DEFAULT 0, says TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
 CREATE INDEX IF NOT EXISTS runs_subject ON runs(project, target, subject);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
@@ -102,7 +102,7 @@ class Run:
     process: str
     target: str  # what it acts on (sfactory/targets.py): project, task, environment
     subject: str  # which one: a task's id, an environment's name; "" for the project
-    who: str  # who started it: desk, cli, token:<name>, engine (a trigger)
+    who: str  # who started it: desk, cli, token:<name> (the API), factory (a schedule, an event no person sent)
     session: str
     executor: str
     billing: str
@@ -114,6 +114,9 @@ class Run:
     depth: int = 0
     workflow: str = ""  # the engine's workflow running it ("" for a session's run)
     held: str = ""  # what it waits for besides a step (a HOLDS key); "" when nothing
+    trigger: str = "manual"  # what started it: manual, schedule, event
+    person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
+    says: str = ""  # why it ended without its steps (refused at its start: "the spend switch is off")
     steps: list[StepRow] = field(default_factory=list)
 
     @property
@@ -149,14 +152,16 @@ def connect() -> sqlite3.Connection:
 
 
 RUN_FIELDS = ("id", "project", "root", "process", "target", "subject", "who", "session", "executor", "billing",
-              "started", "ended", "result", "event", "data", "depth", "workflow", "held")
+              "started", "ended", "result", "event", "data", "depth", "workflow", "held", "trigger", "person", "says")
+TRIGGERS = ("manual", "schedule", "event")
 RUN_COLUMNS = ", ".join(RUN_FIELDS)
 
 
 def _load(con: sqlite3.Connection, row: tuple) -> Run:
     got = dict(zip(RUN_FIELDS, row))
     run = Run(**{**got, "data": json.loads(got["data"] or "{}"), "depth": int(got["depth"] or 0),
-                 "workflow": got["workflow"] or "", "held": got["held"] or ""})
+                 "workflow": got["workflow"] or "", "held": got["held"] or "", "trigger": got["trigger"] or "manual",
+                 "person": bool(got["person"]), "says": got["says"] or ""})
     run.steps = [StepRow(*r[:7], auto=bool(r[7])) for r in con.execute(
         "SELECT seq, step, attempt, begun, ended, result, model, auto FROM steps WHERE run=? ORDER BY seq", (run.id,))]
     return run
@@ -178,20 +183,85 @@ def _need(run_id: str) -> Run:
     return run
 
 
-def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
-          session: str = "", executor: str = "session", billing: str = "plan", event: str = "",
-          data: dict[str, str] | None = None, depth: int = 0, workflow: str = "") -> Run:
-    if billing not in BILLING:
-        raise RunLogError(f"billing is one of {', '.join(BILLING)}")
-    run = Run(id=f"{process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
-              project=project, root=root, process=process, target=target or "project", subject=subject, who=who,
-              session=session, executor=executor, billing=billing, started=now(), event=event,
-              data=dict(data or {}), depth=depth, workflow=workflow)
-    values = {k: getattr(run, k) for k in RUN_FIELDS} | {"data": json.dumps(run.data)}
+class Busy(RunLogError):
+    """A run on the same subject is still open: the one-at-a-time rule (`busy`) refused this one."""
+
+    def __init__(self, open_run: Run) -> None:
+        on = f" on {open_run.target} {open_run.subject}" if open_run.subject else ""
+        super().__init__(f"{open_run.process} is still running{on} ({open_run.id}): it finishes first")
+        self.run = open_run
+
+
+def _busy(con: sqlite3.Connection, project: str, process: str, target: str, subject: str) -> Run | None:
+    from . import targets
+
+    exclusive = targets.BY_KEY[target].exclusive if target in targets.BY_KEY else False
+    rows = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE ended IS NULL AND project=? AND target=? AND subject=? "
+                       "AND trigger != 'event' ORDER BY started", (project, target, subject)).fetchall()
+    return next((r for r in (_load(con, row) for row in rows) if exclusive or r.process == process), None)
+
+
+def busy(project: str, process: str, target: str, subject: str, trigger: str = "manual") -> Run | None:
+    """The open run that keeps this one from starting, or None: the one owner of the one-at-a-time rule. A run
+    started by an event is never kept back and never keeps one back (two merged PRs are two runs); any other waits
+    for an open one on its subject: any flow's on an exclusive target (a task), else its own flow's (an environment,
+    the project: an open incident flow never blocks another flow)."""
+    if trigger == "event":
+        return None
     con = connect()
     try:
-        con.execute(f"INSERT INTO runs({RUN_COLUMNS}) VALUES({', '.join('?' * len(RUN_FIELDS))})",
-                    tuple(values[k] for k in RUN_FIELDS))
+        return _busy(con, project, process, target or "project", subject)
+    finally:
+        con.close()
+
+
+def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
+          session: str = "", executor: str = "session", billing: str = "plan", event: str = "",
+          data: dict[str, str] | None = None, depth: int = 0, workflow: str = "", trigger: str = "manual",
+          person: bool = False) -> Run:
+    """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back."""
+    if billing not in BILLING:
+        raise RunLogError(f"billing is one of {', '.join(BILLING)}")
+    if trigger not in TRIGGERS:
+        raise RunLogError(f"trigger is one of {', '.join(TRIGGERS)}")
+    run = _new(project, root, process, target=target, subject=subject, who=who, session=session, executor=executor,
+               billing=billing, event=event, data=data, depth=depth, workflow=workflow, trigger=trigger,
+               person=person)
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")  # the check and the insert hold the write lock together
+        if trigger != "event" and (holder := _busy(con, project, process, run.target, subject)):
+            con.execute("ROLLBACK")
+            raise Busy(holder)
+        _insert(con, run)
+        con.execute("COMMIT")
+    finally:
+        con.close()
+    return run
+
+
+def _new(project: str, root: str, process: str, **fields: Any) -> Run:
+    fields["target"] = fields.get("target") or "project"
+    fields["data"] = dict(fields.get("data") or {})
+    return Run(id=f"{process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
+               project=project, root=root, process=process, started=now(), **fields)
+
+
+def _insert(con: sqlite3.Connection, run: Run) -> None:
+    values = {k: getattr(run, k) for k in RUN_FIELDS} | {"data": json.dumps(run.data), "person": int(run.person)}
+    con.execute(f"INSERT INTO runs({RUN_COLUMNS}) VALUES({', '.join('?' * len(RUN_FIELDS))})",
+                tuple(values[k] for k in RUN_FIELDS))
+
+
+def refused(project: str, process: str, *, target: str, subject: str, who: str, trigger: str, event: str = "",
+            data: dict[str, str] | None = None, says: str, executor: str = "engine", depth: int = 0) -> Run:
+    """A run a trigger asked for that didn't start, recorded ended `skipped` with why in words (`says`)."""
+    run = _new(project, "", process, target=target, subject=subject, who=who, session="", executor=executor,
+               billing="plan", event=event, data=data, depth=depth, trigger=trigger, person=False, says=says)
+    run.ended, run.result = run.started, "skipped"
+    con = connect()
+    try:
+        _insert(con, run)
         con.commit()
     finally:
         con.close()

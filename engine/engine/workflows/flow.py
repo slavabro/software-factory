@@ -125,15 +125,16 @@ class FlowWorkflow:
             if nxt.how == "exec":
                 await self._state("flow_exec", this, FlowStepResult, COMMANDS)
                 continue
+            self.spend_on = False  # before each read: a signal that comes while it reads is kept, not lost
             held = await self._state("flow_hold", this, FlowHold)
             assert isinstance(held, FlowHold)
             while not held.go:
                 self.state = f"{nxt.step}: {held.says}"
-                self.spend_on = False
                 try:
                     await workflow.wait_condition(lambda: self.spend_on, timeout=HOLD_RECHECK)
                 except asyncio.TimeoutError:
                     pass  # read it again: a signal can be missed (the Desk down when the switch turned on)
+                self.spend_on = False
                 held = await self._state("flow_hold", this, FlowHold)
                 assert isinstance(held, FlowHold)
             self.state = f"{nxt.step} ({nxt.how})"

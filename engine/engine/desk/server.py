@@ -52,8 +52,9 @@ from factory_runtime.temporal import get_client
 from engine import actions, api, backlog, ops, production, registry, schedules, tokens
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.desk import backlog_pages, ci_pages, overview, pages, repos
+from engine.desk import act_pages, backlog_pages, ci_pages, overview, pages, repos
 from engine.factory import board as factory_board
+from engine.factory import targets as factory_targets
 from engine.readings import Readings
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
@@ -654,7 +655,15 @@ class Desk:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
-            return Response(200, pages.confirm_flow_run(settings, view.project_id, view.process, form))
+            return Response(200, pages.confirm_flow_run(settings, view.project_id, view.process, form,
+                                                        args.get("schedule", "")))
+        if action == "flow-stop":
+            try:
+                said = ops.stop_preview(settings, args.get("run", ""))
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Stop", str(e), "/runs"))
+            return Response(200, pages.confirm_stop_run(settings, said, form, pages.run_url_of(
+                said["project"], said["flow"], said["run"])))
         if action == "remove-repo":
             entry = args.get("entry", "")
             if entry not in settings.repos:
@@ -721,7 +730,7 @@ class Desk:
             except (ops.OpError, api.Refused) as e:
                 return Response(409, pages.error_page(settings, "Not possible", str(e), backlog_pages.backlog_url(
                     project_id)))
-            return Response(200, backlog_pages.confirm_act(settings, made, form, backlog_pages.act_back(made, back)))
+            return Response(200, act_pages.confirm_act(settings, made, form, act_pages.act_back(made, back)))
         if action == "tasks-settings":
             project_id = args.get("project", "")
             fields = {k: v for k, v in args.items() if k not in ("action", "project", "form", "confirmed")}
@@ -828,6 +837,8 @@ class Desk:
             return pages.flow_url(owner, flow) + "&" + urlencode({"done": action})
         if action == "flow-run":
             return "/runs?" + urlencode({"done": "flow-run"})
+        if action == "flow-stop":
+            return pages.run_url_of(result["project"], result["flow"], result["run"])
         if action == "add-repo":
             return "/projects?" + urlencode({"done": "add-repo", "project": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
@@ -861,9 +872,8 @@ class Desk:
             return back + "&" + urlencode(done)
         if action == "act":
             p = result.plan
-            back = backlog_pages.act_back(p, f.get("back", ""))
-            what = p.action_name + (f" {backlog_pages.key_text(p.subject) if p.target == 'task' else p.subject}"
-                                    if p.subject else "")
+            back = act_pages.act_back(p, f.get("back", ""))
+            what = p.action_name + (f" {factory_targets.BY_KEY[p.target].display(p.subject)}" if p.subject else "")
             return back.split("#")[0] + "&" + urlencode({"done": "act", "flow_name": p.flow_name, "what": what})
         if action == "task-sync":
             back = backlog_pages.settings_url(project) if f.get("full") else backlog_pages.backlog_url(project)
@@ -949,7 +959,8 @@ class Desk:
                 return refused_json(api.Refused(str(e), 409, "conflict"))
             if before is not None:
                 return answer(before[0], before[1], {"Idempotent-Replay": "true"})
-        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings)
+        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings,
+                      person=who.person)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
         except api.Refused as e:

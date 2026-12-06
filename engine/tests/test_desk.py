@@ -705,6 +705,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         log = Path(flow_paths(self.settings, FlowRef(repo=str(self.repo), project_id="local/demo", process="qa"), run.id).log)
         log.parent.mkdir(parents=True)
         log.write_text(f"the agent's log {SCRIPT}\n")
+        runlog.finish(run.id, "ok")  # one open run of a flow at a time; its log is still its own
         session = runlog.start("local/demo", str(self.repo), "qa", executor="session")
         (self.base / "secret.txt").write_text("not for the desk")
 

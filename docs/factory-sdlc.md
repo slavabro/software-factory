@@ -65,10 +65,17 @@ on its model (`[agent] model_args`). It starts by hand (`factory engine flow run
 trigger (`factory engine emit EVENT`, a script step that announces it, or the event reader). A human step makes the run wait in the
 inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow; the answer (`factory engine flow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. `limits.budget_usd` caps what a run may spend; the
-hard budgets stop a run before it starts. The **spend switch** holds agent steps, not runs: while it is off a run
-starts, and waits at its next agent step ("waits for the spend switch", on the Runs page and in the run log's
-`held`), holding nothing but its worktree; turned on, it goes on at once (or within 30 minutes, if the signal was
-missed). An agent session that times out while the machine
+hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and
+waits at its next agent step ("waits for the spend switch", on the Runs page and in the run log's `held`); turned
+on, it goes on at once (or within 30 minutes, if the signal was missed). A run a schedule or an event asks for, with
+agent steps, doesn't start: the run log records it `skipped`, saying the switch was off. A decision's brief is built
+without its agent pass while the switch is off, and says so. **Every start** passes one check
+(`targets.check`): the subject exists in the project and the flow takes it; **Run once now…** runs a flow as its
+schedule would, on what that schedule names. One open run per subject (`runlog.busy`, checked as the run is
+recorded): any flow's on a task, the same flow's on an environment or the project; an event's runs are never kept
+back. An open run stops where it is with `factory engine flow stop RUN` (the run page's Stop…). The run log keeps
+who started a run, what (`trigger`: manual, schedule, event) and whether a person did (a person's API token is
+made `--kind person`). An agent session that times out while the machine
 slept ends the run `interrupted` (no verdict on the step: it neither fails nor counts). A run that had an agent step
 delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
 schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume

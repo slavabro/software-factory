@@ -154,7 +154,7 @@ def desired(settings: EngineSettings) -> Wanted:
         out.github |= bool(flow.events_listened(repo.processes) & set(events.GITHUB_EVENTS))
         out.ci |= bool(repo.cfg.ci.declared)
         record = deploy_records.RECORDS.get(repo.cfg.deploy.record)
-        out.delivery |= repo.cfg.deploy.declared and record is not None and record.takes_requests
+        out.delivery |= repo.cfg.deploy.declared and record is not None and "request" in record.can
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in repo.processes[pid].get("runs_in", []):
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
@@ -175,7 +175,7 @@ def spec_digest(schedule: Schedule) -> str:
 def build(want: Desired, paused: bool, note: str, time_zone: str = "UTC") -> Schedule:
     action = ScheduleActionStartWorkflow(
         "FlowWorkflow", FlowInput(ref=want.flow, trigger="schedule", target=want.target, subject=want.subject,
-                                  who="engine"),
+                                  who="factory"),
         id=f"{want.flow.workflow_prefix}/schedule-{want.index}", task_queue=TASK_QUEUE)
     schedule = Schedule(
         action=action,

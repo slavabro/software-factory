@@ -16,14 +16,15 @@ import datetime as dt
 import json
 import re
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
 from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
-from engine.desk.pages import flow_url, production_url, run_url_of as run_url
+from engine.desk.act_pages import input_html
+from engine.desk.pages import flow_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import board as factory_board
@@ -154,7 +155,7 @@ def text_html(text: str) -> str:
 # ---- the board's parts -------------------------------------------------------------------------------------------
 
 def key_text(key: str) -> str:
-    return f"#{key}" if key.isdigit() else key
+    return str(factory_targets.TASK.display(key))
 
 
 def card_marks(c: Card, b: Board) -> str:
@@ -675,81 +676,7 @@ def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
     return layout(f"{name} backlog", "/backlog", settings, None, body, crumbs)
 
 
-# ---- actions: the confirm page and the new task form -----------------------------------------------------------
-
-def input_html(i: Any, value: str) -> str:
-    req = " required" if i.required else ""
-    label = f'<label for="in-{e(i.name)}">{e(i.label)}{"" if i.required else " <span class=note>(optional)</span>"}</label>'
-    help_ = f'<span class="help">{e(i.help)}</span>' if i.help else ""
-    if i.type == "choice":
-        opts = '<option value="">—</option>' + "".join(
-            f'<option value="{e(v)}"{" selected" if v == value else ""}>{e(t)}</option>' for v, t in i.options)
-        field = f'<select id="in-{e(i.name)}" name="in.{e(i.name)}"{req}>{opts}</select>'
-    elif i.type == "long":
-        field = f'<textarea id="in-{e(i.name)}" name="in.{e(i.name)}" rows="6"{req}>{e(value)}</textarea>'
-    else:
-        field = f'<input type="text" id="in-{e(i.name)}" name="in.{e(i.name)}" value="{e(value)}"{req}>'
-    return f'<div class="setting{" wide" if i.type != "choice" else ""}">{label}{field}{help_}</div>'
-
-
-def plan_words(p: Plan) -> str:
-    steps = " → ".join(e(s) for s in p.steps)
-    who = (f"<strong>{e(p.flow_name)}</strong>, the factory&rsquo;s default" if p.flow_factory
-           else f"<strong>{e(p.flow_name)}</strong>" + (f", {e(p.flow_department)}&rsquo;s flow" if p.flow_department else ""))
-    how = "It starts at once (no step needs the code) and spends nothing." if p.light and not p.spends else (
-        "It runs in a fresh worktree" + (" and its agents spend money." if p.spends else "."))
-    held = (f' {mark("paused", "Waits")} It runs agents and the spend switch is off: its agent steps will wait until '
-            "it is on (the Engine page)." if p.held_for_spend else "")
-    board = " · its stages are the board&rsquo;s columns while it runs" if p.target == "task" else ""
-    return (f"<p>{e(p.does[:1].upper() + p.does[1:])}. It runs {who}: {steps}. {how}{held}</p>"
-            + f'<p class="note">{link(flow_url(p.project, p.flow), "See the flow")}{board}.</p>')
-
-
-def _backlog_of(project: str) -> str:
-    return backlog_url(project)
-
-
-PAGES: dict[str, tuple[str, Callable[[str], str]]] = {
-    "backlog": ("/backlog", _backlog_of), "production": ("/production", production_url)}  # a target's page: nav, URL
-
-
-def act_page(p: Plan) -> tuple[str, str]:
-    """(the nav entry, the page to go back to) of the page that lists the plan's target's flows (the backlog for
-    the project's own actions)."""
-    page = factory_targets.BY_KEY[p.target].page or "backlog"
-    nav, url = PAGES[page]
-    return nav, url(p.project)
-
-
-def act_back(p: Plan, back: str) -> str:
-    """Where a confirm page goes back to: the page it came from when that is the target's own, else that page."""
-    nav, url = act_page(p)
-    return back if back.startswith(nav + "?") or back.startswith(nav + "/") else url
-
-
-def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
-    """What the action would run, with its inputs to fill, then the button; or why it can't run."""
-    nav, _ = act_page(p)
-    named = key_text(p.subject) if p.target == "task" else p.subject
-    target = (f"{named} {p.subject_title}" if p.subject_title and p.subject_title != p.subject else named) if p.subject \
-        else project_label(p.project)
-    title = f"{p.action_name}: {target}?"
-    lead = plan_words(p)
-    if p.refused:
-        return layout(title, nav, settings, None,
-                      f'<section class="card confirm">{lead}<p class="alert">{mark("failed", "Can’t run")} '
-                      f'{e(p.refused)}</p>{actions(link(back, "Back"))}</section>')
-    subject = {factory_targets.BY_KEY[p.target].data: p.subject} if p.subject else {}
-    fields = {"project": p.project, "act": p.action, **subject, "flow": p.flow,
-              "back": back, "form": form, "confirmed": "yes"}
-    inputs = "".join(input_html(i, p.given.get(i.name, i.value if p.action != "task.update" else "")) for i in p.inputs)
-    label = p.action_name + (f" · {p.flow_name}" if p.action == "task.start" else "")
-    go = (f'<form method="post" action="/act/act" class="act-form">{hidden(fields)}'
-          + (f'<div class="settings act-inputs">{inputs}</div>' if inputs else "")
-          + f'<div class="actions"><button type="submit" data-busy="Starting…">{e(label)}</button>'
-            f'{link(back, "Cancel")}</div></form>')
-    return layout(title, nav, settings, None, f'<section class="card confirm">{lead}{go}</section>')
-
+# ---- the new task form (an action's confirm page is act_pages.py's) ---------------------------------------------
 
 def new_task_page(settings: EngineSettings, p: Plan, form: str) -> str:
     """A new task: the catalog action's inputs as a form (whatever the catalog asks for), then its confirm page."""
