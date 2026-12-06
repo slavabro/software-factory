@@ -36,7 +36,7 @@ factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, o
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
 factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
-factory sdlc run start PROCESS [--task ID] [--billing plan|billed]   # a run in this session, of the process as merged
+factory sdlc run start PROCESS [--task ID] [--data NAME=VALUE …] [--billing plan|billed]   # a run in this session, of the process as merged; --data: what it is given, as an action's inputs
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
 factory sdlc run begin|end RUN STEP …                     # an agent step: its before / after actions run here
 factory sdlc run exec RUN STEP                            # a script step: its commands run here

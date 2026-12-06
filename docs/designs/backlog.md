@@ -243,7 +243,7 @@ planned, milestones; issue types need an organization, so a personal account's k
 `.factory/tasks.toml`: where tasks live and how they map; kinds and their departments.
 
 ```toml
-designs = "docs/designs/{key}-{slug}.md"
+designs = "docs/designs/{key}-{slug}.md"   # or a folder per task: "docs/designs/{key}-{slug}/design.md"
 
 [tracker]
 kind = "github"                       # an adapter's name: github, jira, commands

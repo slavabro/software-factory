@@ -15,7 +15,8 @@ principal. Arguments: `$ARGUMENTS` = `PROCESS [--task ID]`; without a process, s
 
 ## 1. Start
 
-`factory sdlc run start PROCESS --task ID`. It prints JSON: `run` (its id), `plan` (the steps in order) and `next`.
+`factory sdlc run start PROCESS --task ID` (a flow that takes inputs, such as Move tasks' file, gets each as
+`--data NAME=VALUE`). It prints JSON: `run` (its id), `plan` (the steps in order) and `next`.
 Tell the principal the plan in one line per step: its id, what it does, and how it runs (`conversation`, `subagent`
 on a model, `exec`, `ask`). The run uses the process as merged on the default branch, not this checkout's edits.
 

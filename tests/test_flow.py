@@ -310,6 +310,10 @@ class RunTests(Base):
         code, stopped = call("run", "stop", rid)
         self.assertEqual(stopped["result"], "stopped")
         self.assertEqual(call("run", "next", "nope")[0], 1)
+        code, given = call("run", "start", "feature", "--data", "from=/tmp/moves.json", "--data", "note=a=b")
+        self.assertEqual(code, 0)
+        self.assertEqual(runlog.get(given["run"]).data, {"from": "/tmp/moves.json", "note": "a=b"})
+        self.assertEqual(call("run", "start", "feature", "--data", "From=x")[0], 1)  # named as an input is
         code, text = call("plan", "feature")
         self.assertIn("subagent · sonnet", text)
         self.assertIn("before: task is ready", text)
