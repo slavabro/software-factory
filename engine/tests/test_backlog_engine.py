@@ -176,6 +176,11 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn("Answer it in the inbox", page)
             for view in ("list", "plan"):
                 self.assertEqual(self.get(f"/backlog?project={PROJECT}&view={view}")[0], 200)
+            status, _, page = self.get(f"/backlog?project={PROJECT}&in_flow=1")  # a slice says so, and the way out
+            self.assertEqual(status, 200, page)
+            self.assertRegex(page, r"This view shows 1 of \d+ tasks")
+            self.assertIn(">Show all ", page)
+            self.assertNotIn("This view shows", self.get(f"/backlog?project={PROJECT}")[2])
             status, _, page = self.get(f"/confirm?action=task-act&project={PROJECT}&act=task.create&in.title=x")
             self.assertEqual(status, 200, page)
             self.assertIn("It runs <strong>Apply a task change</strong>, the factory&rsquo;s default", page)
