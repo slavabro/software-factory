@@ -13,15 +13,17 @@ from unittest import mock
 
 from temporalio import activity
 from temporalio.api.enums.v1 import VersioningBehavior, WorkflowExecutionStatus
+from temporalio.api.workflowservice.v1 import DescribeWorkerDeploymentRequest
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
+from temporalio.service import RPCError
 from temporalio.worker import Worker
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import ops
 from engine.models import CiControlResult, FeedRef, FeedResult, FeedState
-from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
+from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from engine.workflows import CiControl, FeedWorkflow
 
@@ -146,6 +148,64 @@ class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
             described = await handle.describe()
             self.assertEqual(described.raw_description.workflow_execution_info.status,
                              WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING)
+
+
+FAST = [  # the server's drainage re-check and its memory of a stopped worker's polls, in seconds, not minutes
+    "--dynamic-config-value", 'matching.wv.VersionDrainageStatusRefreshInterval="1s"',
+    "--dynamic-config-value", 'matching.wv.VersionDrainageStatusVisibilityGracePeriod="1s"',
+    "--dynamic-config-value", 'matching.PollerHistoryTTL="3s"',
+]
+
+
+class ForgetVersionsTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter(), dev_server_extra_args=FAST)
+        self.addAsyncCleanup(self.env.shutdown)
+        self.client: Client = self.env.client
+        self.settings = EngineSettings()
+
+    async def current(self, build: str) -> None:
+        for _ in range(50):
+            try:
+                await ops.set_current(self.client, self.settings, build)
+                return
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.2)
+        self.fail(f"build {build} never became current")
+
+    async def versions(self) -> list[str]:
+        try:
+            d = await self.client.workflow_service.describe_worker_deployment(
+                DescribeWorkerDeploymentRequest(namespace=NAMESPACE, deployment_name=DEPLOYMENT))
+        except RPCError:  # no worker has polled yet
+            return []
+        return sorted(v.deployment_version.build_id for v in d.worker_deployment_info.version_summaries)
+
+    async def test_the_servers_records_of_old_builds_go_once_drained_and_unpolled_never_the_current_or_installed(self):
+        for build in ("never", "kept"):  # workers that polled, never current: one no longer installed, one still is
+            async with make_worker(self.client, self.settings, build=build, activities=[]):
+                for _ in range(50):
+                    if build in await self.versions():
+                        break
+                    await asyncio.sleep(0.2)
+        async with make_worker(self.client, self.settings, build="old", activities=[]):
+            await self.current("old")
+            async with make_worker(self.client, self.settings, build="new", activities=[]):
+                await self.current("new")
+                await asyncio.sleep(0.5)
+            got = await ops.forget_versions(self.client, {"kept"})
+            self.assertIn("old", got.kept)  # just replaced, its worker polling: refused, kept for a later upgrade
+            self.assertNotIn("new", got.deleted + got.kept)  # the current build is never touched
+            deleted = set(got.deleted)
+        for _ in range(60):  # its worker gone: once drained and no longer polled, it goes
+            got = await ops.forget_versions(self.client, {"kept"})
+            deleted |= set(got.deleted)
+            if "old" in deleted:
+                break
+            await asyncio.sleep(1)
+        self.assertEqual(deleted, {"never", "old"})
+        self.assertEqual(await self.versions(), ["kept", "new"])
+        self.assertEqual(await ops.forget_versions(self.client, {"kept"}), ops.Forgotten((), ()))
 
 
 class WaitDrainedTest(unittest.IsolatedAsyncioTestCase):

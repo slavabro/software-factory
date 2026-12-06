@@ -143,6 +143,14 @@ async def cmd_drained(client: Client, settings: EngineSettings, a: argparse.Name
     return 0 if s.may_stop else 1
 
 
+async def cmd_forget_versions(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    """The server's records of old builds deleted (ops.forget_versions); says which, and nothing when none."""
+    got = await ops.forget_versions(client, set(install.installed_builds()))
+    if got.deleted:
+        print(f"deleted {len(got.deleted)} old build version(s) from the server: {', '.join(got.deleted)}")
+    return 0
+
+
 async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
     if a.action == "add":
         res = await ops.add_repo(client, settings, a.path)
@@ -468,6 +476,7 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("build-id", help="this checkout's Build ID")
     c = sub.add_parser("set-current", help="route new runs to a Build ID")
     c.add_argument("--build-id")
+    sub.add_parser("forget-versions", help="delete the server's records of drained builds no longer installed")
     d = sub.add_parser("drained", help="exit 0 once nothing open is pinned to a Build ID")
     d.add_argument("--build-id", required=True)
     d.add_argument("--wait", type=float, default=0.0, metavar="SECONDS",
@@ -477,7 +486,8 @@ def parser() -> argparse.ArgumentParser:
 
 COMMANDS: dict[str, Command] = {
     "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
-    "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained, "repo": cmd_repo,
+    "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained,
+    "forget-versions": cmd_forget_versions, "repo": cmd_repo,
     "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "act": cmd_task, "get": cmd_table, "do": cmd_table,
 }
 

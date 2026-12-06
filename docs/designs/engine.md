@@ -184,13 +184,20 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
 - **Upgrade** (`factory engine upgrade`, run by the self-update when the Build ID changes), in this order: start a
   worker on the new Build ID next to the old one; set it **Current** in Worker Deployment `factory-engine`; restart
   the desk's service onto it (so no build is deleted from under the desk); reconcile, which moves the engine's upkeep
-  onto it (below); retire each old build nothing open is pinned to; delete the old stores' files (below). This is the
+  onto it (below); retire each old build nothing open is pinned to; delete the server's records of old builds
+  (below); delete the old stores' files (below). This is the
   rainbow deployment Worker Versioning requires (rolling replacement isn't supported).
 - **Retire:** a build may stop once it isn't Current and no open run is pinned to it, counted at that moment from the
   server's visibility (`ops.build_status`; the server's own drainage status is re-checked only every few minutes, so
   it is not used). Its worker is stopped and its directory and worker log deleted. A build only the engine's upkeep
   still holds is waited for, at most 11 minutes (a scheduled pass's longest); a build a person's or a flow's run is
   pinned to is kept, and retired at the first upgrade after that run ends (runs are bounded by their steps' budgets).
+- **The server forgets old builds** (`factory engine forget-versions`, `ops.forget_versions`, run by upgrade after
+  retire): every version of Worker Deployment `factory-engine` that is neither Current nor installed on this machine,
+  drained (or never Current) and with no run pinned to it is deleted from the server. The server refuses a version
+  whose worker still polls (it remembers a stopped worker's polls for a few minutes) or whose drainage it hasn't
+  re-checked yet; that one is kept and goes at a later upgrade, so a build retired now leaves the server at the next.
+  Upgrade's output names the versions deleted.
 - **Upkeep moves to the new build.** The engine's own upkeep is never a person's run nor a flow's, so it never keeps
   an old build alive. `engine/workflows/__init__.py` owns the list (`UPKEEP`): the feeds (`FeedWorkflow`) and the
   scheduled passes (`CiControl`, `DeliveryControl`, `EventPoll`, `TestServerSweep`). An entity that runs on (a

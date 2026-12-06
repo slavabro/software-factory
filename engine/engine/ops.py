@@ -27,10 +27,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from temporalio.api.enums.v1 import WorkerDeploymentVersionStatus, WorkflowExecutionStatus
+from temporalio.api.enums.v1 import VersionDrainageStatus, WorkerDeploymentVersionStatus, WorkflowExecutionStatus
 from temporalio.api.enums.v1 import TaskQueueType
 from temporalio.api.taskqueue.v1 import TaskQueue
 from temporalio.api.workflowservice.v1 import (
+    DeleteWorkerDeploymentVersionRequest,
     DescribeTaskQueueRequest,
     DescribeWorkerDeploymentRequest,
     DescribeWorkerDeploymentVersionRequest,
@@ -354,6 +355,50 @@ async def current_version(client: Client) -> str | None:
         raise
     routing = resp.worker_deployment_info.routing_config
     return routing.current_deployment_version.build_id or None
+
+
+@dataclass(frozen=True)
+class Forgotten:
+    deleted: tuple[str, ...]  # the builds whose version the server no longer keeps
+    kept: tuple[str, ...]  # old builds it still keeps: still polled (a worker stopped a moment ago), or not drained
+
+
+async def forget_versions(client: Client, installed: set[str]) -> Forgotten:
+    """Delete from Worker Deployment `factory-engine` the version of every old build: neither current nor installed
+    here (an installed build's worker still runs), drained (the server's word, or never current) with no run pinned
+    to it now. The server refuses one that still has pollers; that one is kept and goes at a later upgrade."""
+    try:
+        resp = await client.workflow_service.describe_worker_deployment(
+            DescribeWorkerDeploymentRequest(namespace=NAMESPACE, deployment_name=DEPLOYMENT))
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:  # no worker has polled yet: nothing recorded
+            return Forgotten((), ())
+        raise
+    info = resp.worker_deployment_info
+    current = info.routing_config.current_deployment_version.build_id
+    deleted, kept = [], []
+    for summary in info.version_summaries:
+        build = summary.deployment_version.build_id
+        if not build or build == current or build in installed:
+            continue
+        drained = summary.drainage_status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_DRAINED
+        never_current = (summary.drainage_status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_UNSPECIFIED
+                         and not summary.HasField("first_activation_time"))
+        if not (drained or never_current) or (await client.count_workflows(pinned_query(build))).count:
+            kept.append(build)
+            continue
+        try:
+            await client.workflow_service.delete_worker_deployment_version(DeleteWorkerDeploymentVersionRequest(
+                namespace=NAMESPACE, deployment_version=summary.deployment_version, identity="factory engine upgrade"))
+        except RPCError as e:
+            if e.status == RPCStatusCode.NOT_FOUND:  # gone meanwhile
+                continue
+            if e.status != RPCStatusCode.FAILED_PRECONDITION:  # pollers, or a drainage it hasn't seen yet
+                raise
+            kept.append(build)
+            continue
+        deleted.append(build)
+    return Forgotten(tuple(deleted), tuple(kept))
 
 
 async def move_upkeep(client: Client) -> list[str]:

@@ -175,7 +175,8 @@ class EngineInstallTest(unittest.TestCase):
              mock.patch.object(engine, "start_desk", lambda build: order.append(f"desk on {build}") or "launchd d"), \
              mock.patch.object(engine, "retire", lambda python, keep: order.append("retire") or []):
             out = engine.deploy()
-        self.assertEqual(order, ["set-current", "desk on b2", "reconcile", "retire"])  # upkeep moved, then retire
+        # upkeep moved, then retire, then the server's records of the retired builds
+        self.assertEqual(order, ["set-current", "desk on b2", "reconcile", "retire", "forget-versions"])
         self.assertIn("desk: launchd d", out)
         self.assertNotIn("", out)  # reconcile said nothing (nothing changed): no empty line
 
@@ -270,7 +271,7 @@ class EngineInstallTest(unittest.TestCase):
                                subprocess.CompletedProcess(a, 0, "", "")), \
              mock.patch.object(engine, "retire", lambda python, keep: order.append("retire") or []):
             out = engine.deploy()
-        self.assertEqual(order, ["set-current", "reconcile", "retire"])
+        self.assertEqual(order, ["set-current", "reconcile", "retire", "forget-versions"])
         self.assertTrue(any(line.startswith("desk: did not start on build b1") for line in out), out)
 
     def test_a_worker_restart_waits_for_launchd_too(self):
@@ -398,13 +399,15 @@ class EngineInstallTest(unittest.TestCase):
              mock.patch.object(engine, "ensure_venv", return_value=self.tmp / "py"), \
              mock.patch.object(engine, "_service_present", return_value=True), \
              mock.patch.object(engine, "current_build", return_value="b1"), \
-             mock.patch.object(engine, "engine_cli", lambda python, *a, capture=False:
-                               subprocess.CompletedProcess(a, 0, "", "")), \
+             mock.patch.object(engine, "engine_cli", lambda python, *a, capture=False: subprocess.CompletedProcess(
+                               a, 0, "deleted 1 old build version(s) from the server: b0\n" if a[0] == "forget-versions"
+                               else "", "")), \
              mock.patch.object(engine, "start_desk", return_value=None), \
              mock.patch.object(engine, "retire", return_value=["retired build b0 (drained)"]), \
              mock.patch.object(engine, "prune_stores", return_value=["deleted old store files: runs.v3.db"]):
             out = engine.deploy()
-        self.assertEqual(out[-2:], ["retired build b0 (drained)", "deleted old store files: runs.v3.db"])
+        self.assertEqual(out[-3:], ["retired build b0 (drained)", "deleted 1 old build version(s) from the server: b0",
+                                    "deleted old store files: runs.v3.db"])
 
     def test_start_starts_the_desk_on_the_current_build(self):
         engine.SHARE.mkdir(parents=True)

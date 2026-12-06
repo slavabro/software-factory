@@ -8,7 +8,8 @@ The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always 
 
     factory engine install [--repo PATH …]   server up, deploy this checkout's build, schedules from config
     factory engine upgrade                    deploy this checkout's build if it is new; move the engine's upkeep
-                                              onto it; retire drained builds; delete old stores' files
+                                              onto it; retire drained builds and the server's records of them;
+                                              delete old stores' files
     factory engine start | stop               the containers, the workers and the desk
     factory engine backup [--to DIR]          one archive: Temporal's databases, the state, engine.toml
     factory engine uninstall [--dry-run] [--to DIR] [--no-backup]
@@ -761,8 +762,8 @@ def _label_present(label: str) -> bool:
 
 def deploy() -> list[str]:
     """This checkout's committed build: snapshot, venv, worker, current, the desk on it; then reconcile (which moves
-    the engine's upkeep onto it), retire the builds nothing open is pinned to, and delete the stores' files no
-    installed build uses."""
+    the engine's upkeep onto it), retire the builds nothing open is pinned to, delete the server's records of drained
+    builds no longer installed, and delete the stores' files no installed build uses."""
     out = []
     build, build_dir = snapshot()
     python = ensure_venv(build_dir)
@@ -787,6 +788,9 @@ def deploy() -> list[str]:
     if said:  # an unchanged schedule says nothing
         out.append(said)
     out += retire(python, keep=build)
+    forget = engine_cli(python, "forget-versions", capture=True)  # the server's records of the builds gone
+    if said := (forget.stdout.strip() or (forget.stderr.strip() if forget.returncode else "")):
+        out.append(said)
     out += prune_stores()
     return out
 
