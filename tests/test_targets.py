@@ -281,6 +281,18 @@ class Busy(unittest.TestCase):
         runlog.start("o/r", "/x", "review", target="task", subject="7")  # by hand: the events' runs don't count
         self.assertIsNone(runlog.busy("o/r", "review", "task", "7", trigger="event"))
 
+    def test_a_retry_of_the_same_workflow_execution_gets_its_own_run_back(self):
+        first = runlog.start("o/r", "", "review", target="task", subject="7", executor="engine", execution="exec-1")
+        again = runlog.start("o/r", "", "review", target="task", subject="7", executor="engine", execution="exec-1")
+        self.assertEqual(again.id, first.id)  # the attempt that died had recorded it: never Busy on itself
+        with self.assertRaises(runlog.Busy) as e:  # another execution on the same task waits
+            runlog.start("o/r", "", "review", target="task", subject="7", executor="engine", execution="exec-2")
+        self.assertEqual(e.exception.stop_command, f"factory engine flow stop {first.id}")
+        mine = runlog.start("o/r", "/x", "notes", target="task", subject="8", executor="session")
+        with self.assertRaises(runlog.Busy) as e:
+            runlog.start("o/r", "/x", "notes", target="task", subject="8", executor="session")
+        self.assertEqual(e.exception.stop_command, f"factory sdlc run stop {mine.id}")
+
     def test_a_run_keeps_what_started_it_and_who_and_a_refused_one_says_why(self):
         run = runlog.start("o/r", "/x", "qa", trigger="schedule", who="factory")
         got = runlog.get(run.id)

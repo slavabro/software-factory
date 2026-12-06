@@ -4,7 +4,9 @@ Nothing here knows one target from another: a new target is its registry entry."
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlencode
 
 from engine.actions import Plan
 from engine.desk.pages import actions, e, flow_url, hidden, layout, link, mark, project_label
@@ -43,6 +45,25 @@ def act_page(p: Plan) -> tuple[str, str]:
     """(the nav entry, the page to go back to): the page that lists the plan's target's flows."""
     target = factory_targets.BY_KEY[p.target]
     return target.page, target.url(p.project)
+
+
+def target_of(fields: Mapping[str, str]) -> factory_targets.Target:
+    """The target an action's fields name a subject of (its data name: `task`, `environment`), else the project."""
+    return next((t for t in factory_targets.TARGETS if t.data and fields.get(t.data, "").strip()),
+                factory_targets.PROJECT)
+
+
+def default_back(project: str, fields: Mapping[str, str]) -> str:
+    """Where an action's pages go back to before its plan is known: the Desk page it came from, else the page of
+    the target its fields name."""
+    back = fields.get("back", "")
+    return back if back.startswith("/") and not back.startswith("//") else target_of(fields).url(project)
+
+
+def with_query(url: str, params: Mapping[str, str]) -> str:
+    """`url` with `params` added to its query (a `?` or a `&`, whichever it needs), its #fragment dropped."""
+    base = url.split("#")[0]
+    return base + ("&" if "?" in base else "?") + urlencode(params)
 
 
 def act_back(p: Plan, back: str) -> str:

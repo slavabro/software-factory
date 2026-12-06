@@ -44,6 +44,7 @@ FLOWS = {
                              {"event": "rollout.failed", "on": "environment"}]},
     "nightly": {"name": "Nightly", "runs_in": ["engine"], "steps": APPROVE,
                 "triggers": [{"schedule": "0 6 * * 1", "on": "environment", "environments": ["staging"]}]},
+    "tidy": {"name": "Tidy", "runs_in": ["engine"], "steps": APPROVE, "triggers": [{"manual": True}]},
     "watch": {"name": "Watch", "runs_in": ["engine"], "steps": [{"id": "look", "block": "repo:look"}],
               "triggers": [{"event": "rollout.failed", "on": "environment"}]},
     "careful": {"name": "Careful restart", "runs_in": ["engine"], "steps": APPROVE,
@@ -57,6 +58,7 @@ ACTIONS = {  # environment actions, beside the catalog's own
     "env.deploy": {"name": "Deploy", "does": "asks for a release", "on": "environment", "flow": "careful",
                    "needs": "request"},
     "env.probe": {"name": "Probe", "does": "looks at it", "on": "environment", "flow": "probe"},
+    "proj.tidy": {"name": "Tidy", "does": "tidies the project", "on": "project", "flow": "tidy"},
 }
 
 
@@ -249,6 +251,41 @@ class StartTest(Base):
         self.assertEqual(sorted(got), ["restart", "watch"])
         self.assertEqual((got["watch"].who, got["watch"].person, got["watch"].subject),
                          ("token:ops", True, "production"))
+
+
+class ConfirmTest(Base):
+    """The Desk's confirm page and its way back, for any target: the page its target names, never one target's."""
+
+    def desk(self, settings: EngineSettings) -> Any:
+        from engine.desk import repos
+        from engine.desk.server import Desk
+
+        desk = Desk(load_settings=lambda: settings, github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        return desk
+
+    def test_an_environments_and_the_projects_act_go_back_to_their_targets_pages(self):
+        from engine.desk import act_pages
+
+        settings = self.settings()
+        desk = self.desk(settings)
+        page = desk.confirm({"action": "act", "project": PROJECT, "act": "env.restart", "environment": "production"},
+                            settings, "f").body
+        self.assertIn("Restart: production?", page)
+        self.assertIn('name="environment" value="production"', page)
+        self.assertIn('value="/production/project?project=local%2Fdemo"', page)  # back: the target's page
+        page = desk.confirm({"action": "act", "project": PROJECT, "act": "proj.tidy"}, settings, "f").body
+        self.assertIn('value="/projects"', page)
+        refused = desk.confirm({"action": "act", "project": PROJECT, "act": "nope", "environment": "production"},
+                               settings, "f")
+        self.assertEqual(refused.status, 409)
+        self.assertIn("/production/project?project=local%2Fdemo", refused.body)  # the error goes back there too
+        plan = actions.plan(settings, PROJECT, "proj.tidy")
+        acted = actions.Acted(plan=plan, workflow_id="w")
+        self.assertEqual(desk.after("act", {"back": ""}, acted, settings),
+                         "/projects?" + "done=act&flow_name=Tidy&what=Tidy")  # a `?`, not a bare `&`
+        self.assertEqual(act_pages.with_query("/backlog?project=x#c", {"done": "act"}),
+                         "/backlog?project=x&done=act")
 
 
 class PromptTest(unittest.TestCase):

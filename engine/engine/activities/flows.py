@@ -129,7 +129,8 @@ class FlowActivities:
                 run = runlog.start(ref.project_id, "", ref.process, target=inp.target, subject=inp.subject,
                                    who=inp.who, session="", executor="engine", billing="plan", event=inp.event,
                                    data=inp.data, depth=inp.depth, workflow=activity.info().workflow_id,
-                                   trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person)
+                                   trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
+                                   execution=activity.info().workflow_run_id)
             except runlog.Busy as e:
                 return FlowStart(ok=False, reason=str(e))
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run

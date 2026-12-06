@@ -1,6 +1,6 @@
 kind = "script"
 name = "Publish the release"
-does = "Waits for the run's PR to merge (45 minutes by default; the `wait_minutes` input), then creates the release on the default branch with the `notes` input as its text, or replaces the notes of the one that exists. The tag is the `tag` input, else the run's task."
+does = "Waits for the run's PR to merge (45 minutes by default; the `wait_minutes` input), then creates the release on the default branch with the `notes` input as its text, or replaces the notes of the one that exists. The tag is the `tag` input, else the run's data `tag` (`--data tag=v1.4.0` when it starts)."
 run = ["factory step publish-release"]
 runs_in = ["session", "engine"]
 takes = ["notes"]

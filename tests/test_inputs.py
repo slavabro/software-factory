@@ -154,7 +154,7 @@ class Inputs(unittest.TestCase):
         self.assertIn("step `write`: inputs.early: `check` is not an earlier step", "\n".join(self.problems(later)))
 
     def test_a_steps_inputs_reach_it_as_files_and_text_and_a_check_reads_what_the_writer_kept(self):
-        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2")
+        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="1.2", data={"tag": "v1.2.0"})
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "write")
             self.assertTrue(began["ok"], began)
@@ -163,6 +163,7 @@ class Inputs(unittest.TestCase):
             folder = flow.inputs_folder(run.id, "write", 1)
             self.assertIn("## Highlights", (folder / "release-notes.md").read_text())
             self.assertIn("- Acts on: task 1.2", (folder / "task.md").read_text())
+            self.assertIn("- tag: v1.2.0", (folder / "task.md").read_text())  # a run by hand shows what it was given
             (Path(began["out"]) / "notes.md").write_text(NOTES.replace("## Highlights\n\nExport to CSV.\n", ""))
             self.assertTrue(flow.end(p, run.id, "write", "ok")["ok"])
             done = flow.execute(p, run.id, "check")

@@ -1532,7 +1532,7 @@ class FlowRunNow:
     step: str  # the open step's name; "" between steps
     waits_for_you: bool
     since: str  # ISO time the open step began, else the run's start
-    who: str = ""  # who started it: desk, cli, token:<name>, engine (a trigger)
+    who: str = ""  # who started it: desk, cli, token:<name>, factory (a schedule, an event no person sent)
     held: str = ""  # what holds it besides a step (runlog.HOLDS): "spend" while it waits for the spend switch
 
 

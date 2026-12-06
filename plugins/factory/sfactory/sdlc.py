@@ -1284,7 +1284,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                                        who="cli", person=True, session=args.session, executor="session",
                                        billing=args.billing, data=run_data(args.data))
                 except runlog.Busy as e:
-                    raise flow.FlowError(f"{e} (`factory sdlc run stop {e.run.id}` ends it)") from None
+                    raise flow.FlowError(f"{e} (`{e.stop_command}` ends it)") from None
                 out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
             return 0
         run = runlog.get(args.run)

@@ -23,7 +23,7 @@ links. The kept files themselves live in the output folders beside this file.
 
 A run acts on a subject of a target (sfactory/targets.py): `target` "task" and `subject` "F-12", `target`
 "environment" and `subject` "production", or `target` "project" and no subject. `who` started it: the action log's
-principal (desk, cli, token:<name>), or `engine` for a trigger (a schedule, an event). No migrations: each schema has
+principal (desk, cli, token:<name>), or `factory` for a schedule or an event no person sent. No migrations: each schema has
 its own file, named by its version, so code of another schema (an older build still running the runs pinned to it, a
 session's CLI not yet upgraded) keeps its own file untouched, and nothing reads across versions.
 """
@@ -45,7 +45,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
     subject TEXT, who TEXT, session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT,
     event TEXT DEFAULT '', data TEXT DEFAULT '{}', depth INTEGER DEFAULT 0, workflow TEXT DEFAULT '',
-    held TEXT DEFAULT '', trigger TEXT DEFAULT 'manual', person INTEGER DEFAULT 0, says TEXT DEFAULT '');
+    held TEXT DEFAULT '', trigger TEXT DEFAULT 'manual', person INTEGER DEFAULT 0, says TEXT DEFAULT '',
+    execution TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
 CREATE INDEX IF NOT EXISTS runs_subject ON runs(project, target, subject);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
@@ -117,6 +118,7 @@ class Run:
     trigger: str = "manual"  # what started it: manual, schedule, event
     person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
     says: str = ""  # why it ended without its steps (refused at its start: "the spend switch is off")
+    execution: str = ""  # the engine's workflow execution that started it (Temporal's run id): a retry finds it
     steps: list[StepRow] = field(default_factory=list)
 
     @property
@@ -152,7 +154,7 @@ def connect() -> sqlite3.Connection:
 
 
 RUN_FIELDS = ("id", "project", "root", "process", "target", "subject", "who", "session", "executor", "billing",
-              "started", "ended", "result", "event", "data", "depth", "workflow", "held", "trigger", "person", "says")
+              "started", "ended", "result", "event", "data", "depth", "workflow", "held", "trigger", "person", "says", "execution")
 TRIGGERS = ("manual", "schedule", "event")
 RUN_COLUMNS = ", ".join(RUN_FIELDS)
 
@@ -161,7 +163,8 @@ def _load(con: sqlite3.Connection, row: tuple) -> Run:
     got = dict(zip(RUN_FIELDS, row))
     run = Run(**{**got, "data": json.loads(got["data"] or "{}"), "depth": int(got["depth"] or 0),
                  "workflow": got["workflow"] or "", "held": got["held"] or "", "trigger": got["trigger"] or "manual",
-                 "person": bool(got["person"]), "says": got["says"] or ""})
+                 "person": bool(got["person"]), "says": got["says"] or "",
+                 "execution": got["execution"] or ""})
     run.steps = [StepRow(*r[:7], auto=bool(r[7])) for r in con.execute(
         "SELECT seq, step, attempt, begun, ended, result, model, auto FROM steps WHERE run=? ORDER BY seq", (run.id,))]
     return run
@@ -191,6 +194,12 @@ class Busy(RunLogError):
         super().__init__(f"{open_run.process} is still running{on} ({open_run.id}): it finishes first")
         self.run = open_run
 
+    @property
+    def stop_command(self) -> str:
+        """How to end the run that keeps this one back: an engine run in the engine, a session's in a session."""
+        return (f"factory engine flow stop {self.run.id}" if self.run.executor == "engine"
+                else f"factory sdlc run stop {self.run.id}")
+
 
 def _busy(con: sqlite3.Connection, project: str, process: str, target: str, subject: str) -> Run | None:
     from . import targets
@@ -218,18 +227,24 @@ def busy(project: str, process: str, target: str, subject: str, trigger: str = "
 def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
           session: str = "", executor: str = "session", billing: str = "plan", event: str = "",
           data: dict[str, str] | None = None, depth: int = 0, workflow: str = "", trigger: str = "manual",
-          person: bool = False) -> Run:
-    """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back."""
+          person: bool = False, execution: str = "") -> Run:
+    """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back. An
+    engine start names its workflow `execution`: started again by a retry of the same execution (an attempt that
+    died after it recorded the run), it gets that run back, never Busy on itself."""
     if billing not in BILLING:
         raise RunLogError(f"billing is one of {', '.join(BILLING)}")
     if trigger not in TRIGGERS:
         raise RunLogError(f"trigger is one of {', '.join(TRIGGERS)}")
     run = _new(project, root, process, target=target, subject=subject, who=who, session=session, executor=executor,
                billing=billing, event=event, data=data, depth=depth, workflow=workflow, trigger=trigger,
-               person=person)
+               person=person, execution=execution)
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")  # the check and the insert hold the write lock together
+        if execution and (row := con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE execution=? AND ended IS NULL",
+                                             (execution,)).fetchone()):
+            con.execute("ROLLBACK")
+            return _load(con, row)  # this execution's own run, recorded by an attempt that didn't return
         if trigger != "event" and (holder := _busy(con, project, process, run.target, subject)):
             con.execute("ROLLBACK")
             raise Busy(holder)

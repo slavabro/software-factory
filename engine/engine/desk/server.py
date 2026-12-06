@@ -722,14 +722,12 @@ class Desk:
                                                          args.get("order", ""), form))
         if action == "act":
             project_id = args.get("project", "")
-            task = args.get("task", "")
-            back = args.get("back", "") or backlog_pages.backlog_url(project_id, {"task": task} if task else {})
+            back = act_pages.default_back(project_id, args)  # the target's page (sfactory/targets.py), or where from
             try:
                 made = actions.plan(settings, project_id, args.get("act", ""), api.subject_of(args),
                                     args.get("flow", ""), {k[3:]: v for k, v in args.items() if k.startswith("in.")})
             except (ops.OpError, api.Refused) as e:
-                return Response(409, pages.error_page(settings, "Not possible", str(e), backlog_pages.backlog_url(
-                    project_id)))
+                return Response(409, pages.error_page(settings, "Not possible", str(e), back))
             return Response(200, act_pages.confirm_act(settings, made, form, act_pages.act_back(made, back)))
         if action == "tasks-settings":
             project_id = args.get("project", "")
@@ -874,7 +872,7 @@ class Desk:
             p = result.plan
             back = act_pages.act_back(p, f.get("back", ""))
             what = p.action_name + (f" {factory_targets.BY_KEY[p.target].display(p.subject)}" if p.subject else "")
-            return back.split("#")[0] + "&" + urlencode({"done": "act", "flow_name": p.flow_name, "what": what})
+            return act_pages.with_query(back, {"done": "act", "flow_name": p.flow_name, "what": what})
         if action == "task-sync":
             back = backlog_pages.settings_url(project) if f.get("full") else backlog_pages.backlog_url(project)
             return back + "&" + urlencode({"done": "task-sync"})
