@@ -16,7 +16,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import bindings, config, flow, runlog, sdlc, targets  # noqa: E402
+from sfactory import bindings, config, flow, runlog, sdlc, stores, targets  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_backlog import TASKS_TOML, task  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
@@ -344,12 +344,12 @@ class RunLog(unittest.TestCase):
         before = old.read_bytes()
         with mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(state)}):
             os.environ.pop("FACTORY_RUNS_DB")
-            self.assertEqual(runlog.db_path(), state / f"runs.v{runlog.SCHEMA_VERSION}.db")
+            self.assertEqual(runlog.db_path(), state / stores.BY_NAME["runs"].file)
             run = runlog.start("o/r", "/x", "qa")
             self.assertEqual([r.id for r in runlog.recent()], [run.id])
         self.assertEqual(old.read_bytes(), before)  # never renamed, read or written
         self.assertEqual(sorted(p.name for p in state.iterdir() if p.name.startswith("runs.") and
-                                p.suffix == ".db"), ["runs.db", f"runs.v{runlog.SCHEMA_VERSION}.db"])
+                                p.suffix == ".db"), ["runs.db", stores.BY_NAME["runs"].file])
         con = sqlite3.connect(old)
         self.assertEqual(con.execute("SELECT id, task FROM runs").fetchall(), [("old", "T-1")])
         con.close()

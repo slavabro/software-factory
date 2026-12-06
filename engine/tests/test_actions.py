@@ -17,7 +17,7 @@ from typing import Any
 
 from engine import actions, ops, tokens
 from engine.activities import flows as flow_acts
-from engine.factory import install, runlog, sdlc
+from engine.factory import install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef
 from engine.settings import EngineSettings
 from tests.repo_fixture import git
@@ -319,7 +319,7 @@ class TokenKindTest(unittest.TestCase):
             other.write_bytes(b"not this schema's")
             token = tokens.make(settings, "laptop", "read", "person")
             self.assertEqual(sorted(p.name for p in Path(tmp).glob("api*.db")),
-                             ["api.db", f"api.v{tokens.SCHEMA_VERSION}.db"])
+                             ["api.db", stores.BY_NAME["api"].file])
             self.assertEqual(other.read_bytes(), b"not this schema's")
             self.assertEqual(tokens.check(settings, token).kind, "person")
 

@@ -160,7 +160,6 @@ class Config:
     verify: list[str] = field(default_factory=lambda: ["make ci"])  # proves the code still works
     # Tasks: "factory" = the factory's task system (docs/tasks/, `factory task`); "commands" = new/exists below.
     tasks_system: str = "factory"
-    tasks_legacy_duplicate_ids: list[str] = field(default_factory=list)  # IDs that shipped twice before IDs were checked
     tasks_id_pattern: str = TASK_ID_PATTERNS["factory"]  # a task reference in prose (regex); default per system
     # With system = "commands". Placeholders are shell-quoted by `factory task …`: {title} {body_file} {priority} {query}.
     new_task: str = "gh issue create --title {title} --body-file {body_file}"
@@ -198,7 +197,7 @@ class ConfigError(ValueError):
 SECTIONS = {
     "repo": {"default_branch"},
     "verify": {"commands"},
-    "tasks": {"system", "new", "exists", "legacy_duplicate_ids", "id_pattern"},
+    "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
               "model_args"},
@@ -347,7 +346,6 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.tasks_system = str(tasks.get("system", "commands" if {"new", "exists"} & set(tasks) else cfg.tasks_system))
     if cfg.tasks_system not in ("factory", "commands"):
         raise ConfigError(f'{path}: tasks.system must be "factory" or "commands", got "{cfg.tasks_system}"')
-    cfg.tasks_legacy_duplicate_ids = [str(i) for i in tasks.get("legacy_duplicate_ids", [])]
     cfg.tasks_id_pattern = str(tasks.get("id_pattern", TASK_ID_PATTERNS[cfg.tasks_system]))
     cfg.new_task = str(tasks.get("new", cfg.new_task))
     cfg.task_exists = str(tasks.get("exists", cfg.task_exists))

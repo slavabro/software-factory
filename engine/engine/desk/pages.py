@@ -691,10 +691,16 @@ def build_rows(live: Live) -> str:
             state = mark("current") + ' <span class="note">new runs go here</span>'
         elif server is None:
             state = mark("unknown") + ' <span class="note">the server could not say</span>'
-        elif server.drainage == "drained" or (server.never_current and not server.current):
+        elif server.may_stop:
             state = mark("drained") + ' <span class="note">nothing open on it; retired at the next upgrade</span>'
+        elif server.settling:
+            state = mark("draining") + ' <span class="note">replaced moments ago; retired at the next upgrade</span>'
+        elif server.held_by_upkeep:
+            state = mark("draining") + (' <span class="note">only the engine\'s upkeep is on it; it moves off at the '
+                                        'next upgrade</span>')
         else:
-            state = mark("draining") + ' <span class="note">its open runs finish on it, then it is retired</span>'
+            state = mark("draining") + (f' <span class="note">{e(plural(server.pinned, "open run"))} pinned to it finish '
+                                        'on it, then it is retired</span>')
         if live.pollers is None:
             worker = f"worker: {unread(live.pollers_error)}"
         else:

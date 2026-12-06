@@ -27,12 +27,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from temporalio.api.enums.v1 import VersionDrainageStatus, WorkerDeploymentVersionStatus
+from temporalio.api.enums.v1 import VersionDrainageStatus, WorkerDeploymentVersionStatus, WorkflowExecutionStatus
 from temporalio.api.enums.v1 import TaskQueueType
+from temporalio.api.common.v1 import WorkflowExecution
 from temporalio.api.taskqueue.v1 import TaskQueue
 from temporalio.api.workflowservice.v1 import (
+    DeleteWorkerDeploymentVersionRequest,
     DescribeTaskQueueRequest,
+    DescribeWorkerDeploymentRequest,
     DescribeWorkerDeploymentVersionRequest,
+    DescribeWorkflowExecutionRequest,
     SetWorkerDeploymentCurrentVersionRequest,
 )
 from temporalio.client import Client
@@ -131,13 +135,24 @@ class BuildStatus:
     build_id: str
     known: bool  # the server has seen a worker of this build
     current: bool
-    drainage: str  # the server's word: draining, drained, unspecified
-    never_current: bool
+    pinned: int = 0  # open runs pinned to it, counted now (the server's own drainage status lags by minutes)
+    upkeep: int = 0  # how many of those are the engine's own upkeep (workflows.UPKEEP), which a deploy moves off it
+    settled: bool = True  # not replaced so lately that the count may miss a run (VISIBILITY_GRACE)
 
     @property
     def may_stop(self) -> bool:
-        """Its worker may stop: not current, and drained, never routed to, or unknown to the server."""
-        return not self.known or (not self.current and (self.drainage == "drained" or self.never_current))
+        """Its worker may stop: unknown to the server, or not current, settled, with nothing open pinned to it."""
+        return not self.known or (not self.current and not self.pinned and self.settled)
+
+    @property
+    def settling(self) -> bool:
+        """Nothing counted on it, but replaced too lately to trust that yet: free within VISIBILITY_GRACE."""
+        return self.known and not self.current and not self.pinned and not self.settled
+
+    @property
+    def held_by_upkeep(self) -> bool:
+        """Only the engine's upkeep keeps it: it will be free within minutes (a feed moves, a pass ends)."""
+        return self.known and not self.current and self.pinned > 0 and self.pinned == self.upkeep
 
 
 @dataclass(frozen=True)
@@ -290,7 +305,37 @@ async def pollers(client: Client) -> dict[str, datetime]:
     return out
 
 
-async def build_status(client: Client, build: str) -> BuildStatus:
+def _upkeep_types() -> str:
+    from engine.workflows import UPKEEP  # the workflows import the sandbox's passthroughs: only when asked
+
+    return ", ".join(f"'{w.__name__}'" for w in UPKEEP)
+
+
+# A run is open in every status but these; each status the server knows that is not one of them (Running, Paused,
+# and whatever a later server adds) counts as open, so it holds its build.
+CLOSED = ("Completed", "Failed", "Canceled", "Terminated", "ContinuedAsNew", "TimedOut")
+
+
+def pinned_query(build: str) -> str:
+    """The open runs pinned to `build`, in Temporal's visibility query language."""
+    still_open = " AND ".join(f"ExecutionStatus != '{s}'" for s in CLOSED)
+    return (f"TemporalWorkerDeploymentVersion = '{DEPLOYMENT}:{build}' AND TemporalWorkflowVersioningBehavior = 'Pinned'"
+            f" AND {still_open}")
+
+
+VISIBILITY_GRACE = 180.0  # seconds after a build stops being current before a count of runs pinned to it is trusted:
+# the server's visibility can lag what was just started on it (the server's own drainage check waits as long)
+
+
+def upkeep_patience() -> float:
+    """Seconds a deploy waits for the engine's upkeep to leave old builds: its longest run (workflows.UPKEEP_LONGEST,
+    from each upkeep workflow's own activity timeouts) and a minute."""
+    from engine.workflows import UPKEEP_LONGEST
+
+    return UPKEEP_LONGEST.total_seconds() + 60
+
+
+async def build_status(client: Client, build: str, grace: float = VISIBILITY_GRACE) -> BuildStatus:
     version = WorkerDeploymentVersion(deployment_name=DEPLOYMENT, build_id=build)
     try:
         resp = await client.workflow_service.describe_worker_deployment_version(
@@ -298,18 +343,124 @@ async def build_status(client: Client, build: str) -> BuildStatus:
         )
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
-            return BuildStatus(build, known=False, current=False, drainage="unknown", never_current=True)
+            return BuildStatus(build, known=False, current=False)
         raise
     info = resp.worker_deployment_version_info
-    status = info.drainage_info.status
-    return BuildStatus(
-        build,
-        known=True,
-        current=info.status == WorkerDeploymentVersionStatus.WORKER_DEPLOYMENT_VERSION_STATUS_CURRENT,
-        drainage=VersionDrainageStatus.Name(status).removeprefix("VERSION_DRAINAGE_STATUS_").lower(),
-        never_current=status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_UNSPECIFIED
-        and not info.HasField("current_since_time"),
-    )
+    current = info.status == WorkerDeploymentVersionStatus.WORKER_DEPLOYMENT_VERSION_STATUS_CURRENT
+    settled = True
+    changed = [getattr(info, f) for f in ("routing_changed_time", "last_deactivation_time") if info.HasField(f)]
+    if not current and changed:  # its routing last changed then: when it stopped being current
+        latest = max(t.ToDatetime(tzinfo=timezone.utc) for t in changed)
+        settled = (datetime.now(timezone.utc) - latest).total_seconds() >= grace
+    query = pinned_query(build)
+    pinned = (await client.count_workflows(query)).count
+    upkeep = (await client.count_workflows(f"{query} AND WorkflowType IN ({_upkeep_types()})")).count if pinned else 0
+    return BuildStatus(build, known=True, current=current, pinned=pinned, upkeep=upkeep, settled=settled)
+
+
+async def wait_drained(client: Client, builds: list[str], patience: float | None = None, every: float = 2.0,
+                       grace: float = VISIBILITY_GRACE) -> dict[str, BuildStatus]:
+    """Each build's status, all asked at once against one deadline (`patience` seconds; by default
+    upkeep_patience()): a build is waited for while only the engine's upkeep holds it or it was replaced too lately for
+    its count to be trusted, and answered at once when it may stop or a person's or a flow's run holds it (which ends
+    when it ends)."""
+    deadline = time.monotonic() + (upkeep_patience() if patience is None else patience)
+
+    async def one(build: str) -> BuildStatus:
+        while True:
+            status = await build_status(client, build, grace)
+            if not (status.held_by_upkeep or status.settling) or time.monotonic() >= deadline:
+                return status
+            await asyncio.sleep(every)
+
+    got = await asyncio.gather(*(one(b) for b in builds))
+    return dict(zip(builds, got))
+
+
+async def current_version(client: Client) -> str | None:
+    """The build new runs go to, as the server has it (None before the first is set)."""
+    try:
+        resp = await client.workflow_service.describe_worker_deployment(
+            DescribeWorkerDeploymentRequest(namespace=NAMESPACE, deployment_name=DEPLOYMENT))
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            return None
+        raise
+    routing = resp.worker_deployment_info.routing_config
+    return routing.current_deployment_version.build_id or None
+
+
+@dataclass(frozen=True)
+class Forgotten:
+    deleted: tuple[str, ...]  # the builds whose version the server no longer keeps
+    kept: tuple[str, ...]  # old builds it still keeps: still polled (a worker stopped a moment ago), or not drained
+
+
+async def forget_versions(client: Client, installed: set[str]) -> Forgotten:
+    """Delete from Worker Deployment `factory-engine` the version of every old build: neither current nor installed
+    here (an installed build's worker still runs), drained (the server's word, or never current) with no run pinned
+    to it now. The server refuses one that still has pollers; that one is kept and goes at a later upgrade."""
+    try:
+        resp = await client.workflow_service.describe_worker_deployment(
+            DescribeWorkerDeploymentRequest(namespace=NAMESPACE, deployment_name=DEPLOYMENT))
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:  # no worker has polled yet: nothing recorded
+            return Forgotten((), ())
+        raise
+    info = resp.worker_deployment_info
+    current = info.routing_config.current_deployment_version.build_id
+    deleted, kept = [], []
+    for summary in info.version_summaries:
+        build = summary.deployment_version.build_id
+        if not build or build == current or build in installed:
+            continue
+        drained = summary.drainage_status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_DRAINED
+        never_current = (summary.drainage_status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_UNSPECIFIED
+                         and not summary.HasField("first_activation_time"))
+        if not (drained or never_current) or (await client.count_workflows(pinned_query(build))).count:
+            kept.append(build)
+            continue
+        try:
+            await client.workflow_service.delete_worker_deployment_version(DeleteWorkerDeploymentVersionRequest(
+                namespace=NAMESPACE, deployment_version=summary.deployment_version, identity="factory engine upgrade"))
+        except RPCError as e:
+            if e.status == RPCStatusCode.NOT_FOUND:  # gone meanwhile
+                continue
+            if e.status != RPCStatusCode.FAILED_PRECONDITION:  # pollers, or a drainage it hasn't seen yet
+                raise
+            kept.append(build)
+            continue
+        deleted.append(build)
+    return Forgotten(tuple(deleted), tuple(kept))
+
+
+async def move_upkeep(client: Client) -> list[str]:
+    """Each open upkeep run on a build other than the current one that can move (workflows.MOVES) is told to: it
+    continues as new onto the current build. A scheduled pass is left to end; the next starts on the new build.
+    Says which it told."""
+    from engine.workflows import MOVE, MOVES
+
+    current = await current_version(client)
+    if current is None:
+        return []
+    names = ", ".join(f"'{w.__name__}'" for w in MOVES)
+    said = []
+    async for wf in client.list_workflows(f"WorkflowType IN ({names}) AND ExecutionStatus = 'Running'"):
+        handle = client.get_workflow_handle(wf.id, run_id=wf.run_id)
+        try:  # a listing doesn't carry the build: its description does (raw: the SDK's can't name every status)
+            info = (await client.workflow_service.describe_workflow_execution(DescribeWorkflowExecutionRequest(
+                namespace=NAMESPACE, execution=WorkflowExecution(workflow_id=wf.id, run_id=wf.run_id)))
+                    ).workflow_execution_info
+            build = info.versioning_info.deployment_version.build_id
+            if not build or build == current or info.status != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
+                continue
+            await handle.signal(MOVE)
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:  # ended meanwhile: nothing to move
+                raise
+            continue
+        said.append(f"moving {wf.id} from build {build} to {current}")
+    return said
 
 
 def _installed() -> tuple[str | None, list[tuple[str, str]]]:
@@ -389,7 +540,8 @@ async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") 
 
     report = await schedules.reconcile(client, settings)
     report += await backlog.ensure_feeds(client, settings)  # a feed for every project with a tracker, like schedules
-    changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed "))]
+    report += await move_upkeep(client)  # every upkeep run on the current build: none keeps an old one alive
+    changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed ", "moving "))]
     if changed:
         log_action(settings, who, "reconcile", "schedules", None, changed)
     return report

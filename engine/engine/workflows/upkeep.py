@@ -12,11 +12,16 @@ with workflow.unsafe.imports_passed_through():
     from engine.models import SweepResult
 
 
+PASS = timedelta(minutes=5)  # its one activity's time
+TRIES = 1
+LONGEST = PASS * TRIES  # the longest a run stays open (UPKEEP_LONGEST)
+
+
 @workflow.defn(name="TestServerSweep", versioning_behavior=VersioningBehavior.PINNED)
 class TestServerSweep:
     @workflow.run
     async def run(self) -> SweepResult:
         result: SweepResult = await workflow.execute_activity(
-            "sweep_test_servers", result_type=SweepResult, start_to_close_timeout=timedelta(minutes=5),
-            retry_policy=RetryPolicy(maximum_attempts=1), summary="Stop test servers whose test run is gone")
+            "sweep_test_servers", result_type=SweepResult, start_to_close_timeout=PASS,
+            retry_policy=RetryPolicy(maximum_attempts=TRIES), summary="Stop test servers whose test run is gone")
         return result

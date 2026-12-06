@@ -2,7 +2,7 @@
 
 Issued by the control plane, each with a name (what it is for: a laptop, a script, a machine) and a scope: `read`,
 `act` (read and act) or `machine` (only its own reports and work, step 4). Stored only as a hash in
-`<state>/api.v<SCHEMA_VERSION>.db`: the token itself is shown once, when it is made, and never again. Every action
+`<state>/api.v<N>.db` (its name and version: sfactory/stores.py): the token itself is shown once, when it is made, and never again. Every action
 records the token's name as who. No migrations: each schema has its own file, named by its version, and nothing reads
 across versions.
 
@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from engine.factory import stores
 from engine.settings import EngineSettings
 
 SCOPES = {"read": "reads everything", "act": "reads and acts, as a person at the Desk would",
@@ -31,7 +32,6 @@ KINDS = {"person": "a person's: what it starts, a person started", "script": "a 
          "machine": "a joined machine's own"}
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 PREFIX = "sft_"  # recognisable in a leak scan, never a secret by itself
-SCHEMA_VERSION = 1  # the store's file name: api.v<SCHEMA_VERSION>.db
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
                                    kind TEXT NOT NULL, made_at TEXT NOT NULL, used_at TEXT);
@@ -68,7 +68,8 @@ def _hash(token: str) -> str:
 
 
 def db_path(settings: EngineSettings) -> Path:
-    return settings.state / f"api.v{SCHEMA_VERSION}.db"
+    path: Path = stores.path(settings.state, "api")
+    return path
 
 
 @contextmanager

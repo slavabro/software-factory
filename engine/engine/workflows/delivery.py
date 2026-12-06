@@ -12,11 +12,16 @@ with workflow.unsafe.imports_passed_through():
     from engine.models import DeliveryResult
 
 
+PASS = timedelta(minutes=5)  # its one activity's time
+TRIES = 1
+LONGEST = PASS * TRIES  # the longest a run stays open (UPKEEP_LONGEST)
+
+
 @workflow.defn(name="DeliveryControl", versioning_behavior=VersioningBehavior.PINNED)
 class DeliveryControl:
     @workflow.run
     async def run(self) -> DeliveryResult:
         result: DeliveryResult = await workflow.execute_activity(
-            "delivery_control", result_type=DeliveryResult, start_to_close_timeout=timedelta(minutes=5),
-            retry_policy=RetryPolicy(maximum_attempts=1), summary="Delivery: ship each environment's next release")
+            "delivery_control", result_type=DeliveryResult, start_to_close_timeout=PASS,
+            retry_policy=RetryPolicy(maximum_attempts=TRIES), summary="Delivery: ship each environment's next release")
         return result

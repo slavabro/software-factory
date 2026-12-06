@@ -28,7 +28,8 @@ history. The factory changes a product only through pull requests; it never talk
 Not `temporal server start-dev`: it keeps no history, and a product's dev script may stop every `start-dev` on the
 machine (FamilyOffice's `start_all.sh` does). Only host ports change, never the container's; ports and versions are
 settings in `~/.config/software-factory`. `factory engine install | start | stop | status | upgrade` manages the
-set, and `status` names any port already taken. `factory engine backup` keeps one archive (Temporal's databases, the
+set, and `status` names any port already taken; after an `upgrade` nothing old is left but what a person's or a
+flow's open run still needs (section 6). `factory engine backup` keeps one archive (Temporal's databases, the
 state, `engine.toml`; never a token) and `uninstall` removes every piece of the set after one; leaving a machine is
 [machines.md](machines.md). The standard-library `factory` CLI never imports the engine: for
 engine commands it runs the engine's own virtualenv (`<venv>/bin/python -m engine.cli …`), which uses
@@ -153,7 +154,7 @@ and their data: [factory-sdlc.md](../factory-sdlc.md).
 **Production events** come from delivery control (below and [deployments.md](deployments.md) §4): each minute it
 reads the products some flow listens to production for and sends `production.down`, `production.degraded`,
 `rollout.failed` and `release.paused` once per change, with what it saw and what it hasn't sent yet kept in
-`<state>/production-events.v1/` (at least once, deduplicated by each event's id: `emit` starts a listening flow once
+`<state>/production-events.v<N>/`, named by `sfactory/stores.py` (at least once, deduplicated by each event's id: `emit` starts a listening flow once
 per id), so neither the next turn nor a restart sends one twice (`engine/watch.py`). Delivery control runs while a project's
 [deploy] takes requests or such a flow listens.
 
@@ -172,22 +173,60 @@ goes to the action log (who `engine`), and `factory engine status` and the Desk'
 
 ## 6. Deploying new engine code: Worker Versioning
 
-Every workflow type (`FlowWorkflow`, `EventPoll`, `CiControl`) is **Pinned**: a run finishes on the code it started with, so
-changing workflow code never breaks a run in flight and needs no patching. A run that waits for a person has
-already ended, so it holds no build.
+Every workflow type is **Pinned**: a run finishes on the code it started with, so changing workflow code never
+breaks a run in flight and needs no patching. A run that waits for a person has already ended, so it holds no build.
 
 - **Build ID** = a hash of the code the worker runs: `engine/`, `runtime/`, the factory package its activities use
   (`plugins/factory/sfactory`) and the engine's lockfile. A merge that changes none of them (docs, skills) deploys
   nothing.
 - **Each build is frozen:** its committed code is copied to `~/.local/share/software-factory/engine/builds/<build>`
   with its own virtualenv and its own worker service, so restarting a worker never runs another build's code.
-- **Upgrade** (`factory engine upgrade`, run by the self-update when the Build ID changes): start a worker on the
-  new Build ID next to the old one, set it **Current** in Worker Deployment `factory-engine`, then stop the old
-  worker once the server reports it drained (nothing pinned to it still open; the server re-checks every few
-  minutes). Runs are bounded by their steps' budgets, so an old worker is retired at the first upgrade after its
-  longest run ends. This is the rainbow deployment Worker Versioning requires (rolling replacement isn't
-  supported). Right after the new build is Current, and before any old build is retired, the desk's service is
-  restarted onto it, so no build is deleted from under the desk.
+- **Upgrade** (`factory engine upgrade`, run by the self-update when the Build ID changes), in this order: start a
+  worker on the new Build ID next to the old one; set it **Current** in Worker Deployment `factory-engine`; restart
+  the desk's service onto it (so no build is deleted from under the desk); reconcile, which moves the engine's upkeep
+  onto it (below); retire each old build nothing open is pinned to; delete the server's records of old builds
+  (below); delete the old stores' files (below). This is the rainbow deployment Worker Versioning requires (rolling
+  replacement isn't supported).
+- **Retire:** a build may stop once it isn't Current, stopped being Current at least `VISIBILITY_GRACE` ago (3
+  minutes, from its version's routing change: the server's visibility can lag a run just started on it), and no open
+  run is pinned to it, counted at that moment from the server's visibility in every open status (Running, Paused,
+  and any other that isn't closed: `ops.pinned_query`); the server's own drainage status is re-checked only every
+  few minutes, so it is not used. Its worker is stopped and its directory and worker log deleted. Every old build is
+  asked at once against one deadline (`drained --wait`): a build only the engine's upkeep holds, or one replaced
+  within the grace, is waited for, at most `ops.upkeep_patience()` (the longest upkeep run, `workflows.UPKEEP_LONGEST`
+  from each workflow's own activity timeouts, and a minute); a build a person's or a flow's run is pinned to is kept,
+  and retired at the first upgrade after that run ends (runs are bounded by their steps' budgets). When reconcile
+  failed, upkeep wasn't moved, so nothing is waited for and the output says so.
+- **The server forgets old builds** (`factory engine forget-versions`, `ops.forget_versions`, run by upgrade after
+  retire): every version of Worker Deployment `factory-engine` that is neither Current nor installed on this machine,
+  drained (or never Current) and with no run pinned to it is deleted from the server. The server refuses a version
+  whose worker still polls (it remembers a stopped worker's polls for a few minutes) or whose drainage it hasn't
+  re-checked yet; that one is kept and goes at a later upgrade, so a build retired now leaves the server at the next.
+  Upgrade's output names the versions deleted.
+- **Upkeep moves to the new build.** The engine's own upkeep is never a person's run nor a flow's, so it never keeps
+  an old build alive. `engine/workflows/__init__.py` owns the list (`UPKEEP`): the feeds (`FeedWorkflow`) and the
+  scheduled passes (`CiControl`, `DeliveryControl`, `EventPoll`, `TestServerSweep`). An entity that runs on (a
+  feed) takes the `move` signal from reconcile (`ops.move_upkeep`, on every deploy and every `reconcile`) and
+  continues as new after the read in flight; its next run's first task goes to the Current build and is pinned there,
+  so its history is never replayed by other code and nothing is lost (it carries its intervals and its last full
+  read). A scheduled pass ends within minutes on its build and the next one starts on the new build. A flow's run
+  and a rollout (`RolloutWorkflow`) finish on their own build. A feed never ends on its own either: a read that fails
+  is said on its status and tried again next turn, so reconcile only ever starts a feed for a project that has none.
+- **No state from an old schema stays.** A store whose format changes takes a new version, in its file's name
+  (`<name>.v<N>`), never a migration, so a build still finishing its runs keeps its own file. `sfactory/stores.py`
+  owns every versioned store's name and version (`runs`, the run log; `api`, the API's tokens; `production-events`,
+  what delivery control saw), and code takes the path from it (a test refuses a `.v<N>` name built anywhere else).
+  After retire, upgrade deletes, by the current build's own frozen `stores.py`, each store's files in the state
+  folder older than its version there (a database with its `-wal`, `-shm` and `-journal`, and the unversioned name a
+  store had before its name carried a version), except what another installed build uses (read from its own
+  `stores.py`) and any file a store's environment variable (`FACTORY_RUNS_DB`) names in the upgrading process or any
+  engine service's environment (engine.toml names no store path). A newer version is never deleted, so a rollback to
+  older code never loses a newer schema's run log. When a run log goes, so does each `outputs/<run>` folder no
+  remaining run log names (all kept when one can't be read). Nothing is backed up: in development a session's CLI
+  that isn't upgraded starts a new file at the next upgrade. Upgrade says what it deleted; while any build's
+  `stores.py` can't be read (one older than that file, another shape), nothing is deleted, it says so, and the
+  upgrade goes on. Stores rebuilt in place from their source (the tasks projection, the usage cache) and the
+  registry aren't versioned by name.
 - **First install** sets the first version Current; without that, no workflow tasks reach a versioned worker.
 
 ## 7. Observability and failure

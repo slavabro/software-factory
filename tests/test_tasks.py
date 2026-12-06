@@ -181,14 +181,6 @@ class CheckTests(TaskRepo):
              version="v0.2", order=40)
         self.assertTrue(any("1.60 is already used" in e for e in self.errors()))
 
-    def test_legacy_duplicates_come_from_config(self):
-        for name in ("a", "b"):
-            spec(self.repo, f"docs/tasks/completed/0.9-{name}.md", id="0.9", title=name, status="done",
-                 completed="2026-02-18")
-        self.assertTrue(any("0.9 is already used" in e for e in self.errors()))
-        (self.repo / ".factory.toml").write_text('[tasks]\nlegacy_duplicate_ids = ["0.9"]\n')
-        self.assertEqual(self.errors(), [])
-
     def test_version_without_a_block_fails(self):
         spec(self.repo, "docs/tasks/backlog/1.70-x.md", id="1.70", title="X", status="open", version="v0.9",
              order=10)

@@ -291,7 +291,8 @@ A feed runs as a **FeedWorkflow** in Temporal, one per project and source (an en
 runs the `feed_read` activity (read the changes, or everything when a reconcile is due; write the projection and the
 cursor in one transaction; announce `task.created`, `task.started`, `task.done`, `task.dropped`, `task.reopened` or
 `task.changed` for flows to follow, at most 50 a read and none on a project's first read), and continues as new every
-few hundred turns so its history stays small. A task step that writes the tracker refreshes the projection itself and
+few hundred turns so its history stays small. A read that fails is said on its status and tried again next turn,
+so a feed never ends on its own; a deploy moves it to the new build by continuing it as new (engine.md §6). A task step that writes the tracker refreshes the projection itself and
 leaves the same event in its result, so a change is announced once, by whichever sees it first. The engine keeps one running per
 project that declares a tracker, as it keeps flows' schedules (`backlog.ensure_feeds`, on every deploy). Intervals
 come from `engine.toml` (`[feeds."owner/repo"] pull_seconds, reconcile_seconds`; 60 s and an hour by default) and reach

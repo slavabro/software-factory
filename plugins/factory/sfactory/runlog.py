@@ -15,7 +15,7 @@ deterministic commands around its steps. The one record every executor writes (a
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
 
-Store: SQLite `runs.v<SCHEMA_VERSION>.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
+Store: SQLite `runs.v<N>.db` (sfactory/stores.py owns its name and version) in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
 `$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts: runs exist only here.
 Only names, times, models, results and exit codes are kept, never a command's output; a step's outputs are kept as
 what changed (paths, kinds, line counts), its commit, its kept files' names and hashes, and its result's summary and
@@ -23,9 +23,8 @@ links. The kept files themselves live in the output folders beside this file.
 
 A run acts on a subject of a target (sfactory/targets.py): `target` "task" and `subject` "F-12", `target`
 "environment" and `subject` "production", or `target` "project" and no subject. `who` started it: the action log's
-principal (desk, cli, token:<name>), or `factory` for a schedule or an event no person sent. No migrations: each schema has
-its own file, named by its version, so code of another schema (an older build still running the runs pinned to it, a
-session's CLI not yet upgraded) keeps its own file untouched, and nothing reads across versions.
+principal (desk, cli, token:<name>), or `factory` for a schedule or an event no person sent. No migrations: a change to
+SCHEMA is a new version of the store in sfactory/stores.py, so its file has a new name (stores.py says why).
 """
 
 from __future__ import annotations
@@ -39,7 +38,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 4  # the file's name: runs.v<SCHEMA_VERSION>.db; a change to SCHEMA is a new version
+from . import stores
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
     subject TEXT, who TEXT, session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT,
@@ -65,10 +65,8 @@ class RunLogError(ValueError):
 
 
 def db_path() -> Path:
-    if override := os.environ.get("FACTORY_RUNS_DB"):
-        return Path(override).expanduser()
     state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
-    return state / f"runs.v{SCHEMA_VERSION}.db"
+    return stores.path(state, "runs")  # FACTORY_RUNS_DB names another file
 
 
 def now() -> str:

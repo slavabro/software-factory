@@ -127,16 +127,42 @@ async def cmd_set_current(client: Client, settings: EngineSettings, a: argparse.
     return 0
 
 
-async def cmd_drained(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    """Exit 0 when the build's worker may stop: drained, unknown to the server, or never current and nothing pinned
-    to it. Exit 1 while it is current or runs remain pinned to it."""
-    s = await ops.build_status(client, a.build_id)
+def _drained_words(s: ops.BuildStatus) -> str:
     if not s.known:
-        print(f"{DEPLOYMENT} build {a.build_id}: unknown to the server (never ran)")
+        return "unknown to the server (never ran)"
+    if s.current:
+        return "current"
+    if s.pinned:
+        return f"{s.pinned} open run(s) pinned to it, {s.upkeep} of them the engine's upkeep"
+    if not s.settled:
+        return "replaced moments ago: the server's count may not show every run on it yet"
+    return "drained (nothing open pinned to it)"
+
+
+async def cmd_drained(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    """Exit 0 when every build's worker may stop: unknown to the server, or not current, replaced long enough ago
+    that the count is trusted, with no open run pinned to it. `--wait`: all at once, against one deadline
+    (ops.upkeep_patience()), wait while only the engine's upkeep holds one or it was replaced moments ago. `--json`:
+    {build: {"may_stop", "said"}}, for the upgrade."""
+    builds = list(dict.fromkeys(a.build_id))
+    if a.wait:
+        got = await ops.wait_drained(client, builds)
     else:
-        print(f"{DEPLOYMENT} build {a.build_id}: {'current' if s.current else s.drainage}"
-              f"{' (never current)' if s.never_current else ''}")
-    return 0 if s.may_stop else 1
+        got = dict(zip(builds, await asyncio.gather(*(ops.build_status(client, b) for b in builds))))
+    if a.json:
+        print(json.dumps({b: {"may_stop": s.may_stop, "said": _drained_words(s)} for b, s in got.items()}))
+    else:
+        for b, s in got.items():
+            print(f"{DEPLOYMENT} build {b}: {_drained_words(s)}")
+    return 0 if all(s.may_stop for s in got.values()) else 1
+
+
+async def cmd_forget_versions(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    """The server's records of old builds deleted (ops.forget_versions); says which, and nothing when none."""
+    got = await ops.forget_versions(client, set(install.installed_builds()))
+    if got.deleted:
+        print(f"deleted {len(got.deleted)} old build version(s) from the server: {', '.join(got.deleted)}")
+    return 0
 
 
 async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
@@ -464,14 +490,19 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("build-id", help="this checkout's Build ID")
     c = sub.add_parser("set-current", help="route new runs to a Build ID")
     c.add_argument("--build-id")
-    d = sub.add_parser("drained", help="exit 0 once nothing open is pinned to a Build ID")
-    d.add_argument("--build-id", required=True)
+    sub.add_parser("forget-versions", help="delete the server's records of drained builds no longer installed")
+    d = sub.add_parser("drained", help="exit 0 once nothing open is pinned to the Build IDs")
+    d.add_argument("--build-id", required=True, action="append", help="a build to ask about (repeatable)")
+    d.add_argument("--wait", action="store_true",
+                   help="while only the engine's upkeep holds one, or it was replaced moments ago, wait (one deadline)")
+    d.add_argument("--json", action="store_true", help="each build's verdict as JSON")
     return p
 
 
 COMMANDS: dict[str, Command] = {
     "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
-    "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained, "repo": cmd_repo,
+    "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained,
+    "forget-versions": cmd_forget_versions, "repo": cmd_repo,
     "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "act": cmd_task, "get": cmd_table, "do": cmd_table,
 }
 

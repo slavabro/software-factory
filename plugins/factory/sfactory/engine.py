@@ -7,7 +7,9 @@ any time without ever running another build's code (Worker Versioning pins each 
 The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always on the current build.
 
     factory engine install [--repo PATH …]   server up, deploy this checkout's build, schedules from config
-    factory engine upgrade                    deploy this checkout's build if it is new; retire drained builds
+    factory engine upgrade                    deploy this checkout's build if it is new; move the engine's upkeep
+                                              onto it; retire drained builds and the server's records of them;
+                                              delete old stores' files
     factory engine start | stop               the containers, the workers and the desk
     factory engine backup [--to DIR]          one archive: Temporal's databases, the state, engine.toml
     factory engine uninstall [--dry-run] [--to DIR] [--no-backup]
@@ -28,12 +30,14 @@ from __future__ import annotations
 import fcntl
 import functools
 import hashlib
+import importlib.util
 import json
 import os
 import plistlib
 import secrets
-import shutil
 import re
+import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -754,7 +758,9 @@ def _label_present(label: str) -> bool:
 # ---- commands -----------------------------------------------------------------------------------------------------
 
 def deploy() -> list[str]:
-    """This checkout's committed build: snapshot, venv, worker, current; then retire drained builds and reconcile."""
+    """This checkout's committed build: snapshot, venv, worker, current, the desk on it; then reconcile (which moves
+    the engine's upkeep onto it), retire the builds nothing open is pinned to, delete the server's records of drained
+    builds no longer installed, and delete the stores' files no installed build uses."""
     out = []
     build, build_dir = snapshot()
     python = ensure_venv(build_dir)
@@ -774,11 +780,18 @@ def deploy() -> list[str]:
     desk = start_desk(build)  # onto the new build before retire, so no build is deleted from under the desk
     if desk:
         out.append(f"desk: {desk}")
-    out += retire(python, keep=build)
     reconcile = engine_cli(python, "reconcile", capture=True)
     said = reconcile.stdout.strip() or reconcile.stderr.strip()
     if said:  # an unchanged schedule says nothing
         out.append(said)
+    moved = reconcile.returncode == 0
+    if not moved:
+        out.append("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept, not waited for")
+    out += retire(python, keep=build, wait=moved)
+    forget = engine_cli(python, "forget-versions", capture=True)  # the server's records of the builds gone
+    if said := (forget.stdout.strip() or (forget.stderr.strip() if forget.returncode else "")):
+        out.append(said)
+    out += prune_stores(keep=build)
     return out
 
 
@@ -788,20 +801,92 @@ def _service_present(build: str) -> bool:
     return _unit_path(build).is_file()
 
 
-def retire(python: Path, keep: str) -> list[str]:
-    """Stop and delete builds other than `keep` that nothing open is pinned to any more, with their worker logs."""
+def retire(python: Path, keep: str, wait: bool = True) -> list[str]:
+    """Stop and delete builds other than `keep` that nothing open is pinned to any more, with their worker logs. All
+    are asked at once (`drained`, one shared deadline); with `wait`, a build only the engine's upkeep holds, or one
+    replaced moments ago (the server's visibility lags), is waited for, at most the engine's upkeep_patience()
+    (engine/ops.py); one a person's or a flow's run holds is kept until that run ends."""
+    old = [b for b in installed_builds() if b != keep]
+    if not old:
+        return []
+    args = [a for b in old for a in ("--build-id", b)]
+    asked = engine_cli(python, "drained", *args, *(["--wait"] if wait else []), "--json", capture=True)
+    try:
+        verdicts = json.loads(asked.stdout)
+    except ValueError:
+        why = (asked.stderr or asked.stdout).strip()[-300:]
+        return [f"builds {', '.join(old)} kept: whether they are drained could not be read ({why})"]
     out = []
-    for build in installed_builds():
-        if build == keep:
-            continue
-        if engine_cli(python, "drained", "--build-id", build, capture=True).returncode == 0:
+    for build in old:
+        verdict = verdicts.get(build) or {"may_stop": False, "said": "not asked"}
+        if verdict["may_stop"]:
             stop_worker(build)
             shutil.rmtree(BUILDS / build, ignore_errors=True)
             worker_log(build).unlink(missing_ok=True)
             out.append(f"retired build {build} (drained)")
         else:
-            out.append(f"build {build} still has runs pinned to it; it keeps running until they finish")
+            out.append(f"build {build} kept: {verdict['said']}; it is retired at an upgrade after that")
     return out
+
+
+def _build_stores(build: str):
+    """An installed build's own frozen copy of sfactory/stores.py, loaded by its path; None when it has none (a build
+    older than that file) or it can't be loaded."""
+    path = BUILDS / build / "plugins" / "factory" / "sfactory" / "stores.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(f"_stores_{build}", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up while it is made
+    try:
+        spec.loader.exec_module(module)
+        return module
+    except Exception:  # noqa: BLE001 — another build's code: what can't be read is kept, never guessed
+        return None
+    finally:
+        sys.modules.pop(spec.name, None)
+
+
+def _service_env(label: str) -> dict[str, str]:
+    """The environment an installed engine service runs with, from its service file ({} when it can't be read)."""
+    try:
+        if sys.platform == "darwin":
+            env = plistlib.loads(_plist_for(label).read_bytes()).get("EnvironmentVariables", {})
+            return {str(k): str(v) for k, v in env.items()}
+        for line in _unit_for(label).read_text().splitlines():
+            if line.startswith("Environment="):
+                pairs = shlex.split(line.removeprefix("Environment=").replace("%%", "%"))
+                return dict(p.partition("=")[::2] for p in pairs)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        pass
+    return {}
+
+
+def prune_stores(keep: str) -> list[str]:
+    """Delete the state folder's older store files (sfactory/stores.py, `prune`, as the current build `keep` has
+    it): older than its versions, used by no other installed build, named by no store's environment variable in
+    this process or any engine service. What was deleted, in words. Whatever can't be told (a build older than
+    stores.py, a copy that doesn't load or read) keeps everything and says so; the upgrade goes on."""
+    current = _build_stores(keep)
+    if current is None:
+        return [f"store files kept: build {keep}'s stores can't be read"]
+    used: set[str] = set()
+    for build in installed_builds():
+        module = _build_stores(build)
+        try:
+            used |= {str(s.file) for s in module.STORES}  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001 — none, or another build's shape: its files may be any of them
+            return [f"store files kept: build {build} can't say which it uses"]
+    try:
+        protect = current.named([os.environ, *(_service_env(label) for label in _engine_labels())])
+        gone = current.prune(state_dir(), used, protect)
+        current.delete(gone)
+    except Exception as e:  # noqa: BLE001 — the upgrade itself is done: say it, never fail it here
+        return [f"store files kept: pruning them failed ({e})"]
+    state = state_dir()
+    return [f"deleted old store files: {', '.join(str(p.relative_to(state)) for p in gone)}"] if gone else []
 
 
 @contextmanager
