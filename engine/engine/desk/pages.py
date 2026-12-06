@@ -2781,9 +2781,10 @@ def flow_runs_now_html(project: str, runs: Reading[Any]) -> str:
         return f'<p>Open flow runs: {shown(runs, "—")}</p>' if runs.error else ""
     rows = []
     for r in runs.value:
-        state = mark("waiting", "Waits for you") if r.waits_for_you else mark("running", "Running")
-        task = f'<div class="note">{e(r.task)}</div>' if r.task else ""
-        rows.append([link(run_url_of(project, r.process, r.id), r.flow) + task, e(r.step) if r.step else
+        state = (mark("waiting", "Waits for you") if r.waits_for_you else mark("paused", runlog_holds(r.held))
+                 if r.held else mark("running", "Running"))
+        on = f'<div class="note">{e(r.target)} {e(r.subject)}</div>' if r.subject else ""
+        rows.append([link(run_url_of(project, r.process, r.id), r.flow) + on, e(r.step) if r.step else
                      '<span class="note">between steps</span>', state, since_words(r.since)])
     return table([Col("Flow", phone=False), Col("At step"), Col("State"), Col("Since")], rows) if rows else ""
 

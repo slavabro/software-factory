@@ -149,10 +149,11 @@ def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, 
                     branch: str = "", gh: str = "gh", poll: float = POLL_SECONDS, clock: Any = time) -> dict[str, Any]:
     """Once the run's PR has merged, the release `tag` on the default branch with `notes` as its text: created, or
     its notes replaced when it exists."""
-    tag = (tag or (run.subject if run else "")).strip()
+    tag = (tag or (run.data.get("tag", "") if run else "")).strip()
     if not TAG.fullmatch(tag):
-        raise DeliveryError(f"`{tag}` is not a tag: give the input `tag` (e.g. v1.4.0), or start the run with it as "
-                            "its subject")
+        raise DeliveryError(f"`{tag}` is not a tag: give the step's input `tag` (e.g. v1.4.0), or start the run with "
+                            "it as its data (`factory sdlc run start … --data tag=v1.4.0`, `factory engine flow run "
+                            "… --data tag=v1.4.0`)")
     if not notes.is_file():
         raise DeliveryError(f"no notes at {notes}")
     root = cfg.root

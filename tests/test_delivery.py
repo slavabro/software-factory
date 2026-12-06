@@ -100,7 +100,7 @@ class Delivery(unittest.TestCase):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def test_a_flow_adds_its_notes_opens_its_pr_and_publishes_the_release(self):
-        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="v1.2.0")
+        run = runlog.start("shop", str(self.repo), "notes", data={"tag": "v1.2.0"})  # the release's tag: run data
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "write")
             (Path(began["out"]) / "notes.md").write_text("## 1.2\n\n- Export to CSV.\n")
@@ -115,9 +115,9 @@ class Delivery(unittest.TestCase):
             self.assertTrue(opened["ok"], opened)
             self.assertEqual(opened["outputs"]["links"], [{"label": "PR #12", "url": "https://github.com/o/shop/pull/12"}])
             create = next(c for c in self.calls() if c[:2] == ["pr", "create"])
-            self.assertEqual(create[2:8], ["--base", "main", "--head", "notes-1.2", "--title", "notes: v1.2.0"])
+            self.assertEqual(create[2:8], ["--base", "main", "--head", "notes-1.2", "--title", "Add"])
             self.assertEqual(git("rev-parse", "origin/notes-1.2", cwd=self.repo), git("rev-parse", "HEAD", cwd=self.repo))
-            # the PR merged: the release is published, its tag the run's task and its notes the kept file
+            # the PR merged: the release is published, its tag the run's data and its notes the kept file
             self.answer_prs([[{"number": 12, "url": "u", "state": "MERGED", "mergedAt": "2026-12-02T10:00:00Z"}]])
             released = flow.execute(p, run.id, "release")
             self.assertTrue(released["ok"], released)
@@ -130,14 +130,14 @@ class Delivery(unittest.TestCase):
         self.assertTrue(body.rstrip().endswith("Reviewed by the notes check."))
 
     def test_the_pr_body_is_the_runs_record_and_an_open_pr_is_updated(self):
-        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="v1.2.0")
+        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="T-7")
         with flow.at_ref(self.repo, "origin/main") as p:
             began = flow.begin(p, run.id, "write")
             (self.repo / "src.py").write_text("x = 1\n")
             (Path(began["out"]) / "notes.md").write_text("- x\n")
             flow.end(p, run.id, "write", "ok")
         body = delivery.record_body(runlog.get(run.id))
-        self.assertIn("Run `" + run.id + "` of **notes** for v1.2.0.", body)
+        self.assertIn("Run `" + run.id + "` of **notes** for T-7.", body)
         self.assertIn("| write | ok | changed 1 code in ", body)
         self.assertIn("kept notes.md |", body)
         self.assertIn("**Files** (1 code):\n- code: `src.py`", body)

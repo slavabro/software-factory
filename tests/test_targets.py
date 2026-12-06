@@ -224,15 +224,27 @@ class RunLog(unittest.TestCase):
         with self.assertRaises(runlog.RunLogError):
             runlog.hold(run.id, "coffee")
 
-    def test_a_run_log_of_another_schema_is_set_aside_never_migrated(self):
-        con = sqlite3.connect(self.db)
+    def test_each_schema_has_its_own_file_and_a_log_of_another_schema_is_left_untouched(self):
+        state = self.db.parent / "state"
+        state.mkdir()
+        old = state / "runs.db"  # schema 1, as older code keeps writing it
+        con = sqlite3.connect(old)
         con.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, task TEXT)")
         con.execute("INSERT INTO runs VALUES('old', 'T-1')")
         con.commit()
         con.close()
-        run = runlog.start("o/r", "/x", "qa")
-        self.assertEqual([r.id for r in runlog.recent()], [run.id])
-        self.assertTrue((self.db.parent / "runs.v0.db").is_file())
+        before = old.read_bytes()
+        with mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(state)}):
+            os.environ.pop("FACTORY_RUNS_DB")
+            self.assertEqual(runlog.db_path(), state / f"runs.v{runlog.SCHEMA_VERSION}.db")
+            run = runlog.start("o/r", "/x", "qa")
+            self.assertEqual([r.id for r in runlog.recent()], [run.id])
+        self.assertEqual(old.read_bytes(), before)  # never renamed, read or written
+        self.assertEqual(sorted(p.name for p in state.iterdir() if p.name.startswith("runs.") and
+                                p.suffix == ".db"), ["runs.db", f"runs.v{runlog.SCHEMA_VERSION}.db"])
+        con = sqlite3.connect(old)
+        self.assertEqual(con.execute("SELECT id, task FROM runs").fetchall(), [("old", "T-1")])
+        con.close()
 
     def test_a_steps_environment_names_the_runs_subject(self):
         run = runlog.start("o/r", "/x", "restart", target="environment", subject="production", data={"action": "x"})

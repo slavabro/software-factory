@@ -55,7 +55,7 @@ factory sdlc set feature-delivery build model=sonnet        # the same change, t
 | Resolving it | `sfactory/sdlc.py` | each step's settings and their sources; the ordered plan; validation |
 | Changing it | `sdlc.py`'s one process writer | `factory sdlc set` and the Desk both write through it |
 | Spend | `sfactory/usage.py` records, priced by its price table | every agent turn, with its project and stage |
-| Runs | `runs.db` in the factory's state folder (`sfactory/runlog.py`) | which run ran which step, when, with what result, and the actions around it |
+| Runs | `runs.v<schema>.db` in the factory's state folder (`sfactory/runlog.py`) | which run ran which step, when, with what result, and the actions around it |
 | Seeing it | the Desk's Flow page and `factory sdlc show --spend` | both read the four owners above; neither keeps state |
 
 ## 3. Clear the rulebook's folder

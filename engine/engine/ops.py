@@ -1465,22 +1465,26 @@ def flow_root(settings: EngineSettings, project_id: str) -> Path:
 
 
 async def run_flow(client: Client, settings: EngineSettings, repo: str, process: str, target: str = "project",
-                   subject: str = "", who: Who = "cli") -> str:
+                   subject: str = "", data: dict[str, str] | None = None, who: Who = "cli") -> str:
     """Start a run of a flow now (`factory engine flow run`), on a subject of a target when given; the run checks
     its budgets itself, and waits at an agent step while the spend switch is off."""
     if target not in factory_targets.BY_KEY or bool(subject) != bool(factory_targets.BY_KEY[target].data):
         raise OpError("a run is on the project, or on one subject: " + ", ".join(
             f"{t.key} ({t.names})" for t in factory_targets.TARGETS if t.data))
+    try:
+        given = factory_sdlc.run_data([f"{k}={v}" for k, v in (data or {}).items()])
+    except factory_sdlc.SdlcError as e:
+        raise OpError(str(e)) from None
     root, name, _ = _committed(repo, fetch=True)
     ref = FlowRef(repo=str(root), project_id=name, process=process)
     with flow_acts.merged(ref) as project:
         if process not in project.processes:
             raise OpError(f"{name} has no flow {process} on its default branch")
     workflow_id = await flow_acts.start_flow(
-        client, FlowInput(ref=ref, target=target, subject=subject, who=who, trigger="manual"),
+        client, FlowInput(ref=ref, target=target, subject=subject, who=who, trigger="manual", data=given),
         f"manual-{uuid.uuid4().hex[:8]}")
     log_action(settings, who, "flow-run", f"{name}/{process}", None,
-               {"target": target, "subject": subject, "workflow": workflow_id})
+               {"target": target, "subject": subject, "data": given, "workflow": workflow_id})
     return workflow_id
 
 
@@ -1512,10 +1516,13 @@ class FlowRunNow:
     id: str
     process: str
     flow: str  # the process's name
-    task: str
+    target: str  # what it acts on (sfactory/targets.py): project, task, environment
+    subject: str  # which one: a task's id, an environment's name; "" for the project
     step: str  # the open step's name; "" between steps
     waits_for_you: bool
     since: str  # ISO time the open step began, else the run's start
+    who: str = ""  # who started it: desk, cli, token:<name>, engine (a trigger)
+    held: str = ""  # what holds it besides a step (runlog.HOLDS): "spend" while it waits for the spend switch
 
 
 def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
@@ -1537,8 +1544,8 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
                         step_name, human = entry["name"], entry["kind"] == "human"
             except Exception:  # noqa: BLE001 — its ids stand in for its names
                 pass
-        out.append(FlowRunNow(run.id, run.process, flow, run.task, step_name, human,
-                              step.begun if step else run.started))
+        out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, human,
+                              step.begun if step else run.started, run.who, run.held))
     return out
 
 

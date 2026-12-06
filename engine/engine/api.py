@@ -158,7 +158,9 @@ def _schedule(pause: bool) -> Callable[[Ctx, dict[str, str]], Any]:
 def _flow_run(ctx: Ctx, f: dict[str, str]) -> Any:
     project, (process,) = _project(ctx, f), _need(f, "process")
     root = ops.flow_root(ctx.settings, project)
-    return {"workflow": ctx.on_engine(lambda c: ops.run_flow(c, ctx.settings, str(root), process, who=ctx.who))}
+    data = {k[5:]: v for k, v in f.items() if k.startswith("data.") and v}
+    return {"workflow": ctx.on_engine(lambda c: ops.run_flow(c, ctx.settings, str(root), process, data=data,
+                                                             who=ctx.who))}
 
 
 def _answer(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -401,7 +403,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
            (Field("schedule", "the schedule's id"), Field("note", "a note", False))),
-    Action("flow-run", "/projects/{project}/flows/run", "start a flow's run now", _flow_run, (P, FLOW),
+    Action("flow-run", "/projects/{project}/flows/run", "start a flow's run now", _flow_run,
+           (P, FLOW, Field("data.<name>", "what the run is given, e.g. data.tag=v1.4.0", False)),
            preview=lambda ctx, f: {"starts": f"a run of {f.get('process', '')}",
                                    "spend_switch_on": ctx.settings.unattended}),
     Action("answer", "/decisions/answer", "answer a decision a run waits for", _answer,

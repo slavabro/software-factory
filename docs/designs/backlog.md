@@ -161,7 +161,7 @@ The factory has one task model, the same for every tracker:
  model       sfactory/tasks/model.py                          Task, the four statuses, the rules; no I/O
  ports       sfactory/tasks/port.py                           the tracker port; the projection's and run log's interfaces
  providers   sfactory/tasks/providers/<kind>.py               the only code that talks to a tracker
- store       sfactory/tasks/store.py (tasks.db) · runs.db     the only code with SQL
+ store       sfactory/tasks/store.py (tasks.db) · runs.v<n>.db the only code with SQL
 ```
 
 - **A change:** face → service (the rules, a preview) → Temporal starts the action's flow → its steps call the port →

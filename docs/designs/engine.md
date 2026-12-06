@@ -66,7 +66,7 @@ engine/                        its own pyproject + lockfile: factory-runtime (..
 A thin durable loop over the same state machine a developer's session uses (`sfactory/flow.py` `advance`, read in
 the `flow_next` activity), so what runs next (retries, a person's answer, the end) has one owner. Every step reads
 the project from its default branch as fetched, so a run follows what is merged (D-14). The run itself is a row in
-the run log (`sfactory/runlog.py`, `runs.db`), not Temporal state.
+the run log (`sfactory/runlog.py`, `runs.v<schema>.db`), not Temporal state.
 
 Workflow ID `flow/<repo>/<process>/<key>`: `manual-<8 hex>` by hand, `schedule-<n>` from a schedule (Temporal
 appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` for an answer. Reuse policy

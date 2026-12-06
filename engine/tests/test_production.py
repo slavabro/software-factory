@@ -502,7 +502,7 @@ class ConsoleTest(unittest.TestCase, Isolated):
                                                             'gate = "ask"\n', "").replace(
             'waves = [["internal"], ["eu"]]', 'waves = [["internal"]]'))
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         self.record = Record()
@@ -639,9 +639,12 @@ class ConsoleTest(unittest.TestCase, Isolated):
     def test_running_now_lists_the_rollout_and_the_projects_open_flow_runs_in_words(self):
         from engine.models import RolloutProgress
         self.assertNotIn("Running now", self.page())  # nothing runs: no empty section
-        runs = [ops.FlowRunNow("run-1", "feature-delivery", "Feature delivery", "2.61", "Approve the design", True,
-                               "2026-12-06T11:00:00+00:00"),
-                ops.FlowRunNow("run-2", "upgrade", "Upgrade", "", "Implement", False, "2026-12-06T11:30:00+00:00")]
+        runs = [ops.FlowRunNow("run-1", "feature-delivery", "Feature delivery", "task", "2.61", "Approve the design",
+                               True, "2026-12-06T11:00:00+00:00"),
+                ops.FlowRunNow("run-2", "upgrade", "Upgrade", "project", "", "Implement", False,
+                               "2026-12-06T11:30:00+00:00"),
+                ops.FlowRunNow("run-3", "probe", "Probe", "environment", "production", "Look", False,
+                               "2026-12-06T11:40:00+00:00", who="engine", held="spend")]
         waiting = RolloutProgress(version="4444444" * 6, by="desk", doing="waiting", wave=2, waves=2,
                                   since="2026-12-06T11:50:00+00:00")
         page = self.page(self.product(waiting), runs=runs)
@@ -653,6 +656,8 @@ class ConsoleTest(unittest.TestCase, Isolated):
         self.assertIn("Approve the design", now)
         self.assertIn("Waits for you", now)
         self.assertIn("Running", now)
+        self.assertIn("task 2.61", now)  # what each run is on
+        self.assertIn("Waits for the spend switch", now)  # held at its agent step
         locked = self.page(runs_now=Reading(error="database is locked"))
         self.assertIn("Open flow runs:", locked)  # a run log that can't be read says so; the page stands
         self.assertIn("database is locked", locked)
@@ -684,17 +689,18 @@ class ConsoleTest(unittest.TestCase, Isolated):
     def test_open_flow_runs_are_named_from_their_process_as_merged(self):
         from engine.factory import runlog
         self.assertEqual(ops.open_flow_runs(self.settings, "local/demo"), [])
-        run = runlog.start("local/demo", str(self.repo), "qa", task="nightly")
+        run = runlog.start("local/demo", str(self.repo), "qa", target="environment", subject="production", who="desk")
         self.addCleanup(runlog.finish, run.id, "ok")  # the run log may be shared (FACTORY_RUNS_DB): leave none open
         runlog.begin(run.id, "check")
         other = runlog.start("other/app", "/nowhere", "qa")  # another project's: not this one's
         self.addCleanup(runlog.finish, other.id, "ok")
         [now] = ops.open_flow_runs(self.settings, "local/demo")
-        self.assertEqual((now.flow, now.task, now.waits_for_you), ("QA", "nightly", False))
+        self.assertEqual((now.flow, now.target, now.subject, now.who, now.waits_for_you, now.held),
+                         ("QA", "environment", "production", "desk", False, ""))
         self.assertTrue(now.step)  # the step by its name from the merged process
 
     def test_the_page_is_built_phone_safe_from_the_design_system(self):
-        page = self.page(runs=[ops.FlowRunNow("r", "p", "Flow", "", "Step", False, "2026-12-06T11:00:00+00:00")])
+        page = self.page(runs=[ops.FlowRunNow("r", "p", "Flow", "project", "", "Step", False, "2026-12-06T11:00:00+00:00")])
         self.assertEqual(page.count("<table"), page.count('<div class="scroll"><table class="t'))
         self.assertEqual(page.count('<div class="stats">'), 1)  # one strip, never a card per figure
         self.assertNotIn("style=", page)

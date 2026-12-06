@@ -15,7 +15,7 @@ deterministic commands around its steps. The one record every executor writes (a
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
 
-Store: SQLite `runs.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
+Store: SQLite `runs.v<SCHEMA_VERSION>.db` in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
 `$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts: runs exist only here.
 Only names, times, models, results and exit codes are kept, never a command's output; a step's outputs are kept as
 what changed (paths, kinds, line counts), its commit, its kept files' names and hashes, and its result's summary and
@@ -23,8 +23,9 @@ links. The kept files themselves live in the output folders beside this file.
 
 A run acts on a subject of a target (sfactory/targets.py): `target` "task" and `subject` "F-12", `target`
 "environment" and `subject` "production", or `target` "project" and no subject. `who` started it: the action log's
-principal (desk, cli, token:<name>), or `engine` for a trigger (a schedule, an event). No migrations: a file of another
-SCHEMA_VERSION is set aside as `runs.v<n>.db` and a new one starts.
+principal (desk, cli, token:<name>), or `engine` for a trigger (a schedule, an event). No migrations: each schema has
+its own file, named by its version, so code of another schema (an older build still running the runs pinned to it, a
+session's CLI not yet upgraded) keeps its own file untouched, and nothing reads across versions.
 """
 
 from __future__ import annotations
@@ -38,7 +39,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2  # 2: a run's target and subject (was its task), who started it, its workflow, what holds it
+SCHEMA_VERSION = 2  # the file's name: 2 a run's target and subject (was its task), who, its workflow, what holds it
+# (1 was `runs.db`)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
     subject TEXT, who TEXT, session TEXT, executor TEXT, billing TEXT, started TEXT, ended TEXT, result TEXT,
@@ -65,7 +67,8 @@ class RunLogError(ValueError):
 def db_path() -> Path:
     if override := os.environ.get("FACTORY_RUNS_DB"):
         return Path(override).expanduser()
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "runs.db"
+    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
+    return state / f"runs.v{SCHEMA_VERSION}.db"
 
 
 def now() -> str:
@@ -140,18 +143,8 @@ def connect() -> sqlite3.Connection:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path, timeout=30)
-    version = con.execute("PRAGMA user_version").fetchone()[0]
-    if version != SCHEMA_VERSION and con.execute("SELECT 1 FROM sqlite_master WHERE name='runs'").fetchone():
-        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # another schema: set aside whole, never migrated
-        con.close()
-        path.replace(path.with_name(f"{path.stem}.v{version}{path.suffix}"))
-        for extra in ("-wal", "-shm"):
-            path.with_name(path.name + extra).unlink(missing_ok=True)
-        con = sqlite3.connect(path, timeout=30)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
-    if version != SCHEMA_VERSION:
-        con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return con
 
 

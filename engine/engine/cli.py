@@ -169,7 +169,7 @@ def cmd_spend(settings: EngineSettings, a: argparse.Namespace) -> int:
 async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
     if a.flow_action == "run":
         target, subject = _subject(a)
-        wid = await ops.run_flow(client, settings, a.repo, a.process, target, subject)
+        wid = await ops.run_flow(client, settings, a.repo, a.process, target, subject, _pairs(a.data))
         print(f"{wid}: started (it checks its budgets first; `factory engine inbox` shows what waits)")
         if not settings_mod.load().unattended:
             print("the spend switch is off (factory engine spend on): the run waits at its first agent step")
@@ -390,6 +390,8 @@ def parser() -> argparse.ArgumentParser:
     fr.add_argument("--repo", required=True)
     fr.add_argument("--process", required=True)
     _subject_options(fr)
+    fr.add_argument("--data", action="append", default=[], metavar="NAME=VALUE",
+                    help="what the run is given ($FACTORY_DATA_<NAME>), e.g. tag=v1.4.0 for release notes")
     fa = fs.add_parser("answer", help="answer a run's waiting human step")
     fa.add_argument("run")
     fa.add_argument("step")

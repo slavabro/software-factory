@@ -190,7 +190,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
                 raise delivery.DeliveryError("give the release notes: the input `notes` (a file), or --notes")
             wait = args.wait_minutes if args.wait_minutes is not None else float(given("wait_minutes") or
                                                                                    delivery.WAIT_MINUTES)
-            made = delivery.publish_release(cfg, run, args.tag or given("tag"), notes, wait_minutes=wait)
+            made = delivery.publish_release(cfg, run, args.tag or given("tag"), notes, wait_minutes=wait)  # else the run's data
             summary = f"{'Updated' if made['updated'] else 'Published'} the release {made['tag']}"
             links = [{"label": f"Release {made['tag']}", "url": made["url"]}] if made["url"] else []
         else:
