@@ -43,6 +43,7 @@ class Next:
     version: str = ""  # the release it is about, when there is one
     label: str = ""  # how a page names it: its PR, else its short commit
     title: str = ""
+    tried: bool = False  # it already went out here (held): a person's release of it is "again"
 
 
 def _label(version: str, releases: list[Any]) -> tuple[str, str]:
@@ -67,7 +68,8 @@ def _why(read: Any) -> str:
 
 def _baked(p: production.ProductView, before: Any, releases: list[Any], now: float) -> tuple[str, str]:
     """(the release the environment before runs on every instance, healthy and past its bake time, or "";
-    else why not). Read from its record and health, which outlive any workflow run."""
+    else why not). Read from its record and health, which outlive any workflow run. Health is read now, not through
+    the bake: the rollout's own soak watched it there."""
     views = p.environment(before.name)
     if any(v.rollouts.value is None for v in views):
         return "", f"{before.name}'s record can't be read"
@@ -134,7 +136,7 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
         how = (f"its rollout {run.outcome}: {run.says}" if failed_here and run is not None
                else f"{', '.join(left)} no longer runs it: failed, refused or rolled back")
         then = "the next release ships by itself" if deploy_policy.alone(env.gate) else "it ships again only on your yes"
-        return Next(name, HELD, f"{label} already went out here ({how}); {then}", version, label, title)
+        return Next(name, HELD, f"{label} already went out here ({how}); {then}", version, label, title, True)
     if any(v.paused is not None and v.paused.value is None for v in views):
         return Next(name, UNKNOWN, "whether it is paused can't be read", version, label, title)
     paused = [f"{v.instance.key}: {v.paused.value}" for v in views if v.paused is not None and v.paused.value]
@@ -150,31 +152,47 @@ def ships_alone(deploy: Any) -> bool:
     return any(deploy_policy.alone(e.gate) for e in deploy.environments)
 
 
+def _wanted(deploy: Any) -> bool:
+    return bool(production.RECORDS[deploy.record].takes_requests) and ships_alone(deploy)
+
+
+async def _runs(client: Any, p: production.ProductView) -> dict[str, Reading[Any]]:
+    runs: dict[str, Reading[Any]] = {}
+    for env in p.deploy.environments:
+        try:
+            runs[env.name] = Reading(await production.rollout_run(client, p.project, env.name))
+        except Exception as e:  # noqa: BLE001 — the engine read failed: decide says so, nothing starts
+            runs[env.name] = Reading(None, error=str(e) or type(e).__name__)
+    return runs
+
+
 async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> list[str]:
     """One turn of delivery control: every environment whose next release ships by itself starts its rollout.
-    Each project's default branch is fetched first (a merged policy applies at once); readings are kept between
-    turns, each refreshed by its own reader, and a pause is read fresh before anything starts (production.deploy).
-    One product's failure is said and never stops the others."""
-    for root in settings.repo_paths():
-        if root.is_dir():
-            try:
-                await asyncio.to_thread(schedules.fetch_default, root)
-            except Exception:  # noqa: BLE001 — offline: the last fetched branch stands, as for every action
-                pass
-    prod = await asyncio.to_thread(production.read, settings, readings)
+    Each project's default branch is fetched first (a merged policy applies at once). Only products with a gate that
+    ships by itself are read; readings are kept between turns, each refreshed by its own reader, and a release about
+    to start is decided again from fresh reads (a kept record may predate the rollout that just finished), with its
+    pause read fresh too (production.deploy). One product's failure is said and never stops the others."""
+    async def fetch(root: Any) -> None:
+        try:
+            await asyncio.to_thread(schedules.fetch_default, root)
+        except Exception:  # noqa: BLE001 — offline: the last fetched branch stands, as for every action
+            pass
+    await asyncio.gather(*(fetch(root) for root in settings.repo_paths() if root.is_dir()))
+    prod = await asyncio.to_thread(production.read, settings, readings, None, _wanted)
     said = []
     for p in prod.products:
-        if p.problem or not production.RECORDS[p.deploy.record].takes_requests or not ships_alone(p.deploy):
+        if p.problem:
             continue
-        runs: dict[str, Reading[Any]] = {}
-        for env in p.deploy.environments:
-            try:
-                runs[env.name] = Reading(await production.rollout_run(client, p.project, env.name))
-            except Exception as e:  # noqa: BLE001 — the engine read failed: decide says so, nothing starts
-                runs[env.name] = Reading(None, error=str(e) or type(e).__name__)
-        for n in decide(replace(p, rollouts=runs)):
-            if n.state != SHIPS:
-                continue
+        try:
+            due = [n for n in decide(replace(p, rollouts=await _runs(client, p))) if n.state == SHIPS]
+            if due:  # decided again on fresh reads before anything starts
+                fresh = await asyncio.to_thread(production.product, settings, Readings(background=False), p.project)
+                due = [n for n in decide(replace(fresh, rollouts=await _runs(client, fresh)))
+                       if n.state == SHIPS] if fresh is not None else []
+        except Exception as e:  # noqa: BLE001 — a bad read or a bug in one product: said, the others go on
+            said.append(f"{p.project}: not decided: {str(e)[:300]}")
+            continue
+        for n in due:
             try:
                 await production.deploy(client, settings, p.project, n.environment, n.version, FACTORY, asked=False)
                 said.append(f"{p.project}/{n.environment}: started {n.label}")

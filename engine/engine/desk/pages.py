@@ -2738,8 +2738,8 @@ def delivery_html(p: Any, env: Any, before: Any, form: str) -> str:
     if p.releases is None:  # its record takes no requests: it is delivered another way
         n = next_of(p, env.name)
         return f"<p><strong>Next release:</strong> {next_html(n)}</p>" if n else ""
-    rows = [("Comes from", (f"<strong>{e(before.name.capitalize())}</strong><div class=\"note\">a release whose "
-                            f"rollout through {e(before.name)} finished, healthy for its bake time</div>") if before else
+    rows = [("Comes from", (f"<strong>{e(before.name.capitalize())}</strong><div class=\"note\">the release it runs on every "
+                            f"instance, healthy, past its bake time</div>") if before else
              f"<strong>Releases</strong><div class=\"note\">the newest one that passed CI</div>")]
     inputs = []
     for s in deploy_policy.at(deploy_policy.ENVIRONMENT):
@@ -2758,20 +2758,21 @@ def delivery_html(p: Any, env: Any, before: Any, form: str) -> str:
     n = next_of(p, env.name)
     release = ""
     if form and n is not None and n.state in ("waits", "held") and n.version:
-        again = " again" if n.state == "held" else ""
+        again = " again" if n.tried else ""
         release = actions(confirm_button("production-deploy", {"project": p.project, "environment": env.name,
                                                                "version": n.version}, f"Release {n.label}{again}…",
                                          quiet=bool(again)))
+    other = ""  # a form being filled: outside the live line, which is redrawn
     if form and not (n is not None and n.state == "rolling"):
         field = ('<label class="field">Commit or tag<input type="text" name="version" required '
                  'placeholder="e.g. a1b2c3d"></label>')
-        release += details("Release another version…", '<p class="note">Any merged release, rolled out through '
+        other = details("Release another version…", '<p class="note">Any merged release, rolled out through '
                            f'{e(env.name)} wave by wave; its deployer still checks it is merged and passed CI.</p>'
                            + actions(confirm_button("production-deploy", {"project": p.project,
                                                                           "environment": env.name},
                                                     "Review the release…", quiet=True, inputs=field)))
     nxt = live_region(f"next-{env.name}", readings.every(p.releases),
-                      f"<p><strong>Next release:</strong> {next_html(n)}</p>{release}")
+                      f"<p><strong>Next release:</strong> {next_html(n)}</p>{release}") + other
     change = policy_form(p.project, "".join(inputs)) if form else ""
     return (nxt + f'<h3>How releases reach {e(env.name)}</h3>' + facts(rows)
             + '<p class="note">These settings live in .factory.toml: a change is a PR, reviewed like code. Pause, '

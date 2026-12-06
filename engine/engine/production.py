@@ -103,10 +103,12 @@ class Production:
     undeclared: tuple[str, ...] = field(default_factory=tuple)  # projects with no [deploy]: nothing to show yet
 
 
-def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str], Any] | None = None) -> Production:
+def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str], Any] | None = None,
+         only: Callable[[Any], bool] | None = None) -> Production:
     """Every project's production, as its default branch declares it; each read kept and refreshed (readings).
     `runs(project, environment)`: an environment's rollout run (rollout_run, on the engine), for a record that takes
-    requests; with it, each environment's next release is decided (delivery.decide), which needs its runs."""
+    requests; with it, each environment's next release is decided (delivery.decide), which needs its runs. `only`:
+    the projects to read, by their [deploy] (the others are read for nothing)."""
     from engine import delivery
     products, undeclared = [], []
     for root, project in ops.ci_projects(settings):
@@ -117,6 +119,8 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
                                         else "can't be read"))
             continue
         deploy = repo.cfg.deploy
+        if only is not None and not (deploy.declared and only(deploy)):
+            continue
         if not deploy.declared:
             undeclared.append(project)
             continue

@@ -325,6 +325,28 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         mixed = staging("4444444", 120)[:1] + staging("3333333", 120)[1:]
         self.assertEqual(later(mixed).says, "staging doesn't run one release on all its instances yet")
 
+    def test_a_release_about_to_start_is_decided_again_on_fresh_reads(self):
+        from dataclasses import replace
+
+        from engine import delivery
+        client = mock.AsyncMock()
+
+        async def none(c, project, env):
+            return None
+
+        calls = []
+
+        def decide(p, now=None):  # kept reads say it ships; fresh ones, that the rollout just finished
+            calls.append(p)
+            n = delivery.Next("production", "ships" if len(calls) == 1 else "current", "", "4444444" * 6, "#44")
+            return [n]
+
+        with mock.patch.object(production, "rollout_run", none), mock.patch.object(delivery, "decide", decide), \
+                mock.patch.object(delivery, "ships_alone", lambda d: True):
+            said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
+        self.assertEqual((said, len(calls)), ([], 2))
+        client.start_workflow.assert_not_called()
+
     def test_one_products_failure_never_stops_the_turn(self):
         from engine import delivery
         client = mock.AsyncMock()
