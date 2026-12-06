@@ -1,6 +1,7 @@
 """The design system (sfactory/ui) is the one owner of how a factory page looks and how its figures read: no other
-module writes a colour or a font stack, builds a table by hand, or boxes a page section as a card. A page that needs
-something the system lacks adds it there, for every page."""
+module writes a colour or a font stack, builds a table by hand, or boxes a page section as a card (the one box, the
+part a page is acted from, is `ui.card`). A page that needs something the system lacks adds it there, for every
+page."""
 
 from __future__ import annotations
 
@@ -70,7 +71,7 @@ class DesignSystemTest(unittest.TestCase):
         for path in PAGES:
             text = path.read_text()
             self.assertEqual(TABLE.findall(text), [], f"{path.name}: build tables with sfactory/ui/html.py table()")
-            self.assertEqual(CARD_SECTION.findall(text), [], f"{path.name}: a page section is part(), never a card")
+            self.assertEqual(CARD_SECTION.findall(text), [], f"{path.name}: a page section is part(); the part you act from is ui.card()")
 
     def test_sizes_and_radii_are_tokens_only(self):
         for path in [*PAGES, UI]:
@@ -110,11 +111,50 @@ class DesignSystemTest(unittest.TestCase):
         self.assertIn("table.t td[data-label]::before", ui.CSS)
         self.assertEqual(ui.table([ui.Col("x")], [], empty_text="Nothing yet."), '<p class="empty">Nothing yet.</p>')
         self.assertIn('colspan="2"', ui.table([ui.Col("a"), ui.Col("b")], [ui.Wide("detail")]))
+        foot = ui.table([ui.Col("Project", phone=False), ui.Col("Tasks")], [["a", "1"]], foot=["All", "1"])
+        self.assertIn('<tfoot><tr><td>All</td><td data-label="Tasks">1</td></tr></tfoot>', foot)  # totals say what they are
 
     def test_the_mechanics_are_folded_away_and_the_finding_is_a_block(self):
         self.assertIn("<details", ui.mechanics([("Build", "abc")]))
         self.assertEqual(ui.mechanics([]), "")
         self.assertTrue(ui.lede("x").startswith("<div"))  # a disclosure beside it stays inside it
+
+    def test_a_second_part_of_a_bar_reads_by_its_shape_not_a_colour(self):
+        out = ui.bars([3, 1], "runs", hollow=[1, 0], wide=True)
+        self.assertEqual(out.count('class="hollow"'), 1)  # drawn only where there is some
+        self.assertIn("svg.bars rect.hollow{fill:none;stroke:var(--ink)", ui.CSS)  # an outline, in the same ink
+        self.assertIn('<span class="swatch hollow"', ui.legend(("now", "finished"), ("hollow", "didn’t finish")))
+        self.assertNotIn('class="now"', ui.bars([1, 2], "x", now=False))
+        third = ui.bars([3, 1], "runs", hollow=[1, 0], dashed=[0, 2], wide=True)  # a third part: dashed, on top
+        self.assertEqual(third.count('class="dashed"'), 1)
+        self.assertIn("svg.bars rect.dashed{fill:none;stroke:var(--ink);stroke-width:1;stroke-dasharray", ui.CSS)
+        self.assertIn('<span class="swatch dashed"', ui.legend(("dashed", "didn’t start")))
+        self.assertEqual(ui.bars([], "x"), "")
+
+    def test_parts_of_a_whole_are_sorted_bars_never_a_pie(self):
+        out = ui.shares([("check", 1.0, "10%"), ("review", 9.0, "90%")], "time per step")
+        self.assertLess(out.index("review"), out.index("check"))  # largest first
+        self.assertIn('<rect width="100.0"', out)
+        self.assertIn('<rect width="11.1"', out)  # each against the largest
+        phone = ui.CSS.split("@media (max-width:640px)")[1]
+        self.assertIn("ul.shares li>.note{grid-column:2", phone)  # on a phone the note goes under its bar
+
+    def test_a_rail_reads_left_to_right_and_stacks_on_a_phone(self):
+        out = ui.rail([ui.Stage("Backlog", "/backlog", "9"), ui.Stage("CI", "/ci", "2", "queued", ui.mark("stuck"))],
+                      "work")
+        self.assertIn('<a class="rail-name" href="/backlog">Backlog</a>', out)  # each stage opens its page
+        self.assertIn('<li class="rail-stage flagged">', out)
+        phone = ui.CSS.split("@media (max-width:640px)")[1]
+        self.assertIn("ol.rail{grid-template-columns:1fr}", phone)
+        self.assertIn('content:"↓"', phone)
+        mid = ui.CSS.split("@media (max-width:900px)")[1].split("}\n}")[0]
+        self.assertIn(".split{grid-template-columns:minmax(0,1fr)}", mid)
+        self.assertIn("repeat(4,minmax(0,1fr))", mid)  # wraps four to a row, the first of each without an arrow
+        self.assertIn(".rail-stage:nth-child(4n+1)::before{content:none}", mid)
+
+    def test_a_wait_reads_at_the_precision_a_decision_needs(self):
+        self.assertEqual([fmt.age(s) for s in (None, 40, 720, 5 * 3600, 3 * 86400)],
+                         [fmt.DASH, "40 s", "12 min", "5 h", "3 days"])
 
     def test_figures_are_escaped_where_they_meet_a_page(self):
         self.assertEqual(fmt.usd(0.001), "<$0.01")  # plain text; a page escapes it (pages.usd, ci_pages.duration)

@@ -175,7 +175,7 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
     async def crawled(self) -> Crawl:
         ci = repos.CI("passing", "c0ffee", "https://github.com/x/y/actions/runs/1")
-        prs = (repos.PR(7, "Open PR", "https://github.com/x/y/pull/7", "factory/upgrade-1", False),)
+        prs = (repos.PR(7, "Open PR", "https://github.com/x/y/pull/7", "factory/upgrade-1", False, "2026-11-18T08:00:00Z"),)
         costs = ops.CostsView(30, {"cost": 0.0, "tokens": 0, "sessions": 0, "cache_hit": 0}, 0.0, [], [], [], [], [], [])
         with mock.patch.object(repos, "read_ci", return_value=ci), \
                 mock.patch.object(repos, "read_prs", return_value=prs), \

@@ -45,6 +45,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("deploy.paused", "the deploy record", fresh=60, stale=900, retry=60),  # an instance paused, and why
     Reader("instance.health", "its health check", fresh=30, stale=180, retry=30),  # an instance's health, from outside
     Reader("flow.runs", "the run log", fresh=15, stale=120, retry=15),  # a project's open flow runs, named
+    Reader("flow.steps", "the project's flows", fresh=300, stale=1800, retry=60),  # each flow's step names, by id
     Reader("environment.flows", "the project's flows and the run log", fresh=30, stale=300, retry=30),  # Start… on one
     Reader("machine.report", "each machine's own report", fresh=30, stale=300),  # silent past `stale`: said so
     Reader("backlog.counts", "the tracker", fresh=60, stale=600),  # a project's tasks: open, waiting, blocked

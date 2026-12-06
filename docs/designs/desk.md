@@ -45,6 +45,13 @@ center, representing what we have today, with placeholders for the main data tha
 first screen of #119 (the command center experience): it answers six questions in a few seconds, and every part of it
 opens the page that owns its detail.
 
+The principal (2026-12-06), on the first version: "I want to see things like: if CI is stuck or not (or the queue
+there), in general to identify bottlenecks of current steps and maybe futures to come; to understand how many
+productions are healthy and how many projects are in the system, and how many of something for each. The quick
+actions could be a card. Graphs or charts for real info I might need now or a bit later." The second pass adds the
+flow of work (where work waits), the CI queue, a count of everything per project with totals, the trends as small
+charts, and the quick actions as a card.
+
 ### What good control centres do, and what one principal needs of it
 
 | Where it comes from | What it does well | What the Overview takes | What it leaves out |
@@ -54,6 +61,8 @@ opens the page that owns its detail.
 | Internal developer portals (Backstage) | one row per component with its CI, deploys and owner; a home page of what you watch; links into each tool | one row per project, each cell a link to the page that owns it | ownership, teams, scorecards, a plugin catalogue: team machinery |
 | Temporal's UI | runs counted by status; schedules with paused and next run | runs by result; what runs next, and what is paused | workflow internals (one link away, on the Engine page) |
 | Agent-ops consoles (LangSmith, Langfuse) | cost per day, tokens, failures per run, budgets with alerts | spend today against its usual, the last 14 days, budgets near or over | traces (each run's page has its steps and log) |
+| Value stream maps, flow metrics (Lean, Kanban) | work in progress per stage, the age of the oldest item, where it waits rather than where it works | one rail from backlog to production: each stage's count and its oldest item; the stage where work waited longest marked | cycle-time scatter plots, cumulative flow diagrams (the Backlog and Delivery pages, #210) |
+| CI queue views (GitHub Actions, Buildkite, Jenkins) | jobs waiting for a runner and for how long; runners online and busy; a job that will never start, named | CI's queue: jobs waiting and the longest wait, stuck jobs, runners free; minutes per run with the wait drawn apart | per-job logs, the runner fleet (the CI page has them) |
 | Control rooms | management by exception: calm when all is well, the exception loud | a finding that says what is wrong first; empty states that say "nothing" in words | wall displays, sirens, colour as the only signal |
 
 What fits one principal running a factory ("ideas in, decisions out"): decisions and exceptions first, then the
@@ -66,37 +75,79 @@ rotations, no filters by person.
 |---|---|---|
 | Is anything broken or waiting on me? | the finding (first sentence); **Waiting for you** (the oldest decisions, one-click answers); **Needs you** (a repo that can't be read, a paused schedule, main's CI failing, a product down, a budget near or over) | Inbox, Projects, CI, Production, Costs |
 | Is the engine healthy? | the vitals' **Engine** (running, degraded or stopped, in a word and a shape); the **Engine** window: build, workers, newer code to deploy | Engine |
-| What ran in the last 24 h and how did it go? | the vitals' **Runs, last 24 h** against the 24 h before; the **Runs** window: by result, then the latest | Runs |
-| What did it cost? | the vitals' **Spend today** against a usual day (the median of the last 14); the **Spend** window: 14 days as bars, budgets | Costs |
+| What ran in the last 24 h and how did it go? | the vitals' **Runs, last 24 h** against the 24 h before; **Runs per day** (14 days, what didn't finish hollow), then the latest | Runs |
+| What did it cost? | the vitals' **Spend today** against a usual day (the median of the last 14); **Spend per day**: 14 days as bars, budgets | Costs |
 | Where does each project stand? | **Projects**: one row each: main's CI, open factory PRs, production, schedules, backlog | CI, Production, Projects, Backlog |
+| Where does work wait? | **Flow of work**: backlog → running in flows → waiting for you → factory PRs → CI → release → production; each stage's count and its oldest item's age, the stage where work waited longest marked ◆; **Time per step**: where flow time went in 14 days | Backlog, Runs, Inbox, Projects, CI, Production |
+| How many of each are there? | **Projects**: a count line (projects, products and how many are healthy, flows, tasks, PRs), one row per project with its counts, and a totals row | Projects |
 | What's next? | **Coming up**: the next scheduled runs and what is paused; each project's open and waiting tasks (in Projects) | Projects, Backlog |
 
 ### The screen
 
 ```
 Overview                                                        ◷ Engine running
-1 decision waits for you. Nothing is broken. 4 runs in the last 24 h, 1 failed. $38 spent today, a usual day
-is $120. Unattended runs are off.
+1 decision waits for you. Nothing is broken. CI: 2 jobs wait for a runner, 4 min at most. 5 runs in the last
+24 h. $177 spent today; a usual day is $128. Unattended runs are off.
 ┌ vitals (one strip, each a link) ───────────────────────────────────────────────────────────────┐
-│ Waiting for you │ Needs you │ Runs, last 24 h  │ Spend today       │ Engine     │ Unattended runs │
-│ 1               │ 1         │ 4 · 1 failed     │ $38               │ ▶ Running  │ ‖ Off           │
-│ asked 4 h ago   │ a paused… │ 6 the day before │ usual $120 a day  │ build d711…│ Turn on…        │
+│ Waiting for you │ Needs you │ Runs, last 24 h │ Spend today │ Engine │ Unattended runs │
 └────────────────────────────────────────────────────────────────────────────────────────────────┘
-Quick actions: [Run a flow… ▾] [New task… ▾] [Deploy the engine…] (only when there is newer code)
-Waiting for you ›   the oldest 3, one-click answers                 "2 more in the Inbox"
-Needs you           what is broken, each with what to do
-Projects ›          Project │ Main CI │ Factory PRs │ Production │ Schedules │ Backlog
-Windows (3 across on a desk, 1 on a phone; hairlines, never boxes):
-  Runs ›        │ Spend ›          │ Production ›
-  Engine ›      │ Coming up        │ Machines ›   (+ build boxes and Run sidecars: not built, #209)
-  Not built yet: Incidents (#135) │ Ideas in flight (#107) │ Delivery (#210)
+Flow of work › (one rail; each stage opens its page)
+ Backlog     › Running   › Waiting   › Factory   › CI        › Release    › Production
+ 57 open       1 run       for you 1   PRs 3       2 queued    1 ships      2 of 3 healthy
+ 13 blocked    at review   ◆ 2 d        oldest 5 h  wait 4 min  1 waits      1 not checked
+                8 min                                0 stuck
+ ◆ Longest wait marks the stage whose oldest item has waited longest; ! Stuck marks one that won't move by itself
+┌ main (two thirds) ─────────────────────────────┐ ┌ side (a third) ─────────────────┐
+│ Waiting for you: the oldest 3, one click each  │ │ ▣ Quick actions (a card)        │
+│ Needs you: what is broken, what to do          │ │   Run a flow [▾] [Run…]         │
+│                                                │ │   New task   [▾] [New…]         │
+│                                                │ │   Unattended runs: Off [On…]    │
+│                                                │ │   Engine code: [Deploy…]        │
+│                                                │ │ Coming up: the next 5 runs      │
+└────────────────────────────────────────────────┘ └─────────────────────────────────┘
+Trends, last 14 days (small multiples, each with its finding):
+  Runs per day ›        │ Spend per day ›      │ CI minutes per run › │ Time per step ›
+  ▁▃▂▅▁ ■ finished      │ ▂▃▂▆█ today darkest  │ ▃▂▇▃ □ waited ■ ran  │ review ████ 62%
+        □ didn't finish │                      │                      │ apply  █ 9%
+Projects ›  3 projects · 2 in production, 2 healthy · 14 flows, 3 on a schedule · 57 open tasks · 3 factory PRs
+  Project │ Main CI │ CI now │ Factory PRs │ Release │ Production │ Flows │ Tasks
+  …one row each…
+  All     │ 1 fails │ 2 queued │ 3          │ 1 ships │ 2 of 3     │ 14    │ 57 open
+Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ideas in flight (#107) │ Delivery (#210)
 ```
 
+- **Flow of work** is the bottleneck view. Each stage counts what sits in it now and says how long its oldest item
+  has been there; where a stage has no age to tell (the backlog, a release) it says what it holds. One stage is
+  marked ◆ **Longest wait**: of the stages where work waits for someone (Waiting for you, CI's queue, PRs ready for
+  review; never Running or a draft PR, which are being worked on), the one whose oldest item has waited longest, so
+  the eye goes to where work piles up.
+  A stage with something that won't move by itself is marked ! **Stuck** (a CI job nothing can take, a product down,
+  a release held). The sources: the boards' counts (Backlog), each project's open runs named by their flow and step
+  (`ops.open_flow_runs`, the production console's reader: Running), the Inbox and the runs held by the spend switch
+  (Waiting for you: a run at a decision or held is counted there, not in Running), the factory's open PRs (`gh`), each project's CI snapshot (sfactory/ci: queued jobs,
+  how long each has waited, stuck jobs, runners free), delivery's decision for each environment (engine/delivery.py:
+  ships, waits, rolling, held), each product's health (Production). On a phone the rail stacks, ↓ between stages.
+- **A step is slow** when the run has been in it more than twice its usual (the median of that step's finished
+  attempts in 14 days, from three or more); the Running stage names the slowest open step and its usual.
+- **Runs are counted one way** on every page (`pages.run_outcome`, beside the result marks): finished (ok, approved),
+  didn't finish (failed, stopped, rejected, interrupted, no answer, its cost cap), didn't start (refused at its start)
+  and still open.
+- **Trends** are small multiples, two by two, each a tile with its finding as its fact and its page as its title, a
+  day chart labelled with today's value and the peak, its days the engine's (`time_zone`): runs per day (finished
+  or open solid, didn't finish hollow, didn't start dashed: shapes, not colours), spend per day (today darkest), CI
+  minutes per run across projects (the newest 20: the wait for a runner hollow, the run solid), and time per step
+  (a sorted bar per step: the share of flow time in 14 days, with its runs and usual). A chart drawn from fewer than
+  three points says how few instead of a line.
+- **Quick actions** are a card in the side column: the one boxed part of the page, because it is the one part you
+  act from rather than read.
+- **Projects** opens with a count line and ends with a totals row, so "how many" is answered for the whole system and
+  for each project in one table.
 - **The finding** leads, written from the data: what waits, what is broken, the runs, the spend, the switch.
 - **Vitals** are the design system's strip: label above, the figure in the serif, a note under that says what it is
   compared to; each label opens its page.
-- **Windows** (`ui.tiles`): a title that opens the page owning the detail ("Runs ›"), the key fact, then at most a
-  few lines. On a phone they stack in the order above, Waiting for you first.
+- **Windows** (`ui.tiles`): a title that opens the page owning the detail ("Engine ›"), the key fact, then at most a
+  few lines. On a phone everything stacks in the order above: the finding, the vitals, the flow of work, Waiting for
+  you, Needs you, Quick actions, Coming up, the trends, Projects, the windows.
 - **Placeholders** (`ui.planned`): a window that says "◌ Not built yet" in a word and a shape, what will fill it, and
   the backlog item that owns it, linked. A placeholder never shows a number. Today: Incidents (#135, Support),
   Ideas in flight (#107, the decision queue), Delivery: lead time, deploy frequency, change failure rate, time to
@@ -107,10 +158,13 @@ Windows (3 across on a desk, 1 on a phone; hairlines, never boxes):
   engine's newer code (its confirm page), and the decisions' one-click answers. Nothing on the Overview changes
   state without the page that owns that change.
 - **Reads**: every slow read is a reading (platform.md §5) kept behind the page and made as the Desk starts (`warm`):
-  CI and PRs, production, the costs, each project's backlog counts. The Overview never waits for one it has not got
-  yet (`Kept.ask`): that window says "Reading…" and fills in when its live region is read again. The run log and the
-  action log are local files. A read that fails says "Couldn't read" with its reason in its window; the rest of the
-  page stands.
+  CI and PRs, each project's CI snapshot (its queue, stuck jobs, runners), production with each environment's next
+  release decided (its rollout runs read from the engine, behind the page), the costs, each project's backlog counts (with its tasks' titles, which name a run on a task), each project's flows' step names (`flow.steps`: Time per step names steps, never ids; "—" with why while they can't be read). The Overview never waits for one it has not got
+  yet (`Kept.ask`): that window says "Reading…" and fills in when its live region is read again; each project's open
+  runs are a reading too. The run log's 14 days and the action log are local files. A read that fails says "Couldn't
+  read" with its reason where its figure would be, never a zero; a part read from only some projects says "N of M
+  read". A run log that can't be read is said in the finding, the vitals, Running and the run trends; the rest of
+  the page stands.
 - **Live**: the finding, the vitals and the windows' read-only parts are live regions; forms never move under a
   click.
 

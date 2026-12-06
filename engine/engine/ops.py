@@ -1536,6 +1536,7 @@ class FlowRunNow:
     since: str  # ISO time the open step began, else the run's start
     who: str = ""  # who started it: desk, cli, token:<name>, factory (a schedule, an event no person sent)
     held: str = ""  # what holds it besides a step (runlog.HOLDS): "spend" while it waits for the spend switch
+    step_id: str = ""  # the open step's id, which its usual time is kept by; "" between steps
 
 
 def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
@@ -1558,7 +1559,24 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
             except Exception:  # noqa: BLE001 — its ids stand in for its names
                 pass
         out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, human,
-                              step.begun if step else run.started, run.who, run.held))
+                              step.begun if step else run.started, run.who, run.held, step.step if step else ""))
+    return out
+
+
+def flow_step_names(settings: EngineSettings, project: str) -> dict[str, dict[str, str]]:
+    """Every flow of the project as merged on its default branch: process id → {step id → the step's name}, a
+    parallel step's steps included (factory_flow.plan, as open_flow_runs names a run's step). A process that can't be
+    planned is left out; a project the engine doesn't serve is an OpError."""
+    root = next((root for root, name in flow_acts.repo_refs(settings) if name == project), None)
+    if root is None:
+        raise OpError(f"no repo the engine serves is project {project}")
+    out: dict[str, dict[str, str]] = {}
+    with flow_acts.merged(FlowRef(repo=str(root), project_id=project, process="")) as merged:
+        for pid in merged.processes:
+            try:
+                out[pid] = {str(x["id"]): str(x["name"]) for x in factory_flow.plan(merged, pid)}
+            except Exception:  # noqa: BLE001 — a process that can't be planned keeps its ids, said by the page
+                continue
     return out
 
 
@@ -1719,7 +1737,7 @@ class CostsView:
 def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
     """Agent spend over the last `days`, as the costs page counts it, with this month's budget meters."""
     cost = factory_cost
-    now = datetime.now().astimezone()
+    now = datetime.now(settings.zone)  # a day is the engine's day, as everywhere on its pages
     since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     cs = cost.load()
     week = timedelta(days=7)

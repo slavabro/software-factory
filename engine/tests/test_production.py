@@ -699,6 +699,13 @@ class ConsoleTest(unittest.TestCase, Isolated):
                          ("QA", "environment", "production", "desk", False, ""))
         self.assertTrue(now.step)  # the step by its name from the merged process
 
+    def test_a_projects_step_names_are_read_from_its_flows_as_merged(self):
+        names = ops.flow_step_names(self.settings, "local/demo")
+        self.assertIn("check", names["qa"])  # by id
+        self.assertNotEqual(names["qa"]["check"], "")  # its name, from the merged process
+        with self.assertRaises(ops.OpError):
+            ops.flow_step_names(self.settings, "other/app")
+
     def test_the_page_is_built_phone_safe_from_the_design_system(self):
         page = self.page(runs=[ops.FlowRunNow("r", "p", "Flow", "project", "", "Step", False, "2026-12-06T11:00:00+00:00")])
         self.assertEqual(page.count("<table"), page.count('<div class="scroll"><table class="t'))
