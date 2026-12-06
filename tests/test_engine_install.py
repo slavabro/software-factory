@@ -333,9 +333,14 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(engine.installed_builds(), ["b1", "b2"])
         with self.assertRaises(ValueError):
             engine.service_label("desk")
+        for build in ("b1", "b2"):
+            engine.worker_log(build).parent.mkdir(parents=True, exist_ok=True)
+            engine.worker_log(build).write_text("started\n")
         drained = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.object(engine, "engine_cli", return_value=drained):
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"), ["retired build b1 (drained)"])
+        self.assertFalse(engine.worker_log("b1").exists())  # a retired build leaves no log behind
+        self.assertTrue(engine.worker_log("b2").exists())
         with mock.patch.object(engine, "compose"):
             engine.main(["stop"])
         workers = [c for c in calls if c[:2] == ["launchctl", "bootout"] and not c[2].endswith(".desk")]

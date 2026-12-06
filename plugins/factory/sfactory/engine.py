@@ -491,9 +491,14 @@ def service_env() -> dict:
     }
 
 
+def worker_log(build: str) -> Path:
+    """A build's worker log: it lives and goes with its build (retire deletes it)."""
+    return SHARE / "logs" / f"worker-{build}.log"
+
+
 def worker_service(build: str, build_dir: Path, python: Path) -> dict:
-    logs = SHARE / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
+    log = worker_log(build)
+    log.parent.mkdir(parents=True, exist_ok=True)
     return {
         "Label": service_label(build),
         "ProgramArguments": [str(python), "-m", "engine.worker", "--build-id", build],
@@ -504,8 +509,8 @@ def worker_service(build: str, build_dir: Path, python: Path) -> dict:
         "ThrottleInterval": 30,
         "ExitTimeOut": SHUTDOWN_ALLOWANCE,  # the worker's graceful stop plus an agent group's kill grace
         "ProcessType": "Standard",  # Background would throttle the agents and test suites the worker starts
-        "StandardOutPath": str(logs / f"worker-{build}.log"),
-        "StandardErrorPath": str(logs / f"worker-{build}.log"),
+        "StandardOutPath": str(log),
+        "StandardErrorPath": str(log),
     }
 
 
@@ -784,7 +789,7 @@ def _service_present(build: str) -> bool:
 
 
 def retire(python: Path, keep: str) -> list[str]:
-    """Stop and delete builds other than `keep` that nothing open is pinned to any more."""
+    """Stop and delete builds other than `keep` that nothing open is pinned to any more, with their worker logs."""
     out = []
     for build in installed_builds():
         if build == keep:
@@ -792,6 +797,7 @@ def retire(python: Path, keep: str) -> list[str]:
         if engine_cli(python, "drained", "--build-id", build, capture=True).returncode == 0:
             stop_worker(build)
             shutil.rmtree(BUILDS / build, ignore_errors=True)
+            worker_log(build).unlink(missing_ok=True)
             out.append(f"retired build {build} (drained)")
         else:
             out.append(f"build {build} still has runs pinned to it; it keeps running until they finish")
