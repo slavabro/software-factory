@@ -1,5 +1,6 @@
 import importlib.util
 import unittest
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 from pathlib import Path
 from unittest import mock
 

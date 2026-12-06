@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -161,7 +162,7 @@ class Inputs(unittest.TestCase):
                 self.assertIn(line, began["context"])
             folder = flow.inputs_folder(run.id, "write", 1)
             self.assertIn("## Highlights", (folder / "release-notes.md").read_text())
-            self.assertIn("- Task: 1.2", (folder / "task.md").read_text())
+            self.assertIn("- Acts on: task 1.2", (folder / "task.md").read_text())
             (Path(began["out"]) / "notes.md").write_text(NOTES.replace("## Highlights\n\nExport to CSV.\n", ""))
             self.assertTrue(flow.end(p, run.id, "write", "ok")["ok"])
             done = flow.execute(p, run.id, "check")

@@ -12,6 +12,7 @@ from engine.desk import ci_pages
 from engine.readings import Reading
 from engine.factory import ci_model, ci_settings, ci_view, ci_write
 from engine.settings import EngineSettings
+from tests import STATE
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
 
@@ -142,7 +143,7 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         self.base = self.isolate(self)
         self.repo, _, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", server_port=1)
         self.serve(self, self.settings)
         self.sign_in()

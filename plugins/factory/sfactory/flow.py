@@ -238,12 +238,12 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
          given: dict[str, str] | None = None) -> dict[str, str]:
     out = outputs.folder(run.id, step, attempt)
     subject_data = targets.BY_KEY[run.target].data if run.target in targets.BY_KEY else ""
+    data = {**run.data, **({subject_data: run.subject} if subject_data and run.subject else {})}
     return dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step,
                 FACTORY_PHASE=phase, FACTORY_TARGET=run.target, FACTORY_SUBJECT=run.subject,
                 FACTORY_ATTEMPT=str(attempt),
                 FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)), FACTORY_PROJECT=run.project,
-                **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in run.data.items() if INPUT_NAME.fullmatch(k)},
-                **({f"FACTORY_DATA_{subject_data.upper()}": run.subject} if subject_data and run.subject else {}),
+                **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in data.items() if INPUT_NAME.fullmatch(k)},
                 **{f"FACTORY_IN_{k.upper()}": v for k, v in (given or {}).items()})
 
 

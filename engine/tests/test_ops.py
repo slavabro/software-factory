@@ -24,6 +24,7 @@ from engine.desk import overview, pages
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
+from tests import STATE
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
 
 SID = QA_SCHEDULE
@@ -54,7 +55,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.base = self.isolate(self)
         self.repo, self.state, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\n')
         self.settings = settings_mod.load()
 

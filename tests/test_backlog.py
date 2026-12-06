@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 

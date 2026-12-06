@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import unittest
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

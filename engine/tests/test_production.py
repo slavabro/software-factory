@@ -16,6 +16,7 @@ from engine import api, ops, production, registry
 from engine import settings as settings_mod
 from engine.factory import install
 from engine.readings import Reading, Readings
+from tests import STATE
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
 
@@ -47,7 +48,7 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         self.isolate(self)
         self.repo, _, tmp = make_repo("true", DEPLOY)
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         for build, commit in (("b-old", "1111111aaaaa"), ("b-new", "2222222bbbbb")):
@@ -156,7 +157,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.isolate(self)
         self.repo, _, tmp = make_repo("true", ASKED)
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         registry.machines(self.settings)

@@ -12,6 +12,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import cli, config, frontmatter, specs  # noqa: E402

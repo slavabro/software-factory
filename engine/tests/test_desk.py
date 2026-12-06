@@ -39,6 +39,7 @@ from engine.readings import Kept, Reader, Readings
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
+from tests import STATE
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
 
 SCRIPT = "<script>alert(1)</script>"
@@ -90,7 +91,7 @@ class RenderTest(unittest.TestCase):
             [answer] = ops.answered(settings)
             self.assertEqual((answer["project"], answer["process"], answer["run"], answer["step"], answer["outcome"],
                               answer["who"]), ("owner/demo", "qa", "qa-1", "approve", "approved", "desk"))
-            item = {"run": "qa-2", "project": "owner/demo", "process": "qa", "name": "QA", "task": "T-2",
+            item = {"run": "qa-2", "project": "owner/demo", "process": "qa", "name": "QA", "target": "task", "subject": "T-2",
                     "step": "approve", "step_name": "Approve", "outcomes": ["approved", "rejected"],
                     "since": NOW.isoformat(), "executor": "engine"}
             page = pages.inbox_page(settings, [item], ops.answered(settings), form="tok")
@@ -367,7 +368,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.base = self.isolate(self)
         self.repo, self.state, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')  # nothing listens
         self.settings = settings_mod.load()
         self.serve(self)
@@ -729,7 +730,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.isolate(self)
         self.repo, self.state, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         host, port = self.client.service_client.config.target_host.rsplit(":", 1)
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_host = "{host}"\n'
                                     f"server_port = {port}\n")

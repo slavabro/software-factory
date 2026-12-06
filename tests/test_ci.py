@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import config  # noqa: E402
@@ -433,7 +434,7 @@ class ControlTest(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp()
         os.environ["FACTORY_ENGINE_STATE"] = self.state
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE")
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", isolation.STATE)  # back to the tests' own
         self.proj = control.Project(Path("."), "acme/FamilyOffice", settings(), "main")
         patcher = mock.patch.object(control, "project", lambda root: self.proj)
         patcher.start()

@@ -22,6 +22,7 @@ from engine.cli import COMMANDS, parser
 from engine.factory import install
 from engine.settings import DEPLOYMENT, NAMESPACE, EngineSettings
 from engine.worker import make_worker
+from tests import STATE
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
 
 SID = QA_SCHEDULE
@@ -35,7 +36,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.client: Client = self.env.client
         self.repo, _, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
         tmp_toml = tempfile.TemporaryDirectory()  # the spend switch as this test sets it, never the machine's
         self.addCleanup(tmp_toml.cleanup)

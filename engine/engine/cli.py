@@ -189,7 +189,7 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
         print("nothing waits for you")
     for i in items:
         where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
-        print(f"{i['project']} · {i['name']} · {i['task'] or i['run']}: {i['step_name']} — "
+        print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — "
               f"{' / '.join(i['outcomes'])}{where}\n  factory brief {i['run']}\n"
               f"  factory engine flow answer {i['run']} {i['step']} OUTCOME"
               + (" (approving: --ticked, once every box of its form is)" if i.get("boxes") else ""))

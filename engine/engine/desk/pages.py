@@ -1414,7 +1414,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
               if run["ended"] else "still running")
     on = f'{run["target"]} {run["subject"]}' if run["subject"] else "the project"
-    state = (mark("paused", runlog_holds(run["held"])) if run["held"] and not run["ended"]
+    state = (mark("paused", runlog_holds(run["held"])) if run.get("held") and not run["ended"]
              else result_mark(run["result"]))
     by = f' (started by {e(run["who"])})' if run.get("who") else ""
     head_line = (f'{e(view.name)} on <strong>{e(on)}</strong>{by}: {state} '
@@ -1432,7 +1432,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     body = body.replace("</div><section>", f" {explain}</div><section>", 1)
     if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
         body += f'<p>{link("/log?" + urlencode({"run": run["id"]}), "The run’s log")}</p>'
-    return layout(f"Run · {run['task'] or run['id']}", "/projects", settings, None, body, crumbs)
+    return layout(f"Run · {run['subject'] or run['id']}", "/projects", settings, None, body, crumbs)
 
 
 def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, form: str) -> str:

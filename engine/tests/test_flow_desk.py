@@ -23,6 +23,7 @@ from engine.readings import Reading
 from engine.factory import flow as factory_flow
 from engine.factory import install, runlog
 from engine.factory import sdlc as factory_sdlc
+from tests import STATE
 from tests.repo_fixture import git, make_repo
 from tests.test_desk import Isolated, Served
 
@@ -94,7 +95,8 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
          "model": plan_models, "settings": {"model": {"value": plan_models, "from": "step"}}, "before": [],
          "after": [{"name": "skills check", "run": "make skills-check", "blocking": False}]},
     ]
-    run = {"id": "feature-1", "task": "T-7", "started": "2026-11-29T10:00:00+00:00", "ended": "2026-11-29T10:04:00+00:00",
+    run = {"id": "feature-1", "target": "task", "subject": "T-7", "who": "desk",
+           "started": "2026-11-29T10:00:00+00:00", "ended": "2026-11-29T10:04:00+00:00",
            "result": "ok", "billing": "plan", "executor": "session", "cost": 0.07, "tokens": 480000, "steps": [
                {"seq": 1, "step": "design", "attempt": 1, "begun": "2026-11-29T10:00:00+00:00",
                 "ended": "2026-11-29T10:01:00+00:00", "result": "ok", "model": "haiku", "cost": 0.01, "tokens": 240000,
@@ -300,7 +302,7 @@ class FlowSettingsTest(unittest.TestCase):
 class InboxRenderTest(unittest.TestCase):
     def test_waiting_for_you_is_first_with_one_click_answers(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "task": "T-7",
+        item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "target": "task", "subject": "T-7", "who": "desk",
                 "step": "approve", "step_name": "Approve the design", "shows": "the design and its review",
                 "outcomes": ["approved", "changes", "rejected", "timeout"], "exits": {}, "executor": "engine",
                 "since": "2026-11-29T10:00:00+00:00"}
@@ -325,13 +327,13 @@ class InboxRenderTest(unittest.TestCase):
 
     def test_a_decision_with_a_form_is_approved_on_its_page_with_its_boxes(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
-        item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "task": "T-7",
+        item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "target": "task", "subject": "T-7", "who": "desk",
                 "step": "approve", "step_name": "Approve", "outcomes": ["approved", "changes", "rejected"],
                 "executor": "engine", "since": "2026-11-29T10:00:00+00:00", "boxes": ["Tests cover the change"]}
         html = pages.inbox_html([item], settings, form="tok")
         self.assertNotIn('value="approved"', html)  # approved on the decision's page, boxes ticked
         self.assertIn('href="/decide?run=demo-1&amp;step=approve">Review and approve…', html)
-        b = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "task": "T-7",
+        b = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "target": "task", "subject": "T-7", "who": "desk",
              "executor": "engine", "step": "approve", "step_name": "Approve", "shows": "", "set_name": "Code review",
              "detail": "short", "written": "", "outcomes": ["approved", "changes", "rejected"],
              "answer": "factory engine flow answer demo-1 approve OUTCOME",
@@ -484,7 +486,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.base = self.isolate(self)
         self.repo, self.state, tmp = make_repo("true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.pop, "FACTORY_ENGINE_STATE", None)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         add_sdlc(self.repo)
         bin_dir = self.base / "bin"
         bin_dir.mkdir()
