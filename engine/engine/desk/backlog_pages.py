@@ -1127,22 +1127,22 @@ margin:22px 0 6px}
 .tstatus{gap:6px 16px;margin:0 0 14px}
 fieldset.choices{border:0;padding:0;margin:0 0 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
 label.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:baseline;padding:10px 12px;
-border:1px solid var(--border);border-radius:10px;background:var(--bg);cursor:pointer}
+border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);cursor:pointer}
 label.choice input{grid-row:1/3;margin:0}
 label.choice .cname{font-weight:600}
-label.choice .note{font-size:12px}
+label.choice .note{font-size:var(--size-label)}
 label.choice:has(input:checked){border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
 label.choice:has(input:focus-visible){outline:2px solid var(--ink);outline-offset:2px}
 table.sedit td{vertical-align:middle}
-table.sedit input[type=text],table.sedit select{font:inherit;font-size:14px;color:var(--fg);background:var(--bg);
-border:1px solid var(--border);border-radius:8px;min-height:34px;padding:0 8px;width:100%;box-sizing:border-box;
+table.sedit input[type=text],table.sedit select{font:inherit;font-size:var(--size-note);color:var(--fg);background:var(--bg);
+border:1px solid var(--border);border-radius:var(--radius);min-height:34px;padding:0 8px;width:100%;box-sizing:border-box;
 min-width:120px}
 table.sedit input.pos{width:4.5em;min-width:0;text-align:right;font-variant-numeric:tabular-nums}
 table.sedit input.mono{min-width:230px}
 table.sedit select[name$=".place"]{max-width:190px}
 .settings-form .setting input.mono{max-width:560px}
-input.mono{font-family:var(--mono)!important;font-size:13px!important}
-label.rm{display:inline-flex;gap:5px;align-items:center;font-size:13px;color:var(--muted);white-space:nowrap}
+input.mono{font-family:var(--mono)!important;font-size:var(--size-note)!important}
+label.rm{display:inline-flex;gap:5px;align-items:center;font-size:var(--size-note);color:var(--muted);white-space:nowrap}
 form.new-task{margin-top:10px}
 @media (max-width:700px){
 .kanban{--colw:78vw;max-height:none;scroll-snap-type:x mandatory}
