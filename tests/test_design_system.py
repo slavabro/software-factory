@@ -21,6 +21,41 @@ COLOUR = re.compile(r"\b(?:hsla?|rgba?)\(|(?<![&\w])#[0-9a-fA-F]{3,8}\b")
 FONT_STACK = re.compile(r"(?:Menlo|Georgia|Palatino|Roboto|Segoe UI|system-ui)")
 TABLE = re.compile(r"<table\b")
 CARD_SECTION = re.compile(r'<section class="card(?! confirm)')  # a confirm page is the one dialog the desk has
+SIZE = re.compile(r"(?:font-size|border-radius):(?!999px)\d+(?:\.\d+)?px"  # 999px: fully round, a shape
+                  r"|font:[^;}\"]*?\b\d+(?:\.\d+)?px")  # a size inside the font shorthand
+STYLESHEET = re.compile(r'^(?:STYLE|CSS|MARK_CSS)(?:: str)? = [^\n]*"""(.*?)"""', re.S | re.M)
+UI = ROOT / "plugins" / "factory" / "sfactory" / "ui" / "html.py"
+
+
+def rules(css: str) -> list[tuple[str, str]]:
+    """(at-rule, selector) for every rule of a stylesheet, in order; fails on a stylesheet that doesn't parse: a brace
+    left open or closed twice, or declarations with no selector (the kind of fragment a bad merge leaves)."""
+    out: list[tuple[str, str]] = []
+    context, i = [], 0
+    for m in re.finditer(r"[{}]", css):
+        head = css[i:m.start()].strip()
+        i = m.end()
+        if m.group() == "}":
+            if not context:
+                raise ValueError(f"a brace closed twice, after: {head[-60:]!r}")
+            kind = context.pop()
+            if kind == "at" and head:
+                raise ValueError(f"declarations with no selector: {head[:60]!r}")
+            continue
+        if not head or ";" in head.split("}")[-1]:
+            raise ValueError(f"declarations with no selector: {head[:60]!r}")
+        if head.startswith("@"):
+            context.append("at")
+            continue
+        out.append((" ".join(c for c in context if c != "at") or "", " ".join(head.split())))
+        context.append("rule")
+    if context or css[i:].strip():
+        raise ValueError("a rule left open at the end")
+    return out
+
+
+def stylesheets(path: Path) -> list[str]:
+    return STYLESHEET.findall(path.read_text())
 
 
 class DesignSystemTest(unittest.TestCase):
@@ -35,6 +70,29 @@ class DesignSystemTest(unittest.TestCase):
             text = path.read_text()
             self.assertEqual(TABLE.findall(text), [], f"{path.name}: build tables with sfactory/ui/html.py table()")
             self.assertEqual(CARD_SECTION.findall(text), [], f"{path.name}: a page section is part(), never a card")
+
+    def test_sizes_and_radii_are_tokens_only(self):
+        for path in [*PAGES, UI]:
+            found = SIZE.findall(path.read_text())
+            self.assertEqual(found, [], f"{path.name}: a type size or a radius belongs in sfactory/ui/tokens.py")
+
+    def test_every_stylesheet_parses(self):
+        sheets = [(path.name, css) for path in [*PAGES, UI] for css in stylesheets(path)]
+        self.assertGreaterEqual(len(sheets), 4)  # ui, the desk's, the backlog's, the costs page's
+        for name, css in sheets:
+            try:
+                rules(css)
+            except ValueError as e:
+                self.fail(f"{name}: {e}")
+        with self.assertRaises(ValueError):  # the fragment a bad merge once left in the desk's stylesheet
+            rules("a{color:red}\nborder-radius:999px;color:var(--fg)}\nb{color:blue}")
+
+    def test_a_page_never_restates_a_rule_the_design_system_owns(self):
+        owned = {r for css in stylesheets(UI) for r in rules(css)}
+        for path in PAGES:
+            for css in stylesheets(path):
+                again = [sel for ctx, sel in rules(css) if (ctx, sel) in owned]
+                self.assertEqual(again, [], f"{path.name}: sfactory/ui owns these rules; change them there")
 
     def test_every_token_reaches_the_stylesheet_in_both_themes(self):
         css = ui.CSS

@@ -227,8 +227,8 @@ body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var
 a{color:var(--ink)}
 code{font:var(--size-note) var(--mono);overflow-wrap:anywhere}
 h1{font-family:var(--serif);font-size:var(--size-title);font-weight:600;margin:20px 0 8px;text-wrap:balance}
-h2{font-size:17px;margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-h3{font-size:14px;margin:14px 0 4px}
+h2{font-size:var(--size-finding);margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+h3{font-size:var(--size-body);margin:14px 0 4px}
 .note{color:var(--muted);font-size:var(--size-note)}
 .reading{white-space:normal}
 .as-of{margin:-6px 0 12px}
@@ -246,7 +246,7 @@ dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:
 dl.facts dt{color:var(--muted);font-size:var(--size-note);padding-top:2px}
 dl.facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .scroll{overflow-x:auto;margin-top:12px}
-table{width:100%;border-collapse:collapse;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:var(--size-body)}
 th{text-align:left;font-size:var(--size-label);font-weight:600;color:var(--muted);border-bottom:1px solid var(--border);
 padding:6px 8px}
 td{border-bottom:1px solid var(--border);padding:8px;vertical-align:top}
@@ -257,13 +257,13 @@ details.sub{border-top:1px solid var(--border)}
 details.sub>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;justify-content:space-between;
 gap:12px;padding:10px 0;min-height:var(--tap)}
 details.sub>summary::-webkit-details-marker{display:none}
-details.sub>summary .sub-title{font-weight:600;font-size:14px}
+details.sub>summary .sub-title{font-weight:600;font-size:var(--size-body)}
 details.sub>summary .sub-title::before{content:"▸";display:inline-block;width:1.1em;color:var(--muted)}
 details.sub[open]>summary .sub-title::before{content:"▾"}
 details.sub>summary .sub-fact{font-size:var(--size-note);color:var(--muted);text-align:right;overflow-wrap:anywhere}
-details.sub>.sub-body{padding:0 0 14px 1.1em;font-size:14px}
+details.sub>.sub-body{padding:0 0 14px 1.1em;font-size:var(--size-body)}
 .actions{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
-.empty{color:var(--muted);font-size:14px}
+.empty{color:var(--muted);font-size:var(--size-body)}
 .stat .label a{color:inherit}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 var(--space-l);
 margin:var(--space-l) 0}

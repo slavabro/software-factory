@@ -33,6 +33,7 @@ FONTS = {
 SIZES = {"title": "26px", "finding": "19px", "figure": "26px", "body": "15px", "note": "13px", "label": "12px"}
 SPACE = {"xs": "4px", "s": "8px", "m": "14px", "l": "22px", "xl": "32px"}
 RADIUS = "10px"
+RADIUS_SMALL = "4px"  # what sits in a line of text: inline code, a chip
 TAP = "44px"  # the smallest target a finger hits
 
 
@@ -41,6 +42,6 @@ def css_vars() -> str:
     light = ";".join(f"--{k}:{v[0]}" for k, v in COLOURS.items())
     dark = ";".join(f"--{k}:{v[1]}" for k, v in COLOURS.items())
     rest = ";".join([*(f"--{k}:{v}" for k, v in FONTS.items()), *(f"--size-{k}:{v}" for k, v in SIZES.items()),
-                     *(f"--space-{k}:{v}" for k, v in SPACE.items()), f"--radius:{RADIUS}", f"--tap:{TAP}"])
+                     *(f"--space-{k}:{v}" for k, v in SPACE.items()), f"--radius:{RADIUS}", f"--radius-s:{RADIUS_SMALL}", f"--tap:{TAP}"])
     return (f":root{{{light};{rest};color-scheme:light dark}}\n"
             f"@media (prefers-color-scheme:dark){{:root{{{dark}}}}}\n")
