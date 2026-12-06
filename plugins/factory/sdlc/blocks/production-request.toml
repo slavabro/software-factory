@@ -1,0 +1,8 @@
+kind = "script"
+name = "Release a version"
+does = "Asks the deploy record to roll a release (a commit or tag: its `release` input, e.g. {\"data\": \"release\"} for what the run was given) out through the run's environment, wave by wave, as the Production page's Release does; its deployer still ships only merged code whose CI passed. Refused while the environment is paused or a rollout is going through it. It runs only in a run a person started, or once a person approved a step of it."
+production = "request"
+touches = "production"
+runs_in = ["engine"]
+checkout = false
+takes = ["release"]

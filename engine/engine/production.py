@@ -50,26 +50,84 @@ class InstanceView:
 
 @dataclass(frozen=True)
 class EnvironmentFlow:
-    """A flow a person may run on an environment (a catalog action or a process with `on = "environment"`), as the
-    Production page offers it: what it is, what it does, how its last run ended and when, whether it runs agents, and
-    how to start it, or why it can't start now."""
+    """A flow a person may run on an environment (a catalog action on an environment, or a flow of the project's
+    with a manual trigger `on = "environment"` that takes it), as the Production page offers it: what it is, what
+    it does, how its last run here ended and when, whether it runs agents and touches production, and how to start
+    it (its action, through the act confirm page) or why it can't start now."""
 
     name: str
     does: str
-    last_outcome: str = ""  # its last run's status key (sfactory/status.py: done, failed, running…); "" never ran
-    last_ended: str = ""  # ISO time its last run ended ("" still running, or never ran)
-    last_run_url: str = ""  # its run page
+    action: str  # the catalog action that starts it
+    flow: str  # the flow it runs
+    last_run: str = ""  # its last run on this environment (the run log's id); "" never ran
+    last_result: str = ""  # how that run ended (the run log's result: ok, failed…); "" while it runs
+    last_at: str = ""  # ISO time it ended, or started while it runs
+    last_says: str = ""  # why it didn't start, when it was refused at its start (result skipped)
     runs_agents: bool = False
-    start_url: str = ""  # its confirm page; "" when it can't start
-    refused: str = ""  # why it can't start now
+    touches_production: bool = False
+    refused: str = ""  # why it can't start now, in words; "" when it can
+    waits_for_spend: bool = False  # it runs agents and the spend switch is off: it starts, and its agents wait
+    running_run: str = ""  # the open run that keeps it back (its id: a page links it), with its flow and name
+    running_flow: str = ""
+    running_name: str = ""
+    running_since: str = ""
+
+
+RUN_ACTION = "environment.run"  # the catalog action that starts any flow on an environment (its Start…)
 
 
 def environment_flows(settings: EngineSettings, readings: Readings, root: Path, project: str,
-                      environment: str) -> tuple[EnvironmentFlow, ...]:
-    """The flows that run on an environment, read with the rest of its production. None yet: flows that target an
-    environment are being added, and fill this from the project's catalog and processes (read through `readings`);
-    the page shows the section only when there is one."""
-    return ()
+                      environment: str) -> Reading[tuple[EnvironmentFlow, ...]]:
+    """The flows a person may run on an environment, kept as a reading: read behind the page (it never waits for
+    them), and a read that fails is said, never a page that fails."""
+    return readings.ask("environment.flows", (project, environment),
+                        partial(flows_on, settings, root, project, environment))
+
+
+def flows_on(settings: EngineSettings, root: Path, project: str, environment: str) -> tuple[EnvironmentFlow, ...]:
+    """Every catalog action on an environment whose flow takes this one, then every flow of the project's that a
+    person may run on it (a manual trigger on an environment whose filter lets it in) and no action names, each
+    checked as its start would be (actions.plan): generic, so a new flow on an environment shows with no change
+    here."""
+    from engine import actions
+    from engine.activities import flows as flow_acts
+    from engine.factory import runlog as factory_runlog
+    from engine.factory import targets as factory_targets
+    from engine.models import FlowRef
+
+    env = factory_targets.ENVIRONMENT.key
+    with flow_acts.merged(FlowRef(repo=str(root), project_id=project, process="")) as merged:
+        on_env = [a for a, spec in merged.catalog.actions.items() if spec.get("on") == env and a != RUN_ACTION]
+        processes = dict(merged.processes)
+
+    def takes(flow: str) -> bool:
+        return flow in processes and factory_targets.takes(processes[flow], env, environment)
+
+    def row(plan: Any, name: str, does: str) -> EnvironmentFlow:
+        ran = [r for r in factory_runlog.runs(project, plan.flow) if r.target == env and r.subject == environment]
+        last = ran[-1] if ran else None
+        return EnvironmentFlow(
+            name=name, does=does, action=plan.action, flow=plan.flow, last_run=last.id if last else "",
+            last_result=(last.result or "") if last else "",
+            last_at=((last.ended or last.started) if last else ""), last_says=last.says if last else "",
+            runs_agents=plan.spends, touches_production=bool(plan.production), refused=plan.refused,
+            waits_for_spend=plan.held_for_spend, running_run=plan.running.id if plan.running else "",
+            running_flow=plan.running.process if plan.running else "", running_name=plan.running_name,
+            running_since=plan.running.started if plan.running else "")
+
+    rows, named = [], set()
+    for action in on_env:
+        plan = actions.plan(settings, project, action, environment)
+        if takes(plan.flow):
+            rows.append(row(plan, plan.action_name, plan.does[:1].upper() + plan.does[1:]))
+            named.add(plan.flow)
+    for flow, process in sorted(processes.items()):
+        if flow in named or not takes(flow):
+            continue
+        plan = actions.plan(settings, project, RUN_ACTION, environment, flow)
+        does = str(process.get("description", "")).split(". ")[0].rstrip(".")
+        rows.append(row(plan, str(process.get("name", flow)), does))
+    return tuple(rows)
 
 
 @dataclass(frozen=True)
@@ -83,7 +141,7 @@ class ProductView:
     releases: Reading[Any] | None = None  # what can ship, newest first (deploy/releases.py); None: its record has no pause
     ci_gate: str = ""  # the CI job a release must pass ([ci] gate; "" = every check)
     next: tuple[Any, ...] = ()  # each environment's next release (delivery.Next), in order
-    flows: dict[str, tuple[EnvironmentFlow, ...]] = field(default_factory=dict)  # environment → the flows run on it
+    flows: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → the flows run on it (EnvironmentFlow)
 
     def environment(self, name: str) -> list[InstanceView]:
         return [i for i in self.instances if i.instance.environment == name]
@@ -96,11 +154,12 @@ class Production:
 
 
 def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str], Any] | None = None,
-         only: Callable[[str, Any], bool] | None = None) -> Production:
+         only: Callable[[str, Any], bool] | None = None, flows: bool = True) -> Production:
     """Every project's production, as its default branch declares it; each read kept and refreshed (readings).
     `runs(project, environment)`: an environment's rollout run (rollout_run, on the engine), for a record that takes
     requests; with it, each environment's next release is decided (delivery.decide), which needs its runs. `only`:
-    the projects to read, by their id and [deploy] (the others are read for nothing)."""
+    the projects to read, by their id and [deploy] (the others are read for nothing). `flows`: each environment's
+    flows too (a page's; the engine's own turns need none)."""
     from engine import delivery
     products, undeclared = [], []
     for root, project in ops.ci_projects(settings):
@@ -131,9 +190,10 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
         releases = (readings.get("deploy.releases", project, partial(deploy_releases.SOURCES[deploy.release], root,
                                                                      repo.cfg.default_branch, repo.cfg.ci.gate))
                     if "request" in record.can else None)
-        flows = {env.name: environment_flows(settings, readings, root, project, env.name) for env in deploy.environments}
+        on = ({env.name: environment_flows(settings, readings, root, project, env.name) for env in deploy.environments}
+              if flows else {})
         view = ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of,
-                           releases=releases, ci_gate=repo.cfg.ci.gate, flows=flows)
+                           releases=releases, ci_gate=repo.cfg.ci.gate, flows=on)
         products.append(replace(view, next=tuple(delivery.decide(view))) if runs or "request" not in record.can
                         else view)
     return Production(tuple(products), tuple(undeclared))
@@ -273,6 +333,65 @@ def resume_environment(settings: EngineSettings, project: str, environment: str,
     for key in paused:
         pause(settings, project, key, None, who)
     return {"environment": environment, "resumed": list(paused)}
+
+
+def pause_environment(settings: EngineSettings, project: str, environment: str, reason: str,
+                      who: str) -> dict[str, Any]:
+    """Pause every instance of the environment not paused yet, each logged as its own pause."""
+    _, deploy, record = setup(settings, project)
+    asks(record, deploy, "pause")
+    env = next((e for e in deploy.environments if e.name == environment), None)
+    if env is None:
+        raise ProductionError(f"no environment {environment!r}")
+    already = paused_in(settings, project, environment)
+    for inst in env.instances:
+        if inst.key not in already:
+            pause(settings, project, inst.key, reason, who)
+    return {"environment": environment, "paused": [i.key for i in env.instances if i.key not in already],
+            "already": list(already)}
+
+
+# ---- in a flow: the production blocks (factory:production-*), on the same functions as the page's buttons -----------
+
+def step_act(settings: EngineSettings, project: str, environment: str, act: str, given: dict[str, str], who: str,
+             roll_out: Callable[[str], dict[str, Any]]) -> tuple[bool, str]:
+    """What a production block does in a flow run, on its environment: `pause`, `resume` (every instance, or the one
+    its `instance` input names) or `request` (its `release`, rolled out wave by wave through `roll_out`, which runs
+    `deploy` on the engine). The same functions as the Production page's Pause, Resume and Release, logged the same
+    way with `who`. (ok, what it did or why not, in words.) The safety rule was checked before (flow.execute)."""
+    one = given.get("instance", "").strip()
+    key = (one if "/" in one else f"{environment}/{one}") if one else ""
+    try:
+        if act == "pause":
+            reason = given.get("reason", "").strip() or f"paused by {who}"
+            if key:
+                pause(settings, project, key, reason, who)
+                return True, f"Paused releases into {key}: {reason}"
+            done = pause_environment(settings, project, environment, reason, who)
+            return True, (f"Paused releases into {environment} ({', '.join(done['paused'])}): {reason}"
+                          if done["paused"] else f"Releases into {environment} were already paused")
+        if act == "resume":
+            if key:
+                pause(settings, project, key, None, who)
+                return True, f"Resumed releases into {key}"
+            try:
+                done = resume_environment(settings, project, environment, who)
+            except ProductionError as e:
+                if paused_in(settings, project, environment):
+                    raise
+                return True, f"Nothing in {environment} was paused ({e})"
+            return True, f"Resumed releases into {environment} ({', '.join(done['resumed'])})"
+        if act == "request":
+            release = given.get("release", "").strip()
+            if not release:
+                return False, "no release to ask for: give the step's `release` input (a commit or a tag)"
+            made = roll_out(release)
+            return True, f"Asked for {release} through {environment}, wave by wave (rollout {made['rollout']})"
+        return False, f"`{act}` is not something a production block does"
+    except ProductionError as e:
+        return False, str(e)
+    except Exception as e:  # noqa: BLE001 — the record (GitHub) failed: the step fails, saying how; never retried
+        return False, f"the deploy record failed: {str(e)[:300] or type(e).__name__}"
 
 
 async def rollout_run(client: Any, project: str, environment: str) -> Any:

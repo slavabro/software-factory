@@ -1,6 +1,6 @@
 kind = "script"
 name = "Add to a file"
-does = "Puts a kept file (the `file` input) into a repo file (the `to` input), at its top below the title and its first paragraph, or at its bottom (`at`: top or bottom). The file is created when missing; the change is committed with the step."
+does = "Puts a kept file (the `file` input) into a repo file (the `to` input), at its top below the title and its first paragraph, or at its bottom (`at`: top or bottom); or, given a folder (the `into` input) instead, into a file in it named after the day and what the run acts on (docs/incidents/2026-12-06-production.md). The file is created when missing; the change is committed with the step."
 run = ["factory step add-to-file"]
 runs_in = ["session", "engine"]
-takes = ["file", "to"]
+takes = ["file"]

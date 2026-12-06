@@ -90,8 +90,8 @@ class FlowWorkflow:
                     return FlowResult(state="failed", run_id=self.run_id, summary=prepared.message)
         step_in = FlowStepInput(ref=ref, run_id=self.run_id)
         if inp.trigger == "answer" and inp.answer_step:
-            await self._state("flow_answer", step_in.model_copy(update={"step": inp.answer_step,
-                                                                        "outcome": inp.answer}), FlowStepResult)
+            await self._state("flow_answer", step_in.model_copy(update={
+                "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person}), FlowStepResult)
         paths: RunPaths | None = None
         agents = 0  # agent sessions this workflow ran: a run that had one delivers its report
         while True:

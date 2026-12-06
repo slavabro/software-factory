@@ -91,12 +91,26 @@ def _stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
         pass
 
 
-def agent_argv(cfg: Config, prompt: str, model: str = "") -> list[str]:
-    """The agent command with its placeholders filled; with a model, `[agent] model_args` appended."""
+# Denied to every agent the factory runs, whatever a project's [agent] allows (a deny wins over an allow, so
+# `Bash(factory *)` doesn't reach them): answering a decision, changing production, and reading or clearing the
+# variable that marks a flow step (flow.IN_FLOW). A guard against a step acting by accident or by a prompt injection,
+# not a sandbox: the agent runs as the user (docs/factory-sdlc.md, "Who counts as a person").
+FLOW_DENIED = (
+    "Bash(factory engine flow answer*)", "Bash(factory sdlc run answer*)", "Bash(factory engine do answer*)",
+    "Bash(factory engine do production-*)", "Bash(factory engine do flow-*)", "Bash(env *)", "Bash(env)",
+    "Bash(printenv*)", "Bash(unset *)", "Bash(export *)", "Bash(*FACTORY_FLOW_RUN*)",
+)
+
+
+def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | None = None,
+               deny: tuple[str, ...] = ()) -> list[str]:
+    """The agent command with its placeholders filled; with a model, `[agent] model_args` appended. `tools`: the
+    tools it may use instead of `[agent] allowed_tools` (a narrow agent, as a decision's brief writer), `deny` more it
+    may not. FLOW_DENIED is always denied."""
     fill = {
         "{prompt}": prompt,
-        "{allowed_tools}": ",".join(cfg.agent_allowed_tools),
-        "{disallowed_tools}": ",".join(cfg.agent_disallowed_tools),
+        "{allowed_tools}": ",".join(cfg.agent_allowed_tools if tools is None else tools),
+        "{disallowed_tools}": ",".join(dict.fromkeys([*cfg.agent_disallowed_tools, *FLOW_DENIED, *deny])),
     }
     out = []
     for part in cfg.agent_command:

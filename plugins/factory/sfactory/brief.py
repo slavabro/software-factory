@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -212,6 +213,16 @@ def _prompt(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
         + "\n".join(f"- {k}: {v}" for k, v in keys.items()))
 
 
+WRITER_TOOLS = ("Read", "Glob", "Grep")  # the brief writer's only tools: it reads, and replies on stdout
+
+
+def writer_env(run: runlog.Run) -> dict[str, str]:
+    """The brief writer's environment: the caller's, marked as a step of the run (flow.IN_FLOW)."""
+    from .flow import IN_FLOW
+
+    return {**os.environ, IN_FLOW: run.id}
+
+
 def _parse(reply: str) -> dict[str, Any]:
     start, end = reply.find("{"), reply.rfind("}")
     if start < 0 or end < start:
@@ -233,10 +244,13 @@ def written(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
     if path.is_file():
         return json.loads(path.read_text()), ""
     prompt = _prompt(project, run, rec, kept, form)
-    argv = runner.agent_argv(project.cfg, prompt, project.catalog.models[-1])
+    # it reads what the run left and replies with the brief: no Bash, and it runs as a step of the run, so the CLI
+    # refuses it an answer even if what it reads tells it to give one
+    argv = runner.agent_argv(project.cfg, prompt, project.catalog.models[-1], tools=list(WRITER_TOOLS),
+                              deny=("Bash",))
     try:
         done = subprocess.run(argv, cwd=run.root if Path(run.root).is_dir() else None, capture_output=True,
-                              text=True, timeout=WRITTEN_TIMEOUT)
+                              text=True, timeout=WRITTEN_TIMEOUT, env=writer_env(run))
         if done.returncode:
             return {}, f"the agent exited {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}"
         texts = _parse(done.stdout)

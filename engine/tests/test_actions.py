@@ -169,7 +169,8 @@ class ActionPlanTest(Base):
         self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "production").refused, "")  # not exclusive
         runlog.start(PROJECT, "/x", "restart", target="environment", subject="production", executor="engine")
         busy = actions.plan(settings, PROJECT, "env.restart", "production")
-        self.assertIn("restart is still running on environment production", busy.refused)
+        self.assertEqual(busy.refused, "Restart is running on production; it finishes first")
+        self.assertEqual((busy.running.process, busy.running_name), ("restart", "Restart"))
         self.assertEqual(actions.plan(settings, PROJECT, "env.restart", "staging").refused, "")
 
     def test_the_spend_switch_off_holds_agent_steps_and_refuses_nothing(self):

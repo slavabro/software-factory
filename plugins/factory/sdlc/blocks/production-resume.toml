@@ -1,0 +1,7 @@
+kind = "script"
+name = "Resume releases"
+does = "Resumes releases into the run's environment through its deploy record, as the Production page's Resume does: every paused instance, or the one its `instance` input names. Nothing paused is no failure. It runs only in a run a person started, or once a person approved a step of it."
+production = "resume"
+touches = "production"
+runs_in = ["engine"]
+checkout = false

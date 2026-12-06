@@ -232,6 +232,7 @@ h3{font-size:var(--size-body);margin:14px 0 4px}
 .note{color:var(--muted);font-size:var(--size-note)}
 .reading{white-space:normal}
 .as-of{margin:-6px 0 12px}
+.scroll+.as-of{margin-top:8px}
 .lede{font-family:var(--serif);font-size:var(--size-finding);line-height:1.45;max-width:62ch;margin:4px 0 18px;
 text-wrap:pretty}
 section.part{margin:var(--space-l) 0;padding-top:var(--space-m);border-top:1px solid var(--border)}

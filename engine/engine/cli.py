@@ -17,7 +17,7 @@ from temporalio.client import Client
 from factory_runtime.temporal import get_client
 from engine import actions, api, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
-from engine.factory import install, runlog, status, targets
+from engine.factory import flow as factory_flow, install, runlog, status, targets
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.worker import build_id
 
@@ -169,7 +169,8 @@ def cmd_spend(settings: EngineSettings, a: argparse.Namespace) -> int:
 async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
     if a.flow_action == "run":
         target, subject = _subject(a)
-        wid = await ops.run_flow(client, settings, a.repo, a.process, target, subject, _pairs(a.data))
+        wid = await ops.run_flow(client, settings, a.repo, a.process, target, subject, _pairs(a.data),
+                                 person=not factory_flow.inside_step())  # a flow step's run is no person's
         print(f"{wid}: started (it checks its budgets first; `factory engine inbox` shows what waits)")
         if not settings_mod.load().unattended:
             print("the spend switch is off (factory engine spend on): the run waits at its first agent step")
@@ -182,6 +183,8 @@ async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespa
         ops.stop_trusting(settings, a.repo, a.process, a.step)
         print(f"{a.step} asks you again from its next run")
         return 0
+    if held := factory_flow.inside_step():
+        raise SystemExit(f"factory engine: a flow step (run {held}) can't answer a decision: a person answers it")
     wid = await ops.answer_flow(client, settings, a.run, a.step, a.outcome, ticked=bool(a.ticked))
     print(f"{wid}: answered {a.step} with {a.outcome}; the run goes on")
     return 0
@@ -207,7 +210,7 @@ async def cmd_emit(client: Client, settings: EngineSettings, a: argparse.Namespa
             raise ValueError
     except ValueError:
         raise SystemExit('--data must be a JSON object of strings, e.g. \'{"task": "2.61"}\'') from None
-    result = await ops.emit_event(client, settings, a.event, a.repo or "", data)
+    result = await ops.emit_event(client, settings, a.event, a.repo or "", data, person=not factory_flow.inside_step())
     print(result.stopped or (f"{a.event}: started {len(result.started)}: " + ", ".join(result.started)
                              if result.started else f"{a.event}: no flow listens for it"))
     return 0
@@ -253,7 +256,7 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
     def on_engine(op: Any) -> Any:
         return asyncio.run_coroutine_threadsafe(op(client), loop).result()
 
-    ctx = api.Ctx(settings, "cli", on_engine)
+    ctx = api.Ctx(settings, "cli", on_engine, person=not factory_flow.inside_step())
     fields = {"project": a.project}
     try:
         if getattr(a, "task_action", "") == "sync":
@@ -300,7 +303,7 @@ async def cmd_table(client: Client, settings: EngineSettings, a: argparse.Namesp
     def on_engine(op: Any) -> Any:
         return asyncio.run_coroutine_threadsafe(op(client), loop).result()
 
-    ctx = api.Ctx(settings, "cli", on_engine)
+    ctx = api.Ctx(settings, "cli", on_engine, person=not factory_flow.inside_step())
     if a.command == "get":
         found = api.match("GET", a.path if a.path.startswith("/") else "/" + a.path)
         if found is None:

@@ -1017,6 +1017,8 @@ def input_words(item: Any, names: dict[str, str]) -> str:
         return f"the text “{item}”"
     if "from" in item:
         return f"📄 {item['file']} from {names.get(item['from'], item['from'])}"
+    if "data" in item:
+        return f"the run's {item['data']}" + (f", else “{item['default']}”" if item.get("default") else "")
     kind = next(iter(item))
     return {"template": "template", "source": "source", "path": "repo file"}[kind] + f" {item[kind]}"
 
@@ -1657,9 +1659,12 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
 
 
 async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
-                      who: Who = "cli", ticked: set[int] | bool = False) -> str:
-    """Answer a run's waiting human step: a new FlowWorkflow on the same run records it and goes on. Approve needs
-    every box of the decision's form ticked (`ticked`: their indexes, or True for all)."""
+                      who: Who = "cli", ticked: set[int] | bool = False, person: bool = True) -> str:
+    """Answer a run's waiting human step: a new FlowWorkflow on the same run records it, with who answered and
+    whether a person did, and goes on. Approve needs every box of the decision's form ticked (`ticked`: their
+    indexes, or True for all), and a person: a script's token can't give the yes a production step relies on."""
+    if outcome == "approved" and not person:
+        raise OpError("an approval is a person's: a script's token can't give it (make a person's token, --kind person)")
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
@@ -1676,8 +1681,8 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
     workflow_id = await flow_acts.start_flow(
-        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, trigger="answer",
-                          answer_step=step, answer=outcome),
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=person,
+                          trigger="answer", answer_step=step, answer=outcome),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
     return workflow_id

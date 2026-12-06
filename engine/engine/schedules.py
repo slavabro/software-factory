@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import subprocess
+import threading
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
@@ -68,7 +69,7 @@ class Wanted:
     # schedules were left alone): a checkout that is gone has no id to read, and its schedules name it
     github: bool = False  # some flow listens for a GitHub event: the event reader runs
     ci: bool = False  # some project declares [ci]: CI control runs
-    delivery: bool = False  # some project's [deploy] takes requests: delivery control runs
+    delivery: bool = False  # some project's [deploy] takes requests, or a flow listens to production: delivery runs
 
 
 def fetch_default(root: Path) -> None:
@@ -102,16 +103,37 @@ class Committed:
     problem: Problem | None = None
 
 
+_COMMITTED: dict[tuple[Path, str], Committed] = {}  # (checkout, commit) → its read: a commit never changes
+_COMMITTED_KEPT = 32
+_COMMITTED_LOCK = threading.Lock()
+
+
 def read_committed(root: Path) -> Committed:
     """The repo as merged: its config and flows, or the problem that stops them being read. Never fetches (a read,
-    status or the Desk, stays local and quick) and never raises: one repo's problem never hides another repo."""
+    status or the Desk, stays local and quick) and never raises: one repo's problem never hides another repo. Kept
+    per commit, so the reads of one turn (delivery, its production events, the Desk) read a merged commit once."""
     root = root.expanduser().resolve()
     if not root.is_dir():
         return Committed(root, "", "", problem=Problem(
             "checkout", "its checkout is gone", f"{root} is not a folder",
             "Clone it there again, or remove the repo from the engine. Until then its schedules stay as they are."))
     name, ref = identity.of(root), f"origin/{config.default_branch(root)}"
-    if subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True).returncode:
+    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True, text=True)
+    with _COMMITTED_LOCK:
+        kept = _COMMITTED.get((root, found.stdout.strip())) if not found.returncode else None
+    if kept is not None:
+        return kept
+    read = _read_committed(root, name, ref, found.returncode)
+    if not found.returncode:
+        with _COMMITTED_LOCK:
+            _COMMITTED[(root, found.stdout.strip())] = read
+            while len(_COMMITTED) > _COMMITTED_KEPT:
+                _COMMITTED.pop(next(iter(_COMMITTED)))
+    return read
+
+
+def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
+    if missing:
         return Committed(root, name, ref, problem=Problem(
             "checkout", "its default branch can't be found", f"{ref} is not in {root}",
             "Fetch it there (git fetch origin), or fix the repo's path in engine.toml. Until then its schedules stay "
@@ -155,6 +177,7 @@ def desired(settings: EngineSettings) -> Wanted:
         out.ci |= bool(repo.cfg.ci.declared)
         record = deploy_records.RECORDS.get(repo.cfg.deploy.record)
         out.delivery |= repo.cfg.deploy.declared and record is not None and "request" in record.can
+        out.delivery |= repo.cfg.deploy.declared and bool(flow.events_listened(repo.processes) & set(events.PRODUCTION_EVENTS))  # production's events
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in repo.processes[pid].get("runs_in", []):
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
@@ -273,11 +296,13 @@ DELIVERY_EVERY = timedelta(minutes=1)
 
 
 async def ensure_delivery_control(client: Client, wanted: bool | None) -> str:
-    """Delivery control every minute (engine/workflows/delivery.py), while some project's [deploy] takes requests:
-    each environment's next release ships by its gate. It starts no agent session, so the spend switch doesn't hold
-    it; a pause holds a product."""
+    """Delivery control every minute (engine/workflows/delivery.py), while some project's [deploy] takes requests or
+    some flow listens for a production event: each environment's next release ships by its gate, and production's
+    changes are sent as events (engine/watch.py). It starts no agent session, so the spend switch doesn't hold it; a
+    pause holds a product."""
     return await ensure_every(client, DELIVERY_SCHEDULE, "DeliveryControl", DELIVERY_EVERY, wanted,
-                              "delivery control every minute", "no project's [deploy] takes requests")
+                              "delivery control every minute",
+                              "no project's [deploy] takes requests, and no flow listens for a production event")
 
 
 SWEEP_SCHEDULE = "upkeep/test-servers"

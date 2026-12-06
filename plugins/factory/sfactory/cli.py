@@ -21,6 +21,10 @@
                                            once the run's PR merged, create or update the release with the notes
     factory step add-to-file [--file F] [--to PATH] [--at top|bottom]
                                            put a kept file at the top (below the title) or bottom of a repo file
+    factory step add-to-file [--file F] --into FOLDER
+                                           the same into a folder, as <date>-<the run's subject>.md
+    factory step production-facts [--environment E]
+                                           keep the run's environment's production facts as facts.md (read only)
                                            (each `step` option defaults to the step's input of that name)
     factory brief RUN [--step S] [--json] [--facts-only]
                                            what a waiting decision shows: its views, kept files, form (D-31)
@@ -194,11 +198,26 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             made = delivery.publish_release(cfg, run, args.tag or given("tag"), notes, wait_minutes=wait)  # else the run's data
             summary = f"{'Updated' if made['updated'] else 'Published'} the release {made['tag']}"
             links = [{"label": f"Release {made['tag']}", "url": made["url"]}] if made["url"] else []
+        elif args.action == "production-facts":
+            from .deploy import facts
+
+            env = args.environment or (run.subject if run and run.target == "environment" else "")
+            if not env:
+                raise delivery.DeliveryError("give the environment: run it on one, or --environment")
+            out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
+            try:
+                kept = facts.keep(cfg, env, out)
+            except facts.FactsError as e:
+                raise delivery.DeliveryError(str(e)) from None
+            summary = f"Kept {env}'s production facts in {kept.name}"
+            links = []
         else:
             src = args.file or as_file(given("file"))
-            target = args.to or given("to")
+            into = args.into or given("into")  # a folder: the file is named after the day and what the run acts on
+            target = delivery.named_in(into, run) if into else args.to or given("to")
             if src is None or not target:
-                raise delivery.DeliveryError("give the file to add (input `file`) and the repo file (input `to`)")
+                raise delivery.DeliveryError("give the file to add (input `file`) and the repo file (input `to`) or "
+                                             "the folder (input `into`)")
             path = delivery.add_to_file(cfg.root, src, target, args.at or given("at") or "top")
             summary = f"Added {src.name} to the {args.at or given('at') or 'top'} of {path.relative_to(cfg.root.resolve())}"
             links = []
@@ -317,6 +336,9 @@ def main(argv: list[str] | None = None) -> int:
     sa.add_argument("--file", type=Path)
     sa.add_argument("--to", default="")
     sa.add_argument("--at", default="")
+    sa.add_argument("--into", default="")
+    sf = st.add_parser("production-facts")
+    sf.add_argument("--environment", default="")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
     es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")
