@@ -106,9 +106,9 @@ there, and every face shows it; an option with new behaviour adds that behaviour
 | Setting | Where | Options | What it decides |
 |---|---|---|---|
 | `release` | the project | `merges`: each merge to the default branch that passes CI | which commits can ship; next: release tags |
-| `gate` | an environment, or one of its instances | `auto` ships by itself · `ask` waits for a person's yes | when a release goes out |
+| `gate` | an environment, or a group of its instances (by label) | `auto` ships by itself · `ask` waits for a person's yes | when a release goes out |
 | `soak_minutes` | an environment | minutes | bake time: healthy this long before the next wave or environment gets it |
-| `replay_check` | an environment, or one of its instances | `report` · `enforce` | what the deployer does with a failing replay check |
+| `replay_check` | an environment, or a group of its instances (by label) | `report` · `enforce` | what the deployer does with a failing replay check |
 
 Where a release comes from is not a setting: the first environment in `order` takes the newest merge that passed CI
 ([ci] `gate`, the job merge and deploy wait for: its newest run, a success; a commit CI skipped is not a release);
