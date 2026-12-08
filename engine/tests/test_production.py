@@ -37,9 +37,7 @@ DEPLOY = '''
 [deploy]
 record = "factory-engine"
 order = ["production"]
-[deploy.environments.production.instances.default]
-places = [{ kind = "machine", machine = "home-mbp" }]
-record_name = "engine"
+[deploy.environments.production]
 '''
 
 
@@ -99,10 +97,7 @@ order = ["production"]
 [deploy.environments.production]
 gate = "ask"
 waves = [["internal"], ["eu"]]
-[deploy.environments.production.instances.internal]
-places = [{ kind = "machine", machine = "home-mbp" }]
-[deploy.environments.production.instances.eu]
-places = [{ kind = "machine", machine = "home-mbp" }]
+[deploy.environments.production.groups.late]
 gate = "ask"
 '''
 
@@ -124,11 +119,13 @@ def releases(*passed: str, running: str = "") -> list:
 
 
 class Record:
-    """A record that takes requests, kept in memory: its rollouts per environment, its pauses, what it was asked."""
+    """A record that takes requests and keeps instances, in memory: the instances that joined (`members`, per
+    environment in join order; eu labelled late), their rollouts, their pauses, what it was asked."""
 
-    can = frozenset({"request", "pause"})
+    can = frozenset({"request", "pause", "join"})
 
     def __init__(self) -> None:
+        self.members = {"production": ["internal", "eu"]}
         self.kept = {"production/internal": [rollout("3333333", "deployed", 4), rollout("2222222", "superseded", 3),
                                              rollout("1111111", "superseded", 2)],
                      "production/eu": [rollout("2222222", "deployed", 3)]}
@@ -150,6 +147,16 @@ class Record:
             self.pauses.pop(record_name, None)
         else:
             self.pauses[record_name] = reason
+
+    def entries(self, root, environment):
+        from engine.factory import deploy_inventory, deploy_settings
+        return [deploy_inventory.Entry(environment, n, deploy_settings.Place("machine", {"machine": "home-mbp"}),
+                                       ("late",) if n == "eu" else (), holder="home-mbp", generation=1,
+                                       since=f"2026-12-0{i + 1}T00:00:00Z") for i, n in enumerate(self.members.get(environment, []))]
+
+    def entry(self, root, record_name):
+        env, _, name = record_name.partition("/")
+        return next((e for e in self.entries(root, env) if e.instance == name), None)
 
 
 class ProductionActionsTest(unittest.TestCase, Isolated, Served):
@@ -449,7 +456,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertIn("How releases reach production", page)
         self.assertIn("Waits for your yes", page)
         self.assertIn('name="production.gate"', page)  # the form, from the registry
-        self.assertIn('name="production/eu.gate"', page)  # an instance may keep its own
+        self.assertIn('name="production/late.gate"', page)  # a group (a label) may keep its own
         confirm = self.get("/confirm?" + urlencode({"action": "production-settings", "project": "local/demo",
                                                    "production.gate": "auto", "production.soak_minutes": "30"}))[2]
         self.assertIn("Waits for your yes", confirm)
@@ -497,15 +504,13 @@ class ConsoleTest(unittest.TestCase, Isolated):
 
     def setUp(self):
         self.isolate(self)
-        self.repo, _, tmp = make_repo("true", ASKED.replace('[deploy.environments.production.instances.eu]\n'
-                                                            'places = [{ kind = "machine", machine = "home-mbp" }]\n'
-                                                            'gate = "ask"\n', "").replace(
-            'waves = [["internal"], ["eu"]]', 'waves = [["internal"]]'))
+        self.repo, _, tmp = make_repo("true", ASKED.replace('waves = [["internal"], ["eu"]]', 'waves = [["internal"]]'))
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         self.record = Record()
+        self.record.members = {"production": ["internal"]}
         self.record.kept["production/internal"][0] = rollout("3333333", "deployed", 4,
                                                              says="already running 3333333; verified")
         patch = mock.patch.dict(production.RECORDS, {"github-deployments": self.record})

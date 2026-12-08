@@ -87,8 +87,7 @@ pause → backup → stop → remove, then retires the instance in the record:
 gate = "auto"
 soak_minutes = 30
 waves = [["label:canary"], ["*"]]   # selectors: "*", a label, a count of instances (1), or a share ("25%")
-places = [{ kind = "machine" }]     # may join from: any machine; { kind = "machine", labels = ["linux"] } some;
-                                    # { kind = "machine", machine = "minipc" } pins one
+places = [{ kind = "machine" }]     # may join from: any machine; { kind = "machine", machine = "minipc" } pins one
 min_instances = 1                   # fewer than this is a finding on the Desk (a floor, not a controller)
 max_instances = 0                   # 0: no limit; a product whose data allows one copy says 1
 
@@ -191,16 +190,13 @@ Nomad's system jobs. A cloud or Kubernetes place can bring a scheduler later, th
 
 ## 9. Build order
 
-1. The record port's inventory (join, hold, retire, list) with its conformance suite, for both records.
-2. The deploy settings' rules: selectors, the address template, the health path, place rules and the limit.
-3. Delivery control, rollouts and the Desk read instances from the record.
-4. `factory machine` joins, holds and retires.
-5. FamilyOffice: its rules, and the deployer's holder check.
+Built together, in one change to the factory and one to FamilyOffice (the principal, 2026-12-08: "after this and all
+design fixes go ahead and implement all"): the record port's inventory and its conformance suite
+(`sfactory/deploy/inventory.py`, `tests/test_inventory.py`); the deploy settings' rules; delivery control, rollouts,
+facts and the Desk reading instances from the record; `factory machine` joining, holding and retiring; then
+FamilyOffice's rules and its deployer's hold check.
 
-Each step lands green on its own. Until step 5, FamilyOffice keeps today's configuration (the factory is greenfield,
-so no step keeps the old form around once it is replaced).
-
-## Decided here (for the principal to confirm)
+## Decided here (the principal, 2026-12-08)
 
 - **The repo holds the rules, the record holds the inventory.** Adding, moving or removing an instance is never a PR.
 - **Setup joins an instance and teardown retires it,** on the machine itself, named after the machine unless told

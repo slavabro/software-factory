@@ -52,10 +52,11 @@ The order is fixed by the factory. A stage with nothing to do is skipped.
 
 | Stage | What happens |
 |---|---|
-| `pause` | production: each `[deploy]` instance placed here is paused on the record, so no deployer anywhere ships while it moves |
+| `pause` | production: the instance this machine holds is paused on the record, so nothing ships to it while it leaves |
 | `backup` | every part with data writes a backup: Postgres dumps, a project's own backup command, the engine's archive |
 | `stop` | everything running stops: a project's own stop commands, then its Compose projects (`down`, volumes kept) |
 | `remove` | what was installed on the host goes: launchd or systemd jobs; the factory engine (uninstall) or its fleet membership |
+| `retire` | production: the instance is retired on the record (its history stays; nothing ships to it again) ([instances.md](instances.md)) |
 | `forget` | the part leaves this machine's record of what it hosts |
 
 **Setup** (factory, then production, then dev):
@@ -64,9 +65,10 @@ The order is fixed by the factory. A stage with nothing to do is skipped.
 |---|---|
 | `check` | the tools every part needs (Docker, git, `gh` logged in, Python 3.11+), each missing one named with how to get it |
 | `checkout` | the repository cloned to the part's checkout when missing; each secret file required |
+| `join` | production: an instance joins the environment (or this machine keeps holding it), paused, and `.factory-instance.json` tells the product which ([instances.md](instances.md)) |
 | `install` | the factory engine installed, or the machine joined to the fleet; a project's own install commands |
 | `start` | Compose projects up and healthy; a project's own start commands (smoke checks, its deployer's timer) |
-| `resume` | production: the record's pause lifted, so deploys flow to this machine |
+| `resume` | production: the instance's pause lifted, so deploys flow to it |
 | `record` | the part is added to this machine's record of what it hosts |
 
 ## 4. Parts and kinds
@@ -84,7 +86,8 @@ what it checks, starts, backs up, stops and removes.
 | `commands` | a list per stage: `install`, `start`, `backup`, `stop`, `remove` | the project's own commands, in its checkout, with `sh -c` |
 | `factory` | the machine's role (`control-plane` or `member`) | `install`: `factory engine install` or `factory fleet join`; `backup` and `remove`: `factory engine uninstall` (backs up first) or leaving the fleet |
 
-Production's `pause` and `resume` are not a kind: they come with every production part that has a `[deploy]` record.
+Production's `join`, `pause`, `resume` and `retire` are not a kind: they come with every production part whose
+`[deploy]` record keeps instances.
 
 **Temporal.** A product's Temporal is a Compose service whose history is in a Postgres. It is configured as those
 two pieces, and that covers its whole life on a machine. A `temporal` kind is added when a step needs Temporal
@@ -190,8 +193,7 @@ factory machine step                                    the factory:machine bloc
 
 Setup reads a project's `[machine]` and `[deploy]` as merged on its default branch (a checkout on the machine may
 lag, as a deploy clone does); teardown reads the checkout the machine runs. `setup <owner>/<repo>:production`
-refuses when the repo's `[deploy]` places name another machine, and says to change
-`places` first. This is where a move starts.
+refuses a place the environment doesn't admit and an instance another machine holds, before anything runs.
 
 ## 7. As a step in a flow
 
@@ -202,14 +204,17 @@ removes, so the block runs in a session (`runs_in = ["session"]`).
 
 ## 8. Moving production between machines
 
-1. On the old machine: `factory machine teardown <repo>:production`. It pauses the record, backs up, stops and
-   removes the deployer.
-2. Change the instance's `places` to the new machine (a PR, or the Desk's Production page).
-3. On the new machine: `factory machine setup <repo>:production`. It starts clean, then resumes the record. To bring
-   the data, restore the backup with the product's own restore command before resuming (setup with `--no-resume`,
-   restore, then `factory machine resume <repo>:production`).
+No PR: the instances are live ([instances.md](instances.md)).
 
-The old deployer is gone before the new one resumes, so there are never two deployers on one production.
+1. On the new machine: `factory machine setup <repo>:production`. A new instance joins, on the release the others
+   run, and resumes once it is up. To bring data, set up with `--no-resume`, restore the backup with the product's own
+   restore command, then `factory machine resume <repo>:production`.
+2. On the old machine: `factory machine teardown <repo>:production`. It pauses its instance, backs up, stops,
+   removes the deployer and retires the instance.
+
+To keep one instance's history across the move instead, tear down first, then set up with `--instance <name>` (or
+`--take` it when the old machine is gone). One machine holds an instance at a time, and its deployer checks the hold
+before every rollout, so there are never two deployers on one instance.
 
 ## 9. FamilyOffice, the first product
 

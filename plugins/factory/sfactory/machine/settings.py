@@ -3,6 +3,7 @@
     [machine.production]
     checkout = "~/MyApp-prod"        # where its clone lives on a machine
     secrets = [".env.prod"]          # files required in the checkout before anything starts
+    secrets_command = "op inject -i .env.prod.tpl -o .env.prod"   # run in the checkout when one is missing
     pieces = ["stack", "own"]        # setup order; teardown runs the reverse
     skip = []                        # stages turned off for this part (e.g. "pause")
 
@@ -21,7 +22,7 @@ from typing import Any
 from .core import ROLES, STAGES, MachineError, Piece, strings, text
 from .kinds import KINDS, PROJECT_KINDS
 
-ROLE_KEYS = {"checkout", "secrets", "pieces", "skip"}
+ROLE_KEYS = {"checkout", "secrets", "secrets_command", "pieces", "skip"}
 SKIPPABLE = sorted(set(STAGES["setup"]) | set(STAGES["teardown"]))
 
 
@@ -32,6 +33,7 @@ class RoleSettings:
     secrets: tuple[str, ...] = ()
     pieces: tuple[Piece, ...] = ()
     skip: tuple[str, ...] = ()
+    secrets_command: str = ""  # fetches the secrets from a store (a password manager, sops) when one is missing
 
 
 @dataclass(frozen=True)
@@ -79,4 +81,7 @@ def _role(role: str, body: object, path: Path | str) -> RoleSettings:
         if kind not in PROJECT_KINDS:
             raise MachineError(f"{where}.{name}.kind: one of {', '.join(PROJECT_KINDS)}")
         pieces[name] = Piece(name, str(kind), KINDS[str(kind)].parse(raw, f"{where}.{name}", dict(pieces)))
-    return RoleSettings(role, checkout, tuple(secrets), tuple(pieces.values()), tuple(skip))
+    fetch = text(plain, "secrets_command", where) if "secrets_command" in plain else ""
+    if fetch and not secrets:
+        raise MachineError(f"{where}.secrets_command: fetches the secrets: name them in secrets")
+    return RoleSettings(role, checkout, tuple(secrets), tuple(pieces.values()), tuple(skip), fetch)

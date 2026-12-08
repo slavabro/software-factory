@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 
 from sfactory import config as config_mod  # noqa: E402
 from sfactory import engine  # noqa: E402
-from sfactory.deploy import records  # noqa: E402
+from sfactory.deploy import inventory, records, releases  # noqa: E402
+from sfactory.deploy.settings import Place  # noqa: E402
 from sfactory.machine import cli, plan, record, settings  # noqa: E402
 from sfactory.machine.core import SETUP, TEARDOWN, Done, MachineError, StepFailed  # noqa: E402
 from test_machine_kinds import StandIn  # noqa: E402
@@ -29,9 +31,10 @@ CONFIG = """
 [deploy]
 record = "github-deployments"
 order = ["production"]
-[deploy.environments.production.instances.default]
-places = [{{ kind = "machine", machine = "{place}" }}]
-record_name = "production"
+[deploy.environments.production]
+places = [{{ kind = "machine"{place} }}]
+url = "https://{{machine}}.example"
+health = {{ path = "/health" }}
 
 [machine.production]
 checkout = "{checkout}"
@@ -65,11 +68,27 @@ stop = ["make dev-stop"]
 
 
 class FakeRecord:
+    """A record that keeps instances: its pauses in `calls`, its entries by record name."""
+
+    can = frozenset({"request", "pause", "join"})
+
     def __init__(self):
-        self.calls = []
+        self.calls, self.kept = [], {}
 
     def set_paused(self, root, record_name, reason):
         self.calls.append((record_name, reason))
+
+    def entries(self, root, environment):
+        return [e for e in self.kept.values() if e.environment == environment]
+
+    def entry(self, root, record_name):
+        return self.kept.get(record_name)
+
+    def put(self, root, entry):
+        self.kept[entry.record_name] = entry
+
+    def rollouts(self, root, record_name, limit):
+        return []
 
 
 class MachineTest(unittest.TestCase):
@@ -77,7 +96,7 @@ class MachineTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.checkout = self.tmp / "app"
-        self.write_config("m1")
+        self.write_config("")
         agents = self.tmp / "home" / "Library" / "LaunchAgents"
         agents.mkdir(parents=True)
         (agents / "com.app.deployer.plist").write_text("x")
@@ -87,6 +106,7 @@ class MachineTest(unittest.TestCase):
                                     (engine, "SHARE", self.tmp / "share" / "engine"),
                                     (engine, "CURRENT", self.tmp / "share" / "engine" / "current"),
                                     (records, "RECORDS", {"github-deployments": self.record}),
+                                    (releases, "SOURCES", {"merges": lambda *a, **k: []}),
                                     (plan, "remote_config", lambda project: (self.checkout / ".factory.toml").read_text())):
             p = mock.patch.object(target, name, value)
             p.start()
@@ -95,9 +115,19 @@ class MachineTest(unittest.TestCase):
         engine.SETTINGS.write_text('machine = "m1"\n')
         self.host = StandIn(self.tmp / "home")
 
-    def write_config(self, place: str) -> None:
+    def write_config(self, machine: str) -> None:
+        """`machine`: the one machine production may join from ("" for any)."""
         self.checkout.mkdir(exist_ok=True)
+        place = f', machine = "{machine}"' if machine else ""
         (self.checkout / ".factory.toml").write_text(CONFIG.format(place=place, checkout=str(self.checkout)))
+
+    def hold(self, machine="m1", name="m1", generation=1):
+        """The record holds production/<name> for `machine`, and the checkout says it runs it."""
+        entry = inventory.Entry("production", name, Place("machine", {"machine": machine}), holder=machine,
+                                generation=generation, since="2026-12-08T00:00:00Z")
+        self.record.put(None, entry)
+        (self.checkout / inventory.INSTANCE_FILE).write_text(json.dumps({"instance": name, "generation": generation}))
+        return entry
 
     def plan(self, direction, part, **opts):
         return plan.build(direction, part, self.host, plan.Options(**opts), self.tmp / "backups")
@@ -141,25 +171,35 @@ class Settings(MachineTest):
 class Planning(MachineTest):
     def test_teardown_pauses_first_backs_up_before_anything_stops_and_runs_pieces_in_reverse(self):
         self.adopt(f"{PROJECT}:production")
+        self.hold()
         _, steps = self.plan(TEARDOWN, f"{PROJECT}:production")
         said = [(s.stage, s.piece) for s in steps]
         self.assertEqual(said, [("pause", ""), ("backup", "own"), ("backup", "host"), ("backup", "db"),
-                                ("stop", "own"), ("stop", "stack"), ("remove", "host"), ("forget", "")])
+                                ("stop", "own"), ("stop", "stack"), ("remove", "host"), ("retire", ""),
+                                ("forget", "")])
 
     def test_setup_checks_clones_needs_its_secrets_starts_in_order_then_resumes(self):
         _, steps = self.plan(SETUP, f"{PROJECT}:production")
         said = [(s.stage, s.piece) for s in steps]
         self.assertEqual(said, [("check", ""), ("check", "stack"), ("checkout", ""), ("checkout", ""),
-                                ("start", "stack"), ("start", "own"), ("resume", ""), ("record", "")])
+                                ("checkout", ""), ("join", ""), ("start", "stack"), ("start", "own"), ("resume", ""),
+                                ("record", "")])
         _, steps = self.plan(SETUP, f"{PROJECT}:production", resume=False)
         self.assertNotIn("resume", [s.stage for s in steps])
 
-    def test_production_is_set_up_only_where_its_places_say(self):
+    def test_production_joins_only_from_a_place_its_environment_admits(self):
         self.write_config("m2")
         with self.assertRaises(MachineError) as caught:
             self.plan(SETUP, f"{PROJECT}:production")
-        self.assertIn("m2", str(caught.exception))
-        self.assertIn("change the instance's places", str(caught.exception))
+        self.assertIn("admits instances from machine machine=m2, not machine m1", str(caught.exception))
+
+    def test_an_instance_another_machine_holds_is_refused_before_anything_runs(self):
+        self.hold(machine="m2", name="m1")
+        with self.assertRaises(MachineError) as caught:
+            self.plan(SETUP, f"{PROJECT}:production")
+        self.assertIn("held by m2", str(caught.exception))
+        _, steps = self.plan(SETUP, f"{PROJECT}:production", instance="second")  # another instance is free
+        self.assertIn("join production as instance second", [s.says for s in steps if s.stage == "join"][0])
 
     def test_a_skipped_stage_is_left_out(self):
         text = (self.checkout / ".factory.toml").read_text().replace(
@@ -182,7 +222,7 @@ class Planning(MachineTest):
     def test_joining_as_another_id_sets_up_production_where_its_places_name_that_id(self):
         self.write_config("minipc")
         with self.assertRaises(MachineError):
-            self.plan(SETUP, f"{PROJECT}:production")  # still m1 until it joins
+            self.plan(SETUP, f"{PROJECT}:production")  # still m1 until it joins the fleet
         _, steps = self.plan(SETUP, f"{PROJECT}:production", machine_as="minipc")
         self.assertIn("resume", [s.stage for s in steps])
 
@@ -193,13 +233,18 @@ class Planning(MachineTest):
 
 
 class Running(MachineTest):
-    def test_a_teardown_pauses_the_record_runs_its_steps_and_forgets_the_part(self):
+    def test_a_teardown_pauses_the_record_runs_its_steps_retires_and_forgets_the_part(self):
         self.adopt(f"{PROJECT}:production")
+        self.hold()
         planned = [self.plan(TEARDOWN, f"{PROJECT}:production")]
         self.host.loose = True
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.execute(planned, TEARDOWN, self.host), 0)
-        self.assertEqual(self.record.calls, [("production", "leaving m1")])
+        self.assertEqual(self.record.calls, [("production/m1", "leaving m1")])
+        gone = self.record.entry(None, "production/m1")
+        self.assertTrue(gone.retired)
+        self.assertEqual((gone.holder, gone.generation), ("", 1))
+        self.assertFalse((self.checkout / inventory.INSTANCE_FILE).exists())
         self.assertIn(("sh", "make backup"), self.host.calls)
         self.assertIn(("sh", "make deploy-uninstall"), self.host.calls)
         self.assertIsNone(record.find(f"{PROJECT}:production"))
@@ -207,6 +252,7 @@ class Running(MachineTest):
 
     def test_a_failed_step_stops_the_run_and_nothing_after_it_runs(self):
         self.adopt(f"{PROJECT}:production")
+        self.hold()
         planned = [self.plan(TEARDOWN, f"{PROJECT}:production")]
         self.host.loose = True
         self.host.sh = lambda command, cwd=None, env=None: Done(2 if command == "make backup" else 0)
@@ -227,14 +273,69 @@ class Running(MachineTest):
         self.assertIn(".env.prod", err.getvalue())
         self.assertFalse([c for c in self.host.calls if c[0] == "run" and "up" in c[1]])
 
-    def test_setup_records_the_part_and_resumes_the_record(self):
+    def test_a_missing_secret_is_fetched_from_its_store_before_setup_refuses(self):
+        text = (self.checkout / ".factory.toml").read_text().replace(
+            'secrets = [".env.prod"]', 'secrets = [".env.prod"]\nsecrets_command = "op inject -o .env.prod"')
+        (self.checkout / ".factory.toml").write_text(text)
         planned = [self.plan(SETUP, f"{PROJECT}:production")]
+        self.host.loose = True
+        fetched = []
+        self.host.exists = lambda path: path.name == ".git" or (path.name == ".env.prod" and bool(fetched))
+        self.host.sh = lambda command, cwd=None, env=None: fetched.append(command) or Done(0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.execute(planned, SETUP, self.host), 0)
+        self.assertEqual(fetched[0], "op inject -o .env.prod")
+
+    def test_setup_joins_paused_writes_the_contract_records_the_part_and_resumes(self):
+        planned = [self.plan(SETUP, f"{PROJECT}:production", labels=("canary",))]
         self.host.loose = True
         self.host.exists = lambda path: True
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.execute(planned, SETUP, self.host), 0)
-        self.assertEqual(self.record.calls, [("production", None)])
+        self.assertEqual([c[1] for c in self.record.calls], ["joining from m1: setup resumes it when it is up", None])
+        joined = self.record.entry(None, "production/m1")
+        self.assertEqual((joined.holder, joined.generation, joined.labels), ("m1", 1, ("canary",)))
+        contract = json.loads((self.checkout / inventory.INSTANCE_FILE).read_text())
+        self.assertEqual(contract, {"environment": "production", "instance": "m1", "record_name": "production/m1",
+                                    "machine": "m1", "labels": ["canary"], "url": "https://m1.example",
+                                    "generation": 1})
         self.assertEqual(record.find(f"{PROJECT}:production").checkout, engine.home_form(self.checkout))
+
+    def test_running_setup_again_keeps_the_hold_and_taking_it_moves_the_generation_on(self):
+        self.hold(machine="m1", name="m1", generation=3)
+        planned = [self.plan(SETUP, f"{PROJECT}:production")]
+        self.host.loose, self.host.exists = True, (lambda path: True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.execute(planned, SETUP, self.host)
+        self.assertEqual(self.record.entry(None, "production/m1").generation, 3)
+        self.hold(machine="gone", name="m1", generation=3)
+        planned = [self.plan(SETUP, f"{PROJECT}:production", take=True)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.execute(planned, SETUP, self.host), 0)
+        taken = self.record.entry(None, "production/m1")
+        self.assertEqual((taken.holder, taken.generation), ("m1", 4))
+
+    def test_a_holder_that_answers_healthy_is_not_taken_from(self):
+        self.hold(machine="alive", name="m1")
+        planned = [self.plan(SETUP, f"{PROJECT}:production", take=True)]
+        self.host.loose, self.host.exists = True, (lambda path: True)
+        err = io.StringIO()
+        healthy = mock.Mock(state="healthy")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err), \
+                mock.patch.object(plan.deploy_health, "probe", lambda probe: healthy):
+            self.assertEqual(cli.execute(planned, SETUP, self.host), 1)
+        self.assertIn("answers healthy on alive", err.getvalue())
+        self.assertEqual(self.record.entry(None, "production/m1").holder, "alive")
+
+    def test_an_instance_whose_machine_is_gone_is_retired_from_anywhere(self):
+        self.hold(machine="gone", name="old")
+        (self.checkout / inventory.INSTANCE_FILE).unlink()
+        part, steps = self.plan(TEARDOWN, f"{PROJECT}:production", instance="old", retire_only=True)
+        self.assertEqual([s.stage for s in steps], ["pause", "retire"])
+        self.host.loose = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.execute([(part, steps)], TEARDOWN, self.host), 0)
+        self.assertTrue(self.record.entry(None, "production/old").retired)
 
 
 class EngineRepos(MachineTest):
@@ -266,9 +367,11 @@ class Cli(MachineTest):
 
     def test_a_dry_run_prints_every_step_and_does_nothing(self):
         self.adopt(f"{PROJECT}:production")
+        self.hold()
         code, out, _ = self.call("teardown", "--dry-run")
         self.assertEqual(code, 0)
-        self.assertIn("[pause] pause deploys of production", out)
+        self.assertIn("[pause] pause deploys of production/m1 on the record", out)
+        self.assertIn("[retire] retire production/m1 on the record", out)
         self.assertIn("[stop] Compose project app-prod: down --remove-orphans (volumes kept)", out)
         self.assertEqual(self.host.calls, [])
         self.assertEqual(self.record.calls, [])

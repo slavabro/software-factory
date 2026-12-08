@@ -17,7 +17,7 @@ from typing import Any
 
 from engine import actions, ops, tokens
 from engine.activities import flows as flow_acts
-from engine.factory import install, runlog, sdlc, stores
+from engine.factory import deploy_records, install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef
 from engine.settings import EngineSettings
 from tests.repo_fixture import git
@@ -28,14 +28,9 @@ DEPLOY = """
 record = "{record}"
 order = ["staging", "production"]
 
-[deploy.environments.staging.instances.default]
-places = [{{ kind = "machine", machine = "mini" }}]
+[deploy.environments.staging]
 
-[deploy.environments.production.instances.eu]
-places = [{{ kind = "machine", machine = "eu-1" }}]
-
-[deploy.environments.production.instances.us]
-places = [{{ kind = "machine", machine = "us-1" }}]
+[deploy.environments.production]
 """
 APPROVE = [{"id": "approve", "block": "factory:approve"}]
 FLOWS = {
@@ -121,6 +116,15 @@ class Base(unittest.TestCase):
             catalog.actions = {**catalog.actions, **ACTIONS}
             return catalog
         patch = mock.patch.object(sdlc, "load_catalog", with_env_actions)
+        patch.start()
+        self.addCleanup(patch.stop)
+        joined = {"staging": ["default"], "production": ["eu", "us"]}  # the instances in GitHub's record
+
+        def entries(record, root, environment):  # noqa: ANN001,ANN202
+            from engine.factory import deploy_inventory, deploy_settings
+            return [deploy_inventory.Entry(environment, n, deploy_settings.Place("machine", {"machine": n}), holder=n,
+                                           since=str(i)) for i, n in enumerate(joined.get(environment, []))]
+        patch = mock.patch.object(deploy_records.GitHubDeployments, "entries", entries)
         patch.start()
         self.addCleanup(patch.stop)
 

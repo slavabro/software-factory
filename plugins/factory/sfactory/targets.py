@@ -224,7 +224,16 @@ def _tracker_list(of: str) -> Callable[[Config, str], tuple[tuple[str, str], ...
 
 
 def _instances(cfg: Config, subject: str) -> tuple[tuple[str, str], ...]:
-    return tuple((i.name, i.name) for i in _environment(cfg, subject).instances)
+    """The environment's live instances, from its record (docs/designs/instances.md)."""
+    from . import gh
+    from .deploy import inventory, records
+
+    env = _environment(cfg, subject)
+    try:
+        live = inventory.instances(cfg.deploy, cfg.root, records.RECORDS[cfg.deploy.record], env.name)
+    except (gh.GhError, OSError) as e:
+        raise TargetError(f"{env.name}'s instances can't be read from its record: {str(e)[:200]}") from None
+    return tuple((i.name, i.name) for i in live)
 
 
 @dataclass(frozen=True)

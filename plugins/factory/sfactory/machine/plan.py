@@ -3,14 +3,24 @@ its secrets, production's pause on the record, this machine's record) and each p
 
 from __future__ import annotations
 
+import contextlib
+import json
+import os
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .. import config as config_mod
-from .. import engine
+from .. import engine, gh
+from ..deploy import health as deploy_health
+from ..deploy import inventory as deploy_inventory
+from ..deploy import model as deploy_model
 from ..deploy import records
+from ..deploy import releases as deploy_releases
+from ..deploy import settings as deploy_settings
+from ..deploy.settings import Place
 from . import record
 from .core import FACTORY, SETUP, TEARDOWN, Host, MachineError, Part, Piece, Step, StepFailed, must, ordered
 from .kinds import KINDS
@@ -26,6 +36,11 @@ class Options:
     code: str = ""
     checkout: str = ""  # one project part's checkout, overriding its config and this machine's record
     resume: bool = True  # setup: lift production's pause at the end
+    instance: str = ""  # production: the instance to join or leave (default: the machine's id)
+    labels: tuple[str, ...] = ()  # production: the instance's labels (its groups' policy, wave selectors)
+    url: str = ""  # production: its address, when the environment's template doesn't fit this machine
+    take: bool = False  # setup: take the instance from a holder that is gone
+    retire_only: bool = False  # teardown: only retire the instance on the record (its machine is gone)
 
 
 def backups_root(machine: str) -> Path:
@@ -71,11 +86,7 @@ def _project(direction: str, part_id: str, host: Host, opts: Options, machine: s
     checkout = Path(written or settings.checkout).expanduser()
     part = Part(part_id, checkout, backups / part_id.replace("/", "~").replace(":", "-"), machine,
                 list(settings.pieces), settings.skip)
-    instances = _here(cfg, machine) if role == "production" else []
-    if direction == SETUP and role == "production" and cfg.deploy.declared and not instances:
-        places = sorted({p.machine for i in cfg.deploy.instances() for p in i.places if p.kind == "machine"})
-        raise MachineError(f"{project}'s [deploy] places its production on {', '.join(places) or 'no machine'}, not "
-                           f"{machine}: change the instance's places first (a PR, or the Desk's Production page)")
+    joins = role == "production" and cfg.deploy.declared and "join" in _record(cfg).can
     steps: list[Step] = []
     pieces = part.pieces if direction == SETUP else list(reversed(part.pieces))
     if direction == SETUP:
@@ -83,30 +94,189 @@ def _project(direction: str, part_id: str, host: Host, opts: Options, machine: s
         steps.append(Step("checkout", f"{project} is checked out at {engine.home_form(checkout)}",
                           _clone(project, checkout)))
         if settings.secrets:
-            steps.append(Step("checkout", f"its secrets are there: {', '.join(settings.secrets)}",
-                              _secrets(checkout, settings.secrets)))
-    elif instances and "pause" not in part.skip:
-        names = sorted({i.record_name for i in instances})
-        steps.append(Step("pause", f"pause deploys of {', '.join(names)} on the record (every machine holds)",
-                          _pause(cfg, checkout, names, f"leaving {machine}")))
-    for piece in pieces:
-        steps += KINDS[piece.kind].steps(piece, direction, part, host)
+            steps.append(Step("checkout", f"its secrets are there: {', '.join(settings.secrets)}"
+                              + (f" (else `{settings.secrets_command}`)" if settings.secrets_command else ""),
+                              _secrets(checkout, settings.secrets, settings.secrets_command)))
+        if joins:
+            steps += _join_steps(cfg, project, checkout, machine, opts)
+    held = _held(cfg, project, checkout, machine, opts) if joins and direction == TEARDOWN else None
+    if held is not None and "pause" not in part.skip:
+        steps.append(Step("pause", f"pause deploys of {held.key} on the record", _pause(cfg, project, checkout, held,
+                                                                                       f"leaving {machine}")))
+    if not opts.retire_only:
+        for piece in pieces:
+            steps += KINDS[piece.kind].steps(piece, direction, part, host)
     if direction == SETUP:
-        if instances and opts.resume and "resume" not in part.skip:
-            names = sorted({i.record_name for i in instances})
-            steps.append(Step("resume", f"resume deploys of {', '.join(names)} on the record",
-                              _pause(cfg, checkout, names, None)))
+        if joins and opts.resume and "resume" not in part.skip:
+            steps.append(Step("resume", f"resume deploys of {cfg.deploy.environments[0].name}/"
+                              f"{opts.instance or machine} on the record",
+                              _pause(cfg, project, checkout, None, None, opts.instance or machine)))
         steps.append(Step("record", f"this machine hosts {part_id} at {engine.home_form(checkout)}",
                           lambda h: record.add(record.Hosted(part_id, engine.home_form(checkout)))))
         if role == "dev":
             steps.append(Step("record", "the engine, when it runs here, runs the project's flows from this checkout",
                               _engine_repo("add", checkout)))
     else:
-        if role == "dev":
+        if held is not None:
+            steps.append(Step("retire", f"retire {held.key} on the record (its history stays; nothing ships to it)",
+                              _retire(cfg, project, checkout, held, machine, opts.retire_only)))
+        if role == "dev" and not opts.retire_only:
             steps.append(Step("forget", "the engine, when it runs here, no longer runs flows from this checkout",
                               _engine_repo("remove", checkout)))
-        steps.append(Step("forget", f"this machine no longer hosts {part_id}", lambda h: record.remove(part_id)))
+        if not opts.retire_only:
+            steps.append(Step("forget", f"this machine no longer hosts {part_id}", lambda h: record.remove(part_id)))
     return part, [s for s in ordered(steps, direction) if s.stage not in part.skip]
+
+
+def _record(cfg: config_mod.Config) -> Any:
+    return records.RECORDS[cfg.deploy.record]
+
+
+@contextlib.contextmanager
+def _repo(project: str):
+    """gh fills `{owner}/{repo}` from GH_REPO: the record is reached before a checkout exists, or from anywhere."""
+    before = os.environ.get("GH_REPO")
+    os.environ["GH_REPO"] = project
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("GH_REPO", None)
+        else:
+            os.environ["GH_REPO"] = before
+
+
+def _env(cfg: config_mod.Config) -> Any:
+    """The environment a machine joins: the first in `order` (the one releases land on first); a project whose
+    machines join a later one names it in [machine.production] (not yet: one environment per role today)."""
+    return cfg.deploy.environments[0]
+
+
+def _join_steps(cfg: config_mod.Config, project: str, checkout: Path, machine: str, opts: Options) -> list[Step]:
+    """Read now, so a refusal comes before anything is cloned or started: the place, the floor and the hold."""
+    env, rec = _env(cfg), _record(cfg)
+    name = opts.instance or machine
+    place = Place("machine", {"machine": machine})
+    if not env.admits(place):
+        rules = ", ".join(p.kind + "".join(f" {k}={v}" for k, v in p.where.items()) for p in env.places)
+        raise MachineError(f"{project}'s {env.name} admits instances from {rules}, not machine {machine}")
+    with _repo(project):
+        try:
+            current = rec.entry(Path.home(), deploy_settings.record_name(env.name, name))
+        except gh.GhError as e:
+            raise MachineError(f"can't read {project}'s instances from its record: {e}") from None
+    held = current is not None and not current.retired
+    if held and current.holder != machine and not opts.take:
+        raise MachineError(f"{current.key} is held by {current.holder} since {current.since}: tear it down there "
+                           f"first, or --take it when that machine is gone (or join another: --instance NAME)")
+    says = (f"keep holding {env.name}/{name}" if held and current.holder == machine else
+            f"take {env.name}/{name} from {current.holder} (only if it doesn't answer healthy)" if held else
+            f"join {env.name} as instance {name}" + (" again" if current else ""))
+    labels = tuple(opts.labels) if opts.labels else None
+    return [Step("checkout", f"start on the release {env.name}'s other instances run (else the newest that passed "
+                             "CI)", _start_release(cfg, project, checkout, env, name)),
+            Step("join", says + (f", labels {', '.join(labels)}" if labels else "") + "; joins paused",
+                 _join(cfg, project, checkout, env, name, place, machine, labels, opts))]
+
+
+def _start_release(cfg: config_mod.Config, project: str, checkout: Path, env: Any, name: str):
+    def run(host: Host) -> None:
+        rec = _record(cfg)
+        version = ""
+        try:
+            others = [i for i in deploy_inventory.instances(cfg.deploy, checkout, rec, env.name) if i.name != name]
+            running = [r.version for i in others if (r := deploy_model.running(rec.rollouts(checkout, i.record_name, 8)))]
+            if running:
+                version = max(set(running), key=running.count)
+            elif cfg.deploy.environments and env.name == cfg.deploy.environments[0].name:
+                newest = [r for r in deploy_releases.SOURCES[cfg.deploy.release](checkout, cfg.default_branch,
+                                                                                   cfg.ci.gate) if r.ci == "passed"]
+                version = newest[0].version if newest else ""
+        except gh.GhError as e:
+            raise StepFailed(f"can't read which release {env.name} runs: {e}") from None
+        if not version:
+            print(f"    no release found: it starts on {cfg.default_branch} as cloned, and delivery brings it forward")
+            return
+        must(host.run(["git", "fetch", "--quiet", "origin"], cwd=checkout), "git fetch")
+        must(host.run(["git", "checkout", "--quiet", "--detach", version], cwd=checkout), f"git checkout {version[:12]}")
+        print(f"    on {version[:12]}")
+    return run
+
+
+def _join(cfg: config_mod.Config, project: str, checkout: Path, env: Any, name: str, place: Place, machine: str,
+          labels: tuple[str, ...] | None, opts: Options):
+    def run(host: Host) -> None:
+        rec = _record(cfg)
+
+        def alive(inst: Any) -> bool:
+            return inst.health is not None and deploy_health.probe(inst.health).state == "healthy"
+        try:
+            entry = deploy_inventory.join(cfg.deploy, checkout, rec, env.name, name, place, machine, labels, opts.url,
+                                          opts.take, alive)
+            rec.set_paused(checkout, entry.record_name, f"joining from {machine}: setup resumes it when it is up")
+        except deploy_inventory.InventoryError as e:
+            raise StepFailed(str(e)) from None
+        except gh.GhError as e:
+            raise StepFailed(f"the record refused: {e}") from None
+        inst = deploy_inventory.resolve(env, entry)
+        (checkout / deploy_inventory.INSTANCE_FILE).write_text(
+            json.dumps(deploy_inventory.contract(inst, machine), indent=2) + "\n")
+        exclude = checkout / ".git" / "info" / "exclude"
+        if exclude.parent.is_dir():
+            lines = exclude.read_text().splitlines() if exclude.exists() else []
+            if deploy_inventory.INSTANCE_FILE not in lines:
+                exclude.write_text("\n".join(lines + [deploy_inventory.INSTANCE_FILE]) + "\n")
+        print(f"    {entry.key}: generation {entry.generation}" + (f", address {inst.url}" if inst.url else ""))
+    return run
+
+
+def _held(cfg: config_mod.Config, project: str, checkout: Path, machine: str, opts: Options) -> Any:
+    """The instance this teardown leaves: the one named (--instance), else the one the checkout's contract file says,
+    else none (a part set up before instances joined, which the record doesn't know)."""
+    env = _env(cfg)
+    name = opts.instance
+    if not name:
+        try:
+            name = str(json.loads((checkout / deploy_inventory.INSTANCE_FILE).read_text()).get("instance", ""))
+        except (OSError, ValueError):
+            return None
+    with _repo(project):
+        try:
+            entry = _record(cfg).entry(Path.home(), deploy_settings.record_name(env.name, name))
+        except gh.GhError as e:
+            raise MachineError(f"can't read {project}'s instances from its record: {e}") from None
+    if entry is None or entry.retired:
+        return None
+    if entry.holder != machine and not opts.retire_only:
+        raise MachineError(f"{entry.key} is held by {entry.holder}, not this machine ({machine}): tear it down there, "
+                           "or --retire-only it from here once that machine is gone")
+    return entry
+
+
+def _pause(cfg: config_mod.Config, project: str, checkout: Path, held: Any, reason: str | None, name: str = ""):
+    rec = _record(cfg)
+
+    def run(host: Host) -> None:
+        rn = held.record_name if held is not None else deploy_settings.record_name(_env(cfg).name, name)
+        with _repo(project):
+            try:
+                rec.set_paused(Path.home(), rn, reason)
+            except gh.GhError as e:
+                raise StepFailed(f"the record refused: {e}") from None
+    return run
+
+
+def _retire(cfg: config_mod.Config, project: str, checkout: Path, held: Any, machine: str, anyway: bool):
+    def run(host: Host) -> None:
+        with _repo(project):
+            try:
+                deploy_inventory.retire(Path.home(), _record(cfg), held.environment, held.instance, machine, anyway)
+            except (deploy_inventory.InventoryError, gh.GhError) as e:
+                raise StepFailed(str(e)) from None
+        contract = checkout / deploy_inventory.INSTANCE_FILE
+        if contract.exists() and not anyway:
+            contract.unlink()
+    return run
 
 
 def _config(project: str, checkout: Path | None, direction: str) -> config_mod.Config:
@@ -142,10 +312,6 @@ def remote_config(project: str) -> str:
     return got.stdout
 
 
-def _here(cfg: config_mod.Config, machine: str) -> list:
-    return [i for i in cfg.deploy.instances() if any(p.kind == "machine" and p.machine == machine for p in i.places)]
-
-
 def _tools(host: Host) -> None:
     missing = [t for t in ("git", "gh") if not host.which(t)]
     if missing:
@@ -164,24 +330,15 @@ def _clone(project: str, checkout: Path):
     return run
 
 
-def _secrets(checkout: Path, secrets: tuple[str, ...]):
+def _secrets(checkout: Path, secrets: tuple[str, ...], fetch: str = ""):
     def run(host: Host) -> None:
         missing = [s for s in secrets if not host.exists(checkout / s)]
+        if missing and fetch:
+            must(host.sh(fetch, cwd=checkout), f"fetching the secrets ({fetch})")
+            missing = [s for s in secrets if not host.exists(checkout / s)]
         if missing:
             raise StepFailed(f"missing in {checkout}: {', '.join(missing)}. Secrets travel with a person: copy them "
                              "from where you keep them (a password manager, the old machine), then run setup again")
-    return run
-
-
-def _pause(cfg: config_mod.Config, checkout: Path, names: list[str], reason: str | None):
-    rec = records.RECORDS.get(cfg.deploy.record)
-    if rec is None:
-        raise MachineError(f"the record {cfg.deploy.record!r} is the engine's: pause it on the Desk's Production page, "
-                           "and add skip = [\"pause\", \"resume\"] to this part")
-
-    def run(host: Host) -> None:
-        for name in names:
-            rec.set_paused(checkout, name, reason)
     return run
 
 

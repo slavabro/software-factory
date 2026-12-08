@@ -33,8 +33,8 @@ What the principal needs from production, in order:
 | Concept | What it is | FamilyOffice today |
 |---|---|---|
 | **Environment** | a stage in the promotion order (preview, staging, production) with its gate and its waves; it holds one or more instances | `production`, gate auto |
-| **Instance** | one running copy of the product: its own place, address, health, data and running release. Id `<owner>/<repo>/<environment>/<instance>` | `slavabro/FamilyOffice/production/default` |
-| **Place** | where an instance runs, by kind: `machine` (a fleet machine id), `kubernetes` (a cluster id the product names, and a namespace), `cloud` (provider, service, region). Only `kind` is generic until a product first uses it. | `machine = "home-mbp"` |
+| **Instance** | one running copy of the product: its own place, address, health, data and running release, joined by a machine's setup and retired by its teardown ([instances.md](instances.md)). Id `<owner>/<repo>/<environment>/<instance>` | `slavabro/FamilyOffice/production/minipc` |
+| **Place** | where an instance runs, by kind: `machine` (a machine's id), `kubernetes` (a cluster id the product names, and a namespace), `cloud` (provider, service, region). An environment says which places an instance may join from; the instance's own place is live, in the record ([instances.md](instances.md)). | any machine |
 | **Service** | a part of the product inside an instance, declared with whether it holds data | api, worker, frontend; db and temporal hold data |
 | **Release** | what can ship, by the project's `release` setting: today each merge to main whose CI gate passed; next, a git tag plus a GitHub Release (image digests in its body), cut once and promoted | each merge to main that passes "CI OK"; §6 |
 | **Deployment** | a release requested for an instance, created in the record | "#205 → production/default" |
@@ -57,14 +57,12 @@ hosts many things (`home-mbp`: FamilyOffice production, the factory's control pl
 | Fact | Owner |
 |---|---|
 | Machines, their labels, roles and load | the registry and the machines' reports (fleet.md) |
-| Environments, instances, places, services, health probes, and the delivery policy (release, gates, bake time, replay check, waves) | the product's `.factory.toml [deploy]`, changed by PR from the Desk |
+| Environments, services, the rules every instance follows (places it may join from, address and health templates, wave selectors, groups, floor and limit), and the delivery policy (release, gates, bake time, replay check) | the product's `.factory.toml [deploy]`, changed by PR from the Desk |
+| Instances: which exist, where each runs, its address, labels and who holds it | **the record**, joined by `factory machine setup` and retired by `teardown` ([instances.md](instances.md)) |
 | Releases | the product's repository: tags and GitHub Releases, cut by the product's release process |
 | Deployments, rollouts and their steps, data facts | **the record** (first provider: GitHub Deployments, which FamilyOffice already writes) |
 | Paused or not | the record, as an instance's state (for GitHub, an environment variable `FACTORY_DEPLOY_PAUSED` with its reason) |
 | Health now | the instance's health probe, read by the control plane's watcher (platform.md §5) |
-
-Proposed in [instances.md](instances.md): the repo keeps only the rules, and instances, their places and addresses
-become live in the record, joined by setup and retired by teardown, so adding or moving one is never a PR.
 
 ```toml
 # the product's .factory.toml
@@ -83,25 +81,18 @@ temporal = { data = true }
 [deploy.environments.production]
 gate = "auto"                   # auto | ask: a release ships by itself, or waits for a person's yes
 replay_check = "report"         # report | enforce: what the deployer does with a failing check
-waves = [["default"]]           # instances in order; "*" is every instance not named before
+waves = [["*"]]                 # selectors: "*", "label:<l>", a count, a share ("25%"), an instance's name
 soak_minutes = 30               # bake time: healthy this long before the next wave, or environment, gets it
-
-[deploy.environments.production.instances.default]
-places = [{ kind = "machine", machine = "home-mbp", serving = true }]
-record_name = "production"      # its environment's name in the record; default "<environment>/<instance>"
-url = "https://familyoffice.example"   # as users reach it
-
-[deploy.environments.production.instances.default.health]
-url = "https://familyoffice.example/health"
-expect = 200
-parts = "services"              # where in the JSON each service's state is; absent: the status alone
-timeout_seconds = 5             # probed by the control plane (from another machine: when a product first needs it)
+places = [{ kind = "machine" }] # any machine may join an instance
+url = "https://{machine}.example.ts.net"   # each instance's address, as users reach it
+health = { path = "/api/health", parts = "services" }   # read at that address, by the control plane
 ```
 
-A second instance is one more table, and an instance may override its environment's settings (one enforces the
-replay check while another reports). A validator checks every name: `order` against the environment tables, wave members
-against instances, places' machines against the registry. Health parts are the product's own checks, shown as it names
-them; services name what is deployed and what holds data.
+A second instance is a second machine running setup: nothing here changes ([instances.md](instances.md)). A group
+(`[deploy.environments.<env>.groups.<label>]`) sets the policy of the instances with its label (one enforces the replay
+check while the rest report). A validator checks every name: `order` against the environment tables, wave selectors,
+templates and place rules. Health parts are the product's own checks, shown as it names them; services name what is
+deployed and what holds data.
 
 ## 4. Continuous delivery, and how the factory acts without reaching in
 
@@ -174,7 +165,9 @@ and the environment's deployer, watching for them, does the work and posts **sta
   facts (backup, migration level).
 
 **The trust boundary:**
-- **Every deployer acts on the deployments it is sent,** and on nothing else: it never picks a commit by itself. It
+- **Every deployer acts on the deployments it is sent,** and on nothing else: it never picks a commit by itself.
+  It ships nothing once its instance has changed hands: the record's generation of its instance is ahead of the one it
+  was given at setup (`.factory-instance.json`, [instances.md](instances.md) §3). It
   takes the newest pending deployment (older pending ones are marked replaced) and ships it only if its commit is on
   the default branch and CI's gate passed on it; otherwise it fails it, saying why. So what ships is always merged,
   reviewed and tested code, whoever asked. That is the boundary that matters: anyone who could create a deployment

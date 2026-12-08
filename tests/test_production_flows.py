@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 
 from sfactory import config, delivery, flow, runlog, sdlc  # noqa: E402
 from sfactory.deploy import facts, model, records  # noqa: E402
+from sfactory.deploy.inventory import Entry  # noqa: E402
+from sfactory.deploy.settings import Place  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 DEPLOY = """
@@ -24,8 +26,7 @@ DEPLOY = """
 record = "github-deployments"
 order = ["production"]
 
-[deploy.environments.production.instances.default]
-places = [{ kind = "machine", machine = "home" }]
+[deploy.environments.production]
 """
 PAUSE = {"id": "hold", "block": "factory:production-pause"}
 APPROVE = {"id": "approve", "block": "factory:approve"}
@@ -324,9 +325,14 @@ class Facts(Repo):
             def paused(self, root, name):
                 return "a failed deploy"
 
+            def entries(self, root, environment):
+                return [Entry(environment, "home", Place("machine", {"machine": "home"}), ("canary",), holder="home",
+                              generation=2, since="2026-12-06T09:00:00Z")]
+
         with mock.patch.dict(records.RECORDS, {"github-deployments": Record()}):
             text = facts.gather(config.load(self.root), "production")
-        self.assertIn("## Instance production/default", text)
+        self.assertIn("## Instance production/home", text)
+        self.assertIn("held by home since 2026-12-06 09:00 UTC (generation 2); labels canary", text)
         self.assertIn("- Running: #11 Fix login (aaaaaaaaaaaa)", text)
         self.assertIn("- Releases: paused (a failed deploy)", text)
         self.assertIn("#12 Add exports (bbbbbbbbbbbb) failed after 5.0 min: migration failed", text)

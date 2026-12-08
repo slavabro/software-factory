@@ -1,9 +1,10 @@
-"""`[deploy]` in .factory.toml: a product's environments, their instances, where each runs, how it is checked, and the
-policy into each environment (docs/designs/deployments.md §3). The policy's settings (release, gate, soak_minutes,
-replay_check) are declared, with their words, in policy.py.
+"""`[deploy]` in .factory.toml: a product's environments and the rules every instance of each follows, and the policy
+into each environment (docs/designs/deployments.md §3, docs/designs/instances.md). The instances themselves are live,
+in the record: setup joins one and teardown retires it (inventory.py). The policy's settings (release, gate,
+soak_minutes, replay_check) are declared, with their words, in policy.py.
 
     [deploy]
-    record = "github-deployments"   # where rollouts are read from and asked for: github-deployments | factory-engine
+    record = "github-deployments"   # where rollouts and instances are read from: github-deployments | factory-engine
     release = "merges"              # what becomes a release: each merge to the default branch that passes CI
     order = ["production"]          # the promotion order; each name has its table below
 
@@ -14,24 +15,23 @@ replay_check) are declared, with their words, in policy.py.
     [deploy.environments.production]
     gate = "auto"                   # auto | ask: a release goes out by itself, or waits for a person's yes
     replay_check = "report"         # report | enforce (what the deployer does with a failing check)
-    waves = [["default"]]           # instances in order; "*" is every instance not named before
     soak_minutes = 30               # healthy this long before the next wave starts
+    waves = [["label:canary"], ["*"]]   # selectors: "*", "label:<l>", a count (1), a share ("25%"), an instance's name
+    places = [{ kind = "machine" }] # where an instance may join from; { kind = "machine", machine = "m1" } pins one
+    min_instances = 1               # fewer is a finding (a floor, not a controller)
+    max_instances = 0               # 0: no limit
+    url = "https://{machine}.example.ts.net"     # each instance's address: {machine}, {instance}, {environment}
+    health = { path = "/health", expect = 200, parts = "services", timeout_seconds = 5 }   # at that address
 
-    [deploy.environments.production.instances.default]
-    places = [{ kind = "machine", machine = "home-mbp", serving = true }]
-    record_name = "production"      # its environment's name in the record; default "<environment>/<instance>"
-    url = "https://app.example"     # as its users reach it
-
-    [deploy.environments.production.instances.default.health]
-    url = "https://app.example/health"
-    expect = 200
-    parts = "services"              # where in its JSON each service's state is; absent: the status alone
-    timeout_seconds = 5
+    [deploy.environments.production.groups.canary]   # the policy of the instances labelled canary
+    gate = "ask"
 """
 
 from __future__ import annotations
 
+import math
 import re
+import string
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,10 +42,12 @@ RECORDS = ("github-deployments", "factory-engine")
 PLACE_KINDS = {"machine": {"machine"}, "kubernetes": {"cluster", "namespace"}, "cloud": {"provider", "service", "region"}}
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 RECORD_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")  # an environment's name in the record: a URL-safe word
+TEMPLATE_KEYS = {"machine", "instance", "environment"}
 KEYS = {"record", "order", "services", "environments"} | {s.key for s in policy.at(policy.PROJECT)}
-ENV_KEYS = {"waves", "instances"} | {s.key for s in policy.at(policy.ENVIRONMENT)}
-INSTANCE_KEYS = {"places", "record_name", "url", "health"} | {s.key for s in policy.at(policy.INSTANCE)}
-HEALTH_KEYS = {"url", "expect", "parts", "timeout_seconds"}
+ENV_KEYS = ({"waves", "places", "url", "health", "min_instances", "max_instances", "groups"}
+            | {s.key for s in policy.at(policy.ENVIRONMENT)})
+GROUP_KEYS = {s.key for s in policy.at(policy.GROUP)}
+HEALTH_KEYS = {"path", "expect", "parts", "timeout_seconds"}
 
 
 class DeploySettingsError(ValueError):
@@ -77,7 +79,22 @@ class HealthProbe:
 
 
 @dataclass(frozen=True)
+class HealthRule:
+    """How every instance of an environment is checked: a path on its address."""
+
+    path: str
+    expect: int = 200
+    parts: str = ""
+    timeout_seconds: float = 5.0
+
+    def at(self, url: str) -> HealthProbe | None:
+        return HealthProbe(url.rstrip("/") + self.path, self.expect, self.parts, self.timeout_seconds) if url else None
+
+
+@dataclass(frozen=True)
 class Instance:
+    """One running copy, as the record keeps it (inventory.py) with its environment's rules applied."""
+
     environment: str
     name: str
     places: tuple[Place, ...]
@@ -86,7 +103,10 @@ class Instance:
     health: HealthProbe | None = None
     gate: str = str(policy.GATE.default)
     replay_check: str = str(policy.REPLAY_CHECK.default)
-    own: tuple[str, ...] = ()  # the policy settings it sets itself, overriding its environment's
+    labels: tuple[str, ...] = ()
+    holder: str = ""  # the machine that holds it now
+    generation: int = 0  # up each time it changes hands: the fencing token its deployer checks
+    since: str = ""  # when its holder took it (ISO)
 
     @property
     def key(self) -> str:
@@ -94,13 +114,46 @@ class Instance:
 
 
 @dataclass(frozen=True)
+class Group:
+    """The policy of every instance with one label, overriding its environment's for the settings it names."""
+
+    label: str
+    values: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Environment:
     name: str
-    instances: tuple[Instance, ...]
     gate: str = str(policy.GATE.default)
     replay_check: str = str(policy.REPLAY_CHECK.default)
-    waves: tuple[tuple[str, ...], ...] = ()
+    waves: tuple[tuple[str, ...], ...] = (("*",),)
     soak_minutes: int = int(policy.SOAK.default)
+    places: tuple[Place, ...] = (Place("machine", {}),)  # where an instance may join from; a field given must match
+    url: str = ""  # the address template
+    health: HealthRule | None = None
+    min_instances: int = 0
+    max_instances: int = 0  # 0: no limit
+    groups: tuple[Group, ...] = ()
+
+    def group(self, label: str) -> Group | None:
+        return next((g for g in self.groups if g.label == label), None)
+
+    def setting(self, key: str, labels: tuple[str, ...] = ()) -> Any:
+        """A policy setting for an instance with these labels: the first of its groups that sets it, else the
+        environment's."""
+        for label in labels:
+            g = self.group(label)
+            if g and key in g.values:
+                return g.values[key]
+        return getattr(self, key)
+
+    def admits(self, place: Place) -> bool:
+        """Whether an instance may join from this place: a rule of its kind whose given fields all match."""
+        return any(r.kind == place.kind and all(place.where.get(k) == v for k, v in r.where.items())
+                   for r in self.places)
+
+    def address(self, machine: str, instance: str) -> str:
+        return self.url.format(machine=machine, instance=instance, environment=self.name) if self.url else ""
 
 
 @dataclass(frozen=True)
@@ -111,8 +164,39 @@ class DeploySettings:
     services: dict[str, bool] = field(default_factory=dict)  # service → holds data
     environments: tuple[Environment, ...] = ()
 
-    def instances(self) -> list[Instance]:
-        return [i for env in self.environments for i in env.instances]
+    def environment(self, name: str) -> Environment | None:
+        return next((e for e in self.environments if e.name == name), None)
+
+
+def record_name(environment: str, instance: str) -> str:
+    """An instance's environment in the record: one per instance, so each has its own history, pause and hold."""
+    return f"{environment}/{instance}"
+
+
+def waves(env: Environment, instances: list[Instance]) -> list[list[Instance]]:
+    """The environment's waves over the instances it has now, in join order: each wave takes the instances not taken
+    before that any of its selectors match; an empty wave is dropped and the ones no wave took go last. A count takes
+    that many; a share takes that part of the environment, at least one."""
+    left = sorted(instances, key=lambda i: (i.since, i.name))
+    total, out = len(left), []
+    for wave in env.waves:
+        took: list[Instance] = []
+        for sel in wave:
+            if sel == "*":
+                took += [i for i in left if i not in took]
+            elif sel.startswith("label:"):
+                took += [i for i in left if sel[6:] in i.labels and i not in took]
+            elif sel.isdigit() or sel.endswith("%"):
+                n = int(sel) if sel.isdigit() else max(1, math.ceil(total * int(sel[:-1]) / 100))
+                took += [i for i in left if i not in took][:n]
+            else:
+                took += [i for i in left if i.name == sel and i not in took]
+        left = [i for i in left if i not in took]
+        if took:
+            out.append(took)
+    if left:
+        out.append(left)
+    return out
 
 
 def _err(path: Path | str, where: str, says: str) -> DeploySettingsError:
@@ -140,6 +224,13 @@ def _policy(raw: dict[str, Any], setting: policy.Setting, default: Any, path: Pa
         raise _err(path, f"{where}.{setting.key}" if where else setting.key, str(e)) from None
 
 
+def _count(raw: dict[str, Any], key: str, path: Path | str, where: str) -> int:
+    value = raw.get(key, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise _err(path, f"{where}.{key}", "a whole number, 0 or more")
+    return value
+
+
 def parse(raw: object, path: Path | str) -> DeploySettings:
     """`[deploy]` as read from TOML (None when absent); DeploySettingsError names the file and the key."""
     if raw is None:
@@ -159,78 +250,72 @@ def parse(raw: object, path: Path | str) -> DeploySettings:
     if sorted(order) != sorted(tables) or len(set(order)) != len(order):
         raise _err(path, "order", f"must name each environment once: {', '.join(order) or 'none'} vs tables "
                                   f"{', '.join(tables) or 'none'}")
-    envs = tuple(_environment(name, tables[name], services, path) for name in order)
-    out = DeploySettings(True, record, release, services, envs)
-    names = [i.record_name for i in out.instances()]
-    if len(set(names)) != len(names):
-        raise _err(path, "environments", "two instances share a record_name: each is its own environment in the record")
-    return out
+    return DeploySettings(True, record, release, services,
+                          tuple(_environment(name, tables[name], path) for name in order))
 
 
-def _environment(name: str, raw: object, services: dict[str, bool], path: Path | str) -> Environment:
+def selector(sel: str) -> bool:
+    return (sel == "*" or sel.isdigit() and int(sel) > 0 or (sel.endswith("%") and sel[:-1].isdigit()
+            and 0 < int(sel[:-1]) <= 100) or sel.startswith("label:") and bool(NAME.match(sel[6:])) or bool(NAME.match(sel)))
+
+
+def _environment(name: str, raw: object, path: Path | str) -> Environment:
     where = f"environments.{name}"
     if not NAME.match(name) or not isinstance(raw, dict):
         raise _err(path, where, "an environment is a table under a lowercase name")
     _known(raw, ENV_KEYS, path, where)
     gate = _policy(raw, policy.GATE, policy.GATE.default, path, where)
     check = _policy(raw, policy.REPLAY_CHECK, policy.REPLAY_CHECK.default, path, where)
-    inst_raw = raw.get("instances") or {}
-    if not inst_raw:
-        raise _err(path, where, "needs at least one instance ([deploy.environments.<env>.instances.<name>])")
-    instances = tuple(_instance(name, n, body, gate, check, services, path) for n, body in inst_raw.items())
-    names = [i.name for i in instances]
-    waves_raw = raw.get("waves", [names])
-    waves: list[tuple[str, ...]] = []
-    seen: set[str] = set()
-    for wave in waves_raw:
-        members = tuple(str(x) for x in wave)
-        expanded = [n for n in names if n not in seen] if members == ("*",) else list(members)
-        unknown = [m for m in expanded if m not in names]
-        if unknown or not expanded:
-            raise _err(path, f"{where}.waves", f"names no instance: {', '.join(unknown) or 'an empty wave'}")
-        twice = [m for m in expanded if m in seen or expanded.count(m) > 1]
-        if twice:
-            raise _err(path, f"{where}.waves", f"{', '.join(sorted(set(twice)))} in more than one wave")
-        seen |= set(expanded)
-        waves.append(tuple(expanded))
-    if seen != set(names):
-        raise _err(path, f"{where}.waves", f"leaves out {', '.join(sorted(set(names) - seen))}")
     soak = _policy(raw, policy.SOAK, policy.SOAK.default, path, where)
-    return Environment(name, instances, gate, check, tuple(waves), soak)
-
-
-def _instance(env: str, name: str, raw: object, gate: str, check: str, services: dict[str, bool],
-              path: Path | str) -> Instance:
-    where = f"environments.{env}.instances.{name}"
-    if not NAME.match(name) or not isinstance(raw, dict):
-        raise _err(path, where, "an instance is a table under a lowercase name")
-    _known(raw, INSTANCE_KEYS, path, where)
+    waves_raw = raw.get("waves", [["*"]])
+    if not isinstance(waves_raw, list) or not waves_raw or not all(isinstance(w, list) and w for w in waves_raw):
+        raise _err(path, f"{where}.waves", 'a list of waves, each a list of selectors: [["label:canary"], ["*"]]')
+    wave_list = tuple(tuple(str(x) for x in w) for w in waves_raw)
+    bad = [s for w in wave_list for s in w if not selector(s)]
+    if bad:
+        raise _err(path, f"{where}.waves", f"{', '.join(bad)}: a selector is \"*\", \"label:<label>\", a count (1), "
+                                           "a share (\"25%\") or an instance's name")
     places = []
-    for i, p in enumerate(raw.get("places") or []):
+    for i, p in enumerate(raw.get("places") or [{"kind": "machine"}]):
         kind = str(p.get("kind", "")) if isinstance(p, dict) else ""
         if kind not in PLACE_KINDS:
             raise _err(path, f"{where}.places[{i}]", f"kind is one of {', '.join(PLACE_KINDS)}")
-        given = {k: str(v) for k, v in p.items() if k not in ("kind", "serving")}
-        if set(given) != PLACE_KINDS[kind]:
-            raise _err(path, f"{where}.places[{i}]", f"a {kind} place names {', '.join(sorted(PLACE_KINDS[kind]))}")
-        places.append(Place(kind, given, bool(p.get("serving", True))))
-    if not places:
-        raise _err(path, where, "needs places = [{ kind = ..., ... }]: where it runs")
+        given = {k: str(v) for k, v in p.items() if k != "kind"}
+        if set(given) - PLACE_KINDS[kind]:
+            raise _err(path, f"{where}.places[{i}]", f"a {kind} place may name {', '.join(sorted(PLACE_KINDS[kind]))}")
+        places.append(Place(kind, given))
+    url = str(raw.get("url", ""))
+    if url:
+        if not url.startswith(("http://", "https://")):
+            raise _err(path, f"{where}.url", "an http(s) address, with {machine}, {instance} or {environment} in it")
+        used = {f for _, f, _, _ in string.Formatter().parse(url) if f is not None}
+        if used - TEMPLATE_KEYS:
+            raise _err(path, f"{where}.url", f"{{{', '.join(sorted(used - TEMPLATE_KEYS))}}}: a template fills only "
+                                             "{machine}, {instance} and {environment}")
     health = None
-    if isinstance(h := raw.get("health"), dict):
+    if (h := raw.get("health")) is not None:
+        if not isinstance(h, dict):
+            raise _err(path, f"{where}.health", "a table: { path = \"/health\", expect = 200 }")
         _known(h, HEALTH_KEYS, path, f"{where}.health")
-        if not str(h.get("url", "")).startswith(("http://", "https://")):
-            raise _err(path, f"{where}.health.url", "an http(s) URL")
+        if not url:
+            raise _err(path, f"{where}.health", "is a path on each instance's address: give the environment a url")
+        if not str(h.get("path", "")).startswith("/"):
+            raise _err(path, f"{where}.health.path", "a path on the instance's address, starting with /")
         expect, timeout = h.get("expect", 200), h.get("timeout_seconds", 5)
         if isinstance(expect, bool) or not isinstance(expect, int) or not 100 <= expect <= 599:
             raise _err(path, f"{where}.health.expect", "an HTTP status, e.g. 200")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 60:
             raise _err(path, f"{where}.health.timeout_seconds", "seconds, more than 0 and at most 60")
-        health = HealthProbe(str(h["url"]), expect, str(h.get("parts", "")), float(timeout))
-    record_name = str(raw.get("record_name", f"{env}/{name}"))
-    if not RECORD_NAME.match(record_name):
-        raise _err(path, f"{where}.record_name", "letters, digits and . _ / -")
-    return Instance(env, name, tuple(places), record_name, str(raw.get("url", "")),
-                    health, _policy(raw, policy.GATE, gate, path, where),
-                    _policy(raw, policy.REPLAY_CHECK, check, path, where),
-                    tuple(s.key for s in policy.at(policy.INSTANCE) if s.key in raw))
+        health = HealthRule(str(h["path"]), expect, str(h.get("parts", "")), float(timeout))
+    least, most = _count(raw, "min_instances", path, where), _count(raw, "max_instances", path, where)
+    if most and least > most:
+        raise _err(path, f"{where}.min_instances", f"more than max_instances ({most})")
+    groups = []
+    for label, body in (raw.get("groups") or {}).items():
+        gw = f"{where}.groups.{label}"
+        if not NAME.match(label) or not isinstance(body, dict):
+            raise _err(path, gw, "a group is a table under a lowercase label")
+        _known(body, GROUP_KEYS, path, gw)
+        groups.append(Group(label, {s.key: _policy(body, s, None, path, gw)
+                                    for s in policy.at(policy.GROUP) if s.key in body}))
+    return Environment(name, gate, check, wave_list, soak, tuple(places), url, health, least, most, tuple(groups))

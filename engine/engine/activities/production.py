@@ -13,7 +13,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import ops, production
 from engine import settings as settings_mod
-from engine.factory import deploy_health, deploy_policy
+from engine.factory import deploy_health, deploy_policy, deploy_settings
 from engine.models import RolloutCheck, RolloutPlan, RolloutProgress, RolloutWave
 from engine.settings import EngineSettings
 
@@ -26,9 +26,9 @@ def _setup(settings: EngineSettings, project: str) -> tuple[Path, Any, Any]:
         raise ApplicationError(str(e), non_retryable=True) from None
 
 
-def _instance(deploy: Any, key: str) -> Any:
+def _instance(root: Path, deploy: Any, record: Any, key: str) -> Any:
     try:
-        return production.instance(deploy, key)
+        return production.instance(root, deploy, record, key)
     except production.ProductionError as e:
         raise ApplicationError(str(e), non_retryable=True) from None
 
@@ -40,14 +40,17 @@ class ProductionActivities:
     @activity.defn(name="production_plan")
     async def plan(self, project: str, environment: str) -> RolloutPlan:
         def read() -> RolloutPlan:
-            _, deploy, _ = _setup(self.load(), project)
-            env = next((e for e in deploy.environments if e.name == environment), None)
+            root, deploy, record = _setup(self.load(), project)
+            env = deploy.environment(environment)
             if env is None:
                 raise ApplicationError(f"{project} has no environment {environment}", non_retryable=True)
-            by_name = {i.name: i for i in env.instances}
-            return RolloutPlan(waves=[RolloutWave(instances=[by_name[n].key for n in wave],
-                                                  asks=not all(deploy_policy.alone(by_name[n].gate) for n in wave))
-                                      for wave in env.waves], soak_minutes=env.soak_minutes)
+            waves = deploy_settings.waves(env, production.live(root, deploy, record, environment))
+            if not waves:
+                raise ApplicationError(f"{environment} has no instances: `factory machine setup` on a machine joins "
+                                       "one", non_retryable=True)
+            return RolloutPlan(waves=[RolloutWave(instances=[i.key for i in wave],
+                                                  asks=not all(deploy_policy.alone(i.gate) for i in wave))
+                                      for wave in waves], soak_minutes=env.soak_minutes)
         return await asyncio.to_thread(read)
 
     @activity.defn(name="production_request")
@@ -59,7 +62,7 @@ class ProductionActivities:
                 production.asks(record, deploy)
             except production.ProductionError as e:
                 raise ApplicationError(str(e), non_retryable=True) from None
-            inst = _instance(deploy, key)
+            inst = _instance(root, deploy, record, key)
             paused = record.paused(root, inst.record_name)
             if paused:
                 raise ApplicationError(f"{key} is paused ({paused})", non_retryable=True)
@@ -74,7 +77,7 @@ class ProductionActivities:
         """The requested rollout on the instance (by its record id), its health and whether it is paused, fresh."""
         def read() -> RolloutCheck:
             root, deploy, record = _setup(self.load(), project)
-            inst = _instance(deploy, key)
+            inst = _instance(root, deploy, record, key)
             mine = next((r for r in record.rollouts(root, inst.record_name, 8) if r.id == rollout), None)
             health = deploy_health.probe(inst.health).state if inst.health else "unchecked"
             return RolloutCheck(outcome=mine.outcome if mine else "none", health=health,
