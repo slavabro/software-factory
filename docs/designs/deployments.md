@@ -63,6 +63,9 @@ hosts many things (`home-mbp`: FamilyOffice production, the factory's control pl
 | Paused or not | the record, as an instance's state (for GitHub, an environment variable `FACTORY_DEPLOY_PAUSED` with its reason) |
 | Health now | the instance's health probe, read by the control plane's watcher (platform.md §5) |
 
+Proposed in [instances.md](instances.md): the repo keeps only the rules, and instances, their places and addresses
+become live in the record, joined by setup and retired by teardown, so adding or moving one is never a PR.
+
 ```toml
 # the product's .factory.toml
 [deploy]
