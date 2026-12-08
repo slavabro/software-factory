@@ -148,7 +148,8 @@ class ProductView:
     @property
     def short(self) -> list[str]:
         """Environments with fewer instances than their floor, in words (a finding)."""
-        return deploy_inventory.short(self.deploy, [v.instance for v in self.instances])
+        found: list[str] = deploy_inventory.short(self.deploy, [v.instance for v in self.instances])
+        return found
 
     def environment(self, name: str) -> list[InstanceView]:
         return [i for i in self.instances if i.instance.environment == name]
@@ -239,7 +240,8 @@ def instance(root: Path, deploy: Any, record: Any, key: str) -> Any:
 
 def live(root: Path, deploy: Any, record: Any, environment: str) -> list[Any]:
     """The environment's live instances, read fresh from the record."""
-    return deploy_inventory.instances(deploy, root, record, environment)
+    found: list[Any] = deploy_inventory.instances(deploy, root, record, environment)
+    return found
 
 
 def asks(record: Any, deploy: Any, capability: str = "request") -> None:
