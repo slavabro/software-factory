@@ -15,7 +15,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import tomledit  # noqa: E402
-from sfactory.deploy import health, model, policy, records, releases, settings, write  # noqa: E402
+from sfactory.deploy import health, inventory, model, policy, records, releases, settings, write  # noqa: E402
 
 FO = '''
 [deploy]
@@ -24,13 +24,11 @@ order = ["production"]
 [deploy.services]
 api = {}
 db = { data = true }
-[deploy.environments.production.instances.default]
-places = [{ kind = "machine", machine = "home-mbp" }]
-record_name = "production"
-url = "http://localhost:3000"
-[deploy.environments.production.instances.default.health]
-url = "http://localhost:8000/health"
-parts = "services"
+[deploy.environments.production]
+url = "https://{machine}.example.ts.net"
+health = { path = "/api/health", parts = "services" }
+[deploy.environments.production.groups.canary]
+replay_check = "enforce"
 '''
 
 
@@ -38,34 +36,53 @@ def parse(text: str) -> settings.DeploySettings:
     return settings.parse(tomllib.loads(text).get("deploy"), "f.toml")
 
 
+def joined(env: settings.Environment, name: str, machine: str = "", labels: tuple[str, ...] = (), since: str = "1"):
+    return inventory.resolve(env, inventory.Entry(env.name, name, settings.Place("machine", {"machine": machine or name}),
+                                                  labels, holder=machine or name, generation=1, since=since))
+
+
 class SettingsTest(unittest.TestCase):
-    def test_a_product_declares_its_environments_instances_and_places(self):
+    def test_a_product_declares_its_environments_and_the_rules_every_instance_follows(self):
         d = parse(FO)
-        [inst] = d.instances()
-        self.assertEqual((d.record, inst.key, inst.record_name, inst.places[0].machine, d.services),
-                         ("github-deployments", "production/default", "production", "home-mbp",
-                          {"api": False, "db": True}))
+        env = d.environments[0]
+        self.assertEqual((d.record, env.name, d.services, env.waves), ("github-deployments", "production",
+                                                                       {"api": False, "db": True}, (("*",),)))
+        inst = joined(env, "minipc")
+        self.assertEqual((inst.key, inst.record_name, inst.url, inst.health.url, inst.places[0].machine),
+                         ("production/minipc", "production/minipc", "https://minipc.example.ts.net",
+                          "https://minipc.example.ts.net/api/health", "minipc"))
         self.assertFalse(parse("").declared)
 
-    def test_an_environment_has_instances_in_waves_and_each_may_keep_its_own_gate(self):
-        two = FO + '''
-[deploy.environments.production]
-gate = "auto"
-waves = [["default"], ["*"]]
-[deploy.environments.production.instances.eu]
-places = [{ kind = "cloud", provider = "fly", service = "app", region = "fra" }]
-gate = "ask"
-'''
-        env = parse(two).environments[0]
-        self.assertEqual(env.waves, (("default",), ("eu",)))
-        self.assertEqual([(i.name, i.gate, i.own) for i in env.instances],
-                         [("default", "auto", ()), ("eu", "ask", ("gate",))])
+    def test_a_group_sets_the_policy_of_the_instances_with_its_label(self):
+        env = parse(FO).environments[0]
+        self.assertEqual(joined(env, "a").replay_check, "report")
+        self.assertEqual(joined(env, "b", labels=("canary",)).replay_check, "enforce")
+
+    def test_waves_select_the_instances_there_are_when_a_rollout_starts(self):
+        env = parse(FO.replace('[deploy.environments.production]\n',
+                               '[deploy.environments.production]\nwaves = [["label:canary"], ["1"], ["50%"], ["*"]]\n')
+                     ).environments[0]
+        five = [joined(env, n, since=str(i), labels=("canary",) if n == "c" else ()) for i, n in enumerate("abcde")]
+        self.assertEqual([[i.name for i in w] for w in settings.waves(env, five)], [["c"], ["a"], ["b", "d", "e"]])
+        self.assertEqual([[i.name for i in w] for w in settings.waves(env, five[:1])], [["a"]])  # no canary: skipped
+        self.assertEqual(settings.waves(env, []), [])
+
+    def test_a_place_rule_admits_any_machine_or_pins_one(self):
+        env = parse(FO).environments[0]
+        self.assertTrue(env.admits(settings.Place("machine", {"machine": "anything"})))
+        pinned = parse(FO.replace('[deploy.environments.production]\n', '[deploy.environments.production]\n'
+                                  'places = [{ kind = "machine", machine = "minipc" }]\n')).environments[0]
+        self.assertTrue(pinned.admits(settings.Place("machine", {"machine": "minipc"})))
+        self.assertFalse(pinned.admits(settings.Place("machine", {"machine": "other"})))
 
     def test_the_delivery_settings_come_from_one_registry(self):
         d = parse(FO)
         env = d.environments[0]
         self.assertEqual((d.release, env.gate, env.soak_minutes, env.replay_check), ("merges", "auto", 30, "report"))
-        self.assertEqual(settings.ENV_KEYS - {"waves", "instances"}, {s.key for s in policy.at(policy.ENVIRONMENT)})
+        self.assertEqual(settings.ENV_KEYS - {"waves", "places", "url", "health", "min_instances", "max_instances",
+                                              "silent_after_minutes",
+                                              "groups"}, {s.key for s in policy.at(policy.ENVIRONMENT)})
+        self.assertEqual(settings.GROUP_KEYS, {s.key for s in policy.at(policy.GROUP)})
         for s in policy.SETTINGS:  # every setting says what it decides, and every option what it does
             self.assertTrue(s.label and s.question.endswith("?"), s.key)
             self.assertTrue(all(o.label and o.means for o in s.options) and (s.options or s.explains), s.key)
@@ -84,20 +101,25 @@ gate = "ask"
             policy.SOAK.check(-1)
 
     def test_every_name_is_checked(self):
+        env = '[deploy.environments.production]\n'
         for broken, words in ((FO.replace('order = ["production"]', 'order = ["staging"]'), "order"),
-                              (FO.replace('kind = "machine", machine = "home-mbp"', 'kind = "vm"'), "kind"),
-                              (FO.replace('kind = "machine", machine', 'kind = "kubernetes", machine'), "names"),
+                              (FO.replace(env, env + 'places = [{ kind = "vm" }]\n'), "kind"),
+                              (FO.replace(env, env + 'places = [{ kind = "kubernetes", machine = "m" }]\n'), "may name"),
                               (FO.replace('record = "github-deployments"', 'record = "s3"'), "record"),
-                              (FO + "[deploy.environments.production]\nwaves = [[\"nope\"]]\n", "waves"),
-                              (FO + "[deploy.environments.production]\nwaves = [[\"default\"], [\"default\"]]\n",
-                               "more than one wave"),
-                              (FO + "[deploy.environments.production]\nsoak_minutes = true\n", "soak_minutes"),
-                              (FO + "[deploy.environments.production]\ngate = \"maybe\"\n", "one of auto, ask"),
+                              (FO.replace(env, env + 'waves = [["no pe"]]\n'), "selector"),
+                              (FO.replace(env, env + 'waves = [["150%"]]\n'), "selector"),
+                              (FO.replace(env, env + 'waves = []\n'), "waves"),
+                              (FO.replace(env, env + 'soak_minutes = true\n'), "soak_minutes"),
+                              (FO.replace(env, env + 'gate = "maybe"\n'), "one of auto, ask"),
+                              (FO.replace(env, env + 'min_instances = 3\nmax_instances = 2\n'), "more than max"),
                               (FO.replace('order = ["production"]', 'deployer = "polls"\norder = ["production"]'),
                                "unknown key deployer"),
+                              (FO.replace('{machine}.example', '{host}.example'), "{host}"),
+                              (FO.replace('url = "https://{machine}.example.ts.net"\n', ''), "give the environment a url"),
+                              (FO.replace('path = "/api/health"', 'path = "api/health"'), "starting with /"),
                               (FO.replace('parts = "services"', 'expect = "abc"'), "HTTP status"),
                               (FO.replace('parts = "services"', 'timeout_seconds = 0'), "timeout_seconds"),
-                              (FO.replace('record_name = "production"', 'record_name = "prod uction"'), "record_name")):
+                              (FO.replace('replay_check = "enforce"', 'soak_minutes = 5'), "unknown key soak_minutes")):
             with self.assertRaises(settings.DeploySettingsError) as caught:
                 parse(broken)
             self.assertIn(words, str(caught.exception), broken)
@@ -110,8 +132,8 @@ def status(state: str, at: str, says: str = "") -> dict:
 class PolicyWriteTest(unittest.TestCase):
     """A change to the delivery policy is written in place, read back by the reader every run uses."""
 
-    TEXT = FO.replace("[deploy.services]", "# how releases reach production\n[deploy.environments.production]\n"
-                      'gate = "auto"     # auto | ask\n\n[deploy.services]')
+    TEXT = FO.replace("[deploy.environments.production]\n", "# how releases reach production\n"
+                      '[deploy.environments.production]\ngate = "auto"     # auto | ask\n')
 
     def test_a_change_keeps_the_rest_of_the_file_and_says_what_it_means(self):
         new, changes = write.apply(self.TEXT, {"production.gate": "ask", "production.soak_minutes": "45",
@@ -128,16 +150,17 @@ class PolicyWriteTest(unittest.TestCase):
              "means": policy.SOAK.explains, "field": "production.soak_minutes", "was": "30"}])
         self.assertEqual(write.apply(new, {"production.gate": "ask"}), (new, []))  # already so: nothing changes
 
-    def test_an_instance_keeps_its_own_value_only_while_it_differs(self):
-        own, [c] = write.apply(self.TEXT, {"production/default.gate": "ask"})
-        self.assertEqual((c.where, c.after, parse(own).instances()[0].own), ("production/default", "ask", ("gate",)))
-        back, [c] = write.apply(own, {"production/default.gate": ""})  # "": follows its environment again
-        self.assertEqual((c.after, parse(back).instances()[0].own, back), ("auto", (), self.TEXT))
+    def test_a_group_keeps_its_own_value_only_while_it_differs(self):
+        own, [c] = write.apply(self.TEXT, {"production/canary.gate": "ask"})
+        self.assertEqual((c.where, c.after, parse(own).environments[0].group("canary").values),
+                         ("production/canary", "ask", {"gate": "ask", "replay_check": "enforce"}))
+        back, [c] = write.apply(own, {"production/canary.gate": ""})  # "": follows its environment again
+        self.assertEqual((c.after, back), ("auto", self.TEXT))
 
     def test_a_change_that_cant_be_made_is_refused_with_why(self):
         for fields, words in (({"production.gate": "maybe"}, "one of auto, ask"),
                               ({"production.soak_minutes": "soon"}, "whole number"),
-                              ({"production/default.soak_minutes": "5"}, "not a setting that can be set there"),
+                              ({"production/canary.soak_minutes": "5"}, "not a setting that can be set there"),
                               ({"staging.gate": "ask"}, "no environment"),
                               ({"production.waves": "x"}, "not a setting")):
             with self.assertRaises(settings.DeploySettingsError) as caught:

@@ -29,6 +29,4 @@ jobs = ["Tests + self-check*", "Runtime*", "Engine*"]
 record = "factory-engine"
 order = ["production"]
 
-[deploy.environments.production.instances.default]
-places = [{ kind = "machine", machine = "home-mbp" }]
-record_name = "engine"
+[deploy.environments.production]   # one instance: the engine, on the machine it is installed on (computed)

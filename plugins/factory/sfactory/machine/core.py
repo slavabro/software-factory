@@ -17,8 +17,8 @@ from typing import Any, Protocol
 SETUP = "setup"
 TEARDOWN = "teardown"
 STAGES = {  # the factory's order; a stage with nothing to do is skipped
-    SETUP: ("check", "checkout", "install", "start", "resume", "record"),
-    TEARDOWN: ("pause", "backup", "stop", "remove", "forget"),
+    SETUP: ("check", "checkout", "join", "install", "start", "resume", "record"),
+    TEARDOWN: ("pause", "backup", "stop", "remove", "retire", "forget"),
 }
 ROLES = ("production", "dev")  # what a project's part on a machine is
 FACTORY = "factory"  # the factory's own part

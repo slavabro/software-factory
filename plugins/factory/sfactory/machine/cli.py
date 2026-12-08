@@ -69,10 +69,17 @@ def main(argv: list[str]) -> int:
     su.add_argument("--code", default="", help="member: the one-time join code")
     su.add_argument("--checkout", default="", help="one project part's checkout, instead of its config's")
     su.add_argument("--no-resume", action="store_true", help="leave production paused (to restore data first)")
+    su.add_argument("--instance", default="", help="production: the instance to join (default: this machine's id)")
+    su.add_argument("--label", action="append", default=[], help="production: a label of the instance (repeatable)")
+    su.add_argument("--url", default="", help="production: its address, when the environment's template doesn't fit")
+    su.add_argument("--take", action="store_true", help="production: take the instance from a holder that is gone")
     su.add_argument("--dry-run", action="store_true")
     td = sub.add_parser("teardown")
     td.add_argument("parts", nargs="*")
     td.add_argument("--checkout", default="", help="one project part's checkout, when not where its config puts it")
+    td.add_argument("--instance", default="", help="production: the instance to leave (default: this checkout's)")
+    td.add_argument("--retire-only", action="store_true",
+                    help="production: only retire --instance on the record, from anywhere (its machine is gone)")
     td.add_argument("--dry-run", action="store_true")
     rs = sub.add_parser("resume")
     rs.add_argument("part")
@@ -96,7 +103,14 @@ def main(argv: list[str]) -> int:
             raise MachineError("--checkout goes with exactly one project part")
         opts = Options(role=getattr(a, "role", ""), join=getattr(a, "join", ""),
                        machine_as=getattr(a, "machine_as", ""), code=getattr(a, "code", ""),
-                       checkout=getattr(a, "checkout", ""), resume=not getattr(a, "no_resume", False))
+                       checkout=getattr(a, "checkout", ""), resume=not getattr(a, "no_resume", False),
+                       instance=a.instance, labels=tuple(getattr(a, "label", [])), url=getattr(a, "url", ""),
+                       take=getattr(a, "take", False), retire_only=getattr(a, "retire_only", False))
+        if (a.instance or opts.labels or opts.url or opts.take or opts.retire_only) and \
+                [i for i in projects if i.endswith(":production")] != projects or len(projects) != 1:
+            raise MachineError("--instance, --label, --url, --take and --retire-only go with one production part")
+        if opts.retire_only and not opts.instance:
+            raise MachineError("--retire-only names the instance it retires: --instance NAME")
         direction = SETUP if a.cmd == "setup" else TEARDOWN
         planned = plans(direction, ids, host, opts)
         if a.dry_run:

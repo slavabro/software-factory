@@ -17,6 +17,9 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import bindings, config, flow, runlog, sdlc, stores, targets  # noqa: E402
+from sfactory.deploy import records  # noqa: E402
+from sfactory.deploy.inventory import Entry  # noqa: E402
+from sfactory.deploy.settings import Place  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_backlog import TASKS_TOML, task  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
@@ -26,14 +29,9 @@ DEPLOY = """
 record = "{record}"
 order = ["staging", "production"]
 
-[deploy.environments.staging.instances.default]
-places = [{{ kind = "machine", machine = "mini" }}]
+[deploy.environments.staging]
 
-[deploy.environments.production.instances.eu]
-places = [{{ kind = "machine", machine = "eu-1" }}]
-
-[deploy.environments.production.instances.us]
-places = [{{ kind = "machine", machine = "us-1" }}]
+[deploy.environments.production]
 """
 EVENTS = {"rollout.failed", "task.created", "pr.merged"}
 RESTART = {"name": "Restart", "runs_in": ["engine"],
@@ -125,7 +123,7 @@ class Actions(unittest.TestCase):
     def test_an_actions_needs_is_a_capability_of_its_port(self):
         self.assertEqual(sdlc.action_problems(self.action(needs="request")), [])
         self.assertEqual(sdlc.action_problems(self.action(on="project", needs="create")), [])
-        self.assertIn("the deploy record (request, pause)", " ".join(sdlc.action_problems(self.action(needs="create"))))
+        self.assertIn("the deploy record (request, pause, join)", " ".join(sdlc.action_problems(self.action(needs="create"))))
         self.assertIn("`on` is one of project, task, environment",
                       " ".join(sdlc.action_problems(self.action(on="galaxy"))))
 
@@ -168,11 +166,15 @@ class Project(unittest.TestCase):
         cfg = self.project().cfg
         opened = targets.RECORD.open(cfg, "production")
         self.assertEqual((opened.can, opened.where),
-                         (frozenset({"request", "pause"}), "its deploy record (github-deployments)"))
+                         (frozenset({"request", "pause", "join"}), "its deploy record (github-deployments)"))
         with self.assertRaisesRegex(targets.TargetError, "names no environment 'qa' \\(it has staging, production\\)"):
             targets.RECORD.open(cfg, "qa")
         self.assertEqual(targets.ENVIRONMENT.find(cfg, "production").value, "production")
-        self.assertEqual(targets.CHOICE_BY_OF["instances"].options(cfg, "production"), (("eu", "eu"), ("us", "us")))
+        live = [Entry("production", n, Place("machine", {"machine": n}), holder=n, since=str(i))
+                for i, n in enumerate(("eu", "us"))] + [Entry("staging", "mini", Place("machine", {"machine": "mini"}))]
+        github = records.RECORDS["github-deployments"]
+        with mock.patch.object(type(github), "entries", lambda self, root, env: [e for e in live if e.environment == env]):
+            self.assertEqual(targets.CHOICE_BY_OF["instances"].options(cfg, "production"), (("eu", "eu"), ("us", "us")))
 
     def test_a_record_that_takes_no_requests_offers_nothing(self):
         cfg = self.project(record="factory-engine").cfg

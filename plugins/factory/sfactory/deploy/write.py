@@ -1,7 +1,7 @@
 """A change to a product's delivery policy (policy.py) as new `.factory.toml` text, with what it changes in words.
 
 A change is fields named `<where>.<key>` (`release` at the project's level): `production.gate = "ask"`,
-`production/eu.gate = ""` (an instance's own value removed: it follows its environment again). Each is checked by its
+`production/canary.gate = ""` (the canary group's own value removed: its instances follow their environment again). Each is checked by its
 setting's own entry, then the whole `[deploy]` is read back by the reader every run uses: what is written is what
 runs, or nothing is.
 """
@@ -20,7 +20,7 @@ from .settings import DeploySettings, DeploySettingsError, parse
 
 @dataclass(frozen=True)
 class Change:
-    where: str  # "" (the project), an environment, or environment/instance
+    where: str  # "" (the project), an environment, or environment/group (a label)
     setting: policy.Setting
     before: Any
     after: Any
@@ -38,30 +38,25 @@ class Change:
 
 
 def current(deploy: DeploySettings, where: str, setting: policy.Setting) -> Any:
-    """A setting's value at a place, as runs read it (an instance's own, else its environment's)."""
+    """A setting's value at a place, as runs read it (a group's own, else its environment's)."""
     if not where:
         return getattr(deploy, setting.key)
-    env_name, _, inst_name = where.partition("/")
-    env = next((e for e in deploy.environments if e.name == env_name), None)
+    env_name, _, label = where.partition("/")
+    env = deploy.environment(env_name)
     if env is None:
         raise DeploySettingsError(f"no environment {env_name!r}")
-    if not inst_name:
-        return getattr(env, setting.key)
-    inst = next((i for i in env.instances if i.name == inst_name), None)
-    if inst is None:
-        raise DeploySettingsError(f"no instance {where!r}")
-    return getattr(inst, setting.key)
+    return env.setting(setting.key, (label,)) if label else getattr(env, setting.key)
 
 
 def _table(where: str) -> tuple[str, ...]:
     if not where:
         return ("deploy",)
-    env, _, inst = where.partition("/")
-    return ("deploy", "environments", env) + (("instances", inst) if inst else ())
+    env, _, label = where.partition("/")
+    return ("deploy", "environments", env) + (("groups", label) if label else ())
 
 
 def _level(where: str) -> str:
-    return policy.PROJECT if not where else policy.INSTANCE if "/" in where else policy.ENVIRONMENT
+    return policy.PROJECT if not where else policy.GROUP if "/" in where else policy.ENVIRONMENT
 
 
 def _value(setting: policy.Setting, raw: str) -> Any:
@@ -74,9 +69,9 @@ def _value(setting: policy.Setting, raw: str) -> Any:
 
 
 def apply(text: str, fields: dict[str, str], path: Path | str = ".factory.toml") -> tuple[str, list[Change]]:
-    """`.factory.toml`'s text with the policy fields applied: (new text, what changed). An instance given "", or its
-    environment's value, keeps no value of its own (it follows its environment). DeploySettingsError says what is
-    wrong."""
+    """`.factory.toml`'s text with the policy fields applied: (new text, what changed). A group given "", or its
+    environment's value, keeps no value of its own (its instances follow their environment). DeploySettingsError says
+    what is wrong."""
     before = parse(tomllib.loads(text).get("deploy"), path)
     if not before.declared:
         raise DeploySettingsError(f"{path} declares no [deploy]")
@@ -89,14 +84,14 @@ def apply(text: str, fields: dict[str, str], path: Path | str = ".factory.toml")
                                       f"(settings: {', '.join(s.key for s in policy.SETTINGS)})")
         now = parse(tomllib.loads(new).get("deploy"), path)  # as changed so far: an environment's change comes first
         was = current(now, where, setting)
-        inherited = current(now, where.partition("/")[0], setting) if _level(where) == policy.INSTANCE else None
+        inherited = current(now, where.partition("/")[0], setting) if _level(where) == policy.GROUP else None
         try:
             after = inherited if raw == "" and inherited is not None else setting.check(_value(setting, raw))
         except ValueError as e:
             raise DeploySettingsError(f"{setting.label}: {e}") from None
         if after == was:
             continue  # already so
-        try:  # an instance's value equal to its environment's is not kept: it follows the environment again
+        try:  # a group's value equal to its environment's is not kept: it follows the environment again
             new = tomledit.set_key(new, _table(where), key, None if after == inherited else after)
         except tomledit.TomlEditError as e:
             raise DeploySettingsError(str(e)) from None

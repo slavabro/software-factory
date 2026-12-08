@@ -12,7 +12,7 @@ from pathlib import Path
 from .. import gh
 from ..config import Config
 from . import health as health_mod
-from . import model, records
+from . import inventory, model, records
 
 ROLLOUTS = 8  # recent rollouts per instance
 
@@ -45,10 +45,25 @@ def gather(cfg: Config, environment: str, now: datetime | None = None) -> str:
              f"Read at {at} from its deploy record ({deploy.record}) and its health checks.", "",
              f"- Gate: {env.gate}; bake time {env.soak_minutes} min; waves "
              + " then ".join("+".join(w) for w in env.waves)]
-    for inst in env.instances:
+    try:
+        live = inventory.instances(deploy, cfg.root, record, environment, with_silent=True)
+    except (gh.GhError, OSError) as e:
+        return "\n".join(lines + ["", f"- Instances: can't be read from the record ({str(e)[:200]})"]) + "\n"
+    if not live:
+        lines += ["", "- Instances: none has joined (`factory machine setup` on a machine joins one)"]
+    answering = [i for i in live if not i.silent]
+    if env.min_instances and len(answering) < env.min_instances:
+        lines.append(f"- Fewer instances than its floor: {len(answering)} answering, of at least {env.min_instances}")
+    for inst in live:
         lines += ["", f"## Instance {inst.key}", ""]
         places = ", ".join(f"{p.kind} {p.words()}" + ("" if p.serving else " (warming)") for p in inst.places)
-        lines.append(f"- Runs on: {places or 'not said'}" + (f"; address {inst.url}" if inst.url else ""))
+        lines.append(f"- Runs on: {places or 'not said'}" + (f"; address {inst.url}" if inst.url else "")
+                     + (f"; held by {inst.holder} since {inst.since[:16].replace('T', ' ')} UTC (generation "
+                        f"{inst.generation})" if inst.holder else "")
+                     + (f"; labels {', '.join(inst.labels)}" if inst.labels else ""))
+        if inst.silent:
+            lines.append(f"- Silent: not seen since {(inst.seen or inst.since)[:16].replace('T', ' ')} UTC (releases "
+                         "skip it; retire it if its machine is gone)")
         if inst.health is None:
             lines.append("- Health: not checked (no probe in [deploy])")
         else:

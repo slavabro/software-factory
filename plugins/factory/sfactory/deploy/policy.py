@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-PROJECT, ENVIRONMENT, INSTANCE = "project", "environment", "instance"
+PROJECT, ENVIRONMENT, GROUP = "project", "environment", "group"  # a group: the instances with one label
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class Setting:
     key: str  # its key in [deploy] at each level
     label: str  # "Release gate"
     question: str  # what it decides: "When does a release go out?"
-    levels: tuple[str, ...]  # where it may be set: project | environment | instance (an instance's overrides its environment's)
+    levels: tuple[str, ...]  # where it may be set: project | environment | group (a group's overrides its environment's)
     default: str | int
     options: tuple[Option, ...] = ()  # a choice; none: a whole number
     unit: str = ""  # a number's unit, as a page shows it ("min")
@@ -75,7 +75,7 @@ RELEASE = Setting(
     (Option("merges", "Each merge that passes CI",
             "each merge to the default branch whose CI gate passes is a release; the newest one ships"),))
 GATE = Setting(
-    "gate", "Release gate", "When does a release go out?", (ENVIRONMENT, INSTANCE), "auto",
+    "gate", "Release gate", "When does a release go out?", (ENVIRONMENT, GROUP), "auto",
     (Option("auto", "Ships by itself", "a release goes out as soon as it is ready, with no one asked", alone=True),
      Option("ask", "Waits for your yes", "a release waits until a person says yes, on the Desk or through the API")))
 SOAK = Setting(
@@ -83,7 +83,7 @@ SOAK = Setting(
     unit="min", explains="a release stays healthy this long in each wave before the next wave, or the next environment, "
                          "gets it")
 REPLAY_CHECK = Setting(
-    "replay_check", "Replay check", "What happens when a release fails its replay check?", (ENVIRONMENT, INSTANCE),
+    "replay_check", "Replay check", "What happens when a release fails its replay check?", (ENVIRONMENT, GROUP),
     "report",
     (Option("report", "Reports it", "a failing check is reported and the release still ships"),
      Option("enforce", "Stops the release", "a failing check stops the release before it goes live")))

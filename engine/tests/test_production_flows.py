@@ -36,6 +36,7 @@ class WithRecord(Base):
         super().setUp()
         self.record = Record()
         self.record.kept = {"production/eu": [], "production/us": [], "staging/default": []}
+        self.record.members = {"production": ["eu", "us"], "staging": ["default"]}
         patch = mock.patch.dict(production.RECORDS, {"github-deployments": self.record})
         patch.start()
         self.addCleanup(patch.stop)

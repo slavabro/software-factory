@@ -119,12 +119,14 @@ What runs unattended, and when, is not here: it is the repo's flows (`.factory/p
 
 ## Production (`[deploy]`)
 
-What should run where, as the product promises it; the factory reads what does from a record and health probes and
-never deploys (docs/designs/deployments.md). The Desk's Production page and `factory engine get /production` show it.
+The environments and the rules every instance of each follows; the factory reads what runs from a record and health
+probes and never deploys (docs/designs/deployments.md). The instances themselves are live, in the record: a machine
+joins one with `factory machine setup` and retires it with `teardown`, so adding, moving or removing one is never a
+PR (docs/designs/instances.md). The Desk's Production page and `factory engine get /production` show them.
 
 ```toml
 [deploy]
-record = "github-deployments"   # where rollouts are read from and asked for: github-deployments | factory-engine
+record = "github-deployments"   # where rollouts and instances are kept: github-deployments | factory-engine
 release = "merges"              # what becomes a release: each merge to the default branch that passes CI
 order = ["production"]          # the promotion order; each name has its table below
 
@@ -135,23 +137,23 @@ db = { data = true }
 [deploy.environments.production]
 gate = "auto"                   # auto: a release ships by itself · ask: it waits for a person's yes
 replay_check = "report"         # report | enforce
-waves = [["default"]]           # instances in order; "*" is every instance not named before
 soak_minutes = 30               # bake time: healthy this long before the next wave or environment gets it
+waves = [["label:canary"], ["*"]]   # selectors: "*", "label:<l>", a count (1), a share ("25%"), an instance's name
+places = [{ kind = "machine" }] # where an instance may join from; { kind = "machine", machine = "m1" } pins one;
+                                # kubernetes (cluster, namespace) and cloud (provider, service, region) too
+min_instances = 1               # fewer is a finding on the Desk (a floor, not a controller)
+silent_after_minutes = 15       # not seen this long: silent (rollouts skip it; the Desk offers Retire…)
+max_instances = 0               # 0: no limit
+url = "https://{machine}.example.ts.net"   # each instance's address: {machine}, {instance}, {environment}
+health = { path = "/health", expect = 200, parts = "services", timeout_seconds = 5 }   # read at that address
 
-[deploy.environments.production.instances.default]
-places = [{ kind = "machine", machine = "home-mbp" }]   # a fleet machine; or kubernetes (cluster, namespace),
-                                                         # or cloud (provider, service, region); serving = false
-                                                         # while it warms up during a move
-record_name = "production"      # its environment's name in the record; default "<environment>/<instance>"
-url = "https://app.example"
-gate = "ask"                    # its own gate (default: its environment's): a later wave holding it waits for a yes
-
-[deploy.environments.production.instances.default.health]
-url = "https://app.example/health"   # read from outside, by the control plane
-expect = 200
-parts = "services"              # where in its JSON each service's state is
-timeout_seconds = 5
+[deploy.environments.production.groups.canary]   # the policy of the instances labelled canary
+gate = "ask"
 ```
+
+An instance's record name is `<environment>/<instance>` (its own GitHub environment, with its pause and its entry);
+its name is the machine's id unless setup is given `--instance NAME`. `.factory-instance.json` in its checkout tells
+the product's deployer which instance it runs and the generation of its hold, which it checks before every rollout.
 
 `release`, `gate`, `soak_minutes` and `replay_check` are the delivery policy: each is declared once, with its options
 and what they mean, in `sfactory/deploy/policy.py` (`factory engine get /production/policy` lists them), and changed
@@ -161,7 +163,10 @@ rollout in the one before. Delivery control on the engine ships each release who
 
 The product's deployer acts on the deployments it is sent, and only ships a commit on the default branch whose CI
 passed; it reports each step as a status, honours a pause by reading its environment's variable
-`FACTORY_DEPLOY_PAUSED` before a rollout, and sets it for its own pauses (docs/designs/deployments.md §4).
+`FACTORY_DEPLOY_PAUSED` before a rollout, and sets it for its own pauses; it checks in every tick
+(`FACTORY_INSTANCE_SEEN`, the time, so an instance whose machine is gone shows as silent); and it ships nothing once its
+instance's entry in the record (`FACTORY_INSTANCE`) has a generation ahead of its own: another machine holds it now
+(docs/designs/deployments.md §4, docs/designs/instances.md §3).
 
 ## Setting up and leaving a machine (`[machine]`)
 
@@ -204,8 +209,10 @@ stop = ["make deploy-uninstall"]
 remove = []
 ```
 
-A production part also pauses its `[deploy]` record before teardown and resumes it at the end of setup, for the
-instances whose `places` name this machine; setup refuses production on a machine they don't name.
+A production part joins an instance of its first environment (paused, on the release its other instances run) and
+resumes it at the end of setup; teardown pauses it first and retires it last. Setup refuses a place the environment
+doesn't admit and an instance another machine holds (`--take` takes one whose holder no longer answers). `secrets_command`
+fetches missing secrets from a store before setup refuses.
 
 ## Capability specs (`[specs]`)
 
