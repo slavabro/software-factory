@@ -33,7 +33,7 @@ def backups_root(machine: str) -> Path:
 
 
 def build(direction: str, part_id: str, host: Host, opts: Options, backups: Path) -> tuple[Part, list[Step]]:
-    machine = engine.machine_id()
+    machine = opts.machine_as or engine.machine_id()  # joining as another id: the parts after it are set up as that
     if part_id == FACTORY:
         return _factory(direction, host, opts, machine, backups)
     return _project(direction, part_id, host, opts, machine, backups)
@@ -62,6 +62,8 @@ def _project(direction: str, part_id: str, host: Host, opts: Options, machine: s
     project, role = part_id.rsplit(":", 1)
     hosted = record.find(part_id)
     written = opts.checkout or (hosted.checkout if hosted else "")
+    if direction == TEARDOWN and not written:
+        written = _usual_checkout(project, role)
     cfg = _config(project, Path(written).expanduser() if written else None, direction)
     settings: RoleSettings | None = cfg.machine.roles.get(role)
     if settings is None:
@@ -113,10 +115,22 @@ def _config(project: str, checkout: Path | None, direction: str) -> config_mod.C
     if direction == TEARDOWN and checkout is not None and checkout.is_dir():
         return config_mod.load(checkout, project)
     if direction == TEARDOWN:
-        raise MachineError(f"no checkout of {project} at {checkout} (factory machine adopt {project}:… --checkout PATH)"
+        raise MachineError(f"no checkout of {project} at {checkout} (--checkout PATH names where it is)"
                            if checkout else f"this machine does not host {project} (factory machine show)")
     return config_mod.parse(Path(checkout or "."), remote_config(project), Path(f"{project}:{config_mod.CONFIG_NAME}"),
                             project)
+
+
+def _usual_checkout(project: str, role: str) -> str:
+    """A part this machine has no record of (set up by hand) is left from where its config puts it, when it is there."""
+    cfg = config_mod.parse(Path("."), remote_config(project), Path(f"{project}:{config_mod.CONFIG_NAME}"), project)
+    settings = cfg.machine.roles.get(role)
+    if settings is None:
+        raise MachineError(f"{project} has no [machine.{role}] in its .factory.toml")
+    if not Path(settings.checkout).expanduser().is_dir():
+        raise MachineError(f"this machine does not host {project}:{role}: nothing at {settings.checkout} "
+                           f"(--checkout PATH names where it is)")
+    return settings.checkout
 
 
 def remote_config(project: str) -> str:

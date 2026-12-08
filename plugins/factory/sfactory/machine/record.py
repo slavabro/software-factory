@@ -1,5 +1,5 @@
 """This machine's record of what it hosts: `~/.config/software-factory/machine.toml` (docs/designs/machines.md §6).
-Setup adds a part, teardown removes it, `factory machine adopt` records one set up by hand. A local binding, like
+Setup adds a part, teardown removes it. A local binding, like
 engine.toml's `repos`: which product instance runs here is still decided by the product's `[deploy]` places."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .. import engine
 
-HEADER = "# What this machine hosts: written by factory machine setup | teardown | adopt (docs/designs/machines.md).\n"
+HEADER = "# What this machine hosts: written by factory machine setup | teardown (docs/designs/machines.md).\n"
 
 
 @dataclass(frozen=True)

@@ -177,13 +177,13 @@ stop = ["scripts/stop_dev.sh"]
 
 `~/.config/software-factory/machine.toml` lists what this machine hosts: each part and its checkout. Setup adds a
 part, teardown removes it, and teardown of `factory` removes the file with the rest of the factory's config.
-`factory machine adopt PART [--checkout PATH]` records a part that was set up by hand, before this existed.
+A part set up by hand, with no record, is torn down by naming it: the factory is found by what is installed, a
+project's part at its config's `checkout` (or `--checkout PATH`).
 
 ```
 factory machine show                                    what this machine hosts, each part's pieces and steps
 factory machine setup PART … [--role control-plane | --join URL --as ID --code CODE] [--dry-run]
-factory machine teardown [PART …] [--dry-run]           every part it hosts when none is named
-factory machine adopt PART [--checkout PATH] [--role control-plane|member]
+factory machine teardown [PART …] [--checkout PATH] [--dry-run]   every part it hosts when none is named
 factory machine resume PART                             lift production's pause (after a restore, with --no-resume)
 factory machine step                                    the factory:machine block's command ($FACTORY_IN_DIRECTION, _PARTS)
 ```

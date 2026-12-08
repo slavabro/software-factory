@@ -72,11 +72,8 @@ def main(argv: list[str]) -> int:
     su.add_argument("--dry-run", action="store_true")
     td = sub.add_parser("teardown")
     td.add_argument("parts", nargs="*")
+    td.add_argument("--checkout", default="", help="one project part's checkout, when not where its config puts it")
     td.add_argument("--dry-run", action="store_true")
-    ad = sub.add_parser("adopt")
-    ad.add_argument("part")
-    ad.add_argument("--checkout", default="")
-    ad.add_argument("--role", choices=("control-plane", "member"), default="")
     rs = sub.add_parser("resume")
     rs.add_argument("part")
     sub.add_parser("step", help="a flow's step: the direction and parts from its inputs ($FACTORY_IN_…)")
@@ -87,13 +84,12 @@ def main(argv: list[str]) -> int:
             return step(host)
         if a.cmd == "show":
             return show(host)
-        if a.cmd == "adopt":
-            return adopt(parse_part(a.part), a.checkout, a.role)
         if a.cmd == "resume":
             return resume(parse_part(a.part), host)
         ids = [parse_part(x) for x in a.parts] if a.parts else [h.id for h in record.read()]
         if not ids:
-            print("factory machine: this machine hosts nothing (factory machine adopt records a part set up by hand)")
+            print("factory machine: this machine has no record of what it hosts: name the parts (factory, "
+                  "<owner>/<repo>:production, …)")
             return 0
         projects = [i for i in ids if i != FACTORY]
         if getattr(a, "checkout", "") and len(projects) != 1:
@@ -116,7 +112,7 @@ def show(host: Host) -> int:
     hosted = record.read()
     print(f"machine {engine.machine_id()}")
     if not hosted:
-        print("  hosts nothing recorded (factory machine adopt PART records a part set up by hand)")
+        print("  hosts nothing recorded (a part set up by hand: name it to teardown)")
         return 0
     for h in hosted:
         where = f" at {h.checkout}" if h.checkout else f" ({h.role})" if h.role else ""
@@ -126,22 +122,6 @@ def show(host: Host) -> int:
         say(plans(TEARDOWN, [h.id for h in hosted], host, Options()), TEARDOWN)
     except MachineError as e:
         print(f"  can't plan a teardown: {e}")
-    return 0
-
-
-def adopt(part_id: str, checkout: str, role: str) -> int:
-    if part_id == FACTORY:
-        from .kinds.factory import installed_role
-
-        role = role or installed_role()
-        if not role:
-            raise MachineError("the factory is not installed here: give --role")
-        record.add(record.Hosted(FACTORY, role=role))
-    else:
-        if not checkout or not Path(checkout).expanduser().is_dir():
-            raise MachineError("--checkout PATH: the part's checkout on this machine")
-        record.add(record.Hosted(part_id, engine.home_form(Path(checkout))))
-    print(f"factory machine: this machine hosts {part_id}")
     return 0
 
 

@@ -4,9 +4,9 @@ configuration gives the same steps, in the factory's order of stages.
     factory machine show                               what this machine hosts, and each part's steps both ways
     factory machine setup PART … [--role control-plane | --role member --join URL --as ID --code CODE]
                          [--checkout PATH] [--no-resume] [--dry-run]
-    factory machine teardown [PART …] [--dry-run]      every part it hosts when none is named
-    factory machine adopt PART [--checkout PATH] [--role control-plane|member]
-                                                       record a part that was set up by hand
+    factory machine teardown [PART …] [--checkout PATH] [--dry-run]
+                                                       every part it hosts when none is named; a part set up by
+                                                       hand is found where its config puts it (or --checkout)
     factory machine resume PART                        lift production's pause (after a restore, with --no-resume)
 
 A part is `factory`, `<owner>/<repo>:production` or `<owner>/<repo>:dev`. Setup runs the factory first, then
