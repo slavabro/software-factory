@@ -48,13 +48,22 @@ A policy change still goes through a PR, because it changes how every instance b
   Delivery control then brings it forward with the rest. The first instance of the first environment takes the
   newest release that passed CI.
 
-**Hold.** One machine holds an instance at a time. That is the guarantee "one prod" was standing in for: never two
-deployers on one instance (one set of data).
+**Hold.** One machine holds an instance at a time: never two deployers on one instance (one set of data). That is
+the guarantee "one prod" was standing in for.
 
-- Setup refuses an instance another machine holds and names that machine.
-- `--take` takes it over when that machine is gone. The record's holder changes first. A deployer reads the holder
-  before every rollout (as it reads the pause), so if the old machine comes back it stops shipping and says why.
-- That holder check is the one addition to the deployer contract (deployments.md §4, the trust boundary).
+- The hold is the instance's entry in the record: its holder (a machine id) and a **generation**, a number that goes
+  up each time the instance changes hands, like a Kubernetes Lease's `leaseTransitions`.
+- Setup writes the instance's identity, generation included, to `.factory-instance.json` in the checkout (§6, the
+  product contract). The product's deployer compares that generation with the record's before every rollout, as it
+  reads the pause. A deployer whose generation is behind no longer holds the instance: it stops shipping and says
+  why. This is a fencing token, so a box that comes back from the dead can't ship over its successor.
+- Setup refuses an instance another machine holds, and names that machine.
+- `--take` takes it over only when the holder is silent: its health check doesn't answer, or it has none. A holder
+  that answers healthy is never taken from by accident; it is torn down first.
+- The record has no atomic compare-and-set (GitHub's variables don't), so a join writes, then reads back and
+  confirms it is the holder, and refuses otherwise. Two people running setup on one instance in the same second is
+  the only race left, and the generation check makes even that safe: the loser's deployer stops at its first
+  rollout.
 
 **Leave.** `factory machine teardown <owner>/<repo>:production` (or `…:production/<instance>`) runs today's
 pause → backup → stop → remove, then retires the instance in the record:
@@ -80,7 +89,11 @@ soak_minutes = 30
 waves = [["label:canary"], ["*"]]   # selectors: "*", a label, a count of instances (1), or a share ("25%")
 places = [{ kind = "machine" }]     # may join from: any machine; { kind = "machine", labels = ["linux"] } some;
                                     # { kind = "machine", machine = "minipc" } pins one
+min_instances = 1                   # fewer than this is a finding on the Desk (a floor, not a controller)
 max_instances = 0                   # 0: no limit; a product whose data allows one copy says 1
+
+[deploy.environments.production.groups.canary]   # the policy for instances labelled canary
+gate = "ask"
 url = "https://{machine}.taila0c1a4.ts.net"   # its address: {machine}, {instance}, {environment} filled in at join
 health = { path = "/api/health", expect = 200, parts = "services" }   # read at each instance's address
 ```
@@ -89,7 +102,11 @@ health = { path = "/api/health", expect = 200, parts = "services" }   # read at 
   is `waves = [["*"]]`.
 - **An address is a rule:** a template filled in at join (`--url` at setup overrides it when a machine's name and its
   network name differ). The health check is a path on that address, so it moves with the instance.
-- **Labels are live:** given at setup (`--label canary`) or changed from the Desk as an action, never by PR.
+- **Labels are live; the policy for a label is a rule.** Labels are given at setup (`--label canary`). A group sets
+  the gate or replay check of every instance with its label, which replaces the per-instance overrides that named an
+  instance. Octopus Deploy's target tags and Kubernetes' node labels work the same way.
+- **A floor, not a controller.** The factory can't buy a machine, so `min_instances` doesn't create instances. It
+  makes "production has 0 of at least 1" a finding on the Desk and an event a flow can follow.
 - **The record is the inventory.** Delivery control, rollouts and the Desk read the instances from it each turn,
   through the record port (§6), and keep the last read for when the record can't be reached (deployments.md §4).
 
@@ -121,6 +138,15 @@ default: none can corrupt another's data.
   - Setup's `places` check becomes the place rule plus the hold.
   - New options: `--instance`, `--label`, `--url`, `--take`.
   - Teardown retires the instance; `--retire-only` retires one whose machine is gone.
+- **The product contract** (one file, like Kubernetes' downward API):
+  - Setup writes `.factory-instance.json` in the checkout, with the environment, the instance, its record name, the
+    machine, its labels, its address and its generation, and keeps the file out of git.
+  - The product's deployer reads it for which record to act on and which generation it holds.
+  - Teardown deletes it.
+  - The product's commands also see it as `FACTORY_INSTANCE_FILE`.
+- **Secrets from a store:** `[machine.<role>] secrets_command` (for example `op inject -i .env.prod.tpl -o
+  .env.prod`, or `sops -d …`) runs when a secret is missing, before setup refuses. Ten machines don't mean ten copies
+  of the same file passed by hand.
 - **Other kinds of place** (kubernetes, cloud) join the same way, through a provider that calls the same port. None is
   built until a product runs on one.
 - **FamilyOffice:**
@@ -128,7 +154,42 @@ default: none can corrupt another's data.
   - Its deployer reads the holder before each rollout.
   - Its `places` and its pinned address leave the repo.
 
-## 7. Build order
+## 7. How other systems do it
+
+| System | Spec (reviewed, in code) | Inventory (live) | How a node joins | One owner |
+|---|---|---|---|---|
+| Kubernetes | Deployment / DaemonSet, node selectors | Nodes, Pods | `kubeadm join` with a token | Lease (holder, transitions) |
+| Nomad | job file, constraints; a `system` job runs on every eligible client | clients, allocations | the client agent joins | the scheduler's allocation |
+| Octopus Deploy | the deployment process, by environment and target tag | deployment targets | a Tentacle `register-with` an environment and tags | per target |
+| Argo CD | applications in git | clusters (`argocd cluster add`) | registered, then selected by generators | one cluster per destination |
+| **The factory** | `[deploy]` rules: environments, policy, selectors, groups, templates | instances in the record | `factory machine setup` | holder plus generation |
+
+What matches is the split itself (spec in code, inventory live), registration from the machine, selection by label
+and rolling waves by count or share (Octopus's window size, Kubernetes' `maxUnavailable`). What the comparison added
+is in the design above:
+
+- the generation as a fencing token (§3);
+- taking over only from a silent holder, the role a Lease's expiry plays (§3);
+- a floor on the number of instances (§4);
+- policy by label rather than by instance name (§4);
+- secrets from a store (§6).
+
+What is deliberately different: the factory has no scheduler. Machines here are bought and set up by a person, not
+created by an API, so an instance is placed by running setup where it should be, as with Octopus Tentacles and
+Nomad's system jobs. A cloud or Kubernetes place can bring a scheduler later, through the same port.
+
+## 8. Scale
+
+- **Reads:** the inventory is one environments listing plus one read per instance, kept as a reading and refreshed
+  each minute. That is about 600 GitHub calls an hour for ten instances, well inside the 5,000-an-hour limit.
+  Hundreds of instances belong in a record with its own store, behind the same port.
+- **Rollouts** go wave by wave, as today; selectors by count or share keep a hundred-instance environment's waves
+  short.
+- **Build once.** Today FamilyOffice builds its images on each box (deployments.md §6). With N instances that is N
+  builds of one release. CI-built images pulled by digest are what make many instances cheap. It is a FamilyOffice
+  change, already a finding on the Desk, and it does not block this design.
+
+## 9. Build order
 
 1. The record port's inventory (join, hold, retire, list) with its conformance suite, for both records.
 2. The deploy settings' rules: selectors, the address template, the health path, place rules and the limit.
@@ -144,7 +205,9 @@ so no step keeps the old form around once it is replaced).
 - **The repo holds the rules, the record holds the inventory.** Adding, moving or removing an instance is never a PR.
 - **Setup joins an instance and teardown retires it,** on the machine itself, named after the machine unless told
   otherwise. Any number of instances per environment, any number of environments.
-- **One holder per instance,** in the record, read by the deployer before every rollout. `--take` replaces a
-  dead holder.
+- **One holder per instance,** in the record, with a generation the deployer checks before every rollout (a fencing
+  token). `--take` replaces only a silent holder.
+- **The product contract is one file,** `.factory-instance.json`, written by setup and removed by teardown.
+- **Secrets can come from a store** (`secrets_command`) instead of by hand.
 - **Waves, addresses and health are rules** that hold for any number of instances.
 - **Each instance owns its data** unless the product declares a shared store.
