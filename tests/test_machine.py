@@ -169,10 +169,22 @@ class Planning(MachineTest):
         _, steps = self.plan(TEARDOWN, f"{PROJECT}:production")
         self.assertNotIn("pause", [s.stage for s in steps])
 
-    def test_teardown_needs_the_checkout_it_hosts(self):
-        with self.assertRaises(MachineError) as caught:
-            self.plan(TEARDOWN, f"{PROJECT}:dev")
+    def test_a_part_set_up_by_hand_is_left_from_where_its_config_puts_it(self):
+        part, steps = self.plan(TEARDOWN, f"{PROJECT}:dev")  # nothing recorded: the config's checkout is here
+        self.assertEqual(part.checkout, self.checkout)
+        self.assertIn("forget", [s.stage for s in steps])
+        text = (self.checkout / ".factory.toml").read_text()
+        with mock.patch.object(plan, "remote_config", lambda project: text.replace(str(self.checkout), "~/not-here")):
+            with self.assertRaises(MachineError) as caught:
+                self.plan(TEARDOWN, f"{PROJECT}:dev")
         self.assertIn("does not host", str(caught.exception))
+
+    def test_joining_as_another_id_sets_up_production_where_its_places_name_that_id(self):
+        self.write_config("minipc")
+        with self.assertRaises(MachineError):
+            self.plan(SETUP, f"{PROJECT}:production")  # still m1 until it joins
+        _, steps = self.plan(SETUP, f"{PROJECT}:production", machine_as="minipc")
+        self.assertIn("resume", [s.stage for s in steps])
 
     def test_parts_set_up_factory_production_dev_and_tear_down_the_reverse(self):
         ids = [f"{PROJECT}:dev", "factory", f"{PROJECT}:production"]
@@ -253,7 +265,7 @@ class Cli(MachineTest):
         return code, out.getvalue(), err.getvalue()
 
     def test_a_dry_run_prints_every_step_and_does_nothing(self):
-        self.call("adopt", f"{PROJECT}:production", "--checkout", str(self.checkout))
+        self.adopt(f"{PROJECT}:production")
         code, out, _ = self.call("teardown", "--dry-run")
         self.assertEqual(code, 0)
         self.assertIn("[pause] pause deploys of production", out)
@@ -262,7 +274,7 @@ class Cli(MachineTest):
         self.assertEqual(self.record.calls, [])
 
     def test_show_lists_what_this_machine_hosts(self):
-        self.call("adopt", f"{PROJECT}:dev", "--checkout", str(self.checkout))
+        self.adopt(f"{PROJECT}:dev")
         code, out, _ = self.call("show")
         self.assertIn(f"{PROJECT}:dev at", out)
         self.assertIn("run `make dev-stop`", out)
@@ -273,7 +285,7 @@ class Cli(MachineTest):
         self.assertIn("is not a part", err)
 
     def test_a_flow_step_takes_its_direction_and_parts_from_its_inputs(self):
-        self.call("adopt", f"{PROJECT}:dev", "--checkout", str(self.checkout))
+        self.adopt(f"{PROJECT}:dev")
         self.host.loose = True
         with mock.patch.dict("os.environ", {"FACTORY_IN_DIRECTION": "teardown", "FACTORY_IN_PARTS": ""}):
             code, out, _ = self.call("step")
@@ -301,7 +313,7 @@ class Cli(MachineTest):
     def test_nothing_hosted_is_nothing_to_tear_down(self):
         code, out, _ = self.call("teardown")
         self.assertEqual(code, 0)
-        self.assertIn("hosts nothing", out)
+        self.assertIn("name the parts", out)
 
 
 class AgainstARealCompose(MachineTest):
