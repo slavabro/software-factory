@@ -142,6 +142,7 @@ waves = [["label:canary"], ["*"]]   # selectors: "*", "label:<l>", a count (1), 
 places = [{ kind = "machine" }] # where an instance may join from; { kind = "machine", machine = "m1" } pins one;
                                 # kubernetes (cluster, namespace) and cloud (provider, service, region) too
 min_instances = 1               # fewer is a finding on the Desk (a floor, not a controller)
+silent_after_minutes = 15       # not seen this long: silent (rollouts skip it; the Desk offers Retire…)
 max_instances = 0               # 0: no limit
 url = "https://{machine}.example.ts.net"   # each instance's address: {machine}, {instance}, {environment}
 health = { path = "/health", expect = 200, parts = "services", timeout_seconds = 5 }   # read at that address
@@ -162,8 +163,9 @@ rollout in the one before. Delivery control on the engine ships each release who
 
 The product's deployer acts on the deployments it is sent, and only ships a commit on the default branch whose CI
 passed; it reports each step as a status, honours a pause by reading its environment's variable
-`FACTORY_DEPLOY_PAUSED` before a rollout, and sets it for its own pauses; and it ships nothing once its instance's
-entry in the record (`FACTORY_INSTANCE`) has a generation ahead of its own: another machine holds it now
+`FACTORY_DEPLOY_PAUSED` before a rollout, and sets it for its own pauses; it checks in every tick
+(`FACTORY_INSTANCE_SEEN`, the time, so an instance whose machine is gone shows as silent); and it ships nothing once its
+instance's entry in the record (`FACTORY_INSTANCE`) has a generation ahead of its own: another machine holds it now
 (docs/designs/deployments.md §4, docs/designs/instances.md §3).
 
 ## Setting up and leaving a machine (`[machine]`)

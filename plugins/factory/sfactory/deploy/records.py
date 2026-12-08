@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
@@ -101,6 +101,7 @@ CAPABILITIES = {
 }
 PAUSED = "FACTORY_DEPLOY_PAUSED"  # an environment variable in the record: set (to the reason) while it is paused
 INSTANCE = "FACTORY_INSTANCE"  # an instance's entry (inventory.Entry, as JSON) on its own environment in the record
+SEEN = "FACTORY_INSTANCE_SEEN"  # when its deployer last checked in (ISO, UTC): written by the deployer every tick
 
 
 class Record(Protocol):
@@ -203,7 +204,8 @@ class GitHubDeployments:
 
     def entry(self, root: Path, record_name: str) -> Entry | None:
         text = _variable(root, record_name, INSTANCE)
-        return Entry.from_json(text) if text else None
+        got = Entry.from_json(text) if text else None
+        return replace(got, seen=_variable(root, record_name, SEEN) or "") if got else None
 
     def put(self, root: Path, entry: Entry) -> None:
         """The environment is made when it isn't there (GitHub keeps one per instance), then the entry is written."""
@@ -236,7 +238,8 @@ class EngineBuilds:
         from .. import engine as install
 
         here = install.machine_id()
-        return [Entry(environment, "engine", Place("machine", {"machine": here}), holder=here, generation=1)]
+        return [Entry(environment, "engine", Place("machine", {"machine": here}), holder=here, generation=1,
+                      seen=datetime.now(timezone.utc).isoformat())]  # it answers: it is what reads this
 
     def entry(self, root: Path, record_name: str) -> Entry | None:
         env, _, name = record_name.partition("/")

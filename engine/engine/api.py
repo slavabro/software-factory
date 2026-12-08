@@ -498,6 +498,13 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                             _need(f, "instance")[0], ctx.who))), (P, INSTANCE),
            preview=_prod(lambda ctx, f: production.rollback_preview(ctx.settings, ctx.readings, _project(ctx, f),
                                                                     _need(f, "instance")[0]))),
+    Action("production-retire", "/projects/{project}/production/retire",
+           "retire an instance whose machine is gone: nothing ships to it again, its history stays",
+           _person(_prod(lambda ctx, f: production.retire(ctx.settings, _project(ctx, f), _need(f, "instance")[0],
+                                                          ctx.who))), (P, INSTANCE),
+           preview=lambda ctx, f: {"instance": f.get("instance", ""),
+                                   "then": "it is paused and retired: nothing ships to it again, its history stays, "
+                                           "and a machine may join under its name again"}),
     Action("production-pause", "/projects/{project}/production/pause",
            "pause an instance: its deployer starts no rollout until it is resumed",
            _person(_prod(lambda ctx, f: production.pause(ctx.settings, _project(ctx, f), _need(f, "instance")[0],

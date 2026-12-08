@@ -126,6 +126,8 @@ class Record:
 
     def __init__(self) -> None:
         self.members = {"production": ["internal", "eu"]}
+        self.gone: list = []  # instances whose deployer stopped checking in
+        self.retired: dict = {}  # what was retired here, by record name
         self.kept = {"production/internal": [rollout("3333333", "deployed", 4), rollout("2222222", "superseded", 3),
                                              rollout("1111111", "superseded", 2)],
                      "production/eu": [rollout("2222222", "deployed", 3)]}
@@ -150,9 +152,16 @@ class Record:
 
     def entries(self, root, environment):
         from engine.factory import deploy_inventory, deploy_settings
-        return [deploy_inventory.Entry(environment, n, deploy_settings.Place("machine", {"machine": "home-mbp"}),
-                                       ("late",) if n == "eu" else (), holder="home-mbp", generation=1,
-                                       since=f"2026-12-0{i + 1}T00:00:00Z") for i, n in enumerate(self.members.get(environment, []))]
+        out = [deploy_inventory.Entry(environment, n, deploy_settings.Place("machine", {"machine": "home-mbp"}),
+                                      ("late",) if n == "eu" else (), holder="home-mbp", generation=1,
+                                      since=f"2026-12-0{i + 1}T00:00:00Z", seen=deploy_inventory.now())
+               for i, n in enumerate(self.members.get(environment, []))]
+        return [e for e in out + [e for e in self.gone if e.environment == environment]
+                if e.record_name not in self.retired] + [e for e in self.retired.values()
+                                                         if e.environment == environment]
+
+    def put(self, root, entry):
+        self.retired[entry.record_name] = entry
 
     def entry(self, root, record_name):
         env, _, name = record_name.partition("/")
@@ -214,6 +223,23 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Instance", confirm)
         self.follow("production-resume", project="local/demo", instance="production/eu", confirmed="yes")
         self.assertEqual(self.record.pauses, {})
+
+    def test_a_silent_instance_is_skipped_and_retired_from_the_page(self):
+        from engine.factory import deploy_inventory, deploy_settings
+        self.record.gone.append(deploy_inventory.Entry(
+            "production", "old", deploy_settings.Place("machine", {"machine": "old-box"}), holder="old-box",
+            generation=1, since="2026-12-01T00:00:00Z", seen="2026-12-01T01:00:00Z"))
+        view = production.product(self.settings, Readings(background=False), "local/demo")
+        self.assertEqual([v.instance.name for v in view.instances], ["internal", "eu"])  # releases skip it
+        self.assertEqual([i.name for i in view.silent], ["old"])
+        page = self.get("/production/project?project=local/demo")[2]
+        self.assertIn("Silent", page)
+        self.assertIn("production/old is silent: not seen since 2026-12-01 01:00 UTC", html.unescape(page))
+        self.assertIn("Retire…", page)
+        done = self.follow("production-retire", project="local/demo", instance="production/old", confirmed="yes")
+        self.assertIn("Retired", done)
+        self.assertTrue(self.record.retired["production/old"].retired)
+        self.assertEqual(self.record.pauses["production/old"], "retired by desk")
 
     def test_paused_instances_resume_together_from_one_primary_action(self):
         self.record.pauses.update({"production/eu": "checking", "production/internal": "checking too"})

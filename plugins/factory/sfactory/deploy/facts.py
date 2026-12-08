@@ -46,13 +46,14 @@ def gather(cfg: Config, environment: str, now: datetime | None = None) -> str:
              f"- Gate: {env.gate}; bake time {env.soak_minutes} min; waves "
              + " then ".join("+".join(w) for w in env.waves)]
     try:
-        live = inventory.instances(deploy, cfg.root, record, environment)
+        live = inventory.instances(deploy, cfg.root, record, environment, with_silent=True)
     except (gh.GhError, OSError) as e:
         return "\n".join(lines + ["", f"- Instances: can't be read from the record ({str(e)[:200]})"]) + "\n"
     if not live:
         lines += ["", "- Instances: none has joined (`factory machine setup` on a machine joins one)"]
-    if env.min_instances and len(live) < env.min_instances:
-        lines.append(f"- Fewer instances than its floor: {len(live)} of at least {env.min_instances}")
+    answering = [i for i in live if not i.silent]
+    if env.min_instances and len(answering) < env.min_instances:
+        lines.append(f"- Fewer instances than its floor: {len(answering)} answering, of at least {env.min_instances}")
     for inst in live:
         lines += ["", f"## Instance {inst.key}", ""]
         places = ", ".join(f"{p.kind} {p.words()}" + ("" if p.serving else " (warming)") for p in inst.places)
@@ -60,6 +61,9 @@ def gather(cfg: Config, environment: str, now: datetime | None = None) -> str:
                      + (f"; held by {inst.holder} since {inst.since[:16].replace('T', ' ')} UTC (generation "
                         f"{inst.generation})" if inst.holder else "")
                      + (f"; labels {', '.join(inst.labels)}" if inst.labels else ""))
+        if inst.silent:
+            lines.append(f"- Silent: not seen since {(inst.seen or inst.since)[:16].replace('T', ' ')} UTC (releases "
+                         "skip it; retire it if its machine is gone)")
         if inst.health is None:
             lines.append("- Health: not checked (no probe in [deploy])")
         else:

@@ -218,13 +218,14 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 
 
 ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
+           "production-retire",
            "production-settings",
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "task-sync", "tasks-settings")
-CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause",
+CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "tasks-settings")
 
@@ -2935,6 +2936,22 @@ def instances_html(p: Any, views: list[Any], machines: dict[str, str], form: str
                                          Col("Release"), Col("Health"), Col("")], rows)
 
 
+def silent_html(p: Any, environment: str, machines: dict[str, str]) -> str:
+    """The environment's silent instances (not seen within silent_after_minutes): releases skip them, and each
+    offers Retire… for a machine that is gone. Nothing is retired by itself: a machine briefly away keeps its place."""
+    rows = [[e(i.name), place_words(i, machines),
+             f'{mark("unknown", "Silent")} <span class="note">since {e((i.seen or i.since)[:16].replace("T", " "))} '
+             "UTC</span>",
+             actions(confirm_button("production-retire", {"project": p.project, "instance": i.key}, "Retire…",
+                                    quiet=True))]
+            for i in p.silent if i.environment == environment]
+    if not rows:
+        return ""
+    return ('<h3>Silent</h3><p class="note">Not seen lately: releases skip them. Retire one whose machine is gone; '
+            "one that comes back is used again.</p>"
+            + table([Col("Instance", phone=False), Col("Runs on"), Col("Seen"), Col("")], rows))
+
+
 def lede_release(project: str, version: str, labels: Labels) -> str:
     """A release in the lede: “its title” (#N), else #N."""
     title = (labels.get(version) or ("", ""))[1]
@@ -3019,7 +3036,8 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                                                      "Review the release…", quiet=True, inputs=field_html)))
         body += part(env.name.capitalize(), live_region(f"env-{env.name}", every, now_html) + other
                      + flows_on_html(p.project, env.name, p.flows.get(env.name), form)
-                     + (instances_html(p, views, machines, form, labels) if len(views) > 1 else ""),
+                     + (instances_html(p, views, machines, form, labels) if len(views) > 1 else "")
+                     + silent_html(p, env.name, machines),
                      anchor=f"env-{env.name}")
     history = []
     for v in p.instances:
@@ -3039,7 +3057,9 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         before = p.deploy.environments[i - 1] if i else None
         body += part(f"How releases reach {env.name}", (releases_html(p, form) if i == 0 else "")
                      + delivery_html(p, env, before, form, labels), anchor=f"delivery-{env.name}")
-    findings = list(p.short)
+    findings = list(p.short) + [
+        f"{i.key} is silent: not seen since {(i.seen or i.since)[:16].replace('T', ' ')} UTC, so releases skip it. "
+        "Retire it if its machine is gone." for i in p.silent]
     if p.inventory is not None and p.inventory.error:
         findings.append(f"The instances can't be read from the record ({p.inventory.error}): the last read is shown.")
     for v in p.instances:
@@ -3101,6 +3121,7 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "production-approve": "Go on to wave {wave} in {environment}?",
     "production-rollback": "Roll {instance} back?",
     "production-pause": "Pause {instance}?",
+    "production-retire": "Retire {instance}?",
     "production-resume": "Resume releases into {where}?",
     "production-settings": "Open a PR for this change?",
 }

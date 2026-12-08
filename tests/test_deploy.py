@@ -80,6 +80,7 @@ class SettingsTest(unittest.TestCase):
         env = d.environments[0]
         self.assertEqual((d.release, env.gate, env.soak_minutes, env.replay_check), ("merges", "auto", 30, "report"))
         self.assertEqual(settings.ENV_KEYS - {"waves", "places", "url", "health", "min_instances", "max_instances",
+                                              "silent_after_minutes",
                                               "groups"}, {s.key for s in policy.at(policy.ENVIRONMENT)})
         self.assertEqual(settings.GROUP_KEYS, {s.key for s in policy.at(policy.GROUP)})
         for s in policy.SETTINGS:  # every setting says what it decides, and every option what it does

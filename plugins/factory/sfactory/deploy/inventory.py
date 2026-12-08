@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -41,6 +42,7 @@ class Entry:
     generation: int = 0
     since: str = ""  # when the holder took it, or when it was retired (ISO, UTC)
     retired: bool = False
+    seen: str = ""  # when its deployer last checked in (ISO, UTC): kept apart in the record, never in to_json
 
     @property
     def record_name(self) -> str:
@@ -52,6 +54,7 @@ class Entry:
 
     def to_json(self) -> str:
         d = asdict(self)
+        d.pop("seen")
         d["place"] = {"kind": self.place.kind, **self.place.where}
         d["labels"] = list(self.labels)
         return json.dumps(d, sort_keys=True)
@@ -76,24 +79,41 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def resolve(env: Environment, e: Entry) -> Instance:
+def _at(stamp: str) -> float | None:
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def silent(env: Environment, e: Entry, at: float | None = None) -> bool:
+    """Not seen within the environment's silent_after_minutes: neither its deployer's last check-in nor its joining
+    is that recent. An entry with neither time is not called silent (nothing says how old it is)."""
+    times = [t for t in (_at(e.seen), _at(e.since)) if t is not None]
+    return bool(times) and (time.time() if at is None else at) - max(times) > env.silent_after_minutes * 60
+
+
+def resolve(env: Environment, e: Entry, at: float | None = None) -> Instance:
     """The entry with its environment's rules: its address (given, else the template), its health check at that
-    address, and its policy (its groups', else the environment's)."""
+    address, its policy (its groups', else the environment's), and whether it is silent."""
     url = e.url or env.address(e.place.machine or e.place.words(), e.instance)
     return Instance(env.name, e.instance, (e.place,), e.record_name, url, env.health.at(url) if env.health else None,
                     env.setting("gate", e.labels), env.setting("replay_check", e.labels), e.labels, e.holder,
-                    e.generation, e.since)
+                    e.generation, e.since, e.seen, silent(env, e, at))
 
 
-def instances(deploy: DeploySettings, root: Path, record: Any, environment: str = "") -> list[Instance]:
-    """Every live instance of the project (or of one environment), in environment order then join order. Raises what
-    the record raises when it can't be read."""
+def instances(deploy: DeploySettings, root: Path, record: Any, environment: str = "",
+              with_silent: bool = False) -> list[Instance]:
+    """The project's (or one environment's) instances that aren't retired, in environment order then join order:
+    the ones that answer, or every one `with_silent` (a page shows the silent ones apart). Raises what the record
+    raises when it can't be read."""
     out = []
     for env in deploy.environments:
         if environment and env.name != environment:
             continue
         live = [e for e in record.entries(root, env.name) if not e.retired]
-        out += [resolve(env, e) for e in sorted(live, key=lambda e: (e.since, e.instance))]
+        out += [i for e in sorted(live, key=lambda e: (e.since, e.instance))
+                if (i := resolve(env, e)) and (with_silent or not i.silent)]
     return out
 
 

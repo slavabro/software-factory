@@ -144,6 +144,7 @@ class ProductView:
     next: tuple[Any, ...] = ()  # each environment's next release (delivery.Next), in order
     flows: dict[str, Reading[Any]] = field(default_factory=dict)  # environment → the flows run on it (EnvironmentFlow)
     inventory: Reading[Any] | None = None  # the instances that joined, from the record (deploy/inventory.py)
+    silent: tuple[Any, ...] = ()  # instances not seen within their environment's silent_after_minutes: none ships there
 
     @property
     def short(self) -> list[str]:
@@ -184,9 +185,10 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
             undeclared.append(project)
             continue
         record = RECORDS[deploy.record]
-        inv = readings.get("deploy.inventory", project, partial(deploy_inventory.instances, deploy, root, record))
+        inv = readings.get("deploy.inventory", project,
+                           partial(deploy_inventory.instances, deploy, root, record, with_silent=True))
         views = []
-        for inst in inv.value or []:
+        for inst in [i for i in inv.value or [] if not i.silent]:
             rollouts = readings.get("deploy.record", (project, inst.record_name), partial(record.rollouts, root, inst.record_name, 8))
             health = (readings.get("instance.health", (project, inst.key), partial(deploy_health.probe, inst.health))
                       if inst.health else None)
@@ -202,7 +204,8 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
         on = ({env.name: environment_flows(settings, readings, root, project, env.name) for env in deploy.environments}
               if flows else {})
         view = ProductView(project, identity.label(project), deploy, tuple(views), rollouts=runs_of,
-                           releases=releases, ci_gate=repo.cfg.ci.gate, flows=on, inventory=inv)
+                           releases=releases, ci_gate=repo.cfg.ci.gate, flows=on, inventory=inv,
+                           silent=tuple(i for i in inv.value or [] if i.silent))
         products.append(replace(view, next=tuple(delivery.decide(view))) if runs or "request" not in record.can
                         else view)
     return Production(tuple(products), tuple(undeclared))
@@ -239,7 +242,8 @@ def instance(root: Path, deploy: Any, record: Any, key: str) -> Any:
 
 
 def live(root: Path, deploy: Any, record: Any, environment: str) -> list[Any]:
-    """The environment's live instances, read fresh from the record."""
+    """The environment's instances that answer, read fresh from the record: a silent one is skipped by rollouts,
+    pauses and resumes (the Desk offers to retire it)."""
     found: list[Any] = deploy_inventory.instances(deploy, root, record, environment)
     return found
 
@@ -323,6 +327,24 @@ def rollback(settings: EngineSettings, readings: Readings, project: str, key: st
     url = record.request(root, instance(root, deploy, record, key).record_name, plan["commit"], True, who)["url"]
     ops.log_action(settings, who, "production-rollback", f"{project}/{key}", plan["now"], plan["back_to"])
     return {"requested": url, **plan}
+
+
+def retire(settings: EngineSettings, project: str, key: str, who: str) -> dict[str, Any]:
+    """Retire an instance from the record, from here: its machine is gone (it is silent, or a person knows). It is
+    paused first, so nothing ships there if its machine comes back; its history stays; a machine may join under its
+    name again. Logged."""
+    root, deploy, record = setup(settings, project)
+    asks(record, deploy, "join")
+    env_name, _, name = key.partition("/")
+    try:
+        record.set_paused(root, deploy_settings.record_name(env_name, name), f"retired by {who}")
+        gone = deploy_inventory.retire(root, record, env_name, name, "", anyway=True)
+    except deploy_inventory.InventoryError as e:
+        raise ProductionError(str(e)) from None
+    if gone is None:
+        raise ProductionError(f"no instance {key!r} to retire")
+    ops.log_action(settings, who, "production-retire", f"{project}/{key}", None, "retired")
+    return {"instance": key, "retired": True}
 
 
 def pause(settings: EngineSettings, project: str, key: str, reason: str | None, who: str) -> dict[str, Any]:

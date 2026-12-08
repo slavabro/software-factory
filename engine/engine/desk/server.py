@@ -560,6 +560,7 @@ class Desk:
                     "production-rollback": "Asked its deployer to roll back.",
                     "production-pause": "Paused: its deployer starts no rollout until it is resumed.",
                     "production-resume": "Resumed.",
+                    "production-retire": "Retired: nothing ships to it again; its history stays.",
                     "production-settings": f"PR opened ({args.get('pr', '')}); the change applies once you merge it."
                     }.get(args.get("done", ""), "")
             costs = self.readings.ask("costs", "costs", lambda: ops.costs_view(settings))  # never waits for it

@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import tomllib
 import unittest
 import urllib.parse
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -139,6 +141,53 @@ class Conformance(unittest.TestCase):
                 self.assertIn("admits instances from machine machine=m9", str(caught.exception))
                 with self.assertRaises(InventoryError):
                     inventory.join(self.deploy, Path("."), rec, "production", "Not A Name", HERE, "m1")
+
+
+class SilenceTest(unittest.TestCase):
+    """An instance its deployer stopped checking in for is silent: rollouts skip it, the floor doesn't count it, and
+    a person retires it; it is never retired by itself."""
+
+    def setUp(self):
+        self.deploy = settings.parse(tomllib.loads(CONFIG)["deploy"], "f.toml")
+        self.env = self.deploy.environments[0]
+        self.now = 1_800_000_000.0
+
+    def entry(self, seen_minutes_ago: float | None, joined_minutes_ago: float = 600) -> Entry:
+        def iso(minutes: float) -> str:
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - minutes * 60))
+        return Entry("production", "m1", HERE, holder="m1", generation=1, since=iso(joined_minutes_ago),
+                     seen=iso(seen_minutes_ago) if seen_minutes_ago is not None else "")
+
+    def test_silent_after_its_environments_minutes_since_its_last_check_in_or_its_joining(self):
+        self.assertEqual(self.env.silent_after_minutes, 15)
+        self.assertFalse(inventory.silent(self.env, self.entry(2), self.now))
+        self.assertTrue(inventory.silent(self.env, self.entry(30), self.now))
+        self.assertFalse(inventory.silent(self.env, self.entry(None, joined_minutes_ago=5), self.now))  # just joined
+        self.assertTrue(inventory.silent(self.env, self.entry(None), self.now))  # joined long ago, never checked in
+        self.assertFalse(inventory.silent(self.env, Entry("production", "m1", HERE), self.now))  # no times: unknown
+
+    def test_the_inventory_leaves_silent_ones_out_unless_asked_and_the_check_in_stays_out_of_the_entry(self):
+        class Record:
+            def entries(record, root, environment):  # noqa: N805
+                return [replace(self.entry(30), instance="gone"), replace(self.entry(1), instance="here")]
+        with mock.patch.object(inventory.time, "time", lambda: self.now):
+            self.assertEqual([i.name for i in inventory.instances(self.deploy, Path("."), Record())], ["here"])
+            every = inventory.instances(self.deploy, Path("."), Record(), with_silent=True)
+        self.assertEqual([(i.name, i.silent) for i in every], [("gone", True), ("here", False)])
+        self.assertNotIn("seen", json.loads(self.entry(1).to_json()))
+
+    def test_github_keeps_the_check_in_beside_the_entry(self):
+        github = GitHubStandIn()
+        with mock.patch.object(records.gh, "api", github.api):
+            rec = records.RECORDS["github-deployments"]
+            inventory.join(self.deploy, Path("."), rec, "production", "m1", HERE, "m1")
+            github.envs["production/m1"][records.SEEN] = "2026-12-08T10:00:00Z"
+            self.assertEqual(rec.entry(Path("."), "production/m1").seen, "2026-12-08T10:00:00Z")
+
+    def test_the_minutes_are_checked(self):
+        for bad in ("1", "true", '"soon"'):
+            with self.subTest(bad=bad), self.assertRaises(settings.DeploySettingsError):
+                settings.parse(tomllib.loads(CONFIG + f"silent_after_minutes = {bad}\n")["deploy"], "f.toml")
 
 
 class EntryTest(unittest.TestCase):

@@ -18,7 +18,8 @@ soak_minutes, replay_check) are declared, with their words, in policy.py.
     soak_minutes = 30               # healthy this long before the next wave starts
     waves = [["label:canary"], ["*"]]   # selectors: "*", "label:<l>", a count (1), a share ("25%"), an instance's name
     places = [{ kind = "machine" }] # where an instance may join from; { kind = "machine", machine = "m1" } pins one
-    min_instances = 1               # fewer is a finding (a floor, not a controller)
+    min_instances = 1               # fewer answering is a finding (a floor, not a controller)
+    silent_after_minutes = 15       # an instance not seen this long is silent: rollouts skip it, the Desk offers Retire
     max_instances = 0               # 0: no limit
     url = "https://{machine}.example.ts.net"     # each instance's address: {machine}, {instance}, {environment}
     health = { path = "/health", expect = 200, parts = "services", timeout_seconds = 5 }   # at that address
@@ -44,7 +45,7 @@ NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 RECORD_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")  # an environment's name in the record: a URL-safe word
 TEMPLATE_KEYS = {"machine", "instance", "environment"}
 KEYS = {"record", "order", "services", "environments"} | {s.key for s in policy.at(policy.PROJECT)}
-ENV_KEYS = ({"waves", "places", "url", "health", "min_instances", "max_instances", "groups"}
+ENV_KEYS = ({"waves", "places", "url", "health", "min_instances", "max_instances", "silent_after_minutes", "groups"}
             | {s.key for s in policy.at(policy.ENVIRONMENT)})
 GROUP_KEYS = {s.key for s in policy.at(policy.GROUP)}
 HEALTH_KEYS = {"path", "expect", "parts", "timeout_seconds"}
@@ -107,6 +108,8 @@ class Instance:
     holder: str = ""  # the machine that holds it now
     generation: int = 0  # up each time it changes hands: the fencing token its deployer checks
     since: str = ""  # when its holder took it (ISO)
+    seen: str = ""  # when its deployer last checked in (ISO), "" when it never has
+    silent: bool = False  # not seen (nor joined) within its environment's silent_after_minutes
 
     @property
     def key(self) -> str:
@@ -134,6 +137,7 @@ class Environment:
     min_instances: int = 0
     max_instances: int = 0  # 0: no limit
     groups: tuple[Group, ...] = ()
+    silent_after_minutes: int = 15  # not seen this long: silent (rollouts skip it; it doesn't count toward the floor)
 
     def group(self, label: str) -> Group | None:
         return next((g for g in self.groups if g.label == label), None)
@@ -310,6 +314,10 @@ def _environment(name: str, raw: object, path: Path | str) -> Environment:
     least, most = _count(raw, "min_instances", path, where), _count(raw, "max_instances", path, where)
     if most and least > most:
         raise _err(path, f"{where}.min_instances", f"more than max_instances ({most})")
+    silent = raw.get("silent_after_minutes", 15)
+    if isinstance(silent, bool) or not isinstance(silent, int) or silent < 2:
+        raise _err(path, f"{where}.silent_after_minutes", "a whole number of minutes, at least 2 (a deployer checks "
+                                                         "in every minute)")
     groups = []
     for label, body in (raw.get("groups") or {}).items():
         gw = f"{where}.groups.{label}"
@@ -318,4 +326,5 @@ def _environment(name: str, raw: object, path: Path | str) -> Environment:
         _known(body, GROUP_KEYS, path, gw)
         groups.append(Group(label, {s.key: _policy(body, s, None, path, gw)
                                     for s in policy.at(policy.GROUP) if s.key in body}))
-    return Environment(name, gate, check, wave_list, soak, tuple(places), url, health, least, most, tuple(groups))
+    return Environment(name, gate, check, wave_list, soak, tuple(places), url, health, least, most, tuple(groups),
+                       silent)

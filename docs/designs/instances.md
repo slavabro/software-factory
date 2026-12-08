@@ -73,6 +73,17 @@ pause → backup → stop → remove, then retires the instance in the record:
 - An instance whose machine died is retired from the Desk ("Retire…", a flow like every change) or with
   `factory machine teardown … --retire-only` from any machine.
 
+**Silent.** A machine that dies without teardown leaves its instance on the record. Left alone, it would hold up
+every rollout (asked for each release, answering none), count toward the floor, and keep its name taken. So:
+
+- **Its deployer checks in every tick:** `FACTORY_INSTANCE_SEEN` on its environment, the time it last ran.
+- **Silent after `silent_after_minutes`** (an environment's rule, default 15): not seen, nor joined, that recently.
+  Rollouts, pauses and resumes skip a silent instance, the floor doesn't count it, and the Desk lists it apart with
+  when it was last seen. One that checks in again is used again.
+- **A person retires it:** the Desk's Retire… on the silent instance (paused, then retired; logged), or
+  `teardown --retire-only` from any machine. Nothing is retired by itself, so a machine away for a while keeps its
+  place, as Kubernetes marks a node NotReady and stops scheduling on it but doesn't delete it.
+
 **Move.** A move uses the same two commands, in one of two ways:
 
 - **A new instance:** set up the new machine, then tear down the old one. Each instance keeps its own history, and
@@ -89,6 +100,7 @@ soak_minutes = 30
 waves = [["label:canary"], ["*"]]   # selectors: "*", a label, a count of instances (1), or a share ("25%")
 places = [{ kind = "machine" }]     # may join from: any machine; { kind = "machine", machine = "minipc" } pins one
 min_instances = 1                   # fewer than this is a finding on the Desk (a floor, not a controller)
+silent_after_minutes = 15           # not seen this long: silent (rollouts skip it, the Desk offers Retire…)
 max_instances = 0                   # 0: no limit; a product whose data allows one copy says 1
 
 [deploy.environments.production.groups.canary]   # the policy for instances labelled canary
@@ -201,8 +213,10 @@ FamilyOffice's rules and its deployer's hold check.
 - **The repo holds the rules, the record holds the inventory.** Adding, moving or removing an instance is never a PR.
 - **Setup joins an instance and teardown retires it,** on the machine itself, named after the machine unless told
   otherwise. Any number of instances per environment, any number of environments.
-- **One holder per instance,** in the record, with a generation the deployer checks before every rollout (a fencing
-  token). `--take` replaces only a silent holder.
+- **One holder per instance,** in the record, with a generation the deployer checks at every tick (a fencing token).
+  `--take` replaces only a holder that doesn't answer healthy.
+- **A silent instance is skipped, never deleted by itself:** its deployer checks in every tick; one not seen within
+  `silent_after_minutes` is skipped by rollouts and left out of the floor, and a person retires it from the Desk.
 - **The product contract is one file,** `.factory-instance.json`, written by setup and removed by teardown.
 - **Secrets can come from a store** (`secrets_command`) instead of by hand.
 - **Waves, addresses and health are rules** that hold for any number of instances.
