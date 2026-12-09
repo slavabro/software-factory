@@ -17,7 +17,7 @@ from typing import Any, Protocol
 SETUP = "setup"
 TEARDOWN = "teardown"
 STAGES = {  # the factory's order; a stage with nothing to do is skipped
-    SETUP: ("check", "checkout", "join", "install", "start", "resume", "record"),
+    SETUP: ("tools", "check", "checkout", "join", "install", "start", "resume", "record"),
     TEARDOWN: ("pause", "backup", "stop", "remove", "retire", "forget"),
 }
 ROLES = ("production", "dev")  # what a project's part on a machine is
@@ -46,21 +46,29 @@ class Host:
     home = Path.home()
 
     def run(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
-            stdout: Path | None = None) -> Done:
+            stdout: Path | None = None, input: str | None = None, tty: bool = False) -> Done:
+        """`input` goes to its stdin; `tty`: only its stdout is captured, so it can ask the person (a password)."""
         full = dict(os.environ, **(env or {}))
+        if tty:
+            proc = subprocess.run(argv, cwd=cwd, env=full, stdout=subprocess.PIPE, text=True)
+            return Done(proc.returncode, proc.stdout)
         if stdout is not None:
             stdout.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(stdout, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
                 proc = subprocess.run(argv, cwd=cwd, env=full, stdout=f, stderr=subprocess.PIPE, text=True)
             return Done(proc.returncode, "", proc.stderr)
-        proc = subprocess.run(argv, cwd=cwd, env=full, capture_output=True, text=True)
+        proc = subprocess.run(argv, cwd=cwd, env=full, input=input, capture_output=True, text=True)
         return Done(proc.returncode, proc.stdout, proc.stderr)
 
     def sh(self, command: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> Done:
         """A project's own command: its output goes straight to the person, as it would in their terminal."""
         proc = subprocess.run(["sh", "-c", command], cwd=cwd, env=dict(os.environ, **(env or {})), text=True)
         return Done(proc.returncode)
+
+    def ok(self, command: str) -> bool:
+        """A check: `sh -c command` succeeds, saying nothing."""
+        return subprocess.run(["sh", "-c", command], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
     def exists(self, path: Path) -> bool:
         return path.exists()

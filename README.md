@@ -25,11 +25,13 @@ Rule catalog with sources: [plugins/factory/skills/skills-review/references/rule
 ## Install on a laptop
 
 ```sh
-git clone git@github.com:slavabro/software-factory.git ~/Dev/software-factory
-~/Dev/software-factory/install.sh
+gh repo clone slavabro/software-factory ~/Dev/software-factory
+~/Dev/software-factory/install.sh [PART …]
 ```
 
-It symlinks, so `git pull` updates everything; new Claude Code sessions pick it up. Alternative for a machine
+It symlinks, so `git pull` updates everything; new Claude Code sessions pick it up. Given parts (`factory`,
+`<owner>/<repo>:production`, `<owner>/<repo>:dev`), it then sets them up on this machine — tools, checkout, secrets
+and services — with `factory machine setup` ([docs/designs/machines.md](docs/designs/machines.md)). Alternative for a machine
 without a clone: `claude plugin marketplace add slavabro/software-factory` then
 `claude plugin install factory@software-factory` (plugin only — no `/fleet`, no PATH tools).
 

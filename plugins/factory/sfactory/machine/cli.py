@@ -11,7 +11,7 @@ from .. import engine
 from . import __doc__ as USAGE
 from . import record
 from .core import FACTORY, ROLES, SETUP, TEARDOWN, Host, MachineError, Part, Step, StepFailed, parse_part
-from .plan import Options, backups_root, build
+from .plan import Options, backups_root, build, save_secrets
 
 ORDER = {FACTORY: 0, **{role: i + 1 for i, role in enumerate(ROLES)}}  # setup: the factory, production, then dev
 
@@ -83,6 +83,10 @@ def main(argv: list[str]) -> int:
     td.add_argument("--dry-run", action="store_true")
     rs = sub.add_parser("resume")
     rs.add_argument("part")
+    se = sub.add_parser("secrets", help="keep this machine's secret files in the project's store")
+    se.add_argument("action", choices=("save",))
+    se.add_argument("part")
+    se.add_argument("--checkout", default="")
     sub.add_parser("step", help="a flow's step: the direction and parts from its inputs ($FACTORY_IN_…)")
     a = p.parse_args(argv)
     host = Host()
@@ -93,6 +97,13 @@ def main(argv: list[str]) -> int:
             return show(host)
         if a.cmd == "resume":
             return resume(parse_part(a.part), host)
+        if a.cmd == "secrets":
+            part_id = parse_part(a.part)
+            if part_id == FACTORY:
+                raise MachineError("the factory part keeps no project secrets")
+            kept = save_secrets(part_id, a.checkout, host)
+            print("factory machine: kept " + (", ".join(kept) if kept else "nothing (no secret file here)"))
+            return 0
         ids = [parse_part(x) for x in a.parts] if a.parts else [h.id for h in record.read()]
         if not ids:
             print("factory machine: this machine has no record of what it hosts: name the parts (factory, "
@@ -118,6 +129,9 @@ def main(argv: list[str]) -> int:
             return 0
         return execute(planned, direction, host)
     except MachineError as e:
+        print(f"factory machine: {e}", file=sys.stderr)
+        return 1
+    except StepFailed as e:
         print(f"factory machine: {e}", file=sys.stderr)
         return 1
 

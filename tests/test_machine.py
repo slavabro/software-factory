@@ -181,7 +181,7 @@ class Planning(MachineTest):
     def test_setup_checks_clones_needs_its_secrets_starts_in_order_then_resumes(self):
         _, steps = self.plan(SETUP, f"{PROJECT}:production")
         said = [(s.stage, s.piece) for s in steps]
-        self.assertEqual(said, [("check", ""), ("check", "stack"), ("checkout", ""), ("checkout", ""),
+        self.assertEqual(said, [("tools", ""), ("check", ""), ("check", "stack"), ("checkout", ""), ("checkout", ""),
                                 ("checkout", ""), ("join", ""), ("start", "stack"), ("start", "own"), ("resume", ""),
                                 ("record", "")])
         _, steps = self.plan(SETUP, f"{PROJECT}:production", resume=False)
@@ -225,6 +225,20 @@ class Planning(MachineTest):
             self.plan(SETUP, f"{PROJECT}:production")  # still m1 until it joins the fleet
         _, steps = self.plan(SETUP, f"{PROJECT}:production", machine_as="minipc")
         self.assertIn("resume", [s.stage for s in steps])
+
+    def test_setup_installs_the_tools_the_part_and_its_store_need(self):
+        text = (self.checkout / ".factory.toml").read_text().replace(
+            'secrets = [".env.prod"]', 'secrets = [".env.prod"]\nrequires = ["docker", "make"]')
+        (self.checkout / ".factory.toml").write_text(text + '\n[machine.secret_store]\nkind = "bitwarden"\n')
+        _, steps = self.plan(SETUP, f"{PROJECT}:production")
+        self.assertEqual(steps[0].says, "tools here: git, gh, docker, make, bw (each missing one is installed)")
+
+    def test_the_factory_is_the_control_plane_unless_it_joins_one(self):
+        _, steps = self.plan(SETUP, "factory")
+        self.assertIn("factory engine install (Temporal, the worker, the Desk)", [s.says for s in steps])
+        self.assertIn("docker", steps[0].says)
+        _, steps = self.plan(SETUP, "factory", join="https://cp", machine_as="m2", code="c")
+        self.assertIn("factory fleet join https://cp --as m2", [s.says for s in steps])
 
     def test_parts_set_up_factory_production_dev_and_tear_down_the_reverse(self):
         ids = [f"{PROJECT}:dev", "factory", f"{PROJECT}:production"]
@@ -273,18 +287,51 @@ class Running(MachineTest):
         self.assertIn(".env.prod", err.getvalue())
         self.assertFalse([c for c in self.host.calls if c[0] == "run" and "up" in c[1]])
 
+    def with_store(self):
+        """The project keeps its secrets in a folder store under the test's directory."""
+        vault = self.tmp / "vault"
+        with (self.checkout / ".factory.toml").open("a") as f:
+            f.write(f'\n[machine.secret_store]\nkind = "folder"\npath = "{vault}"\n')
+        return vault / f"{PROJECT}:production" / ".env.prod"  # its item: {project}:{role}/{file}
+
     def test_a_missing_secret_is_fetched_from_its_store_before_setup_refuses(self):
-        text = (self.checkout / ".factory.toml").read_text().replace(
-            'secrets = [".env.prod"]', 'secrets = [".env.prod"]\nsecrets_command = "op inject -o .env.prod"')
-        (self.checkout / ".factory.toml").write_text(text)
+        vault = self.with_store()
         planned = [self.plan(SETUP, f"{PROJECT}:production")]
         self.host.loose = True
-        fetched = []
-        self.host.exists = lambda path: path.name == ".git" or (path.name == ".env.prod" and bool(fetched))
-        self.host.sh = lambda command, cwd=None, env=None: fetched.append(command) or Done(0)
+        self.host.exists = lambda path: path.exists() or path.name == ".git"
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.execute(planned, SETUP, self.host), 1)  # not in the store either
+        self.assertIn(f"not in folder: {PROJECT}:production/.env.prod", err.getvalue())
+        self.assertIn(f"factory machine secrets save {PROJECT}:production", err.getvalue())
+        vault.parent.mkdir(parents=True)
+        vault.write_text("A=1\n")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.execute(planned, SETUP, self.host), 0)
-        self.assertEqual(fetched[0], "op inject -o .env.prod")
+            self.assertEqual(cli.execute([self.plan(SETUP, f"{PROJECT}:production")], SETUP, self.host), 0)
+        got = self.checkout / ".env.prod"
+        self.assertEqual((got.read_text(), got.stat().st_mode & 0o777), ("A=1\n", 0o600))
+
+    def test_teardown_keeps_the_secrets_in_the_store_before_anything_stops(self):
+        item = self.with_store()
+        self.adopt(f"{PROJECT}:production")
+        (self.checkout / ".env.prod").write_text("B=2\n")
+        _, steps = self.plan(TEARDOWN, f"{PROJECT}:production")
+        self.assertEqual([s.stage for s in steps][:2], ["backup", "backup"])
+        self.assertEqual(steps[0].says, "its secrets are kept in folder: .env.prod")
+        self.host.loose = True
+        self.host.exists = lambda path: path.exists()
+        with contextlib.redirect_stdout(io.StringIO()):
+            steps[0].run(self.host)
+        self.assertEqual(item.read_text(), "B=2\n")
+        (self.checkout / ".env.prod").write_text("B=3\n")  # two versions: a person says which is right
+        with self.assertRaises(StepFailed) as caught:
+            steps[0].run(self.host)
+        self.assertIn("differs", str(caught.exception))
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(cli, "Host", lambda: self.host):
+            self.assertEqual(cli.main(["secrets", "save", f"{PROJECT}:production"]), 0)
+        self.assertEqual(item.read_text(), "B=3\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            steps[0].run(self.host)  # the same now: nothing to do
 
     def test_setup_joins_paused_writes_the_contract_records_the_part_and_resumes(self):
         planned = [self.plan(SETUP, f"{PROJECT}:production", labels=("canary",))]
@@ -451,7 +498,7 @@ class AgainstARealCompose(MachineTest):
         host, part = Host(), f"{PROJECT}:dev"
         steps = lambda d: plan.build(d, part, host, plan.Options(), self.tmp / "backups")  # noqa: E731
         with contextlib.redirect_stdout(io.StringIO()):
-            with mock.patch.object(plan, "_tools", lambda h: None):
+            with mock.patch.object(plan, "_gh_login", lambda h: None):
                 self.assertEqual(cli.execute([steps(SETUP)], SETUP, host), 0)
                 self.assertEqual(cli.execute([steps(TEARDOWN)], TEARDOWN, host), 0)
         dumps = list((self.tmp / "backups").rglob("db-postgres-*.dump"))
@@ -462,7 +509,7 @@ class AgainstARealCompose(MachineTest):
         vols = subprocess.run(["docker", "volume", "ls", "-q", "--filter", f"name={project}_data"],
                               capture_output=True, text=True)
         self.assertTrue(vols.stdout.strip())  # its data volume is kept
-        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(plan, "_tools", lambda h: None):
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(plan, "_gh_login", lambda h: None):
             self.assertEqual(cli.execute([steps(SETUP)], SETUP, host), 0)  # and it comes up again
 
 

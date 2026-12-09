@@ -59,6 +59,9 @@ class StandIn(Host):
     def which(self, tool):
         return True
 
+    def ok(self, command):
+        return True
+
     def exists(self, path):
         return False
 

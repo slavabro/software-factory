@@ -33,7 +33,7 @@ class Factory:
     def steps(self, piece: Piece, direction: str, part: Part, host: Host) -> list[Step]:
         s, cli = piece.settings, str(engine.FACTORY / "home" / "bin" / "factory")
         if direction == SETUP:
-            steps = [Step("check", "Python 3.11+, git and gh are here", _tools(s["role"]), piece.name)]
+            steps = [Step("check", "gh is logged in", _gh_login, piece.name)]
             if s["role"] == CONTROL_PLANE:
                 steps.append(Step("install", "factory engine install (Temporal, the worker, the Desk)",
                                   _cli([cli, "engine", "install"]), piece.name))
@@ -63,17 +63,9 @@ def installed_role() -> str:
     return ""
 
 
-def _tools(role: str):
-    def run(host: Host) -> None:
-        missing = [t for t in ("git", "gh") if not host.which(t)]
-        if role == CONTROL_PLANE and not host.which("docker"):
-            missing.append("docker")
-        if missing:
-            raise StepFailed(f"missing: {', '.join(missing)} (macOS: brew install {' '.join(missing)}; Linux: the "
-                             "distribution's packages, gh from cli.github.com)")
-        if host.run(["gh", "auth", "status"]).code:
-            raise StepFailed("gh is not logged in: gh auth login")
-    return run
+def _gh_login(host: Host) -> None:  # the tools themselves: the part's tools stage (plan.py) installs them
+    if host.run(["gh", "auth", "status"]).code:
+        raise StepFailed("gh is not logged in: gh auth login")
 
 
 def _cli(argv: list[str]):
