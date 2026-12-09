@@ -22,9 +22,12 @@ from ..deploy import releases as deploy_releases
 from ..deploy import settings as deploy_settings
 from ..deploy.settings import Place
 from . import record
+from . import secrets as secrets_mod
+from . import settings as machine_settings
+from . import tools as tools_mod
 from .core import FACTORY, SETUP, TEARDOWN, Host, MachineError, Part, Piece, Step, StepFailed, must, ordered
 from .kinds import KINDS
-from .kinds.factory import CONTROL_PLANE, installed_role
+from .kinds.factory import CONTROL_PLANE, MEMBER, installed_role
 from .settings import RoleSettings
 
 
@@ -57,14 +60,17 @@ def build(direction: str, part_id: str, host: Host, opts: Options, backups: Path
 def _factory(direction: str, host: Host, opts: Options, machine: str, backups: Path) -> tuple[Part, list[Step]]:
     hosted = record.find(FACTORY)
     role = opts.role or (hosted.role if hosted else "") or installed_role()
+    if not role and direction == SETUP:
+        role = MEMBER if opts.join else CONTROL_PLANE  # joining names a control plane; else this machine is one
     if not role:
-        raise MachineError("the factory's role here: --role control-plane, or --role member --join URL --as ID --code CODE"
-                           if direction == SETUP else "the factory is not installed on this machine")
+        raise MachineError("the factory is not installed on this machine")
     raw = {"role": role, "url": opts.join, "as": opts.machine_as, "code": opts.code}
     piece = Piece(FACTORY, FACTORY, KINDS[FACTORY].parse(raw, "the factory part", {}))
     part = Part(FACTORY, None, backups / FACTORY, opts.machine_as or machine, [piece], options={"role": role})
     steps = KINDS[FACTORY].steps(piece, direction, part, host)
     if direction == SETUP:
+        steps.append(tools_mod.step(["git", "gh"] + (["docker"] if role == CONTROL_PLANE else []),
+                                    machine_settings.catalog()))
         steps.append(Step("record", f"this machine hosts the factory ({role})",
                           lambda h: record.add(record.Hosted(FACTORY, role=role))))
     else:
@@ -89,20 +95,25 @@ def _project(direction: str, part_id: str, host: Host, opts: Options, machine: s
     joins = role == "production" and cfg.deploy.declared and "join" in _record(cfg).can
     steps: list[Step] = []
     pieces = part.pieces if direction == SETUP else list(reversed(part.pieces))
+    here = machine_settings.local()
+    catalog, store = machine_settings.catalog(cfg.machine, here), machine_settings.store(cfg.machine, here)
+    store_tools = store.tools() if store and settings.secrets else []
     if direction == SETUP:
-        steps.append(Step("check", "git and gh are here, gh is logged in", _tools))
+        steps.append(tools_mod.step(["git", "gh", *settings.requires, *store_tools], catalog))
+        steps.append(Step("check", "gh is logged in", _gh_login))
         steps.append(Step("checkout", f"{project} is checked out at {engine.home_form(checkout)}",
                           _clone(project, checkout)))
         if settings.secrets:
-            steps.append(Step("checkout", f"its secrets are there: {', '.join(settings.secrets)}"
-                              + (f" (else `{settings.secrets_command}`)" if settings.secrets_command else ""),
-                              _secrets(checkout, settings.secrets, settings.secrets_command)))
+            steps.append(secrets_mod.fetch(part, settings.secrets, store))
         if joins:
             steps += _join_steps(cfg, project, checkout, machine, opts)
     held = _held(cfg, project, checkout, machine, opts) if joins and direction == TEARDOWN else None
     if held is not None and "pause" not in part.skip:
         steps.append(Step("pause", f"pause deploys of {held.key} on the record", _pause(cfg, project, checkout, held,
                                                                                        f"leaving {machine}")))
+    if direction == TEARDOWN and store and settings.secrets and not opts.retire_only:
+        steps.append(secrets_mod.keep(part, settings.secrets, store,
+                                      lambda h: tools_mod.ensure(store_tools, catalog, h)))
     if not opts.retire_only:
         for piece in pieces:
             steps += KINDS[piece.kind].steps(piece, direction, part, host)
@@ -312,10 +323,7 @@ def remote_config(project: str) -> str:
     return got.stdout
 
 
-def _tools(host: Host) -> None:
-    missing = [t for t in ("git", "gh") if not host.which(t)]
-    if missing:
-        raise StepFailed(f"missing: {', '.join(missing)}")
+def _gh_login(host: Host) -> None:
     if host.run(["gh", "auth", "status"]).code:
         raise StepFailed("gh is not logged in: gh auth login")
 
@@ -330,18 +338,6 @@ def _clone(project: str, checkout: Path):
     return run
 
 
-def _secrets(checkout: Path, secrets: tuple[str, ...], fetch: str = ""):
-    def run(host: Host) -> None:
-        missing = [s for s in secrets if not host.exists(checkout / s)]
-        if missing and fetch:
-            must(host.sh(fetch, cwd=checkout), f"fetching the secrets ({fetch})")
-            missing = [s for s in secrets if not host.exists(checkout / s)]
-        if missing:
-            raise StepFailed(f"missing in {checkout}: {', '.join(missing)}. Secrets travel with a person: copy them "
-                             "from where you keep them (a password manager, the old machine), then run setup again")
-    return run
-
-
 def _engine_repo(action: str, checkout: Path):
     """Decided when it runs, not when planned: the factory part earlier in the same setup may install the engine."""
     def run(host: Host) -> None:
@@ -353,3 +349,22 @@ def _engine_repo(action: str, checkout: Path):
         must(host.run([str(engine.FACTORY / "home" / "bin" / "factory"), "engine", "repo", action, str(checkout)]),
              f"factory engine repo {action}")
     return run
+
+
+def save_secrets(part_id: str, checkout: str, host: Host) -> list[str]:
+    """`factory machine secrets save PART`: this machine's secret files into the project's store, replacing what it
+    keeps; the items kept."""
+    project, role = part_id.rsplit(":", 1)
+    hosted = record.find(part_id)
+    written = checkout or (hosted.checkout if hosted else "") or _usual_checkout(project, role)
+    cfg = _config(project, Path(written).expanduser(), TEARDOWN)
+    settings = cfg.machine.roles.get(role)
+    store = machine_settings.store(cfg.machine)
+    if settings is None or not settings.secrets:
+        raise MachineError(f"{part_id} names no secrets ([machine.{role}] secrets)")
+    if store is None:
+        raise MachineError(f"{project} has no secret store: [machine.secret_store] in its .factory.toml, or in "
+                           "this machine's ~/.config/software-factory/factory.toml")
+    part = Part(part_id, Path(written).expanduser())
+    tools_mod.ensure(store.tools(), machine_settings.catalog(cfg.machine), host)
+    return secrets_mod.save(part, settings.secrets, store, host)

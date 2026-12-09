@@ -207,7 +207,7 @@ def load_user(path: Path | None = None) -> CostConfig:
         raw = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as exc:
         raise CostConfigError(f"{path}: {exc}") from None
-    extra = set(raw) - set(SECTIONS)
+    extra = set(raw) - set(SECTIONS) - {"machine"}  # this machine's own [machine]: machine/settings.py reads it
     if extra:
         raise CostConfigError(f"{path}: unknown section(s) {', '.join(sorted(extra))} (known: {', '.join(SECTIONS)})")
     return parse(raw, path)

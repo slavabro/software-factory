@@ -1,0 +1,51 @@
+# How `factory machine setup` finds and installs a tool on a machine (docs/designs/machines.md §5). Data, not code:
+# a project's .factory.toml [machine.tools.<name>] and this machine's ~/.config/software-factory/factory.toml
+# [machine.tools.<name>] change an entry key by key (the machine's win). A tool with no entry is found with
+# `command -v <name>` and installed under its own name by the machine's package manager.
+#
+# An entry's keys: check (a command that succeeds when the tool is ready), package (its name for the package
+# managers), one key per package manager (the whole install command there), default (the install command for any
+# other manager, or none), hint (what the person does when it is installed but still not ready).
+
+[order]  # the package managers tried on each platform; the first one found is the machine's (or [machine] package_manager)
+darwin = ["brew"]
+linux = ["apt", "dnf", "pacman", "apk", "zypper", "brew"]
+
+[managers.brew]
+find = "brew"
+install = "brew install {package}"
+
+[managers.apt]
+find = "apt-get"
+install = "sudo apt-get update -qq && sudo apt-get install -y {package}"
+
+[managers.dnf]
+find = "dnf"
+install = "sudo dnf install -y {package}"
+
+[managers.pacman]
+find = "pacman"
+install = "sudo pacman -S --needed --noconfirm {package}"
+
+[managers.apk]
+find = "apk"
+install = "sudo apk add {package}"
+
+[managers.zypper]
+find = "zypper"
+install = "sudo zypper install -y {package}"
+
+[tools.docker]
+check = "docker compose version && docker info"
+brew = "brew install --cask docker && open -a Docker"
+default = "curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker \"$USER\""
+hint = "start Docker (macOS: open Docker Desktop and accept its prompts; Linux: log out and in again so you are in the docker group), then run setup again"
+
+[tools.tailscale]
+brew = "brew install --cask tailscale"
+default = "curl -fsSL https://tailscale.com/install.sh | sh"
+
+[tools.bw]  # the Bitwarden CLI
+brew = "brew install bitwarden-cli"
+default = "sudo snap install bw"
+hint = "or install it with npm: npm install -g @bitwarden/cli"

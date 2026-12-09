@@ -155,9 +155,9 @@ default: none can corrupt another's data.
   - The product's deployer reads it for which record to act on and which generation it holds.
   - Teardown deletes it.
   - The product's commands also see it as `FACTORY_INSTANCE_FILE`.
-- **Secrets from a store:** `[machine.<role>] secrets_command` (for example `op inject -i .env.prod.tpl -o
-  .env.prod`, or `sops -d …`) runs when a secret is missing, before setup refuses. Ten machines don't mean ten copies
-  of the same file passed by hand.
+- **Secrets from a store:** `[machine.secret_store]` (Bitwarden, any store through its own commands, or a folder;
+  [machines.md §5](machines.md#secrets)) gives setup a missing secret, and teardown keeps it there first. Ten
+  machines don't mean ten copies of the same file passed by hand.
 - **Other kinds of place** (kubernetes, cloud) join the same way, through a provider that calls the same port. None is
   built until a product runs on one.
 - **FamilyOffice:**
@@ -218,6 +218,6 @@ FamilyOffice's rules and its deployer's hold check.
 - **A silent instance is skipped, never deleted by itself:** its deployer checks in every tick; one not seen within
   `silent_after_minutes` is skipped by rollouts and left out of the floor, and a person retires it from the Desk.
 - **The product contract is one file,** `.factory-instance.json`, written by setup and removed by teardown.
-- **Secrets can come from a store** (`secrets_command`) instead of by hand.
+- **Secrets come from a store** (`[machine.secret_store]`) instead of by hand.
 - **Waves, addresses and health are rules** that hold for any number of instances.
 - **Each instance owns its data** unless the product declares a shared store.

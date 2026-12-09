@@ -177,9 +177,16 @@ its pieces. `factory machine setup | teardown` runs the factory's stages in orde
 ```toml
 [machine.production]
 checkout = "~/MyApp-prod"          # where its clone lives on a machine (~/… or absolute)
-secrets = [".env.prod"]            # required in the checkout before anything starts; never in a backup
+secrets = [".env.prod"]            # required in the checkout; kept in the secret store, never in a backup
+requires = ["docker"]              # tools it needs (git and gh always): setup installs the missing ones
 pieces = ["stack", "db", "host", "own"]   # setup order; teardown runs the reverse (default: the tables' names, sorted)
-skip = []                          # stages turned off for this part: pause, backup, stop, remove, check, start, resume …
+skip = []                          # stages turned off for this part: tools, pause, backup, stop, remove, check, start …
+
+[machine.secret_store]             # where the roles' secrets live: bitwarden, command (any store), folder
+kind = "bitwarden"
+
+[machine.tools.docker]             # how a tool is checked and installed, over the factory's catalog
+brew = "brew install colima docker && colima start"
 
 [machine.production.stack]
 kind = "compose"                   # up -d --wait on start; down (volumes kept) on stop
@@ -211,8 +218,13 @@ remove = []
 
 A production part joins an instance of its first environment (paused, on the release its other instances run) and
 resumes it at the end of setup; teardown pauses it first and retires it last. Setup refuses a place the environment
-doesn't admit and an instance another machine holds (`--take` takes one whose holder no longer answers). `secrets_command`
-fetches missing secrets from a store before setup refuses.
+doesn't admit and an instance another machine holds (`--take` takes one whose holder no longer answers).
+
+A role's `requires` lists the tools it needs; setup installs the missing ones (git and `gh` always). `[machine.tools.<name>]`
+changes how one is checked or installed, and `[machine.secret_store]` says where the `secrets` live between machines
+(`bitwarden`, `command`, `folder`): setup fetches a missing one, teardown keeps it there first. A machine's own
+`[machine]` in `~/.config/software-factory/factory.toml` (`package_manager`, `tools`, `secret_store`) wins over the
+project's. Reference: [machines.md §5](designs/machines.md#5-a-projects-configuration).
 
 ## Capability specs (`[specs]`)
 
@@ -429,9 +441,9 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 
 ## Moving to another machine or runner
 
-- **Another machine:** clone software-factory and run `install.sh`, then `factory machine setup` with the parts it
-  should host: `factory --role control-plane` on the one that runs the schedules and the Desk, `factory --role member
-  --join URL --as ID --code CODE` elsewhere, and each project's `<owner>/<repo>:production` or `:dev`. Leaving a
+- **Another machine:** clone software-factory and run `install.sh` with the parts it should host (it runs
+  `factory machine setup` for them): `factory` on the one that runs the schedules and the Desk (the control plane),
+  `factory --join URL --as ID --code CODE` elsewhere, and each project's `<owner>/<repo>:production` or `:dev`. Leaving a
   machine is `factory machine teardown` there ([designs/machines.md](designs/machines.md)).
 - **Another agent client:** change `[agent] command` (e.g. a different CLI agent that takes a prompt).
 - **CI or a cloud box instead of a laptop:** run `factory run upgrade --repo .` from that environment's scheduler; it

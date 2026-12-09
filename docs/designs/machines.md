@@ -53,7 +53,7 @@ The order is fixed by the factory. A stage with nothing to do is skipped.
 | Stage | What happens |
 |---|---|
 | `pause` | production: the instance this machine holds is paused on the record, so nothing ships to it while it leaves |
-| `backup` | every part with data writes a backup: Postgres dumps, a project's own backup command, the engine's archive |
+| `backup` | first, the secret store has the secret files this machine runs with (put there when missing; a different one stops the teardown); then every part with data writes a backup: Postgres dumps, a project's own backup command, the engine's archive |
 | `stop` | everything running stops: a project's own stop commands, then its Compose projects (`down`, volumes kept) |
 | `remove` | what was installed on the host goes: launchd or systemd jobs; the factory engine (uninstall) or its fleet membership |
 | `retire` | production: the instance is retired on the record (its history stays; nothing ships to it again) ([instances.md](instances.md)) |
@@ -63,8 +63,9 @@ The order is fixed by the factory. A stage with nothing to do is skipped.
 
 | Stage | What happens |
 |---|---|
-| `check` | the tools every part needs (Docker, git, `gh` logged in, Python 3.11+), each missing one named with how to get it |
-| `checkout` | the repository cloned to the part's checkout when missing; each secret file required |
+| `tools` | every tool the part needs is here: each missing one is installed with the machine's package manager, then checked again (§5, Tools) |
+| `check` | `gh` is logged in; Docker Compose answers |
+| `checkout` | the repository cloned to the part's checkout when missing; each secret file there, else fetched from the secret store (§5, Secrets) |
 | `join` | production: an instance joins the environment (or this machine keeps holding it), paused, and `.factory-instance.json` tells the product which ([instances.md](instances.md)) |
 | `install` | the factory engine installed, or the machine joined to the fleet; a project's own install commands |
 | `start` | Compose projects up and healthy; a project's own start commands (smoke checks, its deployer's timer) |
@@ -137,8 +138,12 @@ second Ansible:
 ```toml
 [machine.production]
 checkout = "~/MyApp-prod"          # where its production clone lives on a machine
-secrets = [".env.prod"]            # required in the checkout before anything starts
+secrets = [".env.prod"]            # required in the checkout; the secret store keeps them between machines
+requires = ["docker", "tailscale"] # tools it needs (git and gh always): setup installs the missing ones
 pieces = ["stack", "db", "jobs", "own"]   # setup order; teardown runs the reverse
+
+[machine.secret_store]             # where its secrets live, for every role (a machine's own one wins)
+kind = "bitwarden"
 
 [machine.production.stack]
 kind = "compose"
@@ -176,6 +181,54 @@ stop = ["scripts/stop_dev.sh"]
 - `factory sdlc check` (each product's CI) validates the section, every piece against its kind.
 - A project with no `[machine]` has no part on any machine.
 
+### Tools
+
+Setup's first stage makes every tool a part needs ready: git and `gh` always, Docker for the factory's control plane,
+a project role's `requires`, and what its secret store needs (`bw` for Bitwarden). How a tool is checked and
+installed is data, never code: the factory's catalog (`sfactory/machine/tools.toml`), changed key by key by the
+project's `[machine.tools.<name>]`, then by the machine's own (below). A tool with no entry is found with
+`command -v` and installed under its name by the machine's package manager: the first found of its platform's list
+(brew on macOS; apt, dnf, pacman, apk, zypper, brew on Linux), or the one the machine names.
+
+```toml
+[machine.tools.docker]             # an entry's keys: check, package, hint, default, and one per package manager
+check = "docker compose version && docker info"
+brew = "brew install colima docker && colima start"     # this project, on macOS: Colima instead of Docker Desktop
+```
+
+### Secrets
+
+The project names the files it needs (`secrets`); a secret store keeps each as an item named
+`{project}:{role}/{file}` (or the store's `item` form). Setup fetches a missing file from it (mode 0600). Teardown,
+before anything stops, makes sure the store has what this machine runs with: a missing item is put there, and one
+that differs stops the teardown, because two versions need a person to say which is right
+(`factory machine secrets save PART` keeps this machine's). Nothing secret travels by hand or goes into a backup.
+
+A store is one class in `sfactory/machine/secrets.py` that passes the conformance suite
+(`tests/test_secret_stores.py`):
+
+| `kind` | Keeps an item as | Its keys |
+|---|---|---|
+| `bitwarden` | a secure note; signs in once per run (`bw login` or `bw unlock`), or uses `BW_SESSION` | `server`, `organization` + `collection` (a shared vault), `folder` |
+| `command` | whatever its commands do: 1Password (`op`), sops, Vault, pass, a cloud secret manager | `get` (prints the item; fails when there is none), `put` (reads it on stdin), `tools` |
+| `folder` | a file under a directory: an encrypted volume, a synced or mounted folder | `path` |
+
+### This machine's own settings
+
+`~/.config/software-factory/factory.toml` may carry a `[machine]` of the machine's (or its person's) own, over every
+project's: `package_manager`, `[machine.tools.<name>]` and `[machine.secret_store]` (a person who keeps secrets in
+another store uses theirs, whatever the project names).
+
+```toml
+[machine]
+package_manager = "dnf"
+[machine.secret_store]
+kind = "command"
+get = "op read op://Factory/{item}/notesPlain"
+put = "op item edit {item} notesPlain=\"$(cat)\""
+tools = ["op"]
+```
+
 ## 6. This machine's record
 
 `~/.config/software-factory/machine.toml` lists what this machine hosts: each part and its checkout. Setup adds a
@@ -206,7 +259,8 @@ removes, so the block runs in a session (`runs_in = ["session"]`).
 
 No PR: the instances are live ([instances.md](instances.md)).
 
-1. On the new machine: `factory machine setup <repo>:production`. A new instance joins, on the release the others
+1. On the new machine: `install.sh <repo>:production` (the factory's install, then this setup) or
+   `factory machine setup <repo>:production`. A new instance joins, on the release the others
    run, and resumes once it is up. To bring data, set up with `--no-resume`, restore the backup with the product's own
    restore command, then `factory machine resume <repo>:production`.
 2. On the old machine: `factory machine teardown <repo>:production`. It pauses its instance, backs up, stops,
