@@ -117,8 +117,8 @@ def main(argv: list[str]) -> int:
                        checkout=getattr(a, "checkout", ""), resume=not getattr(a, "no_resume", False),
                        instance=a.instance, labels=tuple(getattr(a, "label", [])), url=getattr(a, "url", ""),
                        take=getattr(a, "take", False), retire_only=getattr(a, "retire_only", False))
-        if (a.instance or opts.labels or opts.url or opts.take or opts.retire_only) and \
-                [i for i in projects if i.endswith(":production")] != projects or len(projects) != 1:
+        production_only = a.instance or opts.labels or opts.url or opts.take or opts.retire_only
+        if production_only and (len(projects) != 1 or not projects[0].endswith(":production")):
             raise MachineError("--instance, --label, --url, --take and --retire-only go with one production part")
         if opts.retire_only and not opts.instance:
             raise MachineError("--retire-only names the instance it retires: --instance NAME")
