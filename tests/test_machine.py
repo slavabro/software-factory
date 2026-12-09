@@ -429,6 +429,19 @@ class Cli(MachineTest):
         self.assertIn(f"{PROJECT}:dev at", out)
         self.assertIn("run `make dev-stop`", out)
 
+    def test_production_flags_go_with_one_production_part_and_only_then(self):
+        rule = "go with one production part"
+        for argv in (("factory", "--take"), (f"{PROJECT}:dev", "--instance", "a"),
+                     (f"{PROJECT}:production", "factory", f"{PROJECT}:dev", "--take")):
+            with self.subTest(argv=argv):
+                code, _, err = self.call("setup", *argv, "--dry-run")
+                self.assertEqual(code, 1)
+                self.assertIn(rule, err)
+        for argv in (("factory",), ("factory", f"{PROJECT}:dev"), ()):
+            with self.subTest(argv=argv):
+                _, _, err = self.call("teardown" if not argv else "setup", *argv, "--dry-run")
+                self.assertNotIn(rule, err)
+
     def test_a_part_must_be_spelled_as_one(self):
         code, _, err = self.call("setup", "app:prod", "--dry-run")
         self.assertEqual(code, 1)
