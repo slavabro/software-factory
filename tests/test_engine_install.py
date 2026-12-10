@@ -762,6 +762,19 @@ class EngineLeaveTest(unittest.TestCase):
         self.assertEqual(agents, ["com.other.app.plist"])
         self.assertIn(["launchctl", "bootout", f"gui/{os.getuid()}/{engine.DESK_LABEL}"], calls)
 
+    def test_uninstall_keeps_the_machines_record_and_the_persons_settings(self):
+        kept = {"machine.toml": "[[parts]]\nid = \"o/r:dev\"\n", "factory.toml": "[machine]\n", "machine.token": "t"}
+        for name, text in kept.items():
+            (engine.CONFIG_DIR / name).write_text(text)
+        with self.no_docker(), mock.patch.object(engine, "_run", lambda cmd, **kw:
+                                                  subprocess.CompletedProcess(cmd, 0, "", "")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(engine.main(["uninstall", "--no-backup"]), 0)
+        self.assertEqual(sorted(p.name for p in engine.CONFIG_DIR.iterdir()), sorted(kept))
+        for gone in (engine.SETTINGS, engine.ENV_FILE, engine.DESK_TOKEN):
+            self.assertFalse(gone.exists(), gone)
+        self.assertNotIn("machine.toml", out.getvalue())
+
     def test_uninstall_refuses_while_a_worktree_holds_work_on_no_remote(self):
         tree = self.state / "worktrees" / "o~r" / "flow" / "run-1"
         tree.mkdir(parents=True)
