@@ -40,3 +40,4 @@ owners = ["plugins/factory/sfactory/hostos.py", "runtime/factory_runtime/host.py
 "plugins/factory/sfactory/machine/tools.toml" = "the tool catalog: each OS's package managers, as data"
 "plugins/factory/sfactory/oscheck.py" = "the check itself names what it looks for"
 "tests/**" = "tests run each OS's path through stand-ins (the owner's contract tests are tests/test_hostos.py)"
+"runtime/tests/test_host.py" = "the runtime owner's contract tests, per OS"
