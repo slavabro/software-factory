@@ -34,12 +34,17 @@ class OsSettings:
 MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
-        ("the OS's name", r"sys\.platform|platform\.system\(|os\.uname\(|process\.platform|uname -s|[\"']darwin[\"']"),
+        ("the OS's name", r"sys\.platform|from sys import platform|platform\.(system|mac_ver)\(|os\.uname\(|"
+                          r"\bos\.name\b|process\.platform|\buname\b|\bOSTYPE\b|\bDarwin\b|[\"']darwin[\"']"),
         ("a service manager", r"\b(launchctl|systemctl|loginctl|systemd-run|systemd-inhibit)\b|LaunchAgents|plistlib"),
         ("a package manager", r"\b(brew (install|bundle|--prefix|upgrade)|apt-get|apt install|dnf install|pacman -S)\b"),
-        ("a desktop tool", r"\b(osascript|notify-send|xdg-open|caffeinate|pbcopy|pbpaste)\b|\bopen -a\b"),
+        ("a desktop tool", r"\b(osascript|notify-send|xdg-open|caffeinate|pbcopy|pbpaste|sw_vers|pmset)\b|\bopen -a\b|"
+                           r"\bdefaults (read|write)\b|\bsecurity \w+-generic-password\b"),
     )
 )
+GENERATED = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
+             "Cargo.lock", "Gemfile.lock", "composer.lock"}  # lockfiles list each OS's builds; nobody writes them
+# Markdown is not scanned: docs and skills may say how each OS does it.
 TEXT_SUFFIXES = {".py", ".sh", ".bash", ".zsh", ".toml", ".yml", ".yaml", ".json", ".js", ".mjs", ".cjs", ".ts",
                  ".tsx", ".jsx", ".mk", ".cfg", ".ini", ".service", ".plist", ""}  # "": Makefile, a bin script
 
@@ -74,14 +79,16 @@ def _matches(path: str, globs) -> bool:
 
 
 def tracked(root: Path) -> list[str]:
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, check=True).stdout
-    return [p for p in out.split("\0") if p]
+    got = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True)
+    if got.returncode:
+        raise OsSettingsError(f"{root} is not a git checkout: the check reads its tracked files")
+    return [p for p in got.stdout.split("\0") if p]
 
 
 def scan(root: Path, settings: OsSettings, files: list[str] | None = None) -> list[Finding]:
     found = []
     for rel in tracked(root) if files is None else files:
-        if Path(rel).suffix not in TEXT_SUFFIXES or _matches(rel, settings.owners) or _matches(rel, settings.exempt):
+        if Path(rel).suffix not in TEXT_SUFFIXES or Path(rel).name in GENERATED or _matches(rel, settings.owners) or _matches(rel, settings.exempt):
             continue
         try:
             lines = (root / rel).read_text().splitlines()
@@ -99,7 +106,11 @@ def check(root: Path, settings: OsSettings) -> int:
     if not settings.enabled:
         print("factory os check: no [os] section in .factory.toml, nothing to check")
         return 0
-    found = scan(root, settings)
+    try:
+        found = scan(root, settings)
+    except OsSettingsError as exc:
+        print(f"factory os check: {exc}")
+        return 2
     owners = ", ".join(settings.owners) or "the project's OS owner (os.owners)"
     for f in found:
         print(f"{f.path}:{f.line}: names {f.what}: {f.text}")

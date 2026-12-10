@@ -46,6 +46,20 @@ class OsCheckTest(unittest.TestCase):
         self.assertEqual([(f.path, f.line) for f in found], [("a.py", 2), ("b.sh", 1), ("Makefile", 2)])
         self.assertEqual({f.what for f in found}, {"the OS's name", "a service manager", "a package manager"})
 
+    def test_the_usual_ways_of_asking_the_os_are_found_and_lockfiles_are_not(self):
+        lines = ['if [ "$(uname)" = Darwin ]; then', 'case "$OSTYPE" in', "from sys import platform",
+                 "if os.name == 'nt':", "sw_vers -productVersion", "defaults write com.x y 1",
+                 "security find-generic-password -s x", "pmset -g"]  # fmt: skip
+        files = self.files(**{"x.sh": "\n".join(lines) + "\n", "package-lock.json": '{"os": ["darwin"]}\n'})
+        found = oscheck.scan(self.tmp, oscheck.OsSettings(True), files)
+        self.assertEqual([f.line for f in found], list(range(1, len(lines) + 1)))
+        self.assertTrue(all(f.path == "x.sh" for f in found))
+
+    def test_outside_a_git_checkout_it_says_so(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(oscheck.check(self.tmp, oscheck.OsSettings(True)), 2)
+        self.assertIn("not a git checkout", out.getvalue())
+
     def test_settings_are_checked_and_a_repo_without_them_is_not(self):
         self.assertEqual(oscheck.parse(None, "x"), oscheck.OsSettings())
         for raw, says in (({"owner": []}, "unknown key os.owner"), ({"owners": "x"}, "list"),

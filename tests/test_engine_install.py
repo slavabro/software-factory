@@ -288,6 +288,18 @@ class EngineInstallTest(unittest.TestCase):
             engine.start_worker("b2", self.tmp / "b2", self.tmp / "py")
         self.assertIn("did not start", str(caught.exception))
 
+    def test_on_systemd_a_running_worker_is_never_restarted_from_under_its_runs(self):
+        calls = self.services("linux")
+        engine.start_worker("b1", self.tmp / "b1", self.tmp / "py")
+        self.assertIn(["systemctl", "--user", "start", f"{engine.service_label('b1')}.service"], calls)
+        self.assertFalse([c for c in calls if "restart" in c])
+
+    def test_an_agent_that_does_not_start_fails_the_join(self):
+        self.services("darwin", bootstrap_fails=99)
+        with self.assertRaises(SystemExit) as caught:
+            engine.start_agent()
+        self.assertIn("the agent did not start", str(caught.exception))
+
     def test_on_systemd_a_deploy_from_the_desk_is_a_unit_of_its_own(self):
         calls = self.services("linux")
         log = self.tmp / "d.log"

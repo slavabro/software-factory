@@ -770,5 +770,6 @@ def main(argv: list[str]) -> int:
     for note in settings.notes:
         print(f"note: {note}", file=sys.stderr)
     if args.open:
-        hostos.open_target(str(out))
+        if not hostos.open_target(str(out)):
+            print(f"factory cost: no app here opens it; open {out} by hand", file=sys.stderr)
     return 0

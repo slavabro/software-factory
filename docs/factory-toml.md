@@ -232,7 +232,9 @@ Code runs the same on macOS and Linux: what differs between operating systems li
 interface with an entry per OS (engineering rules §5; the factory's own is `sfactory/hostos.py`). `factory os check`
 fails on any tracked file outside it that names an OS (`sys.platform`, `"darwin"`, `uname -s`), a service manager
 (`launchctl`, `systemctl`, `loginctl`, `LaunchAgents`, `plistlib`), a package manager (`brew install`, `apt-get`, …)
-or a desktop tool (`osascript`, `notify-send`, `xdg-open`, `caffeinate`, …). A repo with no `[os]` is not checked.
+or a desktop tool (`osascript`, `notify-send`, `xdg-open`, `caffeinate`, …), and any way of asking which OS it is
+(`uname`, `$OSTYPE`, `os.name`, `sw_vers`). Markdown and generated lockfiles are not scanned. A repo with no `[os]` is
+not checked.
 
 ```toml
 [os]

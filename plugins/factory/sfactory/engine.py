@@ -528,7 +528,7 @@ def start_agent() -> str:
     try:
         return hostos.install(agent_service(), _ran) or f"{AGENT_LABEL} already runs"
     except RuntimeError as exc:
-        return f"its service did not start ({exc}); run `factory fleet agent` yourself"
+        raise SystemExit(f"factory fleet: the agent did not start: {exc}") from None
 
 
 def stop_agent() -> str:
@@ -538,7 +538,8 @@ def stop_agent() -> str:
 
 def start_worker(build: str, build_dir: Path, python: Path) -> str:
     try:
-        return hostos.install(worker_service(build, build_dir, python), _ran, stop_wait=SHUTDOWN_ALLOWANCE + 10) or ""
+        return hostos.install(worker_service(build, build_dir, python), _ran, stop_wait=SHUTDOWN_ALLOWANCE + 10,
+                              restart=False) or ""  # a running worker holds runs: never restarted from under them
     except RuntimeError as exc:
         raise SystemExit(f"factory engine: the worker for build {build} did not start: {exc}") from None
 

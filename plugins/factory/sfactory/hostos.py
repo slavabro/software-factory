@@ -8,7 +8,7 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
 - Keeping the machine awake while a process runs; this machine's system and memory; a desktop notification;
   opening a file or a link.
 
-A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `NOTIFIERS`, `MEMORY`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `NOTIFIERS`, `MEMORY`, `OPENERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -23,7 +23,6 @@ import subprocess
 import sys
 import threading
 import time
-import webbrowser
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -82,7 +81,8 @@ class ServiceManager(Protocol):
 
     def render(self, svc: Service) -> dict[str, bytes]: ...  # file name -> content
 
-    def start(self, label: str, folder: Path, run: Runner, stop_wait: float) -> str: ...  # "" when up, else why
+    def start(self, label: str, folder: Path, run: Runner, stop_wait: float, restart: bool = True) -> str: ...
+    # "" when up, else why; restart=False leaves one already running alone where the manager can tell
 
     def stop_commands(self, label: str, suffix: str) -> list[list[str]]: ...  # stop the job of one of its files
 
@@ -127,7 +127,7 @@ class Launchd:
             spec["ExitTimeOut"] = svc.stop_timeout
         return {f"{svc.label}.plist": plistlib.dumps(spec)}
 
-    def start(self, label: str, folder: Path, run: Runner, stop_wait: float) -> str:
+    def start(self, label: str, folder: Path, run: Runner, stop_wait: float, restart: bool = True) -> str:
         """Boot the job out, wait (at most `stop_wait` s) until launchd no longer has it, then bootstrap it, a few
         tries: bootout returns before the job is gone, and a bootstrap meanwhile fails ("5: Input/output error")."""
         run(["launchctl", "bootout", f"{_domain()}/{label}"])
@@ -192,8 +192,6 @@ class Systemd:
             policy = "KillMode=mixed\n" + policy
         if svc.stop_timeout is not None:
             policy += f"TimeoutStopSec={svc.stop_timeout}\n"
-        if svc.background:
-            policy += "Nice=10\n"
         unit = (
             f"[Unit]\nDescription={svc.description}\n\n[Service]\n"
             f"WorkingDirectory={_sd_quote(str(svc.cwd))}\n" + (f"Environment={env}\n" if env else "")
@@ -202,8 +200,9 @@ class Systemd:
         )
         return {f"{svc.label}.service": unit.encode()}
 
-    def start(self, label: str, folder: Path, run: Runner, stop_wait: float) -> str:
-        for step in (["daemon-reload"], ["enable", f"{label}.service"], ["restart", f"{label}.service"]):
+    def start(self, label: str, folder: Path, run: Runner, stop_wait: float, restart: bool = True) -> str:
+        last = ["restart", f"{label}.service"] if restart else ["start", f"{label}.service"]  # start: a running one stays
+        for step in (["daemon-reload"], ["enable", f"{label}.service"], last):
             code, said = run(["systemctl", "--user", *step])
             if code:
                 return f"systemctl {step[0]} failed ({said or f'exit {code}'})"
@@ -257,9 +256,10 @@ def manager() -> ServiceManager | None:
 
 
 def install(svc: Service, run: Runner = run_here, *, home: Path | None = None, stop_wait: float = 10,
-            unchanged_ok: bool = False) -> str | None:
+            unchanged_ok: bool = False, restart: bool = True) -> str | None:
     """Write `svc`'s files and (re)start it. Returns how it runs, in words; None when `unchanged_ok` and it already
-    runs exactly this. Raises RuntimeError with the reason when it could not start."""
+    runs exactly this. `restart=False`: one already running is left running where the manager can tell (a worker
+    holding runs). Raises RuntimeError with the reason when it could not start."""
     sm = manager()
     if sm is None:
         raise RuntimeError(f"no service manager the factory knows on {PLATFORM}; run it yourself: "
@@ -273,7 +273,7 @@ def install(svc: Service, run: Runner = run_here, *, home: Path | None = None, s
     folder.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
         (folder / name).write_bytes(content)
-    error = sm.start(svc.label, folder, run, stop_wait)
+    error = sm.start(svc.label, folder, run, stop_wait, restart)
     if error:
         raise RuntimeError(error)
     lingering = sm.keep_after_logout(run)
@@ -406,7 +406,11 @@ def notify(title: str, message: str, run: Runner = run_here) -> bool:
     return False
 
 
-def open_target(target: str) -> bool:
-    """Open a link or a file in this machine's own app for it (the stdlib knows each OS's way)."""
-    path = Path(target)
-    return webbrowser.open(path.resolve().as_uri() if path.exists() else target)
+OPENERS: dict[str, list[str]] = {"darwin": ["open"], "linux": ["xdg-open"]}  # + a link or a file: its own app
+
+
+def open_target(target: str, run: Runner = run_here) -> bool:
+    """Open a link or a file in this machine's own app for it; False where it has no opener or it failed (a machine
+    without a desktop: say so, never a text browser in the terminal)."""
+    opener = OPENERS.get(PLATFORM)
+    return bool(opener) and shutil.which(opener[0]) is not None and run([*opener, target])[0] == 0

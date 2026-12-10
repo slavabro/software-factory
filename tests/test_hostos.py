@@ -44,7 +44,7 @@ class EveryOsTest(unittest.TestCase):
 
     def test_every_os_is_in_every_table(self):
         oses = set(hostos.MANAGERS)
-        for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY):
+        for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS):
             self.assertEqual(set(table), oses)
 
     def test_a_service_is_written_under_its_label_and_read_back(self):
@@ -111,6 +111,25 @@ class EveryOsTest(unittest.TestCase):
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                     self.assertFalse(hostos.notify("T", "m", Recorded({(call[0],): 1})))  # it failed: printed
                 self.assertIn("T: m", out.getvalue())
+
+    def test_a_running_job_is_left_running_when_asked_not_to_restart_it(self):
+        run = Recorded()
+        hostos.Systemd().start("com.example.w", self.tmp, run, 1, restart=False)
+        self.assertEqual(run.calls[-1], ["systemctl", "--user", "start", "com.example.w.service"])  # no-op if running
+        run = Recorded()
+        hostos.Systemd().start("com.example.w", self.tmp, run, 1)
+        self.assertEqual(run.calls[-1], ["systemctl", "--user", "restart", "com.example.w.service"])
+
+    def test_opening_uses_this_os_opener_and_says_when_there_is_none(self):
+        for os_name, opener in hostos.OPENERS.items():
+            with self.subTest(os_name), mock.patch.object(hostos, "PLATFORM", os_name), \
+                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t):
+                run = Recorded()
+                self.assertTrue(hostos.open_target("https://x", run))
+                self.assertEqual(run.calls, [[*opener, "https://x"]])
+                self.assertFalse(hostos.open_target("https://x", Recorded({(opener[0],): 1})))
+        with mock.patch.object(hostos.shutil, "which", lambda t: None):
+            self.assertFalse(hostos.open_target("https://x", Recorded()))  # no desktop: never a terminal browser
 
     def test_this_machine_reads_its_own_size_and_name(self):
         self.assertTrue(hostos.system())
