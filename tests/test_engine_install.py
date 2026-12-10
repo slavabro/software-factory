@@ -20,7 +20,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import engine, stores  # noqa: E402
+from sfactory import engine, hostos, stores  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,7 +42,7 @@ class EngineInstallTest(unittest.TestCase):
         real_run = engine._run
 
         def no_services(cmd, **kw):  # this machine's launchd and systemd are never touched (tests mock them)
-            if cmd[0] in ("launchctl", "systemctl", "loginctl"):
+            if any(tool in " ".join(cmd) for tool in ("launchctl", "systemctl", "loginctl", "systemd-run")):
                 raise AssertionError(f"a test reached the service manager: {cmd}")
             return real_run(cmd, **kw)
 
@@ -54,6 +54,9 @@ class EngineInstallTest(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.tmp / "state")})
         env.start()
         self.addCleanup(env.stop)
+        home = mock.patch.object(hostos, "_home", lambda: self.tmp / "home")  # service files: never the real home
+        home.start()
+        self.addCleanup(home.stop)
 
     def checkout(self) -> Path:
         repo = self.tmp / "factory"
@@ -184,17 +187,17 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_the_desk_service_runs_the_current_builds_desk_with_the_workers_path(self):
         build_dir = Path("/b/my builds/abc")
-        spec = engine.desk_service(build_dir, build_dir / ".venv/bin/python")
-        self.assertEqual(spec["Label"], f"{engine.LABEL}.desk")
-        self.assertEqual(spec["Label"], engine.DESK_LABEL)
-        self.assertEqual(spec["ProgramArguments"], ["/b/my builds/abc/.venv/bin/python", "-m", "engine.desk"])
-        self.assertEqual(spec["EnvironmentVariables"],
-                         engine.worker_service("abc", build_dir, build_dir / ".venv/bin/python")["EnvironmentVariables"])
-        self.assertEqual(spec["EnvironmentVariables"]["PATH"], os.environ["PATH"])  # gh is found
-        self.assertEqual(spec["EnvironmentVariables"]["FACTORY_ENGINE_STATE"], str(self.tmp / "state"))
-        self.assertTrue(spec["KeepAlive"])  # restarted when it crashes
-        self.assertEqual(spec["StandardOutPath"], str(self.tmp / "state" / "desk.log"))
-        unit = engine.desk_unit(spec)
+        svc = engine.desk_service(build_dir, build_dir / ".venv/bin/python")
+        self.assertEqual(svc.label, f"{engine.LABEL}.desk")
+        self.assertEqual(svc.label, engine.DESK_LABEL)
+        self.assertEqual(svc.argv, ["/b/my builds/abc/.venv/bin/python", "-m", "engine.desk"])
+        self.assertEqual(svc.env, engine.worker_service("abc", build_dir, build_dir / ".venv/bin/python").env)
+        self.assertEqual(svc.env["PATH"], os.environ["PATH"])  # gh is found
+        self.assertEqual(svc.env["FACTORY_ENGINE_STATE"], str(self.tmp / "state"))
+        self.assertIs(svc.restart, hostos.Restart.ALWAYS)  # restarted when it crashes
+        self.assertEqual(svc.log, self.tmp / "state" / "desk.log")
+        self.assertTrue(plistlib.loads(hostos.Launchd().render(svc)[f"{svc.label}.plist"])["KeepAlive"])
+        unit = hostos.Systemd().render(svc)[f"{svc.label}.service"].decode()
         self.assertIn('ExecStart="/b/my builds/abc/.venv/bin/python" "-m" "engine.desk"', unit)
         self.assertIn("Restart=always", unit)
         # Only the desk is signalled: the upgrade it started (same control group) restarts it and must live on.
@@ -233,18 +236,14 @@ class EngineInstallTest(unittest.TestCase):
                 loaded[Path(cmd[3]).stem] = -1
             return subprocess.CompletedProcess(cmd, 0, "", "")  # systemd: every step works, every unit active
 
-        for name, value in (("_run", run), ("_plist_for", lambda label: self.tmp / "agents" / f"{label}.plist"),
-                            ("_unit_for", lambda label: self.tmp / "units" / f"{label}.service")):
-            p = mock.patch.object(engine, name, value)
+        for target, name, value in ((engine, "_run", run), (hostos, "PLATFORM", platform)):
+            p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(engine.sys, "platform", platform)
-        p.start()
-        self.addCleanup(p.stop)
         w = mock.patch.object(engine.shutil, "which", lambda name: f"/usr/bin/{name}")
         w.start()
         self.addCleanup(w.stop)
-        z = mock.patch.object(engine.time, "sleep", lambda seconds: None)
+        z = mock.patch.object(hostos.time, "sleep", lambda seconds: None)
         z.start()
         self.addCleanup(z.stop)
         return calls
@@ -303,7 +302,7 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_elsewhere_a_deploy_from_the_desk_is_a_session_of_its_own(self):
         log = self.tmp / "d.log"
-        with mock.patch.object(engine.sys, "platform", "darwin"):
+        with mock.patch.object(hostos, "PLATFORM", "darwin"):
             how = engine.spawn_detached("x", ["sh", "-c", "ps -o pgid= -p $$; echo $$"], self.tmp, log)
         self.assertIn("its own session", how)
         for _ in range(100):
@@ -328,8 +327,8 @@ class EngineInstallTest(unittest.TestCase):
                 self.assertIsNotNone(engine.start_desk("b2"))  # a new build: restarted onto it
                 self.assertTrue(any("bootstrap" in c or "restart" in c for c in calls))
                 engine.stop_desk()
-                self.assertFalse((self.tmp / "agents" / f"{engine.DESK_LABEL}.plist").exists())
-                self.assertFalse((self.tmp / "units" / f"{engine.DESK_LABEL}.service").exists())
+                folder = hostos.MANAGERS[platform].folder(self.tmp / "home")
+                self.assertFalse([p for p in folder.glob(f"{engine.DESK_LABEL}.*")])
 
     def test_the_desk_is_never_taken_for_a_worker(self):
         calls = self.services("darwin")
@@ -412,18 +411,17 @@ class EngineInstallTest(unittest.TestCase):
         state.mkdir(parents=True)
         (state / "runs.db").write_text("x")
         (state / "api.db").write_text("x")
-        spec = engine.worker_service("b2", engine.BUILDS / "b2", self.tmp / "py")
-        spec["EnvironmentVariables"]["FACTORY_RUNS_DB"] = str(state / "runs.db")
-        plists, units = self.tmp / "LaunchAgents", self.tmp / "systemd"
-        plists.mkdir()
-        units.mkdir()
+        svc = engine.worker_service("b2", engine.BUILDS / "b2", self.tmp / "py")
+        svc.env["FACTORY_RUNS_DB"] = str(state / "runs.db")
         label = engine.service_label("b2")
-        (plists / f"{label}.plist").write_bytes(plistlib.dumps(spec))
-        (units / f"{label}.service").write_text(engine.systemd_unit("b2", spec))
+        for platform, sm in hostos.MANAGERS.items():
+            folder = sm.folder(self.tmp / "home")
+            folder.mkdir(parents=True)
+            for name, content in sm.render(svc).items():
+                (folder / name).write_bytes(content)
         for platform in ("darwin", "linux"):
-            with mock.patch.object(engine.sys, "platform", platform), \
-                 mock.patch.object(engine, "_plist_for", lambda lbl: plists / f"{lbl}.plist"), \
-                 mock.patch.object(engine, "_unit_for", lambda lbl: units / f"{lbl}.service"):
+            with mock.patch.object(hostos, "PLATFORM", platform), \
+                 mock.patch.object(engine.shutil, "which", lambda name: f"/usr/bin/{name}"):
                 self.assertEqual(engine._service_env(label)["FACTORY_RUNS_DB"], str(state / "runs.db"))
                 self.assertEqual(engine._engine_labels(), [label])
                 if platform == "darwin":
@@ -623,12 +621,15 @@ class EngineInstallTest(unittest.TestCase):
         self.assertNotEqual(engine.build_id(repo), first)
 
     def test_the_worker_service_runs_its_own_build_and_may_stop_gracefully(self):
-        spec = engine.worker_service("abc123", Path("/b/abc123"), Path("/b/abc123/.venv/bin/python"))
-        self.assertEqual(spec["ProgramArguments"], ["/b/abc123/.venv/bin/python", "-m", "engine.worker", "--build-id", "abc123"])
-        self.assertEqual(spec["WorkingDirectory"], "/b/abc123")
-        self.assertTrue(spec["KeepAlive"])
-        self.assertGreaterEqual(spec["ExitTimeOut"], 10 + 30)
-        self.assertIn("PATH", spec["EnvironmentVariables"])
+        svc = engine.worker_service("abc123", Path("/b/abc123"), Path("/b/abc123/.venv/bin/python"))
+        self.assertEqual(svc.argv, ["/b/abc123/.venv/bin/python", "-m", "engine.worker", "--build-id", "abc123"])
+        self.assertEqual(svc.cwd, Path("/b/abc123"))
+        self.assertIs(svc.restart, hostos.Restart.ALWAYS)
+        self.assertGreaterEqual(svc.stop_timeout, 10 + 30)
+        self.assertIn("PATH", svc.env)
+        plist = plistlib.loads(hostos.Launchd().render(svc)[f"{svc.label}.plist"])
+        self.assertTrue(plist["KeepAlive"])
+        self.assertEqual(plist["ExitTimeOut"], svc.stop_timeout)
 
     def test_repos_are_stored_absolute_unless_typed_with_a_tilde(self):
         engine.add_repos([".", "~/Dev/x"])
@@ -657,8 +658,8 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(python, build / ".venv" / "bin" / "python")
 
     def test_the_systemd_unit_lets_the_worker_stop_its_agents_and_quotes_paths(self):
-        spec = engine.worker_service("abc", Path("/b/my builds/abc"), Path("/b/my builds/abc/.venv/bin/python"))
-        unit = engine.systemd_unit("abc", spec)
+        svc = engine.worker_service("abc", Path("/b/my builds/abc"), Path("/b/my builds/abc/.venv/bin/python"))
+        unit = hostos.Systemd().render(svc)[f"{svc.label}.service"].decode()
         self.assertIn("KillMode=mixed", unit)
         self.assertIn('ExecStart="/b/my builds/abc/.venv/bin/python" "-m" "engine.worker"', unit)
         self.assertIn('WorkingDirectory="/b/my builds/abc"', unit)
@@ -684,12 +685,10 @@ class EngineLeaveTest(unittest.TestCase):
 
     def setUp(self):
         EngineInstallTest.setUp(self)  # the same isolation: every path in a temp dir, no service manager
-        agents = self.tmp / "LaunchAgents"
-        for name, value in (("_plist_for", lambda label: agents / f"{label}.plist"),
-                            ("_unit_for", lambda label: self.tmp / "units" / f"{label}.service")):
-            p = mock.patch.object(engine, name, value)
-            p.start()
-            self.addCleanup(p.stop)
+        p = mock.patch.object(hostos, "PLATFORM", "darwin")  # its services as launchd keeps them
+        p.start()
+        self.addCleanup(p.stop)
+        agents = hostos.Launchd().folder(self.tmp / "home")
         self.state = self.tmp / "state"
         (self.state / "worktrees").mkdir(parents=True)
         (self.state / "actions.jsonl").write_text("{}\n")
@@ -706,7 +705,7 @@ class EngineLeaveTest(unittest.TestCase):
         (engine.BUILDS / "b1").mkdir(parents=True)
         (engine.BUILDS / "b1" / engine.COMMIT).write_text("c0ffee\n")
         engine.CURRENT.write_text("b1")
-        agents.mkdir()
+        agents.mkdir(parents=True)
         for label in (f"{engine.LABEL}.b1", engine.DESK_LABEL, "com.other.app"):
             (agents / f"{label}.plist").write_text("x")
 
@@ -730,8 +729,7 @@ class EngineLeaveTest(unittest.TestCase):
         self.assertIn("no Docker here", said[0])
 
     def test_a_dry_run_says_everything_it_would_remove_and_removes_nothing(self):
-        with self.no_docker(), mock.patch.object(engine.sys, "platform", "darwin"), \
-                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+        with self.no_docker(), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(engine.main(["uninstall", "--dry-run"]), 0)
         said = out.getvalue()
         for what in (f"{engine.LABEL}.b1", engine.DESK_LABEL, "state", "engine.toml"):
@@ -743,12 +741,12 @@ class EngineLeaveTest(unittest.TestCase):
         calls = []
         with self.no_docker(), mock.patch.object(engine, "_run", lambda cmd, **kw: calls.append(cmd) or
                                                   subprocess.CompletedProcess(cmd, 0, "", "")), \
-                mock.patch.object(engine.sys, "platform", "darwin"), mock.patch("sys.stdout", new_callable=io.StringIO):
+                mock.patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(engine.main(["uninstall", "--to", str(self.tmp / "kept")]), 0)
         self.assertEqual(len(list((self.tmp / "kept").glob("engine-m1-*.tar.gz"))), 1)
         for gone in (engine.SHARE, self.state, engine.CONFIG_DIR):
             self.assertFalse(gone.exists(), gone)
-        agents = sorted(p.name for p in (self.tmp / "LaunchAgents").iterdir())
+        agents = sorted(p.name for p in hostos.Launchd().folder(self.tmp / "home").iterdir())
         self.assertEqual(agents, ["com.other.app.plist"])
         self.assertIn(["launchctl", "bootout", f"gui/{os.getuid()}/{engine.DESK_LABEL}"], calls)
 

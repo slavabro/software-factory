@@ -10,7 +10,8 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
    to end up: no stopgap, no "for now" version; the generic interface and its contract tests before the first
    implementation; each layer keeps its duty. These are the engineering rules every system the factory builds
    follows: `plugins/factory/rules/engineering.md` (`factory rules`).
-2. **Portable.** Python 3.11+ standard library only (`runtime/` and `engine/` are the exceptions: Temporal code with its own dependencies and CI job); POSIX `sh` for scripts; no absolute home paths (use `~` or
+2. **Portable.** What differs between macOS and Linux lives only in `plugins/factory/sfactory/hostos.py`
+   (`factory os check`, engineering rules §5). Python 3.11+ standard library only (`runtime/` and `engine/` are the exceptions: Temporal code with its own dependencies and CI job); POSIX `sh` for scripts; no absolute home paths (use `~` or
    resolve from the script). Everything must run on a fresh laptop after `install.sh` and in GitHub Actions.
 3. **Generic.** A project-specific rule belongs in that project's `.skillcheck.toml` or skills, not in a check here.
    Every check is configurable (severity override, budgets) and has a test in `tests/`.
@@ -29,6 +30,7 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 ```sh
 python3 -m unittest discover -s tests
 PYTHONPATH=plugins/factory python3 -m skillcheck . --strict
+PYTHONPATH=plugins/factory python3 -m sfactory os check
 claude plugin validate --strict . && claude plugin validate --strict plugins/factory
 # runtime/ (in a virtualenv): pip install ./runtime && (cd runtime && python -m unittest discover -s tests -t .)
 # engine/ (in a virtualenv): pip install -r engine/requirements.lock -e runtime -e engine && (cd engine && python -m mypy engine && python -m unittest discover -s tests -t .)

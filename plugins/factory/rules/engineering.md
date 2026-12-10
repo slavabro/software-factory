@@ -47,3 +47,13 @@ The business logic lives in the workflows the organisation defines, per departme
 and the formats each step leaves. Code supplies the parts (step kinds, blocks, providers) and never hard-codes the
 process. Every action has a default workflow from day one: work on something defaults to one human review step, a
 plain record change to one step that applies it; a department replaces either with its own.
+
+## 5. One owner of what differs between operating systems
+
+Code runs the same on macOS and Linux. Whatever differs between operating systems is in one module per system: how
+a job runs as a service or on a timer, how it keeps running after logout, a desktop notification, opening a file,
+keeping the machine awake, reading its memory. That module is one interface with one entry per OS and contract tests
+every entry passes. Every other file calls it and never names an OS, its service or package manager, or its desktop
+tools. Installing a tool is data: the factory's tool catalog (`factory machine setup`) knows each package manager.
+`factory os check` holds it in CI: `[os]` in `.factory.toml` names the owner, and `[os.exempt]` names each file that
+targets one OS on purpose (a Docker image, a Linux-only server's installer), with why.

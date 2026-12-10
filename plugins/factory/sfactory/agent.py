@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
 import subprocess
 import sys
 import time
@@ -30,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from . import engine as install
+from . import hostos
 from . import tls
 
 TOKEN = install.CONFIG_DIR / "machine.token"
@@ -62,26 +62,13 @@ def _check_url(url: str) -> None:
                      "set network_encrypts = true in engine.toml when the network encrypts (Tailscale, WireGuard)")
 
 
-def _memory_bytes() -> int | None:
-    try:
-        if sys.platform == "darwin":
-            out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=2)
-            return int(out.stdout.strip()) if out.returncode == 0 else None
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemTotal:"):
-                return int(line.split()[1]) * 1024
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    return None
-
-
 def observe() -> dict[str, Any]:
     """What this machine says about itself: its system, size and load now, and the factory version it runs."""
     try:
         load = round(os.getloadavg()[0], 2)
     except OSError:
         load = None
-    return {"system": f"{platform.system()} {platform.release()}", "cores": os.cpu_count(), "memory_bytes": _memory_bytes(),
+    return {"system": hostos.system(), "cores": os.cpu_count(), "memory_bytes": hostos.memory_bytes(),
             "load": load, "factory": factory_version()}
 
 

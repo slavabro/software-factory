@@ -33,22 +33,21 @@ import hashlib
 import importlib.util
 import json
 import os
-import plistlib
 import secrets
 import re
-import shlex
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
+
+from . import hostos
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/software-factory")).expanduser()
@@ -72,8 +71,7 @@ SERVICE_ENV = {"FACTORY_ENGINE_STATE", "FACTORY_ENGINE_HOME", "FACTORY_ENGINE_CO
 PROJECT = os.environ.get("FACTORY_ENGINE_PROJECT", "software-factory")  # Docker Compose project
 SNAPSHOT = ("engine", "runtime", "plugins/factory")  # what a build needs at run time
 COMMIT = "COMMIT"  # in each build: the commit it was snapshotted from (not an input of the Build ID)
-BOOTSTRAP_TRIES = 4  # launchd: bootstrap attempts after a bootout
-DESK_STOP_WAIT = 20.0  # seconds launchd may take to let the desk go
+DESK_STOP_WAIT = 20.0  # seconds the service manager may take to let the desk go
 LOCK_PATIENCE = 2.0  # seconds a deploy, start or stop waits for the deploy lock before it is refused
 SHUTDOWN_ALLOWANCE = 90  # seconds a stopping worker gets: 10 s graceful + 30 s agent kill grace + margin
 
@@ -114,7 +112,7 @@ def default_machine() -> str:
         name = got.stdout.strip() if got.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         pass
-    name = name or os.uname().nodename.split(".")[0]
+    name = name or hostos.hostname()
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40].strip("-")
     return slug or "machine"
 
@@ -460,7 +458,7 @@ def installed_builds() -> list[str]:
     return sorted(p.name for p in BUILDS.iterdir() if p.is_dir() and p.name != DESK)
 
 
-# ---- services (launchd on macOS, systemd user units on Linux): a worker per build, and the desk ------------------
+# ---- services: a worker per build, the desk and the fleet agent, kept up by this OS's service manager (hostos) -----
 
 def service_label(build: str) -> str:
     """A build's worker service. `desk` is not a build: its label is the desk's (DESK_LABEL)."""
@@ -469,25 +467,9 @@ def service_label(build: str) -> str:
     return f"{LABEL}.{build}"
 
 
-def _plist_for(label: str) -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
-
-
-def _unit_for(label: str) -> Path:
-    return Path.home() / ".config" / "systemd" / "user" / f"{label}.service"
-
-
-def _plist_path(build: str) -> Path:
-    return _plist_for(service_label(build))
-
-
-def _unit_path(build: str) -> Path:
-    return _unit_for(service_label(build))
-
-
 def service_env() -> dict:
-    """A service's environment: the agent CLIs, git, gh and caffeinate as the installing shell's PATH has them
-    (launchd's own PATH is bare), engine.toml's path, and the overrides of where the engine keeps its files."""
+    """A service's environment: the agent CLIs, git and gh as the installing shell's PATH has them (a service
+    manager's own PATH is bare), engine.toml's path, and the overrides of where the engine keeps its files."""
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "FACTORY_ENGINE_CONFIG": str(SETTINGS),
@@ -500,259 +482,98 @@ def worker_log(build: str) -> Path:
     return SHARE / "logs" / f"worker-{build}.log"
 
 
-def worker_service(build: str, build_dir: Path, python: Path) -> dict:
-    log = worker_log(build)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    return {
-        "Label": service_label(build),
-        "ProgramArguments": [str(python), "-m", "engine.worker", "--build-id", build],
-        "WorkingDirectory": str(build_dir),
-        "EnvironmentVariables": service_env(),
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "ThrottleInterval": 30,
-        "ExitTimeOut": SHUTDOWN_ALLOWANCE,  # the worker's graceful stop plus an agent group's kill grace
-        "ProcessType": "Standard",  # Background would throttle the agents and test suites the worker starts
-        "StandardOutPath": str(log),
-        "StandardErrorPath": str(log),
-    }
+def worker_service(build: str, build_dir: Path, python: Path) -> hostos.Service:
+    # The stop signal goes to the worker alone, which cancels its sessions and kills their groups itself; only what
+    # is left after the allowance is killed.
+    return hostos.Service(
+        label=service_label(build), description=f"software factory engine worker {build}",
+        argv=[str(python), "-m", "engine.worker", "--build-id", build], cwd=build_dir, log=worker_log(build),
+        env=service_env(), restart_delay=30, stop_timeout=SHUTDOWN_ALLOWANCE, stop_main_only=True,
+    )  # fmt: skip
 
 
-def desk_service(build_dir: Path, python: Path) -> dict:
+def desk_service(build_dir: Path, python: Path) -> hostos.Service:
     """The Factory Desk (`python -m engine.desk`) on the current build: one label whatever the build, the worker's
-    environment (so `gh` is found), restarted when it stops, its log in the state dir."""
-    log = state_dir() / "desk.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    return {
-        "Label": DESK_LABEL,
-        "ProgramArguments": [str(python), "-m", "engine.desk"],
-        "WorkingDirectory": str(build_dir),
-        "EnvironmentVariables": service_env(),
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "ThrottleInterval": 10,
-        "ProcessType": "Standard",
-        "StandardOutPath": str(log),
-        "StandardErrorPath": str(log),
-    }
-
-
-def _sd_quote(value: str) -> str:
-    """A systemd unit value: double-quoted, with backslash, quote and % escaped."""
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
-
-
-def systemd_unit(build: str, spec: dict) -> str:
-    # mixed: the stop signal goes to the worker alone, which cancels its sessions and kills their groups itself; only
-    # what is left after TimeoutStopSec is killed. (The default would SIGTERM the agents directly.)
-    return _systemd_unit(f"software factory engine worker {build}", spec,
-                         f"KillMode=mixed\nRestart=always\nRestartSec=30\nTimeoutStopSec={SHUTDOWN_ALLOWANCE}\n")
-
-
-def desk_unit(spec: dict) -> str:
-    # mixed, as the worker's: what the desk leaves behind is killed with it. The upgrade it starts is not in its
-    # control group: on systemd it runs as a transient unit of its own (engine/ops.py, systemd-run).
-    return _systemd_unit("software factory desk", spec, "KillMode=mixed\nRestart=always\nRestartSec=10\n")
-
-
-def _systemd_unit(description: str, spec: dict, policy: str) -> str:
-    env = " ".join(_sd_quote(f"{k}={v}") for k, v in spec["EnvironmentVariables"].items())
-    log = spec["StandardOutPath"].replace("%", "%%")
-    return (
-        f"[Unit]\nDescription={description}\n\n[Service]\n"
-        f"WorkingDirectory={_sd_quote(spec['WorkingDirectory'])}\nEnvironment={env}\n"
-        f"ExecStart={' '.join(_sd_quote(a) for a in spec['ProgramArguments'])}\n{policy}"
-        f"StandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n"
-    )
+    environment (so `gh` is found), restarted when it stops, its log in the state dir. What it leaves behind is
+    stopped with it; the upgrade it starts is not its child (hostos.spawn_detached)."""
+    return hostos.Service(
+        label=DESK_LABEL, description="software factory desk", argv=[str(python), "-m", "engine.desk"],
+        cwd=build_dir, log=state_dir() / "desk.log", env=service_env(), restart_delay=10, stop_main_only=True,
+    )  # fmt: skip
 
 
 AGENT_LABEL = f"{LABEL}.agent"  # a joined machine's factory agent (sfactory/agent.py): reports every minute
 
 
-def agent_service() -> dict:
-    """The factory agent on a joined machine: `factory fleet agent` from this checkout, restarted when it stops."""
-    log = state_dir() / "agent.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    return {"Label": AGENT_LABEL, "ProgramArguments": [str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"],
-            "WorkingDirectory": str(FACTORY), "EnvironmentVariables": service_env(), "RunAtLoad": True,
-            "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "ProcessType": "Background",
-            "StandardOutPath": str(log), "StandardErrorPath": str(log)}
+def agent_service() -> hostos.Service:
+    """The factory agent on a joined machine: `factory fleet agent` from this checkout, restarted when it fails."""
+    return hostos.Service(
+        label=AGENT_LABEL, description="software factory agent",
+        argv=[str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"], cwd=FACTORY, log=state_dir() / "agent.log",
+        env=service_env(), restart=hostos.Restart.ON_FAILURE, restart_delay=30, background=True,
+    )  # fmt: skip
+
+
+def _ran(argv: list[str]) -> tuple[int, str]:
+    """hostos's Runner through this module's one subprocess door (tests patch _run)."""
+    try:
+        proc = _run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, str(exc)
+    return proc.returncode, (proc.stderr or proc.stdout or "").strip()[-300:]
 
 
 def start_agent() -> str:
-    """Install and start the factory agent's service (launchd or systemd --user); what it is, in words."""
-    spec = agent_service()
-    if sys.platform == "darwin":
-        path = _plist_for(AGENT_LABEL)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(plistlib.dumps(spec))
-        error = _launchd_reload(AGENT_LABEL, path, 10)
-        if error:
-            raise SystemExit(f"factory fleet: the agent did not start: {error}")
-        return f"launchd {AGENT_LABEL}"
-    if shutil.which("systemctl"):
-        unit = _unit_for(AGENT_LABEL)
-        unit.parent.mkdir(parents=True, exist_ok=True)
-        unit.write_text(_systemd_unit("software factory agent", spec, "Restart=on-failure\nRestartSec=30\n"))
-        for step in (["daemon-reload"], ["enable", unit.name], ["restart", unit.name]):
-            proc = _run(["systemctl", "--user", *step], capture_output=True)
-            if proc.returncode:
-                why = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-300:]
-                return f"its service did not start (systemctl {step[0]}: {why}); run `factory fleet agent` yourself"
-        _linger()
-        return f"systemd {unit.name}"
-    return "no launchd or systemd here: run `factory fleet agent` yourself"
+    """Install and start the factory agent's service; what it is, in words."""
+    try:
+        return hostos.install(agent_service(), _ran) or f"{AGENT_LABEL} already runs"
+    except RuntimeError as exc:
+        return f"its service did not start ({exc}); run `factory fleet agent` yourself"
 
 
 def stop_agent() -> str:
     """Stop and remove the factory agent's service; what was done, in words."""
-    if sys.platform == "darwin":
-        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{AGENT_LABEL}"], capture_output=True)
-        _plist_for(AGENT_LABEL).unlink(missing_ok=True)
-        return f"stopped launchd {AGENT_LABEL}"
-    if shutil.which("systemctl"):
-        _run(["systemctl", "--user", "disable", "--now", f"{AGENT_LABEL}.service"], capture_output=True)
-        _unit_for(AGENT_LABEL).unlink(missing_ok=True)
-        return f"stopped systemd {AGENT_LABEL}.service"
-    return "no agent service here"
-
-
-def _linger() -> None:
-    # Without lingering, user services stop at logout; enabling it may need the admin's consent.
-    if _run(["loginctl", "enable-linger"], capture_output=True).returncode:
-        print("factory engine: run `loginctl enable-linger` (may need sudo) so the engine keeps running after logout")
-
-
-def _launchd_reload(label: str, path: Path, stop_wait: float) -> str:
-    """Boot the job out, wait (at most `stop_wait` s) until launchd no longer has it, then bootstrap the plist, a few
-    tries: bootout returns before the job is gone, and a bootstrap meanwhile fails ("5: Input/output error").
-    "" when it is loaded, else why not, in words."""
-    domain = f"gui/{os.getuid()}"
-    _run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
-    deadline = time.monotonic() + stop_wait
-    while _label_present(label):
-        if time.monotonic() >= deadline:
-            return f"launchd still had {label} {stop_wait:.0f} s after it was told to stop"
-        time.sleep(0.5)
-    error = ""
-    for attempt in range(BOOTSTRAP_TRIES):
-        proc = _run(["launchctl", "bootstrap", domain, str(path)], capture_output=True)
-        if proc.returncode == 0:
-            return ""
-        lines = (proc.stderr or proc.stdout or "").strip().splitlines()
-        error = lines[-1] if lines else f"exit {proc.returncode}"
-        if attempt + 1 < BOOTSTRAP_TRIES:
-            time.sleep(1 + attempt)
-    return f"launchd could not start {label} ({error})"
+    return hostos.remove(AGENT_LABEL, _ran)
 
 
 def start_worker(build: str, build_dir: Path, python: Path) -> str:
-    spec = worker_service(build, build_dir, python)
-    if sys.platform == "darwin":
-        path = _plist_path(build)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(plistlib.dumps(spec))
-        error = _launchd_reload(spec["Label"], path, SHUTDOWN_ALLOWANCE + 10)
-        if error:
-            raise SystemExit(f"factory engine: the worker for build {build} did not start: {error}")
-        return f"launchd {spec['Label']}"
-    if shutil.which("systemctl"):
-        unit = _unit_path(build)
-        unit.parent.mkdir(parents=True, exist_ok=True)
-        unit.write_text(systemd_unit(build, spec))
-        _run(["systemctl", "--user", "daemon-reload"], check=True)
-        _run(["systemctl", "--user", "enable", "--now", unit.name], check=True)
-        _linger()
-        return f"systemd {unit.name}"
-    raise SystemExit("factory engine: no launchd or systemd here; run the worker yourself: "
-                     + " ".join(spec["ProgramArguments"]))
+    try:
+        return hostos.install(worker_service(build, build_dir, python), _ran, stop_wait=SHUTDOWN_ALLOWANCE + 10) or ""
+    except RuntimeError as exc:
+        raise SystemExit(f"factory engine: the worker for build {build} did not start: {exc}") from None
 
 
 def stop_worker(build: str) -> None:
-    label = service_label(build)  # never the desk's
-    if sys.platform == "darwin":
-        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True)
-        _plist_for(label).unlink(missing_ok=True)
-    elif shutil.which("systemctl"):
-        _run(["systemctl", "--user", "disable", "--now", f"{label}.service"], capture_output=True)
-        _unit_for(label).unlink(missing_ok=True)
+    hostos.remove(service_label(build), _ran)  # never the desk's
 
 
 def start_desk(build: str) -> str | None:
     """(Re)start the desk on `build` when its service is missing or differs (a new build, a new PATH); None when it
-    already runs exactly that. The upgrade the desk starts calls this too; it is not the desk's child (its own
-    session on macOS, its own unit on systemd), so the restart does not stop it. Never raises over the service
-    manager: a desk that did not start is said in words, and the deploy goes on (retire, reconcile)."""
+    already runs exactly that. The upgrade the desk starts calls this too; it is not the desk's child, so the restart
+    does not stop it. Never raises over the service manager: a desk that did not start is said in words, and the
+    deploy goes on (retire, reconcile)."""
     build_dir = BUILDS / build
-    spec = desk_service(build_dir, build_dir / ".venv" / "bin" / "python")
-    if sys.platform == "darwin":
-        path, text = _plist_for(DESK_LABEL), plistlib.dumps(spec)
-        if path.is_file() and path.read_bytes() == text and _label_present(DESK_LABEL):
-            return None
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(text)
-        error = _launchd_reload(DESK_LABEL, path, DESK_STOP_WAIT)
-        if error:
-            return f"did not start on build {build}: {error}; `factory engine start` tries again"
-        return f"launchd {DESK_LABEL} on build {build}"
-    if shutil.which("systemctl"):
-        unit, text = _unit_for(DESK_LABEL), desk_unit(spec)
-        if unit.is_file() and unit.read_text() == text and _label_present(DESK_LABEL):
-            return None
-        unit.parent.mkdir(parents=True, exist_ok=True)
-        unit.write_text(text)
-        for step in (["daemon-reload"], ["enable", unit.name], ["restart", unit.name]):
-            proc = _run(["systemctl", "--user", *step], capture_output=True)
-            if proc.returncode:
-                why = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-300:]
-                return f"did not start on build {build}: systemctl {step[0]} failed ({why}); `factory engine start` tries again"
-        _linger()
-        return f"systemd {unit.name} on build {build}"
-    print("factory engine: no launchd or systemd here; run the desk yourself: " + " ".join(spec["ProgramArguments"]))
-    return None
+    svc = desk_service(build_dir, build_dir / ".venv" / "bin" / "python")
+    try:
+        how = hostos.install(svc, _ran, stop_wait=DESK_STOP_WAIT, unchanged_ok=True)
+    except RuntimeError as exc:
+        return f"did not start on build {build}: {exc}; `factory engine start` tries again"
+    return f"{how} on build {build}" if how else None
 
 
 def stop_desk() -> None:
-    if sys.platform == "darwin":
-        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{DESK_LABEL}"], capture_output=True)
-        _plist_for(DESK_LABEL).unlink(missing_ok=True)
-    elif shutil.which("systemctl"):
-        _run(["systemctl", "--user", "disable", "--now", f"{DESK_LABEL}.service"], capture_output=True)
-        _unit_for(DESK_LABEL).unlink(missing_ok=True)
+    hostos.remove(DESK_LABEL, _ran)
 
 
 def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path) -> str:
     """Run `argv` so that it outlives whoever started it, even when that is a service being restarted (the desk
-    starts the upgrade that restarts the desk), with stdin closed and its output appended to `log`. Returns how, in
-    words; RuntimeError with the reason when it could not start.
-
-    - systemd: a transient user unit of its own (`systemd-run --user --unit <name> --collect`), outside the starter's
-      control group, so stopping the starter's unit (KillMode=mixed) never reaches it.
-    - launchd and elsewhere: a session of its own (start_new_session), outside the starter's process group, which is
-      what launchd stops with a job.
-    """
-    if sys.platform != "darwin" and shutil.which("systemd-run"):
-        target = str(log).replace("%", "%%")
-        cmd = ["systemd-run", "--user", f"--unit={name}", "--collect", "--quiet", f"--working-directory={cwd}",
-               "-p", f"StandardOutput=append:{target}", "-p", f"StandardError=append:{target}",
-               *[f"--setenv={k}={v}" for k, v in service_env().items()], "--", *argv]
-        proc = _run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-        if proc.returncode:
-            raise RuntimeError(f"systemd-run failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
-        return f"systemd unit {name}"
-    with open(log, "a") as out:
-        child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                 start_new_session=True, close_fds=True)
-    # Reaped by a thread while this process lives; once it is gone (a restarted desk), init reaps it.
-    threading.Thread(target=child.wait, name=f"reap-{name}", daemon=True).start()
-    return f"its own session (pid {child.pid})"
+    starts the upgrade that restarts the desk), with the services' environment (hostos.spawn_detached)."""
+    return hostos.spawn_detached(name, argv, cwd, log, service_env(), _ran)
 
 
 def _label_present(label: str) -> bool:
-    """Loaded (launchd) or running (systemd)."""
-    if sys.platform == "darwin":
-        return _run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True).returncode == 0
-    return _run(["systemctl", "--user", "is-active", "--quiet", f"{label}.service"], capture_output=True).returncode == 0
+    """Loaded and running in this OS's service manager."""
+    return hostos.running(label, _ran)
 
 
 # ---- commands -----------------------------------------------------------------------------------------------------
@@ -796,9 +617,7 @@ def deploy() -> list[str]:
 
 
 def _service_present(build: str) -> bool:
-    if sys.platform == "darwin":
-        return _run(["launchctl", "print", f"gui/{os.getuid()}/{service_label(build)}"], capture_output=True).returncode == 0
-    return _unit_path(build).is_file()
+    return hostos.running(service_label(build), _ran)
 
 
 def retire(python: Path, keep: str, wait: bool = True) -> list[str]:
@@ -851,17 +670,7 @@ def _build_stores(build: str):
 
 def _service_env(label: str) -> dict[str, str]:
     """The environment an installed engine service runs with, from its service file ({} when it can't be read)."""
-    try:
-        if sys.platform == "darwin":
-            env = plistlib.loads(_plist_for(label).read_bytes()).get("EnvironmentVariables", {})
-            return {str(k): str(v) for k, v in env.items()}
-        for line in _unit_for(label).read_text().splitlines():
-            if line.startswith("Environment="):
-                pairs = shlex.split(line.removeprefix("Environment=").replace("%%", "%"))
-                return dict(p.partition("=")[::2] for p in pairs)
-    except (OSError, ValueError, plistlib.InvalidFileException):
-        pass
-    return {}
+    return hostos.service_env(label)
 
 
 def prune_stores(keep: str) -> list[str]:
@@ -1060,20 +869,11 @@ def unsaved_worktrees() -> list[str]:
 
 def _engine_labels() -> list[str]:
     """Every engine service installed here (workers of any build, the desk, the agent), from the service files."""
-    if sys.platform == "darwin":
-        files = _plist_for(LABEL).parent.glob(f"{LABEL}.*.plist")
-        return sorted(f.name[: -len(".plist")] for f in files)
-    files = _unit_for(LABEL).parent.glob(f"{LABEL}.*.service")
-    return sorted(f.name[: -len(".service")] for f in files)
+    return hostos.installed(f"{LABEL}.")
 
 
 def _remove_service(label: str) -> None:
-    if sys.platform == "darwin":
-        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True)
-        _plist_for(label).unlink(missing_ok=True)
-    elif shutil.which("systemctl"):
-        _run(["systemctl", "--user", "disable", "--now", f"{label}.service"], capture_output=True)
-        _unit_for(label).unlink(missing_ok=True)
+    hostos.remove(label, _ran)
 
 
 def _uninstall_plan() -> list[tuple[str, Path | None]]:

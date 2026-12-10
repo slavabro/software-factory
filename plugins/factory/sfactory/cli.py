@@ -14,6 +14,8 @@
                                            `exists QUERY`, which run the repo's [tasks] new / exists
     factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
+    factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
+    factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
     factory step open-pr [--branch B] [--title T] [--body-file F] [--draft]
                                            push the branch and open its PR (or update the open one); the body is the
                                            run's record unless given. A flow's Open the PR step
@@ -296,6 +298,14 @@ def main(argv: list[str] | None = None) -> int:
         from .machine import cli as machine_cli
 
         return machine_cli.main(argv[1:])
+    if argv[:1] == ["notify"]:  # this machine's desktop: a notification where it can show one, else printed
+        from . import hostos
+
+        if len(argv) != 3:
+            print("usage: factory notify TITLE MESSAGE", file=sys.stderr)
+            return 2
+        hostos.notify(argv[1], argv[2])
+        return 0
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend
         from . import cost
 
@@ -312,6 +322,8 @@ def main(argv: list[str] | None = None) -> int:
     dp.add_argument("--json", action="store_true")
     dp.add_argument("--base", type=Path, help="directory the tool ran in (default: repo root)")
     spc = sub.add_parser("spec").add_subparsers(dest="action", required=True).add_parser("check")
+    osc = sub.add_parser("os", help="OS-specific code only where [os] owners says: factory os check").add_subparsers(
+        dest="action", required=True).add_parser("check")
     dc = sub.add_parser("doc").add_subparsers(dest="action", required=True).add_parser("check")
     dc.add_argument("document", nargs="?", type=Path)
     dc.add_argument("--template", default="", help="a template's name, or its file")
@@ -357,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("capability")
     rn.add_argument("--dry-run", action="store_true")
     rn.add_argument("--keep", action="store_true", help="keep the worktree even if nothing was pushed")
-    for p in (sc, dp, rn, spc, es, eh, dc, so, sr, sa, bf, ib):
+    for p in (sc, dp, rn, spc, osc, es, eh, dc, so, sr, sa, bf, ib):
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
@@ -395,6 +407,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "doc":
         return doc_check(cfg, args.document, args.template)
+    if args.cmd == "os":
+        from . import oscheck
+
+        return oscheck.check(cfg.root, cfg.os)
     if args.cmd == "step":
         return step(cfg, args)
     if args.cmd == "brief":

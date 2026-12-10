@@ -1,0 +1,412 @@
+"""The one place the factory knows which OS it runs on (CLAUDE.md, Portable). Everything that differs between
+operating systems is here, once per OS, behind one interface; every other module asks this one and never names an
+OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/oscheck.py, `[os]` in .factory.toml).
+
+- Services: a long-running job kept up by this machine's own service manager (`ServiceManager`: launchd on macOS,
+  systemd user units on Linux), written, started, stopped, found and read back the same way on each.
+- Running a command detached, so it outlives whoever started it (a service restarting itself).
+- Keeping the machine awake while a process runs; this machine's system and memory; a desktop notification;
+  opening a file or a link.
+
+A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `NOTIFIERS`, `MEMORY`), with its contract
+test in tests/test_hostos.py; nothing else changes.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import plistlib
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Callable, Protocol
+
+PLATFORM = sys.platform  # the one read of it
+
+Runner = Callable[[list[str]], tuple[int, str]]  # argv -> (exit code, its output's last words)
+
+
+def _home() -> Path:
+    """Where a user's service files go from (tests point it at a temp dir)."""
+    return Path.home()
+
+
+def run_here(argv: list[str]) -> tuple[int, str]:
+    """A Runner on this machine: never raises; a missing program reads as exit 127."""
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, str(exc)
+    return proc.returncode, (proc.stderr or proc.stdout or "").strip()[-300:]
+
+
+# ---- services -------------------------------------------------------------------------------------------------------
+
+class Restart(Enum):
+    ALWAYS = "always"  # brought back whenever it stops
+    ON_FAILURE = "on-failure"  # brought back only when it fails
+
+
+@dataclass(frozen=True)
+class Service:
+    """A long-running job, in words no service manager owns."""
+
+    label: str  # its name in the service manager, e.g. com.software-factory.engine.desk
+    description: str
+    argv: list[str]
+    cwd: Path
+    log: Path  # stdout and stderr, appended
+    env: dict[str, str] = field(default_factory=dict)
+    restart: Restart = Restart.ALWAYS
+    restart_delay: int = 10  # seconds before it is brought back
+    stop_timeout: int | None = None  # seconds it gets to stop before it is killed (None: the manager's default)
+    stop_main_only: bool = False  # the stop signal reaches the main process alone, which stops its children itself
+    background: bool = False  # a low-priority helper the OS may throttle
+
+
+class ServiceManager(Protocol):
+    """One OS's service manager. Files are written under `folder(home)`; a Runner runs its commands."""
+
+    name: str
+    suffixes: tuple[str, ...]  # its files' suffixes (a label's files are <label><suffix>)
+
+    def folder(self, home: Path) -> Path: ...
+
+    def render(self, svc: Service) -> dict[str, bytes]: ...  # file name -> content
+
+    def start(self, label: str, folder: Path, run: Runner, stop_wait: float) -> str: ...  # "" when up, else why
+
+    def stop_commands(self, label: str, suffix: str) -> list[list[str]]: ...  # stop the job of one of its files
+
+    def after_stop(self) -> list[list[str]]: ...  # once, after one or more were stopped
+
+    def running(self, label: str, run: Runner) -> bool: ...
+
+    def env(self, label: str, folder: Path) -> dict[str, str]: ...  # what an installed one runs with ({}: unread)
+
+    def keep_after_logout(self, run: Runner) -> str: ...  # "" when its services outlive the login, else what to do
+
+    def detached(self, name: str, argv: list[str], cwd: Path, log: Path, env: dict[str, str],
+                 run: Runner) -> str | None: ...  # how, in words; None: run it in a session of its own
+
+
+def _domain() -> str:
+    return f"gui/{os.getuid()}"
+
+
+class Launchd:
+    """macOS: a user LaunchAgent per service."""
+
+    name = "launchd"
+    suffixes = (".plist",)
+    bootstrap_tries = 4  # bootstrap attempts after a bootout
+
+    def folder(self, home: Path) -> Path:
+        return home / "Library" / "LaunchAgents"
+
+    def render(self, svc: Service) -> dict[str, bytes]:
+        spec: dict = {
+            "Label": svc.label, "ProgramArguments": list(svc.argv), "WorkingDirectory": str(svc.cwd),
+            # launchd starts with a bare PATH: the service gets the installing shell's
+            "EnvironmentVariables": dict(svc.env), "RunAtLoad": True,
+            "KeepAlive": True if svc.restart is Restart.ALWAYS else {"SuccessfulExit": False},
+            "ThrottleInterval": svc.restart_delay,
+            # Background would throttle the agents and test suites a worker starts
+            "ProcessType": "Background" if svc.background else "Standard",
+            "StandardOutPath": str(svc.log), "StandardErrorPath": str(svc.log),
+        }  # fmt: skip
+        if svc.stop_timeout is not None:
+            spec["ExitTimeOut"] = svc.stop_timeout
+        return {f"{svc.label}.plist": plistlib.dumps(spec)}
+
+    def start(self, label: str, folder: Path, run: Runner, stop_wait: float) -> str:
+        """Boot the job out, wait (at most `stop_wait` s) until launchd no longer has it, then bootstrap it, a few
+        tries: bootout returns before the job is gone, and a bootstrap meanwhile fails ("5: Input/output error")."""
+        run(["launchctl", "bootout", f"{_domain()}/{label}"])
+        deadline = time.monotonic() + stop_wait
+        while self.running(label, run):
+            if time.monotonic() >= deadline:
+                return f"launchd still had {label} {stop_wait:.0f} s after it was told to stop"
+            time.sleep(0.5)
+        error = ""
+        for attempt in range(self.bootstrap_tries):
+            code, said = run(["launchctl", "bootstrap", _domain(), str(folder / f"{label}.plist")])
+            if code == 0:
+                return ""
+            error = said.splitlines()[-1] if said else f"exit {code}"
+            if attempt + 1 < self.bootstrap_tries:
+                time.sleep(1 + attempt)
+        return f"launchd could not start {label} ({error})"
+
+    def stop_commands(self, label: str, suffix: str) -> list[list[str]]:
+        return [["launchctl", "bootout", f"{_domain()}/{label}"]]
+
+    def after_stop(self) -> list[list[str]]:
+        return []
+
+    def running(self, label: str, run: Runner) -> bool:
+        return run(["launchctl", "print", f"{_domain()}/{label}"])[0] == 0
+
+    def env(self, label: str, folder: Path) -> dict[str, str]:
+        try:
+            env = plistlib.loads((folder / f"{label}.plist").read_bytes()).get("EnvironmentVariables", {})
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            return {}
+        return {str(k): str(v) for k, v in env.items()}
+
+    def keep_after_logout(self, run: Runner) -> str:
+        return ""  # a LaunchAgent runs while its user is logged in; the factory's machines stay logged in
+
+    def detached(self, name: str, argv: list[str], cwd: Path, log: Path, env: dict[str, str],
+                 run: Runner) -> str | None:
+        return None  # a session of its own is outside the process group launchd stops with a job
+
+
+def _sd_quote(value: str) -> str:
+    """A systemd unit value: double-quoted, with backslash, quote and % escaped."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+
+
+class Systemd:
+    """Linux: a systemd user unit per service, kept running after logout by lingering."""
+
+    name = "systemd"
+    suffixes = (".service", ".timer")
+
+    def folder(self, home: Path) -> Path:
+        return home / ".config" / "systemd" / "user"
+
+    def render(self, svc: Service) -> dict[str, bytes]:
+        env = " ".join(_sd_quote(f"{k}={v}") for k, v in svc.env.items())
+        log = str(svc.log).replace("%", "%%")
+        policy = f"Restart={svc.restart.value}\nRestartSec={svc.restart_delay}\n"
+        if svc.stop_main_only:  # the stop signal to the main process alone; what is left after the timeout is killed
+            policy = "KillMode=mixed\n" + policy
+        if svc.stop_timeout is not None:
+            policy += f"TimeoutStopSec={svc.stop_timeout}\n"
+        if svc.background:
+            policy += "Nice=10\n"
+        unit = (
+            f"[Unit]\nDescription={svc.description}\n\n[Service]\n"
+            f"WorkingDirectory={_sd_quote(str(svc.cwd))}\n" + (f"Environment={env}\n" if env else "")
+            + f"ExecStart={' '.join(_sd_quote(a) for a in svc.argv)}\n{policy}"
+            f"StandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n"
+        )
+        return {f"{svc.label}.service": unit.encode()}
+
+    def start(self, label: str, folder: Path, run: Runner, stop_wait: float) -> str:
+        for step in (["daemon-reload"], ["enable", f"{label}.service"], ["restart", f"{label}.service"]):
+            code, said = run(["systemctl", "--user", *step])
+            if code:
+                return f"systemctl {step[0]} failed ({said or f'exit {code}'})"
+        return ""
+
+    def stop_commands(self, label: str, suffix: str) -> list[list[str]]:
+        return [["systemctl", "--user", "disable", "--now", f"{label}{suffix}"]]
+
+    def after_stop(self) -> list[list[str]]:
+        return [["systemctl", "--user", "daemon-reload"]]
+
+    def running(self, label: str, run: Runner) -> bool:
+        return run(["systemctl", "--user", "is-active", "--quiet", f"{label}.service"])[0] == 0
+
+    def env(self, label: str, folder: Path) -> dict[str, str]:
+        try:
+            for line in (folder / f"{label}.service").read_text().splitlines():
+                if line.startswith("Environment="):
+                    pairs = shlex.split(line.removeprefix("Environment=").replace("%%", "%"))
+                    return dict(p.partition("=")[::2] for p in pairs)
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def keep_after_logout(self, run: Runner) -> str:
+        code, _ = run(["sh", "-c", 'loginctl show-user "$USER" -p Linger | grep -q =yes || loginctl enable-linger'])
+        return "" if code == 0 else "run `sudo loginctl enable-linger $USER` so the services keep running after logout"
+
+    def detached(self, name: str, argv: list[str], cwd: Path, log: Path, env: dict[str, str],
+                 run: Runner) -> str | None:
+        """A transient user unit of its own, outside the starter's control group, so stopping the starter's unit
+        (KillMode=mixed) never reaches it."""
+        target = str(log).replace("%", "%%")
+        code, said = run(["systemd-run", "--user", f"--unit={name}", "--collect", "--quiet",
+                          f"--working-directory={cwd}", "-p", f"StandardOutput=append:{target}",
+                          "-p", f"StandardError=append:{target}", *[f"--setenv={k}={v}" for k, v in env.items()],
+                          "--", *argv])  # fmt: skip
+        if code:
+            raise RuntimeError(f"systemd-run failed: {said}")
+        return f"systemd unit {name}"
+
+
+MANAGERS: dict[str, ServiceManager] = {"darwin": Launchd(), "linux": Systemd()}
+_NEEDS = {"launchd": "launchctl", "systemd": "systemctl"}
+
+
+def manager() -> ServiceManager | None:
+    """This OS's service manager; None where it has none the factory knows, or it is not installed."""
+    found = MANAGERS.get(PLATFORM)
+    return found if found is not None and shutil.which(_NEEDS[found.name]) else None
+
+
+def install(svc: Service, run: Runner = run_here, *, home: Path | None = None, stop_wait: float = 10,
+            unchanged_ok: bool = False) -> str | None:
+    """Write `svc`'s files and (re)start it. Returns how it runs, in words; None when `unchanged_ok` and it already
+    runs exactly this. Raises RuntimeError with the reason when it could not start."""
+    sm = manager()
+    if sm is None:
+        raise RuntimeError(f"no service manager the factory knows on {PLATFORM}; run it yourself: "
+                           + " ".join(svc.argv))
+    folder = sm.folder(home or _home())
+    files = sm.render(svc)
+    if unchanged_ok and all((folder / n).is_file() and (folder / n).read_bytes() == c for n, c in files.items()) \
+            and sm.running(svc.label, run):
+        return None
+    svc.log.parent.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, content in files.items():
+        (folder / name).write_bytes(content)
+    error = sm.start(svc.label, folder, run, stop_wait)
+    if error:
+        raise RuntimeError(error)
+    lingering = sm.keep_after_logout(run)
+    if lingering:
+        print(f"factory: {lingering}", file=sys.stderr)
+    return f"{sm.name} {svc.label}"
+
+
+def remove(label: str, run: Runner = run_here, *, home: Path | None = None) -> str:
+    """Stop `label` and delete its files; what was done, in words."""
+    sm = manager()
+    if sm is None:
+        return "no service manager here"
+    folder = sm.folder(home or _home())
+    for i, suffix in enumerate(sm.suffixes):
+        if i == 0 or (folder / f"{label}{suffix}").exists():  # its main file's job is stopped even when the file is gone
+            for cmd in sm.stop_commands(label, suffix):
+                run(cmd)
+        (folder / f"{label}{suffix}").unlink(missing_ok=True)
+    for cmd in sm.after_stop():
+        run(cmd)
+    return f"stopped {sm.name} {label}"
+
+
+def running(label: str, run: Runner = run_here) -> bool:
+    sm = manager()
+    return sm is not None and sm.running(label, run)
+
+
+def installed(prefix: str, home: Path | None = None) -> list[str]:
+    """The labels of every installed service whose label starts with `prefix`, from their files."""
+    sm = manager()
+    if sm is None:
+        return []
+    folder = sm.folder(home or _home())
+    found = {p.name[: -len(p.suffix)] for s in sm.suffixes for p in folder.glob(f"{prefix}*{s}")}
+    return sorted(found)
+
+
+def service_env(label: str, home: Path | None = None) -> dict[str, str]:
+    sm = manager()
+    return sm.env(label, sm.folder(home or _home())) if sm else {}
+
+
+def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[str, str],
+                   run: Runner = run_here) -> str:
+    """Run `argv` so that it outlives whoever started it, even a service being restarted, with stdin closed and its
+    output appended to `log`. Returns how, in words; RuntimeError with the reason when it could not start."""
+    sm = manager()
+    how = sm.detached(name, argv, cwd, log, env, run) if sm else None
+    if how is not None:
+        return how
+    with open(log, "a") as out:
+        child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                 start_new_session=True, close_fds=True, env={**os.environ, **env})
+    # Reaped by a thread while this process lives; once it is gone (a restarted desk), init reaps it.
+    threading.Thread(target=child.wait, name=f"reap-{name}", daemon=True).start()
+    return f"its own session (pid {child.pid})"
+
+
+# ---- the machine ----------------------------------------------------------------------------------------------------
+
+KEEP_AWAKE: dict[str, Callable[[int], list[str]]] = {  # pid -> a command that holds off idle sleep while it lives
+    "darwin": lambda pid: ["caffeinate", "-i", "-w", str(pid)],
+    "linux": lambda pid: ["systemd-inhibit", "--what=idle:sleep", "--who=software-factory", "--why=agent session",
+                          "tail", f"--pid={pid}", "-f", "/dev/null"],
+}
+
+
+def keep_awake(pid: int) -> subprocess.Popen[bytes] | None:
+    """Hold off idle sleep while `pid` lives; None where this OS has no way here."""
+    make = KEEP_AWAKE.get(PLATFORM)
+    cmd = make(pid) if make else None
+    if not cmd or not shutil.which(cmd[0]):
+        return None
+    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _meminfo() -> int | None:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) * 1024
+    return None
+
+
+def _sysctl() -> int | None:
+    out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=2)
+    return int(out.stdout.strip()) if out.returncode == 0 else None
+
+
+MEMORY: dict[str, Callable[[], int | None]] = {"darwin": _sysctl, "linux": _meminfo}
+
+
+def memory_bytes() -> int | None:
+    try:
+        read = MEMORY.get(PLATFORM)
+        return read() if read else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def system() -> str:
+    """This machine's OS and release, in words (`Darwin 25.6.0`, `Linux 6.8.0`)."""
+    return f"{platform.system()} {platform.release()}"
+
+
+def hostname() -> str:
+    """This machine's short name."""
+    return platform.node().split(".")[0]
+
+
+def _osascript(title: str, message: str) -> list[str]:
+    quote = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')  # noqa: E731
+    return ["osascript", "-e", f'display notification "{quote(message)}" with title "{quote(title)}"']
+
+
+NOTIFIERS: dict[str, Callable[[str, str], list[str]]] = {  # (title, message) -> a desktop notification
+    "darwin": _osascript,
+    "linux": lambda title, message: ["notify-send", title, message],
+}
+
+
+def notify(title: str, message: str, run: Runner = run_here) -> bool:
+    """A desktop notification where this machine can show one (True); else it is printed (False)."""
+    make = NOTIFIERS.get(PLATFORM)
+    cmd = make(title, message) if make else None
+    if cmd and shutil.which(cmd[0]) and run(cmd)[0] == 0:
+        return True
+    print(f"{title}: {message}")
+    return False
+
+
+def open_target(target: str) -> bool:
+    """Open a link or a file in this machine's own app for it (the stdlib knows each OS's way)."""
+    path = Path(target)
+    return webbrowser.open(path.resolve().as_uri() if path.exists() else target)

@@ -11,7 +11,7 @@
     kind = "bitwarden"
 
     [machine.tools.docker]           # how a tool is found and installed, over the factory's (tools.toml)
-    brew = "brew install colima docker && colima start"
+    default = "<the install command>"
 
     [machine.production.stack]       # one table per piece; `kind` picks the factory's code for it
     kind = "compose"

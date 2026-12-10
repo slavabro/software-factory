@@ -1,0 +1,123 @@
+"""sfactory/hostos.py: the one owner of what differs between operating systems. Every OS it knows passes the same
+contract (a service written, started, read back, stopped; a notification; keeping awake; memory), so a new OS is one
+entry in each table and nothing else changes."""
+
+from __future__ import annotations
+
+import io
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+
+from sfactory import hostos  # noqa: E402
+
+SVC = hostos.Service(
+    label="com.example.job", description="an example job", argv=["/opt/my tools/run", "--x", "50%"],
+    cwd=Path("/srv/my job"), log=Path("/tmp/job %d.log"), env={"PATH": "/usr/bin", "A": 'quote " and space'},
+    restart=hostos.Restart.ON_FAILURE, restart_delay=7, stop_timeout=40, stop_main_only=True,
+)  # fmt: skip
+
+
+class Recorded:
+    def __init__(self, codes=None):
+        self.calls, self.codes = [], codes or {}
+
+    def __call__(self, argv):
+        self.calls.append(argv)
+        for prefix, code in self.codes.items():
+            if tuple(argv[: len(prefix)]) == prefix:
+                return code, "said no"
+        return 0, ""
+
+
+class EveryOsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_every_os_is_in_every_table(self):
+        oses = set(hostos.MANAGERS)
+        for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY):
+            self.assertEqual(set(table), oses)
+
+    def test_a_service_is_written_under_its_label_and_read_back(self):
+        for os_name, sm in hostos.MANAGERS.items():
+            with self.subTest(os_name):
+                files = sm.render(SVC)
+                self.assertTrue(files)
+                for name in files:
+                    self.assertTrue(name.startswith(SVC.label) and Path(name).suffix in sm.suffixes, name)
+                folder = sm.folder(self.tmp / os_name)
+                folder.mkdir(parents=True)
+                for name, content in files.items():
+                    (folder / name).write_bytes(content)
+                self.assertEqual(sm.env(SVC.label, folder), SVC.env)  # what it runs with, read back exactly
+                self.assertEqual(sm.env("com.example.none", folder), {})
+
+    def test_start_says_why_it_failed_and_stop_reaches_each_of_its_files(self):
+        for os_name, sm in hostos.MANAGERS.items():
+            with self.subTest(os_name), mock.patch.object(hostos.time, "sleep", lambda s: None):
+                gone = Recorded({("launchctl", "print"): 113})
+                self.assertEqual(sm.start(SVC.label, self.tmp, gone, 1), "")
+                failing = Recorded({("launchctl", "print"): 113, ("launchctl", "bootstrap"): 5,
+                                    ("systemctl", "--user", "restart"): 1})  # fmt: skip
+                self.assertIn("said no", sm.start(SVC.label, self.tmp, failing, 1))
+                for suffix in sm.suffixes:
+                    self.assertTrue(any(SVC.label in " ".join(c) for c in sm.stop_commands(SVC.label, suffix)))
+
+    def test_install_writes_starts_and_leaves_an_unchanged_one_alone(self):
+        for os_name, sm in hostos.MANAGERS.items():
+            with self.subTest(os_name), mock.patch.object(hostos, "PLATFORM", os_name), \
+                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t), \
+                    mock.patch.object(hostos, "_home", lambda: self.tmp / os_name), \
+                    mock.patch.object(hostos.time, "sleep", lambda s: None):
+                run = Recorded({("launchctl", "print"): 113})
+                svc = hostos.Service("com.example.x", "x", ["x"], self.tmp, self.tmp / "logs" / "x.log")
+                self.assertEqual(hostos.install(svc, run), f"{sm.name} com.example.x")
+                self.assertTrue(hostos.installed("com.example."))
+                running = Recorded()
+                self.assertIsNone(hostos.install(svc, running, unchanged_ok=True))
+                self.assertEqual(hostos.remove("com.example.x", Recorded()), f"stopped {sm.name} com.example.x")
+                self.assertEqual(hostos.installed("com.example."), [])
+
+    def test_an_os_it_does_not_know_says_so_in_words(self):
+        with mock.patch.object(hostos, "PLATFORM", "plan9"):
+            self.assertIsNone(hostos.manager())
+            with self.assertRaises(RuntimeError) as caught:
+                hostos.install(SVC, Recorded())
+            self.assertIn("plan9", str(caught.exception))
+            self.assertIsNone(hostos.keep_awake(1))
+            self.assertIsNone(hostos.memory_bytes())
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertFalse(hostos.notify("Title", "words"))
+            self.assertEqual(out.getvalue().strip(), "Title: words")
+
+    def test_a_notification_runs_this_os_tool_or_is_printed(self):
+        for os_name in hostos.NOTIFIERS:
+            with self.subTest(os_name), mock.patch.object(hostos, "PLATFORM", os_name), \
+                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t):
+                run = Recorded()
+                self.assertTrue(hostos.notify('A "title"', "done", run))
+                (call,) = run.calls
+                self.assertEqual(call, hostos.NOTIFIERS[os_name]('A "title"', "done"))
+                self.assertIn("done", " ".join(call))
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertFalse(hostos.notify("T", "m", Recorded({(call[0],): 1})))  # it failed: printed
+                self.assertIn("T: m", out.getvalue())
+
+    def test_this_machine_reads_its_own_size_and_name(self):
+        self.assertTrue(hostos.system())
+        self.assertTrue(hostos.hostname())
+        if hostos.PLATFORM in hostos.MEMORY:
+            self.assertGreater(hostos.memory_bytes() or 0, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

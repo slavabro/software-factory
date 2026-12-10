@@ -24,6 +24,7 @@ jobs:
       - run: python3 -m unittest discover -s tests -v
       - run: PYTHONPATH=plugins/factory python3 -m skillcheck . --strict --format github
       - run: PYTHONPATH=plugins/factory python3 -m sfactory ci check
+      - run: PYTHONPATH=plugins/factory python3 -m sfactory os check
   runtime:
     name: Runtime (Temporal core)
     needs: runner

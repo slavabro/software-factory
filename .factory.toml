@@ -30,3 +30,15 @@ record = "factory-engine"
 order = ["production"]
 
 [deploy.environments.production]   # one instance: the engine, on the machine it is installed on (computed)
+
+# What differs between operating systems lives in one place (sfactory/hostos.py); `factory os check` fails CI on any
+# other file that names an OS, its service or package manager, or one of its desktop tools (docs/factory-toml.md#os).
+[os]
+owners = ["plugins/factory/sfactory/hostos.py"]
+
+[os.exempt]
+"plugins/factory/sfactory/machine/tools.toml" = "the tool catalog: each OS's package managers, as data"
+"plugins/factory/sfactory/oscheck.py" = "the check itself names what it looks for"
+"tests/**" = "tests run each OS's path through stand-ins (the owner's contract tests are tests/test_hostos.py)"
+"docs/**" = "docs may say how each OS does it"
+"*.md" = "docs and skills may say how each OS does it"
