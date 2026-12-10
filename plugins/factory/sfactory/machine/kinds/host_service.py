@@ -1,16 +1,16 @@
-"""`host-service`: jobs a project installed in this machine's service manager: launchd agents on macOS, systemd user
-units on Linux. Teardown keeps a copy of each job's file with the part's backups, then stops the job and deletes
+"""`host-service`: jobs a project installed in this machine's service manager (sfactory/hostos.py: launchd agents on
+macOS, systemd user units on Linux). Teardown keeps a copy of each job's file with the part's backups, then stops the job and deletes
 the file. Setup installs none: a project installs its own (its `commands` piece), and teardown removes whatever
 matches, so nothing it installed is left behind."""
 
 from __future__ import annotations
 
 import fnmatch
-import os
 import re
 from pathlib import Path
 from typing import Any
 
+from ... import hostos
 from ..core import SETUP, Host, MachineError, Part, Piece, Step, known, strings
 
 LABEL = re.compile(r"^[A-Za-z0-9._-]+\*?$")  # a job's label, or a prefix ending in *
@@ -41,23 +41,22 @@ class HostService:
                 Step("remove", f"stop and delete {names}", _remove(found), piece.name)]
 
 
-def folders(host: Host) -> list[Path]:
-    if host.platform == "darwin":
-        return [host.home / "Library" / "LaunchAgents"]
-    return [host.home / ".config" / "systemd" / "user"]
+def _manager(host: Host) -> hostos.ServiceManager | None:
+    return hostos.MANAGERS.get(host.platform)
 
 
 def jobs(patterns: list[str], host: Host) -> list[tuple[str, Path]]:
     """(label, its file) for every installed job that matches."""
-    suffixes = (".plist",) if host.platform == "darwin" else (".service", ".timer")
+    sm = _manager(host)
+    if sm is None:
+        return []
     found = []
-    for folder in folders(host):
-        for path in host.glob(folder, "*"):
-            if path.suffix not in suffixes:
-                continue
-            label = path.name[: -len(path.suffix)]
-            if any(fnmatch.fnmatchcase(label, p) for p in patterns):
-                found.append((label, path))
+    for path in host.glob(sm.folder(host.home), "*"):
+        if path.suffix not in sm.suffixes:
+            continue
+        label = path.name[: -len(path.suffix)]
+        if any(fnmatch.fnmatchcase(label, p) for p in patterns):
+            found.append((label, path))
     return found
 
 
@@ -70,12 +69,12 @@ def _keep(found: list[tuple[str, Path]], part: Part):
 
 def _remove(found: list[tuple[str, Path]]):
     def run(host: Host) -> None:
+        sm = _manager(host)
+        assert sm is not None  # jobs() found none otherwise
         for label, path in found:
-            if host.platform == "darwin":
-                host.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"])
-            else:
-                host.run(["systemctl", "--user", "disable", "--now", path.name])
+            for cmd in sm.stop_commands(label, path.suffix):
+                host.run(cmd)
             host.remove(path)
-        if host.platform != "darwin":
-            host.run(["systemctl", "--user", "daemon-reload"])
+        for cmd in sm.after_stop():
+            host.run(cmd)
     return run

@@ -10,7 +10,7 @@ PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "factory"
 if str(PLUGIN) not in sys.path:
     sys.path.insert(0, str(PLUGIN))
 
-from sfactory import agent, brief, config, gh, cost, events, flow, identity, outputs, runlog, runner, sdlc, sdlcdiff, sources, templates, usage  # noqa: E402,E501
+from sfactory import agent, brief, hostos, config, gh, cost, events, flow, identity, outputs, runlog, runner, sdlc, sdlcdiff, sources, templates, usage  # noqa: E402,E501
 from sfactory import engine as install  # noqa: E402
 from sfactory import bindings, board, org, status, stores, targets  # noqa: E402
 from sfactory.tasks import model as tasks_model, port as tasks_port, settings as tasks_settings  # noqa: E402
@@ -22,5 +22,5 @@ from sfactory.deploy import health as deploy_health, model as deploy_model, reco
 from sfactory.deploy import policy as deploy_policy, releases as deploy_releases, write as deploy_write  # noqa: E402
 from sfactory.deploy import inventory as deploy_inventory, settings as deploy_settings  # noqa: E402
 
-__all__ = ["agent", "bindings", "board", "targets", "org", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_inventory", "deploy_settings", "deploy_policy", "deploy_releases", "deploy_write", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_fmt", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "config", "cost", "events", "flow", "identity", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status", "stores",
+__all__ = ["agent", "bindings", "board", "targets", "org", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_inventory", "deploy_settings", "deploy_policy", "deploy_releases", "deploy_write", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_fmt", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "config", "cost", "events", "flow", "hostos", "identity", "install", "outputs", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status", "stores",
            "templates", "usage"]

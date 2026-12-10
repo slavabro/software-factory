@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import subprocess
 import sys
 from datetime import datetime
 from typing import Any, Awaitable, Callable
@@ -17,7 +16,7 @@ from temporalio.client import Client
 from factory_runtime.temporal import get_client
 from engine import actions, api, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
-from engine.factory import flow as factory_flow, install, runlog, status, targets
+from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.worker import build_id
 
@@ -106,11 +105,8 @@ def cmd_desk(settings: EngineSettings, a: argparse.Namespace) -> int:
     """The link that signs a browser in to the desk (makes the token the first time); --open opens it."""
     link = desk.signed_url(settings, install.desk_token())
     if a.open:
-        opener = "open" if sys.platform == "darwin" else "xdg-open"
-        try:
-            subprocess.run([opener, link], check=True, capture_output=True, timeout=30)
-        except (OSError, subprocess.SubprocessError) as e:
-            raise SystemExit(f"factory engine: could not open the desk with {opener} ({e}); open the link by hand")
+        if not install_hostos.open_target(link):
+            raise SystemExit("factory engine: could not open a browser here; open the link by hand")
         print(f"opened the desk ({desk.base_url(settings)})")
     else:
         print(link)

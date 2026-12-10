@@ -33,7 +33,7 @@ from typing import Callable, Iterable
 
 from .ui import fmt as ui_fmt
 from . import config as config_mod
-from . import costconfig, usage
+from . import costconfig, hostos, usage
 from . import org as org_mod
 from .costconfig import Budget, CostConfig
 from .usage import NO_TASK, UsageRecord, Where
@@ -770,5 +770,6 @@ def main(argv: list[str]) -> int:
     for note in settings.notes:
         print(f"note: {note}", file=sys.stderr)
     if args.open:
-        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(out)], check=False)
+        if not hostos.open_target(str(out)):
+            print(f"factory cost: no app here opens it; open {out} by hand", file=sys.stderr)
     return 0

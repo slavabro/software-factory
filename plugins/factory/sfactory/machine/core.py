@@ -8,11 +8,12 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+from .. import hostos
 
 SETUP = "setup"
 TEARDOWN = "teardown"
@@ -42,7 +43,7 @@ class Done:
 class Host:
     """What steps act through: commands and files on this machine. Tests give a stand-in that records instead."""
 
-    platform = sys.platform
+    platform = hostos.PLATFORM
     home = Path.home()
 
     def run(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,

@@ -226,6 +226,28 @@ changes how one is checked or installed, and `[machine.secret_store]` says where
 `[machine]` in `~/.config/software-factory/factory.toml` (`package_manager`, `tools`, `secret_store`) wins over the
 project's. Reference: [machines.md §5](designs/machines.md#5-a-projects-configuration).
 
+## OS-specific code (`[os]`)
+
+Code runs the same on macOS and Linux: what differs between operating systems lives in one module per project, one
+interface with an entry per OS (engineering rules §5; the factory's own is `sfactory/hostos.py`). `factory os check`
+fails on any tracked file outside it that names an OS (`sys.platform`, `"darwin"`, `uname -s`), a service manager
+(`launchctl`, `systemctl`, `loginctl`, `LaunchAgents`, `plistlib`), a package manager (`brew install`, `apt-get`, …)
+or a desktop tool (`osascript`, `notify-send`, `xdg-open`, `caffeinate`, …), and any way of asking which OS it is
+(`uname`, `$OSTYPE`, `os.name`, `sw_vers`). Markdown and generated lockfiles are not scanned. A repo with no `[os]` is
+not checked.
+
+```toml
+[os]
+owners = ["scripts/host_platform.py"]             # repo-relative globs: where OS-specific code belongs
+[os.exempt]                                        # files that target one OS on purpose, each with why
+"Dockerfile" = "the image is Debian whatever the host"
+"infra/ci-runner/**" = "the CI runner host is a Linux server by design"
+```
+
+Installing a tool is data, not code: name it in `[machine.<role>] requires` and, where its package differs, give it
+a `[machine.tools.<name>]` entry; the factory's catalog installs it with whichever package manager the machine has.
+A desktop notification from a flow step is `factory notify TITLE MESSAGE`, never an OS's own tool.
+
 ## Capability specs (`[specs]`)
 
 One file per capability, `<dir>/<capability>.md` (`CLAUDE.md` and `README.md` there are the folder's own notes):
@@ -425,6 +447,8 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 | `factory step open-pr` · `publish-release` · `add-to-file` · `production-facts` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)); `production-facts` keeps the run's environment's facts, only reading |
 | `factory brief RUN [--step S] [--json] [--facts-only]` · `factory inbox [--json]` | what a decision shows, as the Desk shows it; every decision that waits, from sessions and the engine, with its answer command ([factory-sdlc.md](factory-sdlc.md#what-you-see-when-you-decide)) |
 | `factory doc check [DOC] [--template T]` | every section of the document's template answered (a step's `document` and `template` inputs by default); exit 1 naming each unanswered section ([factory-sdlc.md](factory-sdlc.md)) |
+| `factory os check` | no OS-specific code outside `[os] owners` (and `[os.exempt]`, each with why); exit 1 naming each line and the fix |
+| `factory notify TITLE MESSAGE` | a desktop notification on this machine, the same command on every OS; printed where it can show none |
 | `factory spec check` | every capability spec in `[specs] dir` is well formed, history-free and proven by tests that exist; exit 1 with each problem and its fix |
 | `factory run efficiency [--dry-run] [--keep]` | the efficiency scout unattended, like `run upgrade`: the agent runs `/factory:efficiency`, files tasks or factory PRs |
 | `factory run upgrade [--dry-run] [--keep]` | the whole upgrade unattended: fresh worktree off `origin/<default_branch>`, `[worktree] setup`, then the agent runs `/factory:upgrade`; one run per repo at a time; log under `~/.cache/software-factory/logs/<repo>/` |

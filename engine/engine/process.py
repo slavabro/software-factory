@@ -10,15 +10,13 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import shutil
 import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import IO
 
-from engine.factory import runner
+from engine.factory import hostos, runner
 
 KILL_GRACE = 30.0
 STATE_DIR = Path(runner.RUN_DIR)  # inside a worktree; git-excluded by the runner
@@ -124,15 +122,9 @@ class WorktreeLock:
 
 
 def keep_awake(pid: int) -> subprocess.Popen[bytes] | None:
-    """Hold off idle sleep while `pid` lives; None where the platform has no way."""
-    if sys.platform == "darwin" and shutil.which("caffeinate"):
-        cmd = ["caffeinate", "-i", "-w", str(pid)]
-    elif shutil.which("systemd-inhibit"):
-        cmd = ["systemd-inhibit", "--what=idle:sleep", "--who=software-factory", "--why=agent session",
-               "tail", f"--pid={pid}", "-f", "/dev/null"]
-    else:
-        return None
-    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """Hold off idle sleep while `pid` lives; None where this OS has no way (sfactory/hostos.py)."""
+    held: subprocess.Popen[bytes] | None = hostos.keep_awake(pid)
+    return held
 
 
 def stop(proc: subprocess.Popen[bytes] | None) -> None:
