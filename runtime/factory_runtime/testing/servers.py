@@ -33,6 +33,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
+from factory_runtime import host
+
 from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal.converter import data_converter
@@ -98,32 +100,19 @@ def records_dir() -> Path:
     return Path(base).expanduser() / "factory-runtime" / "test-servers"
 
 
-def _proc_start(pid: int) -> str | None:
-    """Linux: the start time in clock ticks since boot (/proc/<pid>/stat, field 22), fixed for the process's life.
-    `ps` lstart can't be the identity there: procps-ng derives it from the current uptime, so two reads of one
-    process can differ by a second."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    fields = stat.rsplit(")", 1)[-1].split()  # after the command, which may hold spaces and parentheses
-    return f"tick {fields[19]}" if len(fields) > 19 else None
-
-
 def processes() -> dict[int, Proc]:
     """Every live process, by pid; a zombie (already dead, waiting to be reaped) is not one. `lstart` is five
     words, so each line is split into exactly nine fields."""
     out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "stat=", "-o",
                           "lstart=", "-o", "command="], capture_output=True, text=True, check=True,
                          env={**os.environ, "LC_ALL": "C"}).stdout
-    linux = Path("/proc/self/stat").exists()
     found = {}
     for line in out.splitlines():
         parts = line.split(None, 9)
         if len(parts) < 10 or not parts[0].isdigit() or parts[3].startswith("Z"):
             continue
         pid, ppid, uid, since = int(parts[0]), int(parts[1]), int(parts[2]), " ".join(parts[4:9])
-        started = (_proc_start(pid) if linux else None) or since
+        started = host.process_start(pid) or since
         found[pid] = Proc(pid, ppid, uid, started, parts[9], since)
     return found
 

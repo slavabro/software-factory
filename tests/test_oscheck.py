@@ -55,6 +55,17 @@ class OsCheckTest(unittest.TestCase):
         self.assertEqual([f.line for f in found], list(range(1, len(lines) + 1)))
         self.assertTrue(all(f.path == "x.sh" for f in found))
 
+    def test_install_recipes_in_factory_toml_are_data_and_the_rest_of_it_is_checked(self):
+        files = self.files(**{".factory.toml": '[report]\nwith = "osascript -e x"\n\n[machine.tools."python3.15"]\n'
+                                               'brew = "brew install python@3.15"\n[machine.dev]\nrequires = []\n'
+                                               'x = "apt-get install y"\n'})  # fmt: skip
+        found = oscheck.scan(self.tmp, oscheck.OsSettings(True), files)
+        self.assertEqual([f.line for f in found], [2, 8])
+
+    def test_an_os_s_own_files_and_tools_are_found(self):
+        files = self.files(**{"m.py": "open('/proc/meminfo')\n", "h.sh": "shasum -a 256 f\n"})
+        self.assertEqual(len(oscheck.scan(self.tmp, oscheck.OsSettings(True), files)), 2)
+
     def test_outside_a_git_checkout_it_says_so(self):
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(oscheck.check(self.tmp, oscheck.OsSettings(True)), 2)

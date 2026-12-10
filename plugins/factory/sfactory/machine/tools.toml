@@ -49,3 +49,22 @@ default = "curl -fsSL https://tailscale.com/install.sh | sh"
 brew = "brew install bitwarden-cli"
 default = "sudo snap install bw"
 hint = "or install it with npm: npm install -g @bitwarden/cli"
+
+[tools.node]  # npm comes with it, except on apk
+package = "nodejs"
+brew = "brew install node"
+apt = "curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - && sudo apt-get install -y nodejs"
+apk = "sudo apk add nodejs npm"
+
+[tools.temporal]  # the Temporal CLI (`temporal server start-dev`)
+brew = "brew install temporal"
+default = "curl -sSf https://temporal.download/cli.sh | sh && mkdir -p \"$HOME/.local/bin\" && ln -sf \"$HOME/.temporalio/bin/temporal\" \"$HOME/.local/bin/temporal\""
+hint = "it is in ~/.local/bin: put that folder on PATH (e.g. in ~/.profile), open a new shell, then run setup again"
+
+[tools.pg_dump]  # PostgreSQL's client tools (pg_dump, pg_restore, psql)
+package = "postgresql-client"
+brew = "brew install libpq && brew link --force libpq"
+dnf = "sudo dnf install -y postgresql"
+pacman = "sudo pacman -S --needed --noconfirm postgresql"
+zypper = "sudo zypper install -y postgresql"
+apk = "sudo apk add postgresql-client"

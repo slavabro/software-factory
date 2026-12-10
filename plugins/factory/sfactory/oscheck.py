@@ -38,12 +38,17 @@ MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
                           r"\bos\.name\b|process\.platform|\buname\b|\bOSTYPE\b|\bDarwin\b|[\"']darwin[\"']"),
         ("a service manager", r"\b(launchctl|systemctl|loginctl|systemd-run|systemd-inhibit)\b|LaunchAgents|plistlib"),
         ("a package manager", r"\b(brew (install|bundle|--prefix|upgrade)|apt-get|apt install|dnf install|pacman -S)\b"),
+        ("an OS's own file or tool", r"/proc/|/sys/class/|\bshasum\b|\bsysctl -n\b"),
         ("a desktop tool", r"\b(osascript|notify-send|xdg-open|caffeinate|pbcopy|pbpaste|sw_vers|pmset)\b|\bopen -a\b|"
                            r"\bdefaults (read|write)\b|\bsecurity \w+-generic-password\b"),
     )
 )
 GENERATED = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
              "Cargo.lock", "Gemfile.lock", "composer.lock"}  # lockfiles list each OS's builds; nobody writes them
+# Tables of a project's .factory.toml that are install recipes, data naming each package manager on purpose
+# (engineering rules §5: installing a tool is data); every other line of the file is checked.
+DATA_TABLES = ("machine.tools",)
+_TABLE = re.compile(r"^\s*\[+\s*([^\]]+?)\s*\]+")
 # Markdown is not scanned: docs and skills may say how each OS does it.
 TEXT_SUFFIXES = {".py", ".sh", ".bash", ".zsh", ".toml", ".yml", ".yaml", ".json", ".js", ".mjs", ".cjs", ".ts",
                  ".tsx", ".jsx", ".mk", ".cfg", ".ini", ".service", ".plist", ""}  # "": Makefile, a bin script
@@ -94,7 +99,12 @@ def scan(root: Path, settings: OsSettings, files: list[str] | None = None) -> li
             lines = (root / rel).read_text().splitlines()
         except (OSError, UnicodeDecodeError):
             continue  # a binary or unreadable file says nothing about the OS
+        table = ""
         for n, line in enumerate(lines, 1):
+            if Path(rel).name == ".factory.toml" and (header := _TABLE.match(line)):
+                table = header.group(1).replace('"', "")
+            if table.startswith(DATA_TABLES):
+                continue
             for what, pattern in MARKERS:
                 if pattern.search(line):
                     found.append(Finding(rel, n, what, line.strip()[:120]))

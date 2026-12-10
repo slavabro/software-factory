@@ -244,8 +244,11 @@ owners = ["scripts/host_platform.py"]             # repo-relative globs: where O
 "infra/ci-runner/**" = "the CI runner host is a Linux server by design"
 ```
 
-Installing a tool is data, not code: name it in `[machine.<role>] requires` and, where its package differs, give it
-a `[machine.tools.<name>]` entry; the factory's catalog installs it with whichever package manager the machine has.
+Installing a tool is data, not code: name it in `[machine.<role>] requires`; the factory's catalog
+(`sfactory/machine/tools.toml`) installs it with whichever package manager the machine has, and a
+`[machine.tools.<name>]` entry covers what only the project needs. Those tables name package managers on purpose,
+so the check skips them; every other line of `.factory.toml` is checked. Each system that ships on its own (the
+factory's runtime package) keeps its own owner.
 A desktop notification from a flow step is `factory notify TITLE MESSAGE`, never an OS's own tool.
 
 ## Capability specs (`[specs]`)

@@ -34,7 +34,7 @@ order = ["production"]
 # What differs between operating systems lives in one place (sfactory/hostos.py); `factory os check` fails CI on any
 # other file that names an OS, its service or package manager, or one of its desktop tools (docs/factory-toml.md#os).
 [os]
-owners = ["plugins/factory/sfactory/hostos.py"]
+owners = ["plugins/factory/sfactory/hostos.py", "runtime/factory_runtime/host.py"]  # the runtime ships apart
 
 [os.exempt]
 "plugins/factory/sfactory/machine/tools.toml" = "the tool catalog: each OS's package managers, as data"
