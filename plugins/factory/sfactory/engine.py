@@ -14,7 +14,8 @@ The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always 
     factory engine backup [--to DIR]          one archive: Temporal's databases, the state, engine.toml
     factory engine uninstall [--dry-run] [--to DIR] [--no-backup]
                                               leave this machine clean: a backup, then every service, container,
-                                              volume, build, state and config file of the engine is removed
+                                              volume, build, state and config file of the engine is removed (the
+                                              machine record and your factory.toml stay)
     factory engine flow run|answer|untrust | inbox | emit | pause | resume | reconcile | status
                    | spend on|off | repo add|remove PATH | set-current | drained | build-id | desk [--open]
                                               the engine's own commands (engine/engine/cli.py, on engine/ops.py)
@@ -883,15 +884,26 @@ def _uninstall_plan() -> list[tuple[str, Path | None]]:
     if shutil.which("docker") and compose("ps", "-a", "--quiet", check=False).stdout.strip():
         plan.append((f"Docker Compose project {PROJECT}: its containers and volumes (Temporal's history)", None))
     for path, what in ((SHARE, "builds, their virtualenvs and logs"), (state_dir(), "state: action log, registry, "
-                       "runs, readings, worktrees"), (CONFIG_DIR, "engine.toml, engine.env and every token")):
+                       "runs, readings, worktrees")):
         if path.exists():
             plan.append((f"{home_form(path)} ({what})", path))
+    # Only the engine's own files: the config folder also holds this machine's record (machine.toml), the person's
+    # settings (factory.toml) and a member's fleet tokens, which belong to the parts it still hosts.
+    for path in engine_config_files():
+        plan.append((f"{home_form(path)} (the engine's {'secret' if path in (ENV_FILE, DESK_TOKEN) else 'settings'})",
+                     path))
     return plan
+
+
+def engine_config_files() -> list[Path]:
+    """The engine's own files in the config folder, as they are here."""
+    return [p for p in (SETTINGS, SETTINGS.with_name(SETTINGS.name + ".lock"), ENV_FILE, DESK_TOKEN) if p.exists()]
 
 
 def uninstall(dry_run: bool, to: Path | None, no_backup: bool) -> int:
     """Leave this machine with no engine: a backup first (unless `no_backup`), then every engine service, the
-    Compose project with its volumes (the backup holds their history), the builds, the state and the config.
+    Compose project with its volumes (the backup holds their history), the builds, the state and its own config files
+    (never the machine's record, the person's settings or a fleet token kept beside them).
     Refused while a worktree holds work that exists nowhere else. `dry_run` says what it would do and does nothing."""
     unsaved = unsaved_worktrees()
     if unsaved:
@@ -917,9 +929,15 @@ def uninstall(dry_run: bool, to: Path | None, no_backup: bool) -> int:
         compose("down", "--volumes", "--remove-orphans")
         print(f"factory engine: removed Docker Compose project {PROJECT} and its volumes")
     for what, path in plan:
-        if path is not None:
+        if path is None:
+            continue
+        if path.is_dir():
             shutil.rmtree(path, ignore_errors=True)
-            print(f"factory engine: removed {what}")
+        else:
+            path.unlink(missing_ok=True)
+        print(f"factory engine: removed {what}")
+    if CONFIG_DIR.is_dir() and not any(CONFIG_DIR.iterdir()):
+        CONFIG_DIR.rmdir()  # nothing else lived there
     print("factory engine: uninstalled; `git worktree prune` in each repo forgets the engine's worktrees")
     return 0
 

@@ -48,7 +48,7 @@ class Factory:
             return [Step("backup", f"factory engine backup --to {part.backups}",
                          _cli([cli, "engine", "backup", "--to", str(part.backups)]), piece.name),
                     Step("remove", "factory engine uninstall --no-backup (every engine service, container, volume, "
-                         "build, state and config file; machines that joined it lose their control plane)",
+                         "build, state and its own config files; machines that joined it lose their control plane)",
                          _cli([cli, "engine", "uninstall", "--no-backup"]), piece.name)]
         return [Step("remove", "factory fleet leave (its agent stops and its token goes; remove it on the control "
                      "plane with factory engine fleet remove)", _cli([cli, "fleet", "leave"]), piece.name)]
