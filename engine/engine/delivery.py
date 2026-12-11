@@ -29,8 +29,8 @@ from engine.settings import EngineSettings
 
 FACTORY = "the factory (release gate: ships by itself)"  # who asks for a release no person asked for
 
-SHIPS, WAITS, ROLLING, CURRENT, HELD, PAUSED, NOTHING, UNKNOWN, ELSEWHERE = (
-    "ships", "waits", "rolling", "current", "held", "paused", "nothing", "unknown", "elsewhere")
+SHIPS, WAITS, ROLLING, CURRENT, HELD, PAUSED, NOTHING, EMPTY, UNKNOWN, ELSEWHERE = (
+    "ships", "waits", "rolling", "current", "held", "paused", "nothing", "empty", "unknown", "elsewhere")
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ class Next:
     """What ships next into one environment, and why, in a page's words."""
 
     environment: str
-    state: str  # ships | waits | rolling | current | held | paused | nothing | unknown | elsewhere
+    state: str  # ships | waits | rolling | current | held | paused | nothing | empty | unknown | elsewhere
     says: str
     version: str = ""  # the release it is about, when there is one
     label: str = ""  # how a page names it: its PR, else its short commit
@@ -82,6 +82,8 @@ def _baked(p: production.ProductView, before: Any, releases: list[Any], now: flo
     views = p.environment(before.name)
     if any(v.rollouts.value is None for v in views):
         return "", f"{before.name}'s record can't be read"
+    if not views:
+        return "", f"{before.name} has no instance to take a release from"
     on = {v.running.version if v.running else "" for v in views}
     if len(on) != 1 or "" in on:
         return "", f"{before.name} doesn't run one release on all its instances yet"
@@ -114,6 +116,13 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
     if run is not None and run.outcome == "running":
         label, title = _label(run.version, names(p))
         return Next(name, ROLLING, f"{label} is rolling out", run.version, label, title)
+    if p.inventory is None or p.inventory.value is None:
+        return Next(name, UNKNOWN, f"its instances can't be read: {_why(p.inventory)}")
+    if not views:  # asked before any release: "every instance runs the newest" is true of none
+        if any(i.environment == name for i in p.silent):
+            return Next(name, EMPTY, f"nothing ships to {name}: none of its instances has been seen lately")
+        return Next(name, EMPTY, f"nothing runs {name}: no instance has joined it "
+                                 "(`factory machine setup` on a machine joins one)")
     if p.releases is None or p.releases.value is None:
         return Next(name, UNKNOWN, f"its releases can't be read: {_why(p.releases)}")
     if before is None:  # the first environment: the newest release that passed CI
