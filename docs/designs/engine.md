@@ -20,7 +20,7 @@ history. The factory changes a product only through pull requests; it never talk
 |-------|---------|-------|
 | Temporal server 1.32 (≥ 1.29.1 for Worker Versioning) | Docker Compose project `software-factory` | home machine (F-06 setting); host port 7243 → container 7233 |
 | Postgres 16 | same project, named volume `software-factory-temporal-db` | history survives restarts |
-| Temporal UI 2.57 | same project | host port 8243 → container 8080 |
+| Temporal UI 2.60 | same project | host port 8243 → container 8080 |
 | Setup (one-shot) | same project, `temporalio/admin-tools` | creates namespace `factory` (retention 30 days) |
 | Worker | host process, launchd (macOS) / systemd user service (Linux) | needs git, `gh`, agent CLIs, Orca on the host |
 | Factory Desk | host process, service `com.software-factory.engine.desk`, on the current build | 127.0.0.1:8245 ([desk.md](desk.md)); log `~/.local/state/software-factory/desk.log` |
