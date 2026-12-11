@@ -1,0 +1,27 @@
+{
+  "name": "Upgrade",
+  "description": "Moves the repo's dependencies forward: grouped PRs for safe upgrades, tasks for risky ones.",
+  "runs_in": [
+    "engine",
+    "session"
+  ],
+  "triggers": [
+    {
+      "schedule": "0 6 * * 1"
+    },
+    {
+      "manual": true
+    }
+  ],
+  "limits": {
+    "budget_minutes": 120,
+    "budget_usd": 10
+  },
+  "steps": [
+    {
+      "id": "upgrade",
+      "block": "factory:upgrade",
+      "stage": "Upgrade"
+    }
+  ]
+}
