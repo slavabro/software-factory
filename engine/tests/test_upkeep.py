@@ -241,10 +241,10 @@ class ForgetVersionsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("old", got.kept)  # just replaced, its worker polling: refused, kept for a later upgrade
             self.assertNotIn("new", got.deleted + got.kept)  # the current build is never touched
             deleted = set(got.deleted)
-        for _ in range(60):  # its worker gone: once drained and no longer polled, it goes
+        for _ in range(60):  # workers gone: each goes once drained and no longer polled, in no set order
             got = await ops.forget_versions(self.client, {"kept"})
             deleted |= set(got.deleted)
-            if "old" in deleted:
+            if {"never", "old"} <= deleted:
                 break
             await asyncio.sleep(1)
         self.assertEqual(deleted, {"never", "old"})
