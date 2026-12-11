@@ -41,7 +41,7 @@ def pypi(name: str, fetch: Fetch = fetch_json) -> tuple[list[str], list[str], li
     repo = next((_github(u) for u in [*urls.values(), info.get("home_page")] if _github(u)), None)
     if repo:
         notes.append(f"{repo}/releases")
-    requires = [re.split(r"[\s;<>=!~\[(]", req, 1)[0].lower().replace("_", "-") for req in info.get("requires_dist") or [] if "extra ==" not in req]
+    requires = [re.split(r"[\s;<>=!~\[(]", req, maxsplit=1)[0].lower().replace("_", "-") for req in info.get("requires_dist") or [] if "extra ==" not in req]
     return versions, list(dict.fromkeys(notes)), requires
 
 
