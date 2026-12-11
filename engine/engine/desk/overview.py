@@ -700,7 +700,7 @@ def ci_now_cell(r: Reads, project: str) -> str:
     return out + link(url, said or "idle")
 
 
-NEXT_ORDER = ("held", "waits", "rolling", "ships", "paused", "unknown", "current", "nothing", "elsewhere")
+NEXT_ORDER = ("held", "empty", "waits", "rolling", "ships", "paused", "unknown", "current", "nothing", "elsewhere")
 
 
 def release_cell(r: Reads, project: str) -> str:

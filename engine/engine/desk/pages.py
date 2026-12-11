@@ -2964,7 +2964,9 @@ def product_finding(p: Any, machines: dict[str, str], labels: Labels) -> str:
     finding = ""
     for env in p.deploy.environments:
         views = p.environment(env.name)
-        if len(views) == 1:
+        if not views:
+            pass  # nothing runs or serves it: what the next release says is the sentence
+        elif len(views) == 1:
             v = views[0]
             where = place_words(v.instance, machines).replace("<br>", " and ")
             rel = ("— its record can't be read" if v.rollouts.value is None else
@@ -3193,7 +3195,7 @@ def rollout_run_html(run: Any, settings: EngineSettings, project: str, environme
 
 NEXT_MARK = {"ships": ("running", "Ships next"), "waits": ("waiting", "Waits for you"), "rolling": ("running", "Rolling out"),
              "current": ("done", "Up to date"), "held": ("stopped", "Held"), "paused": ("paused", "Releases paused"),
-             "nothing": ("drained", "Nothing to ship"), "unknown": ("unknown", "Unknown"),
+             "nothing": ("drained", "Nothing to ship"), "empty": ("stopped", "No instance"), "unknown": ("unknown", "Unknown"),
              "elsewhere": ("drained", "Deploys itself")}
 
 

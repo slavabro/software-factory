@@ -126,6 +126,7 @@ environment's next release, the one way every face shows it:
 | Rolling out | a rollout is going through it (one at a time; the newest release goes next) |
 | Paused | an instance is paused: nothing ships there until it is resumed |
 | Held | the release already went out here and failed, was refused, stopped or was rolled back: it is never retried by itself; the next release ships, or a person releases it again |
+| No instance | none has joined the environment, or none has been seen lately: said before anything else about its release, never as up to date |
 | Up to date · Nothing to ship · Unknown | it runs the newest release · nothing is ready · a read failed, said with why |
 
 A rollout no person asked for has no yes: a first wave whose instance's gate asks waits for one too. Each turn

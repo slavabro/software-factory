@@ -385,6 +385,25 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.releases[:] = releases(running="5555555")
         self.assertEqual(said(self.product("auto"))[0][0], "nothing")
 
+    def test_an_environment_with_no_instance_is_never_up_to_date(self):
+        from dataclasses import replace
+
+        from engine import delivery
+        from engine.readings import Reading
+        said = lambda p: [(n.state, n.says) for n in delivery.decide(p)]
+        p = replace(self.product("auto"), instances=())
+        self.assertEqual(said(p), [("empty", "nothing runs production: no instance has joined it "
+                                             "(`factory machine setup` on a machine joins one)")])
+        silent = tuple(v.instance for v in self.product("auto").instances)
+        self.assertEqual(said(replace(p, silent=silent))[0],
+                         ("empty", "nothing ships to production: none of its instances has been seen lately"))
+        from engine.desk import pages
+        shown = replace(p, next=tuple(delivery.decide(p)))
+        self.assertIn("No instance", pages.next_html(shown.next[0], p.project, {}))  # the Overview's word for it
+        self.assertNotIn("0 of 0", pages.product_finding(shown, {}, {}))
+        unread = replace(p, inventory=Reading(None, error="GitHub said no (HTTP 502)"))
+        self.assertEqual(said(unread), [("unknown", "its instances can't be read: GitHub said no")])
+
     def test_a_release_moves_on_only_once_the_environment_before_runs_it_healthy_past_its_bake_time(self):
         from dataclasses import replace
         from datetime import datetime, timedelta, timezone
