@@ -4,7 +4,30 @@
 default_branch = "main"
 
 [verify]
-commands = ["python3 -m unittest discover -s tests", "PYTHONPATH=plugins/factory python3 -m skillcheck . --strict"]
+commands = [
+  "python3 -m unittest discover -s tests",
+  "PYTHONPATH=plugins/factory python3 -m skillcheck . --strict",
+  "PYTHONPATH=plugins/factory python3 -m sfactory os check",
+  "cd runtime && ../.venv/bin/python -m unittest discover -s tests -t .",
+  "cd engine && ../.venv/bin/python -m mypy engine && ../.venv/bin/python -m unittest discover -s tests -t .",
+]
+
+[worktree]                 # each run gets its own venv: an upgrade installs into it
+setup = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1"]
+path = [".venv/bin"]
+
+[upgrade]                  # when it runs is the flow .factory/processes/upgrade.json
+risky = ["postgres", "temporalio/server", "temporalio/admin-tools"]   # data and workflow servers carry migrations
+install = [".venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine"]
+
+[machine.dev]              # `factory machine setup slavabro/software-factory:dev`, as for any project
+checkout = "~/Dev/software-factory"
+requires = ["python3", "temporal"]
+pieces = ["own"]
+
+[machine.dev.own]
+kind = "commands"
+install = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1"]
 
 [ci]                       # docs/factory-ci.md: GitHub's runners only (no pool serves this repo yet), so a broken
 order = ["hosted"]         # pool or engine can never hold up the factory's own fix (designs/ci.md)
