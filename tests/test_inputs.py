@@ -85,7 +85,7 @@ class Templates(unittest.TestCase):
             self.assertEqual(found["runbook"].source, "project")
             self.assertEqual(found["readme"].source, "factory")
             text = (folder / "release-notes.md").read_text()
-            (folder / "release-notes.md").write_text(re.sub(r"sha256:[0-9a-f]{12}", "sha256:" + "0" * 12, text, 1))
+            (folder / "release-notes.md").write_text(re.sub(r"sha256:[0-9a-f]{12}", "sha256:" + "0" * 12, text, count=1))
             self.assertTrue(templates.available(Path(tmp))["release-notes"].factory_changed)
 
     def test_a_document_against_its_template(self):
