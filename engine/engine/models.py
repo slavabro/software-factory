@@ -89,6 +89,7 @@ class FlowStepInput(BaseModel):
     who: str = ""  # with an answer: who gave it, and whether a person did
     person: bool = False
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
+    problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
 
 
 class FlowStepResult(BaseModel):

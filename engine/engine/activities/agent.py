@@ -23,7 +23,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
-from engine.factory import config, runner
+from engine.factory import agentresult, config, runner
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
@@ -85,7 +85,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     stale = await asyncio.to_thread(process.kill_stale, worktree)  # an agent a dead worker or attempt left running
     if not await asyncio.to_thread(lock.acquire, LOCK_WAIT):
         raise ApplicationError(f"another session holds {worktree}", type="WorktreeBusy")
-    out_path = runner.agent_output_path(Path(inp.paths.log))
+    out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     try:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: attempt {activity.info().attempt}"
@@ -124,6 +124,14 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         lock.release()
     if code < 0:  # killed by a signal: a shutdown, a reboot, a stop — not the agent's own failure, worth a retry
         raise ApplicationError(f"the agent was stopped by signal {-code}; output {out_path}", type="AgentInterrupted")
+    result = await asyncio.to_thread(runner.settle_agent_output, config.load(worktree), Path(inp.paths.log))
     if code != 0:
-        raise ApplicationError(f"the agent exited with {code}; output {out_path}", type="AgentFailed", non_retryable=True)
+        raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(Path(inp.paths.log))}",
+                               type="AgentFailed", non_retryable=True)
+    if result.denials:
+        said = agentresult.blocked(result.denials)
+        with open(inp.paths.log, "a") as log:
+            log.write(f"\nfactory engine: {said}\n")
+        if config.load(worktree).agent_on_denied == "fail":
+            return StepResult(ok=False, message=said)  # the step ends failed with the reason; a retry changes nothing
     return StepResult(ok=True, message=f"agent finished in {int(time.time() - started) // 60} min")

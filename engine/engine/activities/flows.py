@@ -223,7 +223,7 @@ class FlowActivities:
                     if slept_in_budget(slept_marker(log), minutes):
                         result = "interrupted"
                 try:
-                    ended = factory_flow.end(project, inp.run_id, inp.step, result)
+                    ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]))

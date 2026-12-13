@@ -28,6 +28,8 @@ class World:
         self.holds = 0
         self.agents: list[str] = []
         self.nexts = 0
+        self.session = StepResult(ok=True)  # what the agent session answers
+        self.ends: list[FlowStepInput] = []  # how each agent step ended, as flow_end was told
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
@@ -56,7 +58,12 @@ class World:
         @activity.defn(name="run_agent_session")
         async def agent(inp: StepInput) -> StepResult:
             self.agents.append(inp.prompt)
-            return StepResult(ok=True)
+            return self.session
+
+        @activity.defn(name="flow_end")
+        async def end(inp: FlowStepInput) -> FlowStepResult:
+            self.ends.append(inp)
+            return FlowStepResult(ok=inp.result == "ok")
 
         def ok(name: str):  # noqa: ANN202
             @activity.defn(name=name)
@@ -70,7 +77,7 @@ class World:
                 return StepResult(ok=True)
             return done
 
-        return [start, nxt, hold, agent, ok("flow_begin"), ok("flow_end"), ok("flow_close"),
+        return [start, nxt, hold, agent, ok("flow_begin"), end, ok("flow_close"),
                 step_ok("deliver_report"), step_ok("remove_worktree")]
 
 
@@ -107,6 +114,14 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         got = await handle.result()
         self.assertEqual((got.state, world.agents), ("ok", ["/write-plan T-1"]))
         self.assertEqual(world.holds, 2)  # read when the step came, and again when told
+
+    async def test_an_agent_that_could_not_do_its_work_ends_its_step_failed_saying_why(self):
+        world = World(on=True)
+        world.session = StepResult(ok=False, message="the agent was refused 1 command it needed")
+        handle = await self.start(world)
+        await handle.result()
+        self.assertEqual([(e.result, e.problem) for e in world.ends],
+                         [("failed", "the agent was refused 1 command it needed")])
 
     async def test_a_missed_signal_is_made_up_by_the_recheck(self):
         world = World(on=False)

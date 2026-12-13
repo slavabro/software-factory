@@ -471,6 +471,16 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     return True, results
 
 
+def _why(results: list[dict[str, Any]]) -> str:
+    """Why the actions stopped, in a line: the blocking one that failed, its exit code and the last line it printed.
+    The run log keeps only the code and the time; this is what a person needs to see without opening a log."""
+    failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
+    if failed is None:
+        return ""
+    last = next((line.strip() for line in reversed(failed["tail"]) if line.strip()), "")
+    return f"`{failed['name']}` failed (exit {failed['code']})" + (f": {last}" if last else "")[:400]
+
+
 def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False) -> dict[str, Any]:
     """An agent step starts: recorded with its model (its own on a subagent or in a session of its own, as every
     engine step is; else the conversation's, as given), then its `before` actions run. A blocking failure ends the
@@ -489,6 +499,7 @@ def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_se
                                                        given)
     found: dict[str, Any] = {}
     if not ok:
+        problem = problem or _why(results)
         _, found = _close_outputs(project, run, row, entry, False, problem)
         runlog.end(run_id, "failed")
     return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results,
@@ -496,8 +507,9 @@ def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_se
             **({"outputs": found} if found else {}), **({"problem": problem} if problem else {})}
 
 
-def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str, Any]:
-    """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed."""
+def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "") -> dict[str, Any]:
+    """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed.
+    `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it)."""
     if result not in ("ok", "failed", "interrupted"):
         raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
     run = _reload(run_id)
@@ -510,7 +522,8 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str) -> dict[str,
         given = input_values(project, run, entry, open_step.attempt)
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
-    ok, found = _close_outputs(project, run, open_step, entry, result == "ok")
+        problem = problem or _why(results)
+    ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
     if result == "ok" and not ok:
         result = "failed"
     runlog.end(run_id, result)
@@ -543,7 +556,7 @@ def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = Non
     else:
         actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
-    ok, found = _close_outputs(project, run, row, entry, ok, problem)
+    ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)))
     runlog.end(run_id, "ok" if ok else "failed")
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
