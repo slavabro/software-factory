@@ -6,9 +6,9 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
   systemd user units on Linux), written, started, stopped, found and read back the same way on each.
 - Running a command detached, so it outlives whoever started it (a service restarting itself).
 - Keeping the machine awake while a process runs; this machine's system and memory; a desktop notification;
-  opening a file or a link.
+  opening a file or a link; finding a tool an app installed where the shell's PATH does not look.
 
-A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `NOTIFIERS`, `MEMORY`, `OPENERS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TOOL_DIRS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -414,3 +414,24 @@ def open_target(target: str, run: Runner = run_here) -> bool:
     without a desktop: say so, never a text browser in the terminal)."""
     opener = OPENERS.get(PLATFORM)
     return bool(opener) and shutil.which(opener[0]) is not None and run([*opener, target])[0] == 0
+
+
+# Where apps put their command-line tools without every shell's PATH naming the folder (a service manager's PATH is
+# bare too): searched after PATH, in order. `~` is the user's home.
+TOOL_DIRS: dict[str, list[str]] = {
+    "darwin": ["~/.docker/bin", "/Applications/Docker.app/Contents/Resources/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+    "linux": ["/usr/local/bin", "/snap/bin"],
+}
+
+
+def find_tool(name: str) -> str | None:
+    """The path of a command: on PATH, else in this OS's usual app folders (TOOL_DIRS); None when it is nowhere."""
+    found = shutil.which(name)
+    if found:
+        return found
+    for folder in TOOL_DIRS.get(PLATFORM, []):
+        path = _home() / folder[2:] if folder.startswith("~/") else Path(folder)
+        candidate = path / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None

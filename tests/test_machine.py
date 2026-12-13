@@ -403,6 +403,21 @@ class EngineRepos(MachineTest):
             with self.subTest(installed=installed):
                 self.assertEqual(len(added), 1 if installed else 0)
 
+    def test_a_dev_checkout_the_engine_already_has_is_read_again_so_new_flows_get_their_schedules(self):
+        current = engine.CURRENT
+        current.parent.mkdir(parents=True, exist_ok=True)
+        current.write_text("b1")
+        host = StandIn(self.tmp / "home")
+        with mock.patch.object(engine, "CURRENT", current), \
+                mock.patch.object(engine, "settings", lambda *a: {"repos": [str(self.tmp / "dev")]}), \
+                mock.patch.object(engine, "same_repo", lambda a, b: True):
+            step = plan._engine_repo("add", self.tmp / "dev")
+            host.loose = True
+            step(host)
+            plan._engine_repo("remove", self.tmp / "other")(host)  # a remove still runs only for a listed repo
+        runs = [c[1][1:4] for c in host.calls if c[0] == "run"]
+        self.assertEqual(runs, [("engine", "repo", "add"), ("engine", "repo", "remove")])
+
 
 class Cli(MachineTest):
     def call(self, *argv):

@@ -16,9 +16,25 @@ commands = [
 setup = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1"]
 path = [".venv/bin"]
 
+[agent]                    # what an unattended run may also run: exactly this repo's own checks (its venv, its tests)
+extra_allowed_tools = [
+  "Bash(python3 -m unittest *)",
+  "Bash(PYTHONPATH=plugins/factory python3 -m *)",
+  "Bash(.venv/bin/python -m pip *)",
+  "Bash(.venv/bin/python -m unittest *)",
+  "Bash(.venv/bin/python -m mypy *)",
+  "Bash(cd runtime && ../.venv/bin/python -m *)",
+  "Bash(cd engine && ../.venv/bin/python -m *)",
+]
+
 [upgrade]                  # when it runs is the flow .factory/processes/upgrade.json
 risky = ["postgres", "temporalio/server", "temporalio/admin-tools"]   # data and workflow servers carry migrations
 install = [".venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine"]
+deprecation_check = [      # the suites with deprecation warnings shown
+  "python3 -W default::DeprecationWarning -m unittest discover -s tests",
+  "cd runtime && ../.venv/bin/python -W default::DeprecationWarning -m unittest discover -s tests -t .",
+  "cd engine && ../.venv/bin/python -W default::DeprecationWarning -m unittest discover -s tests -t .",
+]
 
 [machine.dev]              # `factory machine setup slavabro/software-factory:dev`, as for any project
 checkout = "~/Dev/software-factory"

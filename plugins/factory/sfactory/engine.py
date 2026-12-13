@@ -303,8 +303,12 @@ def compose_file() -> Path:
 
 def _compose_call(args: tuple[str, ...], file: Path | None) -> tuple[list[str], dict]:
     s = settings()
-    env = dict(os.environ, ENGINE_SERVER_PORT=str(s.get("server_port", 7243)), ENGINE_UI_PORT=str(s.get("ui_port", 8243)))
-    return ["docker", "compose", "-p", PROJECT, "--env-file", str(ENV_FILE), "-f", str(file or compose_file()), *args], env
+    docker = hostos.find_tool("docker")
+    if not docker:
+        raise SystemExit("factory engine: Docker is required (the engine's Temporal runs in Docker)")
+    env = dict(os.environ, ENGINE_SERVER_PORT=str(s.get("server_port", 7243)), ENGINE_UI_PORT=str(s.get("ui_port", 8243)),
+               PATH=os.pathsep.join([str(Path(docker).parent), os.environ.get("PATH", "")]))  # its helpers live beside it
+    return [docker, "compose", "-p", PROJECT, "--env-file", str(ENV_FILE), "-f", str(file or compose_file()), *args], env
 
 
 def compose(*args: str, check: bool = True, file: Path | None = None) -> subprocess.CompletedProcess:
@@ -586,6 +590,7 @@ def deploy() -> list[str]:
     builds no longer installed, and delete the stores' files no installed build uses."""
     out = []
     build, build_dir = snapshot()
+    server_up(build_dir / COMPOSE)  # from the build being deployed: a merged image change applies now, not an upgrade later
     python = ensure_venv(build_dir)
     previous = current_build()
     if previous != build or not _service_present(build):
@@ -747,7 +752,7 @@ def deploy_running() -> str | None:
 
 
 def install(repos: list[str]) -> int:
-    if not shutil.which("docker"):
+    if not hostos.find_tool("docker"):
         raise SystemExit("factory engine: Docker is required (the engine's Temporal runs in Docker)")
     add_repos(repos)
     ensure_env_file()
@@ -758,8 +763,6 @@ def install(repos: list[str]) -> int:
         if port_taken(port) and not running:
             raise SystemExit(f"factory engine: port {port} ({key}) is taken; set {key} in {SETTINGS}")
     print("factory engine: starting the server (first start pulls images and creates the database)")
-    _, build_dir = snapshot()
-    server_up(build_dir / COMPOSE)
     for line in deploy():
         print(f"factory engine: {line}")
     print(f"factory engine: UI http://localhost:{s.get('ui_port', 8243)} (namespace factory)")
@@ -794,7 +797,7 @@ def _copy_state(src: Path, dst: Path) -> None:
 def _dump_temporal(out: Path) -> str:
     """Temporal's databases (pg_dumpall) into `out`; what was done, in words. Starts the database alone when it is
     stopped, and stops it again after."""
-    if not shutil.which("docker"):
+    if not hostos.find_tool("docker"):
         return "no Docker here: Temporal's databases not dumped"
     if not compose("ps", "-a", "--quiet", "db", check=False).stdout.strip():
         return "no engine database on this machine: nothing to dump"
@@ -881,7 +884,7 @@ def _remove_service(label: str) -> None:
 def _uninstall_plan() -> list[tuple[str, Path | None]]:
     """What uninstall removes, in words, with the path it deletes (None for services and containers)."""
     plan: list[tuple[str, Path | None]] = [(f"service {label}", None) for label in _engine_labels()]
-    if shutil.which("docker") and compose("ps", "-a", "--quiet", check=False).stdout.strip():
+    if hostos.find_tool("docker") and compose("ps", "-a", "--quiet", check=False).stdout.strip():
         plan.append((f"Docker Compose project {PROJECT}: its containers and volumes (Temporal's history)", None))
     for path, what in ((SHARE, "builds, their virtualenvs and logs"), (state_dir(), "state: action log, registry, "
                        "runs, readings, worktrees")):
@@ -925,7 +928,7 @@ def uninstall(dry_run: bool, to: Path | None, no_backup: bool) -> int:
     for label in _engine_labels():
         _remove_service(label)
         print(f"factory engine: removed service {label}")
-    if shutil.which("docker") and compose("ps", "-a", "--quiet", check=False).stdout.strip():
+    if hostos.find_tool("docker") and compose("ps", "-a", "--quiet", check=False).stdout.strip():
         compose("down", "--volumes", "--remove-orphans")
         print(f"factory engine: removed Docker Compose project {PROJECT} and its volumes")
     for what, path in plan:
@@ -990,7 +993,6 @@ def main(argv: list[str]) -> int:
             return uninstall(False, to, "--no-backup" in opts)
     if cmd == "upgrade":
         with deploy_lock("upgrade"):
-            server_up()
             for line in deploy():
                 print(f"factory engine: {line}")
         return 0
