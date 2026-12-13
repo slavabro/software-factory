@@ -344,8 +344,8 @@ def _engine_repo(action: str, checkout: Path):
         if not engine.current_build():
             return
         listed = any(engine.same_repo(r, str(checkout)) for r in engine.settings().get("repos", []))
-        if listed == (action == "add"):
-            return
+        if action == "remove" and not listed:
+            return  # `add` always runs: a listed repo is reconciled again, so flows merged since get their schedules
         must(host.run([str(engine.FACTORY / "home" / "bin" / "factory"), "engine", "repo", action, str(checkout)]),
              f"factory engine repo {action}")
     return run

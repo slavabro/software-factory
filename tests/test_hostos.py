@@ -5,6 +5,7 @@ entry in each table and nothing else changes."""
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import sys
 import tempfile
@@ -44,7 +45,7 @@ class EveryOsTest(unittest.TestCase):
 
     def test_every_os_is_in_every_table(self):
         oses = set(hostos.MANAGERS)
-        for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS):
+        for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS, hostos.TOOL_DIRS):
             self.assertEqual(set(table), oses)
 
     def test_a_service_is_written_under_its_label_and_read_back(self):
@@ -86,6 +87,25 @@ class EveryOsTest(unittest.TestCase):
                 self.assertIsNone(hostos.install(svc, running, unchanged_ok=True))
                 self.assertEqual(hostos.remove("com.example.x", Recorded()), f"stopped {sm.name} com.example.x")
                 self.assertEqual(hostos.installed("com.example."), [])
+
+    def test_a_tool_is_found_on_path_else_in_this_os_app_folders(self):
+        for os_name in hostos.TOOL_DIRS:
+            home = self.tmp / os_name
+            first = hostos.TOOL_DIRS[os_name][0]
+            folder = home / first[2:] if first.startswith("~/") else self.tmp / "apps" / os_name
+            folder.mkdir(parents=True)
+            tool = folder / "sf-demo-tool"
+            tool.write_text("#!/bin/sh\n")
+            tool.chmod(0o755)
+            dirs = {os_name: [str(folder) if not first.startswith("~/") else first]}
+            with self.subTest(os_name), mock.patch.object(hostos, "PLATFORM", os_name), \
+                    mock.patch.object(hostos, "_home", lambda home=home: home), \
+                    mock.patch.object(hostos, "TOOL_DIRS", dirs), mock.patch.dict(os.environ, {"PATH": "/nonexistent"}):
+                self.assertEqual(hostos.find_tool("sf-demo-tool"), str(tool))
+                self.assertIsNone(hostos.find_tool("sf-no-such-tool"))
+                self.assertEqual(hostos.find_tool("sh"), shutil.which("sh", path="/nonexistent") or None)  # PATH is empty
+            with self.subTest(os_name, on="path"), mock.patch.dict(os.environ, {"PATH": str(folder)}):
+                self.assertEqual(hostos.find_tool("sf-demo-tool"), str(tool))
 
     def test_an_os_it_does_not_know_says_so_in_words(self):
         with mock.patch.object(hostos, "PLATFORM", "plan9"):

@@ -47,6 +47,7 @@ class EngineInstallTest(unittest.TestCase):
             return real_run(cmd, **kw)
 
         patches["_run"] = no_services
+        patches["server_up"] = lambda file=None: None  # no container is started by a test; those that look re-patch it
         for name, value in patches.items():
             p = mock.patch.object(engine, name, value)
             p.start()
@@ -146,6 +147,35 @@ class EngineInstallTest(unittest.TestCase):
         self.assertTrue(held[0].startswith(f"upgrade (pid {os.getpid()}) since "))
         self.assertIsNone(engine.deploy_running())  # released when it ends
         self.assertNotIn("source", engine.settings())  # never in engine.toml: older builds would refuse the key
+
+    def test_a_deploy_brings_the_server_up_from_the_build_it_deploys_before_anything_else(self):
+        """An upgrade used the previous build's Compose file, so a merged image change applied one upgrade late."""
+        order = []
+
+        def cli(python, *args, capture=False):
+            order.append(args[0])
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        build_dir = self.tmp / "b2"
+        with mock.patch.object(engine, "snapshot", return_value=("b2", build_dir)), \
+             mock.patch.object(engine, "server_up", lambda file=None: order.append(("server_up", file))), \
+             mock.patch.object(engine, "ensure_venv", lambda d: order.append("venv") or self.tmp / "py"), \
+             mock.patch.object(engine, "_service_present", return_value=True), \
+             mock.patch.object(engine, "current_build", return_value="b1"), mock.patch.object(engine, "start_worker"), \
+             mock.patch.object(engine, "engine_cli", cli), mock.patch.object(engine, "retire", return_value=[]), \
+             mock.patch.object(engine, "start_desk", return_value=None):
+            engine.deploy()
+        self.assertEqual(order[:2], [("server_up", build_dir / engine.COMPOSE), "venv"])
+
+    def test_docker_is_found_outside_path_and_its_absence_is_said_in_words(self):
+        with mock.patch.object(hostos, "find_tool", lambda name: "/apps/bin/docker"), \
+             mock.patch.object(engine, "ENV_FILE", self.tmp / "e.env"):
+            cmd, env = engine._compose_call(("ps",), self.tmp / "c.yml")
+        self.assertEqual(cmd[:2], ["/apps/bin/docker", "compose"])
+        self.assertTrue(env["PATH"].startswith("/apps/bin"))  # its helpers live beside it
+        with mock.patch.object(hostos, "find_tool", lambda name: None), self.assertRaises(SystemExit) as caught:
+            engine._compose_call(("ps",), None)
+        self.assertIn("Docker is required", str(caught.exception))
 
     def test_a_deploy_records_the_source_once_its_build_is_current(self):
         order = []
@@ -722,7 +752,12 @@ class EngineLeaveTest(unittest.TestCase):
             (agents / f"{label}.plist").write_text("x")
 
     def no_docker(self):
-        return mock.patch.object(engine.shutil, "which", lambda tool: None if tool == "docker" else "/usr/bin/" + tool)
+        which = mock.patch.object(engine.shutil, "which", lambda tool: None if tool == "docker" else "/usr/bin/" + tool)
+        folders = mock.patch.object(hostos, "TOOL_DIRS", {})  # no app folder has one either
+        stack = contextlib.ExitStack()
+        stack.enter_context(which)
+        stack.enter_context(folders)
+        return stack
 
     def test_a_backup_holds_the_state_and_settings_and_never_a_secret(self):
         import tarfile
