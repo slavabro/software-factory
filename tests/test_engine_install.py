@@ -752,7 +752,12 @@ class EngineLeaveTest(unittest.TestCase):
             (agents / f"{label}.plist").write_text("x")
 
     def no_docker(self):
-        return mock.patch.object(hostos, "find_tool", lambda tool: None if tool == "docker" else "/usr/bin/" + tool)
+        which = mock.patch.object(engine.shutil, "which", lambda tool: None if tool == "docker" else "/usr/bin/" + tool)
+        folders = mock.patch.object(hostos, "TOOL_DIRS", {})  # no app folder has one either
+        stack = contextlib.ExitStack()
+        stack.enter_context(which)
+        stack.enter_context(folders)
+        return stack
 
     def test_a_backup_holds_the_state_and_settings_and_never_a_secret(self):
         import tarfile
