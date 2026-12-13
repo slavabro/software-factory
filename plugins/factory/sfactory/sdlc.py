@@ -927,6 +927,20 @@ def event_cycles(project: Project) -> list[list[str]]:
     return cycles
 
 
+# Variables the factory used to give a step and no longer does, with what replaced them. A script that still reads one
+# gets an empty value and fails at run time ("no task"), on the first run, not before: so `check` names it. Add a row
+# when a variable is renamed or removed (a rename shipped on 2026-12-06 broke a project's gate script until its first
+# engine run, weeks later).
+RETIRED_ENV = {
+    "FACTORY_TASK": "FACTORY_SUBJECT, with FACTORY_TARGET set to `task`",
+}
+
+
+def retired_env(text: str) -> list[str]:
+    """The retired variable names `text` (a script or a command line) uses, in the order of RETIRED_ENV."""
+    return [name for name in RETIRED_ENV if re.search(rf"\b{name}\b", text)]
+
+
 def check(cfg: Config) -> Report:
     """Validate the project's blocks and processes. Problems name their file."""
     project = load(cfg)
@@ -954,15 +968,24 @@ def check(cfg: Config) -> Report:
                 hooks = step.get(phase, block.defaults.get(phase, []) if block else [])
                 for hook in hooks if isinstance(hooks, list) else []:
                     script = hook.get("script") if isinstance(hook, dict) else None
+                    where = f"{project.paths[pid]}: step `{step.get('id')}`: {phase}"
                     if isinstance(script, str) and script and not script.startswith("/"):
                         target = cfg.root / script
                         if not target.is_file():
-                            report.errors.append(f"{project.paths[pid]}: step `{step.get('id')}`: {phase} script "
-                                                 f"`{script}` not found")
+                            report.errors.append(f"{where} script `{script}` not found")
                         elif not os.access(target, os.X_OK):
-                            report.errors.append(f"{project.paths[pid]}: step `{step.get('id')}`: {phase} script "
-                                                 f"`{script}` is not executable (chmod +x, and commit the mode)")
+                            report.errors.append(f"{where} script `{script}` is not executable (chmod +x, and commit "
+                                                 "the mode)")
+                        else:
+                            report.errors += [f"{where} script `{script}` reads ${name}, which the factory no longer "
+                                              f"sets: use {RETIRED_ENV[name]}"
+                                              for name in retired_env(target.read_text(errors="replace"))]
+                    elif isinstance(hook, dict) and isinstance(hook.get("run"), str):
+                        report.errors += [f"{where} command reads ${name}, which the factory no longer sets: use "
+                                          f"{RETIRED_ENV[name]}" for name in retired_env(hook["run"])]
     for block in project.blocks.values():
+        report.errors += [f"{block.path}: a command reads ${name}, which the factory no longer sets: use "
+                          f"{RETIRED_ENV[name]}" for command in block.run for name in retired_env(command)]
         if block.run_from and not getattr(cfg, block.run_from, None):
             report.errors.append(f"{block.path}: run_from `{block.run_from}` is not a .factory.toml setting with commands")
     from . import bindings

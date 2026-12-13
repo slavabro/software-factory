@@ -248,7 +248,7 @@ order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}
 `blocking` (default true: a failure fails the step; `after` runs only when the agent succeeded) and
 `timeout_seconds` (default 600). They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
 `$FACTORY_TARGET`, `$FACTORY_SUBJECT` (the run's task id, environment name, or empty) and `$FACTORY_ATTEMPT`. A
-script must exist in the repo and be executable.
+script must exist in the repo and be executable. `factory sdlc check` also fails a script or command that reads a variable the factory used to give and no longer does (`sdlc.RETIRED_ENV`, e.g. `$FACTORY_TASK`, now `$FACTORY_SUBJECT`), so a rename shows in a project's CI, not on its first run.
 
 **A model means its own context.** In a session, an agent step whose step or block names a model runs as a fresh
 subagent on it; one without runs in the conversation on its model. The engine runs every step as its own session, on
