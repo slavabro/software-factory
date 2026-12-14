@@ -22,6 +22,33 @@ keep: the label has no author, the checkbox no time, the signal no inbox. A pers
 has to ask each of them, and the first end-to-end run showed the cost: the gate said yes and the next step could not
 see it.
 
+## What FamilyOffice already does (the one working answer in our stack)
+
+FamilyOffice's `common/models/decision_models.py` and `workflows/decisions/` are this design, built and in
+production use: *"Decisions are workflows, not just database records."*
+
+- **A workflow per decision** (`DecisionWorkflow`): long-running, waits for a person, `wait_condition` with a deadline
+  (`timeout_days`), cancellation recorded as `CANCELLED`.
+- **Validated Updates** (`approve`, `reject`, `rework`, `choose_option`, `supersede`, `complete`, `record_execution`),
+  each with a validator that refuses an illegal move (`_require_pending`) and returns the post-state to the caller;
+  signals of the same names kept as fire-and-forget aliases; queries for status, content, history; every handler
+  idempotent.
+- **A database row** (`HumanDecision`) written by activities as the queryable record behind the inbox and lists
+  (`GET /decisions`, a `DecisionSummary` allowlist), the workflow being the writer: the row is a projection.
+- **A closed set of statuses with a spec table** (`DECISION_STATUSES`: PENDING, APPROVED, REJECTED, REWORK, EXPIRED,
+  EXECUTED, NO_ACTION, CANCELLED, SUPERSEDED, WITHHELD): what each means to readers (its outcome for a process step, whether
+  it is open, whether it declined), pinned by a test; readers never branch on a status.
+- **Who raised it** (`origin`: department, meeting, principal, chat, agent session, office), **what it decides**
+  (`subject`, polymorphic `content`: actions, options, a memo *at a version*), **why** (`insight`), **what it belongs to**
+  (`matter_id`, `process_workflow_id`).
+- **One open proposal per topic** (`topic_key`: a newer proposal supersedes the pending one) and **a memory of "no"**
+  (`kept_refusal`: exact or matching, so the same proposal is withheld instead of asked again).
+- **A process step** (`decision` in a YAML process) that starts it as a child and maps its status to an outcome
+  (`approved`, `rejected`, `rework`, `expired`, `no_action`, `superseded`, `withheld`).
+
+What it lacks for the factory: it lives inside FamilyOffice (the factory cannot install it), it names no "who may answer"
+beyond the API's login, it has no windows beyond the dashboard, and it is not about a PR, a release or a design.
+
 ## The principle
 
 **A decision is a record with one owner. A checkbox, a label, a button and a chat reply are windows onto it; a step
@@ -89,28 +116,35 @@ A framework-free **core** (the model, the state machine, the policy, ports for t
 projection); a **Temporal binding** (the workflow, its Update and timers, the search attributes); a **conformance
 suite** every binding passes. FamilyOffice installs the same module and drops its own `approval` pause step.
 
-## How others do it, and what we take
+## How other systems do it, and what we take
 
-- **Temporal's approval pattern**: a timed wait for a Signal, the approver's identity, reason and time recorded, a
-  timeout path to rejection or escalation. We take it and use an Update, which is validated and answers the caller.
-- **LangGraph**: `interrupt()` saves state in a checkpointer and resumes when told; the node re-runs from its start on
-  resume. We take durable pause and resume, and keep it at step boundaries so nothing re-runs.
-- **GitHub environments**: required reviewers on a deployment. We take the shape (a gate that names who may approve and
-  keeps the approval with the deployment) and bind every approval to the version it was given for.
-- **Camunda user tasks** (not researched here): a task is an entity with an assignee and a form, separate from the process
-  that waits on it. The same split.
+| System | The mechanism | What we take |
+|---|---|---|
+| **Temporal's approval pattern** | a timed wait for a Signal; approver, reason and time recorded; timeout to rejection or escalation | the shape, with Updates (validated, return the result), as FamilyOffice does |
+| **Camunda 8** | a *user task* is an entity apart from the process: assignee, claim, complete, a lifecycle with events, its own API and Tasklist; job-worker tasks hide their lifecycle from the engine, so the docs advise keeping the lifecycle in the engine | a decision is an entity with a lifecycle, not a step's side effect; one API for every window |
+| **AWS Step Functions** | `.waitForTaskToken`: the engine pauses and hands out a token; whoever holds it answers once | an answer is bound to one pending decision; a second answer finds it closed |
+| **Azure Durable Functions** | wait for an external event raced against a durable timer; cancel the timer on answer | timeouts as timers in the workflow, never polling |
+| **Airflow 3 HITL** | an `awaiting_input` task state; a validated form; the response stored with the task; a `response_timeout` with a default answer | a decision has a form; a default answer on expiry is a recorded answer |
+| **LangGraph** | `interrupt()` saves state in a checkpointer; on resume the node re-runs from its start | durable pause and resume, kept at step boundaries so nothing re-runs |
+| **GitHub environments** | required reviewers on a deployment, the approval kept with the deployment | who may answer, and the approval stays with what it approved |
+
+Every one of them separates *the pending decision* from *the process waiting on it*, records who and when, and times out
+by timer. None keeps the record in a file a step can edit.
 
 ## Slices
 
-1. The core: model, state machine, policy, ports, fake adapters, conformance tests. No behaviour change.
-2. The Temporal binding: the workflow, the Update and its validator, timers, search attributes; projection into the run
-   log. The Desk and `factory inbox` read the projection.
-3. Flows' human steps become decision requests; `requires` and the `decision` input read the module (#257's API stays).
-4. The rollout approval and the merge gate move: the gate asks the module about (PR, head SHA); the `hold` label becomes
-   a mirror.
-5. Windows: Telegram, a PR review, the mirrors (label, checkbox) written from the record.
-6. Agents ask: `factory decision ask`, "waiting on the decision" as a step state, resume with the answer.
-7. FamilyOffice installs the module and drops its `approval` step.
+1. **Lift FamilyOffice's decisions into the runtime module** (F-13, modules.md): the model, the status spec table, the
+   `DecisionWorkflow` with its Updates and validators, the activities behind ports (a store, a notifier, a clock), a
+   conformance suite. FamilyOffice moves onto it in the same change, its tests and its Temporal tier unchanged.
+2. **Add what the factory needs to the record**: the subject *at a version* (a head SHA, a content hash), who may
+   answer, the window it came through, a projection into the factory's run log. Stored in the module's own store
+   (Postgres for a product, the engine's database for the factory: the store is a port).
+3. **Flows use it**: a human step starts a decision workflow and waits on it; `requires` and the `decision` input (#257)
+   read it; the Desk's inbox and `factory inbox` read the projection.
+4. **The merge gate and the rollout** ask the module (is there an `approved` decision for this PR at this head?); the
+   `hold` label and the rollout signal go.
+5. **Windows**: Telegram, a PR review; mirrors (a label, a ticked box) written from the record.
+6. **Agents ask**: `factory decision ask`, a step state "waiting on the decision", resume with the answer.
 
 ## Open questions
 
