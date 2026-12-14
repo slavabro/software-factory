@@ -104,6 +104,7 @@ def _place(link: Path, target: Path) -> None:
 def ensure(root: Path, envs: list[Env], worktree: Path, env: dict, log, process: str = "") -> bool:
     """Give the worktree each environment: linked from the shared store, built there first when its key is new.
     False (with the reason in the log) when a build fails."""
+    root, worktree = root.resolve(), worktree.resolve()  # a build runs in the worktree: $ENV_DIR must not be relative
     shared = [e for e in envs if process not in e.private_for]
     for item in envs:
         if item in shared:
