@@ -306,10 +306,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         hostos.notify(argv[1], argv[2])
         return 0
-    if argv[:1] == ["branches"]:  # this clone and its GitHub repo: merged branches leave no trace (sfactory/branches.py)
-        from . import branches
+    if argv[:1] == ["branches"]:  # this clone and its remote: merged branches leave no trace (sfactory/branches/)
+        from .branches import tidy as branches_tidy
 
-        return branches.main(argv[1:])
+        return branches_tidy.main(argv[1:])
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend
         from . import cost
 

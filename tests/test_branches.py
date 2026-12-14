@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
-from sfactory import branches  # noqa: E402
+from sfactory.branches import hosts, settings, tidy as branches  # noqa: E402
 
 
 def sh(cwd: Path, *args: str) -> str:
@@ -24,21 +24,22 @@ def sh(cwd: Path, *args: str) -> str:
     return out.stdout.strip()
 
 
-class FakeGh:
-    """gh answers from a script; git runs for real."""
+class FakeHost(hosts.Host):
+    """A host that answers from a script and records what it was asked."""
+    name = "fake"
 
     def __init__(self, open_prs=(), fail=False):
-        self.open_prs, self.fail, self.calls = list(open_prs), fail, []
+        super().__init__(Path("."), settings.BranchSettings())
+        self.open_prs, self.fail, self.asked = set(open_prs), fail, []
 
-    def __call__(self, cmd, **kw):
-        if cmd[0] == "git":
-            return subprocess.run(cmd, **kw)
-        self.calls.append(cmd[1:])
+    def open_branches(self):
+        self.asked.append("open")
         if self.fail:
-            return subprocess.CompletedProcess(cmd, 1, "", "HTTP 401")
-        if cmd[1:3] == ["pr", "list"]:
-            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"headRefName": b} for b in self.open_prs]), "")
-        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            raise hosts.HostError("host down")
+        return self.open_prs
+
+    def delete_on_merge(self):
+        self.asked.append("delete_on_merge")
 
 
 class Tidy(unittest.TestCase):
@@ -83,52 +84,78 @@ class Tidy(unittest.TestCase):
     def remote(self):
         return {b.split("refs/heads/")[1] for b in sh(self.root, "ls-remote", "--heads", "origin").splitlines()}
 
-    def run_tidy(self, gh, **kw):
+    def run_tidy(self, host, cfg=None, **kw):
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
-            rc = branches.tidy(self.root, run_=gh, **kw)
+            rc = branches.tidy(self.root, cfg or settings.BranchSettings(), host=host, default="main", **kw)
         return rc, out.getvalue(), err.getvalue()
 
-    def test_merged_branches_go_here_and_on_github_the_rest_stay(self):
-        gh = FakeGh(open_prs=["old-open-pr"])
-        rc, out, _ = self.run_tidy(gh)
+    def test_merged_branches_go_here_and_on_the_remote_the_rest_stay(self):
+        host = FakeHost(open_prs=["old-open-pr"])
+        rc, out, _ = self.run_tidy(host)
         self.assertEqual(rc, 0)
         self.assertEqual(self.local(), {"main", "fresh", "wip"})
         self.assertEqual(self.remote(), {"main", "wip", "old-open-pr"})
         self.assertIn("deleted remote old", out)
         self.assertEqual(sh(self.root, "config", "fetch.prune"), "true")
-        self.assertTrue(any(c[:4] == ["api", "-X", "PATCH", "repos/{owner}/{repo}"] for c in gh.calls), gh.calls)
+        self.assertEqual(host.asked, ["open", "delete_on_merge"])
 
     def test_a_branch_a_worktree_holds_is_never_deleted(self):
-        wt = self.root.parent / "wt"
-        sh(self.root, "worktree", "add", "-q", str(wt), "old")
-        self.run_tidy(FakeGh(), local_only=True)
+        sh(self.root, "worktree", "add", "-q", str(self.root.parent / "wt"), "old")
+        self.run_tidy(FakeHost(), local_only=True)
         self.assertIn("old", self.local())
 
-    def test_local_only_never_asks_github(self):
-        gh = FakeGh()
-        rc, out, _ = self.run_tidy(gh, local_only=True)
-        self.assertEqual(gh.calls, [])
+    def test_local_only_never_asks_the_host_or_the_remote(self):
+        host = FakeHost()
+        self.run_tidy(host, local_only=True)
+        self.assertEqual(host.asked, [])
         self.assertNotIn("old", self.local())
         self.assertEqual(self.remote(), {"main", "old", "old-open-pr", "wip"})
 
-    def test_github_down_still_tidies_here(self):
-        rc, _, err = self.run_tidy(FakeGh(fail=True))
+    def test_a_host_that_is_down_still_lets_this_clone_be_tidied(self):
+        rc, _, err = self.run_tidy(FakeHost(fail=True))
         self.assertEqual(rc, 0)
-        self.assertIn("nothing on GitHub was touched", err)
+        self.assertIn("remote's branches were not touched", err)
         self.assertNotIn("old", self.local())
         self.assertIn("old", self.remote())
 
     def test_dry_run_changes_nothing_and_says_what_it_would(self):
         before = (self.local(), self.remote())
-        _, out, _ = self.run_tidy(FakeGh(), dry_run=True)
+        host = FakeHost()
+        _, out, _ = self.run_tidy(host, dry_run=True)
         self.assertEqual((self.local(), self.remote()), before)
         self.assertIn("would delete local  old", out)
+        self.assertNotIn("delete_on_merge", host.asked)
 
     def test_silent_when_nothing_is_left(self):
-        self.run_tidy(FakeGh())
-        _, out, err = self.run_tidy(FakeGh())
+        self.run_tidy(FakeHost())
+        _, out, err = self.run_tidy(FakeHost())
         self.assertEqual((out, err), ("", ""))
+
+    def test_keep_globs_and_the_switches_are_settings(self):
+        sh(self.root, "branch", "release/1", "old")
+        self.run_tidy(FakeHost(), settings.BranchSettings(keep=("release/*",), delete_remote=False))
+        self.assertIn("release/1", self.local())
+        self.assertNotIn("old", self.local())
+        self.assertIn("old", self.remote())  # delete_remote is off
+        self.run_tidy(FakeHost(), settings.BranchSettings(delete_local=False, delete_remote=True))
+        self.assertIn("release/1", self.local())
+
+    def test_a_repo_with_no_remote_tidies_against_its_own_default_branch(self):
+        solo = self.root.parent / "solo"
+        sh(self.root.parent, "init", "-q", "-b", "main", str(solo))
+        (solo / "f").write_text("1")
+        sh(solo, "add", "f")
+        sh(solo, "commit", "-qm", "base")
+        sh(solo, "switch", "-q", "-c", "done")
+        (solo / "g").write_text("2")
+        sh(solo, "add", "g")
+        sh(solo, "commit", "-qm", "g")
+        sh(solo, "switch", "-q", "main")
+        sh(solo, "merge", "-q", "--no-ff", "-m", "merge", "done")
+        with contextlib.redirect_stdout(io.StringIO()):
+            branches.tidy(solo, settings.BranchSettings(host="none"), default="main")
+        self.assertEqual(set(sh(solo, "branch", "--format=%(refname:short)").split()), {"main"})
 
 
 if __name__ == "__main__":
