@@ -33,10 +33,10 @@ def prepare(inp: StepInput) -> tuple[int, str]:
     with open(inp.paths.log, "a") as log:
         log.write(f"factory engine: run in {inp.paths.worktree}\n")
         code, prepared = runner.prepare_worktree(cfg, Path(inp.paths.worktree), inp.paths.branch, env, log, reuse=True, process=inp.process)
-        if code == 0 and prepared is not None:
+        if code == 0 and prepared is not None and inp.process:  # the run's own flow, when it names one
             # Before any agent runs: can this environment execute what the flow itself runs? A tool the flow's steps call that
             # the run cannot find is refused here, in one line, not found an hour in by the step that needs it.
-            problems = runenv.preflight(prepared, Path(inp.paths.worktree), env, inp.process or None)
+            problems = runenv.preflight(prepared, Path(inp.paths.worktree), env, inp.process)
             if problems:
                 said = "the flow cannot run in this environment: " + "; ".join(problems[:3]) + (
                     f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")

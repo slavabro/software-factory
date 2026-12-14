@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
@@ -26,6 +27,14 @@ class DoctorTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
+        # The factory's own flows call `factory`: on a run's PATH on a machine that has it, not on every CI runner.
+        stub = self.base / "stub-bin"
+        stub.mkdir()
+        (stub / "factory").write_text("#!/bin/sh\n")
+        (stub / "factory").chmod(0o755)
+        patch = unittest.mock.patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def repo(self, toml: str, files: dict[str, str] | None = None) -> config.Config:
         origin, clone = self.base / "origin.git", self.base / "clone"
