@@ -18,13 +18,13 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import agentresult, agentsandbox, envcache, identity, outputs
+from . import agentresult, agentsandbox, envcache, identity, outputs, runenv
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
+from .runenv import REPORT_REL, RUN_DIR, SCRUB
 
 HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".cache" / "software-factory"))
 PRUNE_DAYS = 30
-SCRUB = ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME", "CLAUDECODE")  # the caller's interpreter setup is not the run's
 
 PROMPTS = {
     "upgrade": "/factory:upgrade",
@@ -33,8 +33,6 @@ PROMPTS = {
 
 # The agent writes its digest inside its own worktree (a path outside it is not writable in an unattended run);
 # git ignores it there, and the runner copies it out before cleanup.
-RUN_DIR = ".factory-run"  # a run's own files in its worktree (report, agent pid and lock); git-excluded
-REPORT_REL = f"{RUN_DIR}/report.md"
 
 _NOT_CREATED = -1000
 _NOT_OPTED_IN = -1001
@@ -249,9 +247,7 @@ def run(cfg: Config, capability: str, dry_run: bool = False, keep: bool = False)
         return 0
     previous = signal.signal(signal.SIGTERM, _raise_exit)  # launchd/systemd stop → finally still cleans up
 
-    env = {k: v for k, v in os.environ.items() if k not in SCRUB}
-    env.update(REPO=str(cfg.root), WORKTREE=str(worktree), FACTORY_RUN=f"{capability}-{stamp}",
-               FACTORY_BRANCH=branch, FACTORY_REPORT=REPORT_REL, FACTORY_DEFAULT_BRANCH=cfg.default_branch)
+    env = runenv.start(cfg, worktree, f"{capability}-{stamp}", branch)
     created = False
     try:
         prune(cfg, runs)
@@ -364,7 +360,7 @@ def _usable_worktree(worktree: Path, branch: str) -> bool:
 
 
 def prepare_worktree(
-    cfg: Config, worktree: Path, branch: str, env: dict, log, reuse: bool = False, process: str = ""
+    cfg: Config, worktree: Path, branch: str, env: dict, log, reuse: bool = False, process: str = "", ref: str = ""
 ) -> tuple[int, Config | None]:
     """Fresh worktree off the default branch, its config, then its setup. With `reuse` (an engine retry of the same
     run) a complete worktree on `branch` is kept, and anything else at that path is removed and recreated; without
@@ -379,7 +375,7 @@ def prepare_worktree(
             _sh(["git", "worktree", "prune"], cfg.root, env, log)
             _sh(["git", "branch", "-D", branch], cfg.root, env, log)
         if _sh(["git", "fetch", "--quiet", "origin", cfg.default_branch], cfg.root, env, log) or _sh(
-            ["git", "worktree", "add", "--quiet", "-b", branch, str(worktree), f"origin/{cfg.default_branch}"],
+            ["git", "worktree", "add", "--quiet", "-b", branch, str(worktree), ref or f"origin/{cfg.default_branch}"],
             cfg.root, env, log,
         ):
             return _NOT_CREATED, None
@@ -416,9 +412,7 @@ def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> 
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
                      dirs: tuple[str, ...] = ()) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH."""
-    run_env = dict(env)
-    if wcfg.worktree_path:
-        run_env["PATH"] = wcfg.run_path(worktree, env.get("PATH", ""))
+    run_env = runenv.with_tools(wcfg, worktree, dict(env))
     settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR)
     argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
