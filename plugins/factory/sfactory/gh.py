@@ -18,17 +18,17 @@ class GhError(Exception):
     """GitHub couldn't be asked or refused, in words."""
 
 
-def run(root: Path, *args: str, runner: Run | None = None, stdin: str | None = None) -> Any:
+def run(root: Path, *args: str, runner: Run | None = None, stdin: str | None = None, timeout: int = TIMEOUT) -> Any:
     """`gh <args>` in the checkout at `root`: the parsed JSON, None for an empty answer; GhError otherwise."""
     env = dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1")
     try:
-        out = (runner or subprocess.run)(["gh", *args], cwd=root, capture_output=True, text=True, timeout=TIMEOUT,
+        out = (runner or subprocess.run)(["gh", *args], cwd=root, capture_output=True, text=True, timeout=timeout,
                                          env=env, **({"input": stdin} if stdin is not None else
                                                      {"stdin": subprocess.DEVNULL}))
     except FileNotFoundError:
         raise GhError("gh is not installed or not on PATH") from None
     except subprocess.TimeoutExpired:
-        raise GhError(f"GitHub took longer than {TIMEOUT} s") from None
+        raise GhError(f"GitHub took longer than {timeout} s") from None
     except OSError as e:
         raise GhError(f"gh could not run: {e}") from None
     if out.returncode:
@@ -44,14 +44,14 @@ def run(root: Path, *args: str, runner: Run | None = None, stdin: str | None = N
 
 
 def api(root: Path, *args: str, method: str = "GET", fields: dict[str, str] | None = None,
-        run_: Run | None = None, body: dict[str, Any] | None = None) -> Any:
+        run_: Run | None = None, body: dict[str, Any] | None = None, timeout: int = TIMEOUT) -> Any:
     """`gh api` in the checkout at `root` (see run); `body` is sent as the request's JSON (arrays, booleans)."""
     extra: list[str] = []
     for key, value in (fields or {}).items():
         extra += ["-f", f"{key}={value}"]
     if body is not None:
         extra += ["--input", "-"]
-    return run(root, "api", "-X", method, *args, *extra, runner=run_,
+    return run(root, "api", "-X", method, *args, *extra, runner=run_, timeout=timeout,
                stdin=json.dumps(body) if body is not None else None)
 
 

@@ -1,0 +1,5 @@
+kind = "script"
+name = "Wait for the merge gate"
+does = "Waits until the run's pull request passes the merge gate (`factory pr gate`): CI on its exact head, no conflict, the project's review block, not on hold. Brings a behind branch current and re-runs a CI job the world ended once. Exits 75 when the world, not the code, ended a CI job again, so the flow runs this step again and never the work before it. What the project requires is its `[merge]` section; the step's `requires` ties it to the decision to merge."
+run = ["factory pr gate \"$(gh pr view --json number -q .number)\" --wait-minutes \"${FACTORY_IN_WAIT_MINUTES:-40}\""]
+runs_in = ["session", "engine"]

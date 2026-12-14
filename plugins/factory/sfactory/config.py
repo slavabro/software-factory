@@ -90,6 +90,20 @@ class Upgrade:
     max_prs: int = 3  # per run
 
 
+@dataclass
+class Merge:
+    """`[merge]`: a project's own bar for a pull request to land (docs/designs/merge-gate.md); the rest is the gate's."""
+    hold_label: str = "hold"  # a pull request with it is held for a person
+    method: str = "merge"  # merge, squash or rebase
+    review_block: str = ""  # the heading a code PR's body must carry ("" for none), e.g. "## Review gate"
+    review_check: str = ""  # a command that judges the body instead (stdin: the body; env MERGE_AUTHOR): exit 0 passes
+    review_exempt: list[str] = field(default_factory=list)  # authors whose PRs need no review block (a dependency bot)
+    light_check: str = ""  # a check whose success says "a change of settings only": no review block needed
+    docs_only: list[str] = field(default_factory=list)  # globs: a PR touching only these needs its own checks, not the gate
+    risky: list[str] = field(default_factory=list)  # globs: never block a merge; noted on the PR and the deploy is watched
+    watch_deploy: str = ""  # a command run after the merge: exit 0 live, 1 failed, anything else not yet (env MERGE_SHA)
+
+
 # A task reference in prose, per task system: the factory's IDs are {priority}.{n} with an optional sub-task letter
 # (docs/tasks.md); with system = "commands" the default is a GitHub issue number. `[tasks] id_pattern` overrides.
 TASK_ID_PATTERNS = {"factory": r"(?<![\w.])\d+\.\d+[a-z]?(?!\w)(?!\.\d)", "commands": r"(?<![\w&])#\d+\b"}
@@ -221,6 +235,7 @@ class Config:
     agent_dir_args: list[str] = field(default_factory=lambda: ["--add-dir", "{dir}"])
     report_with: str = ""  # shell command run with {file} = the run's digest; empty = path printed to the log
     upgrade: Upgrade = field(default_factory=Upgrade)
+    merge: Merge = field(default_factory=Merge)
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
@@ -248,6 +263,7 @@ SECTIONS = {
               "model_args", "dir_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
+    "merge": {f.name for f in fields(Merge)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
@@ -269,7 +285,7 @@ def _check(raw: dict, path: Path) -> None:
         for key in body:
             if key not in SECTIONS[section]:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
-    for section, defaults in (("upgrade", Upgrade()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
+    for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
                               ("review", Review()), ("efficiency", Efficiency())):
         for key, value in raw.get(section, {}).items():
             want = type(getattr(defaults, key))
@@ -522,6 +538,15 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.report_with = str(raw.get("report", {}).get("with", cfg.report_with))
     for key, value in raw.get("upgrade", {}).items():
         setattr(cfg.upgrade, key, value)
+    for key, value in raw.get("merge", {}).items():
+        setattr(cfg.merge, key, value)
+    if cfg.merge.method not in ("merge", "squash", "rebase"):
+        raise ConfigError(f"{path}: merge.method must be merge, squash or rebase")
+    for key in ("docs_only", "risky", "review_exempt"):
+        if not all(isinstance(g, str) and g.strip() for g in getattr(cfg.merge, key)):
+            raise ConfigError(f"{path}: merge.{key} must be a list of {'logins' if key == 'review_exempt' else 'path globs'}")
+    if cfg.merge.review_block and cfg.merge.review_check:
+        raise ConfigError(f"{path}: merge.review_block and merge.review_check are two ways to judge the body: set one")
     for key, value in raw.get("specs", {}).items():
         setattr(cfg.specs, key, value)
     for key, value in raw.get("sdlc", {}).items():
