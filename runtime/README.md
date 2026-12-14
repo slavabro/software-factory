@@ -206,6 +206,17 @@ message only when the product names it stable, so a CPython or temporalio upgrad
 deliberate change re-records: `GOLDEN_RECORD=1` makes a test call `record_case` before comparing (the runtime's:
 `cd runtime && GOLDEN_RECORD=1 python -m unittest tests.test_process_golden`); review the diff of `recorded/`.
 
+**Decisions** (`factory_runtime.decisions`, F-13): the human-in-the-loop decision, lifted from FamilyOffice and
+byte-compatible with it (docs/designs/decisions-module.md). `core/` (models, the status table, the refusal matcher, the
+notification link: standard library and pydantic only), `ports.py` (`DecisionStore`, `ActionExecutor`, `ActionCatalog`, and
+the `DecisionDefaults` value), `bindings/temporal/` (`DecisionWorkflow`, the `DecisionActivities` class a product builds with
+its ports and registers with its worker, `make_decision_step(origin_of_department)` for the process engine) and `testing/`
+(in-memory ports and the store conformance cases). A product registers `DecisionWorkflow` and
+`DecisionActivities(...).activities()`, keeps `HOST_ACTIVITIES` (`send_notification_activity`, `emit_changes_activity`) as its
+own, and adds `core.PASSTHROUGH_MODULES` to its sandbox. Every name a recorded history stores is frozen; the tests replay
+twenty-one histories recorded from FamilyOffice's own workflow (`tests/fixtures/decisions/`, never re-recorded to make a
+failure pass). The layering is checked in CI (`factory_runtime.testing.contract`).
+
 **Version:** `factory_runtime.__version__`; a release is the factory tag `v<version>`.
 
 **Tests:** `pip install ./runtime`, then `cd runtime && python -m unittest discover -s tests -t .` (CI runs them
