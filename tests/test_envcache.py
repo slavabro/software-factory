@@ -63,6 +63,31 @@ class EnvCacheTest(unittest.TestCase):
         self.assertTrue((tree / ".venv" / "bin" / "python").is_file())
         self.assertTrue(Path(self.builds.read_text().strip()).is_absolute())
 
+    def test_a_tool_that_finds_its_dependencies_by_folder_name_gets_that_name(self):
+        """node resolves `require("dep")` by walking up from a module's real path to a folder NAMED node_modules: a link to
+        a folder named by a hash hides it. `inside` makes the link point at the folder with the right name."""
+        node = envcache.Env("node", "web/node_modules",
+                            'mkdir -p "$ENV_DIR/node_modules/dep" "$ENV_DIR/node_modules/tool" && echo d > "$ENV_DIR/node_modules/dep/i.js"',
+                            inputs=["requirements.txt"], inside="node_modules")
+        tree = self.worktree("a")
+        (tree / "web").mkdir()
+        self.assertTrue(self.ensure(tree, env=node)[0])
+        module = (tree / "web" / "node_modules" / "tool").resolve()
+        ancestors = [p.name for p in module.parents]
+        self.assertEqual(module.parent.name, "node_modules")  # the real path still has the folder named as the tool expects
+        self.assertIn("node_modules", ancestors)
+        self.assertTrue((module.parent / "dep" / "i.js").is_file())  # and a sibling dependency is found from it
+        again = self.worktree("b")
+        (again / "web").mkdir()
+        self.assertTrue(self.ensure(again, env=node)[0])
+        self.assertEqual((again / "web" / "node_modules").resolve(), (tree / "web" / "node_modules").resolve())  # shared
+
+    def test_a_build_that_leaves_nothing_inside_fails(self):
+        node = envcache.Env("node", "nm", 'mkdir -p "$ENV_DIR"', inputs=["requirements.txt"], inside="node_modules")
+        ok, log = self.ensure(self.worktree("a"), env=node)
+        self.assertFalse(ok)
+        self.assertIn("it left no $ENV_DIR/node_modules", log)
+
     def test_changed_inputs_are_a_new_environment(self):
         self.ensure(self.worktree("a"))
         self.ensure(self.worktree("b", "a==2\n"))
@@ -76,8 +101,9 @@ class EnvCacheTest(unittest.TestCase):
     def test_a_flow_that_changes_the_environment_gets_its_own(self):
         tree = self.worktree("a")
         self.assertTrue(self.ensure(tree, "upgrade")[0])
-        self.assertFalse((tree / ".venv").is_symlink())
         self.assertTrue((tree / ".venv" / "bin" / "python").is_file())
+        own = (tree / ".factory-run" / "env" / "python").resolve()
+        self.assertEqual((tree / ".venv").resolve(), own)  # in the run's own folder, never in the shared store
         self.assertFalse(self.store.exists() and any(self.store.rglob(envcache.READY)))
 
     def test_a_failed_build_leaves_nothing_and_reports_it(self):
@@ -139,6 +165,13 @@ class EnvConfigTest(unittest.TestCase):
                         'build = "python3 -m venv $ENV_DIR"\nprivate_for = ["upgrade"]\n')
         env = cfg.worktree_envs[0]
         self.assertEqual((env.name, env.link, env.inputs, env.private_for), ("python", ".venv", ["requirements.txt"], ["upgrade"]))
+
+    def test_inside_is_read_and_checked(self):
+        cfg = self.load('[worktree.env.n]\nlink = "nm"\nbuild = "mk $ENV_DIR"\ninside = "node_modules"\n')
+        self.assertEqual(cfg.worktree_envs[0].inside, "node_modules")
+        for bad in ('"../x"', '"/abs"', "3"):
+            with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
+                self.load(f'[worktree.env.n]\nlink = "nm"\nbuild = "mk $ENV_DIR"\ninside = {bad}\n')
 
     def test_mistakes_are_named(self):
         for body, needle in [
