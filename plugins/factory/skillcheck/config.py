@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-try:  # Python 3.11+; without it the defaults apply
+try:  # Python 3.15; without it the defaults apply
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover
     tomllib = None

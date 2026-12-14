@@ -13,14 +13,11 @@ jobs:
     name: Tests + self-check
     needs: runner
     runs-on: ${{ fromJSON(needs.runner.outputs.heavy) }}
-    strategy:
-      matrix:
-        python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version-file: .python-version
       - run: python3 -m unittest discover -s tests -v
       - run: PYTHONPATH=plugins/factory python3 -m skillcheck . --strict --format github
       - run: PYTHONPATH=plugins/factory python3 -m sfactory ci check
@@ -29,14 +26,11 @@ jobs:
     name: Runtime (Temporal core)
     needs: runner
     runs-on: ${{ fromJSON(needs.runner.outputs.heavy) }}
-    strategy:
-      matrix:
-        python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version-file: .python-version
       - run: python3 -m pip install ./runtime mypy==2.4.1 types-PyYAML==6.0.12.20261206
       - working-directory: runtime
         run: python3 -m mypy factory_runtime --strict
@@ -52,14 +46,11 @@ jobs:
     name: Engine (Temporal workflows)
     needs: runner
     runs-on: ${{ fromJSON(needs.runner.outputs.heavy) }}
-    strategy:
-      matrix:
-        python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version-file: .python-version
       - run: python3 -m pip install -r engine/requirements.lock -e runtime -e engine mypy==2.4.1
       - working-directory: engine
         run: python3 -m mypy engine

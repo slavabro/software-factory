@@ -1,6 +1,6 @@
 """Frontmatter for SKILL.md / command / agent files.
 
-A deliberately small YAML subset, so the linter runs on any Python 3.11+ with no dependencies and gives the same
+A deliberately small YAML subset, so the linter runs on Python 3.15 with no dependencies and gives the same
 answer everywhere: scalars, quoted strings, block scalars (`>`, `>-`, `|`, `|-`), inline `[a, b]` lists, and one
 level of nested lists or maps. Anything else is reported as a parse error rather than guessed at.
 """

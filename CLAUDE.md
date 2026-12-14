@@ -11,7 +11,7 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
    implementation; each layer keeps its duty. These are the engineering rules every system the factory builds
    follows: `plugins/factory/rules/engineering.md` (`factory rules`).
 2. **Portable.** What differs between macOS and Linux lives only in `plugins/factory/sfactory/hostos.py`
-   (`factory os check`, engineering rules §5). Python 3.11+ standard library only (`runtime/` and `engine/` are the exceptions: Temporal code with its own dependencies and CI job); POSIX `sh` for scripts; no absolute home paths (use `~` or
+   (`factory os check`, engineering rules §5). Python 3.15 (`.python-version`: the one version we support, test and require at install) standard library only (`runtime/` and `engine/` are the exceptions: Temporal code with its own dependencies and CI job); POSIX `sh` for scripts; no absolute home paths (use `~` or
    resolve from the script). Everything must run on a fresh laptop after `install.sh` and in GitHub Actions.
 3. **Generic.** A project-specific rule belongs in that project's `.skillcheck.toml` or skills, not in a check here.
    Every check is configurable (severity override, budgets) and has a test in `tests/`.

@@ -2,7 +2,7 @@
 name = "skillcheck"
 dynamic = ["version"]
 description = "Lint Claude Code skills, commands, subagents and CLAUDE.md files"
-requires-python = ">=3.11"
+requires-python = "==3.15.*"
 dependencies = []
 
 [project.scripts]

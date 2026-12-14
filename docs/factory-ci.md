@@ -44,11 +44,11 @@ jobs = ["Python Lint*", "Temporal Tests", "Database Tests", "Frontend Tests"]
 - The provider's own router (`Pick runner`) is always plumbing.
 - A job none of the stages claims goes into a stage of the jobs that became ready with it, named after what it holds.
   The gate (`[ci] gate`) always stands last, as ◆.
-- A job run across a matrix (`Engine (3.11)`, `Engine (3.13)`) is one check with its variants.
+- A job run across a matrix (`Engine (linux)`, `Engine (macos)`) is one check with its variants.
 - **Usual** is the median of the same check in the last 10 passing runs of the same workflow on the default branch
   (none from fewer than three); a check at 1.5 times its usual and a minute more is marked ▲ slower than usual.
 - The run's first sentence is the decision: `CI OK passed: all 9 checks passed in 2 min 01 s (usual 3 min 42 s)`, or
-  `Failed: Engine (3.13); 5 other checks passed`.
+  `Failed: Engine (macos); 5 other checks passed`.
 
 ## How CI control decides
 
