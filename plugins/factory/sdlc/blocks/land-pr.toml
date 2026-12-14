@@ -3,4 +3,6 @@ name = "Land the PR"
 does = "Waits for the run's pull request to pass the merge gate (`factory pr gate`), brings it current, re-runs a CI job the world ended once, merges it pinned to the head the decisions were given for, and watches the deploy when `[merge] watch_deploy` names one. Exits 75 when the world, not the code, ended a CI job twice: the flow runs this step again and never the build before it. What a project requires of a pull request is its `[merge]` section. The step's `env` names the environment the merge deploys to."
 run = ["factory pr land \"$(gh pr view --json number -q .number)\" --wait-minutes 40 --watch-minutes 15"]
 runs_in = ["session", "engine"]
+needs = ["ci.gate"]
+reads = ["merge.review_block", "merge.review_check", "merge.review_exempt", "merge.light_check", "merge.docs_only", "merge.risky", "merge.hold_label", "ci.plumbing", "merge.method", "merge.watch_deploy"]
 touches = "deploy"

@@ -171,7 +171,8 @@ skill = "upgrade"                # agent: the skill it runs
 run = ["skillcheck . --strict"]  # script: its commands …
 run_from = "verify"              # … or the .factory.toml setting that holds them
 runs_in = ["engine", "session"]
-needs = ["verify"]               # .factory.toml settings that must be set
+needs = ["verify", "ci.gate"]    # project settings (.factory.toml, by name) that must be set: `check` says where to set one
+reads = ["merge.docs_only"]      # project settings it uses when they are set: shown, never required
 touches = "deploy"               # what its steps touch (its steps name their env)
 takes = ["template"]             # inputs every step of it must give
 production = "pause"             # only the factory's production blocks (below): what it does through the deploy record
@@ -299,6 +300,15 @@ A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text)
 its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
 output folder, never in it. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
 start with the reason. A block's `takes` lists inputs every step of it must give.
+
+**Where a block's configuration comes from, in one place each.** A block's own settings (a script's `inputs` and
+`on_fail`, an agent's model and skill, a human step's `asks`) are on the block and the step, step first, then the
+block's `defaults`, then the catalog's. What the *project* says (its test command, the name of its gate check, its docs
+paths) is in `.factory.toml`, and a block names the ones it uses: `needs` must be set (`factory sdlc check` refuses a
+flow whose project lacks one, saying which table to write it in), `reads` are used when set. Both take any setting by its
+name (`verify`, `ci.gate`, `merge.docs_only`), for a block of any kind, and a name that is no setting is an error.
+`factory sdlc show <process>` lists, per step, its settings and where each came from, and each project setting it uses
+with its value and where it is written (`reads ci.gate = CI OK  ([ci] gate)`; `not set, the default applies`).
 
 **A person's decision is the run's record.** When a human step is answered, the engine writes the outcome, who gave it
 and when into the run log, where nothing in the worktree (a file, a checkbox, an agent) can change it. A later agent

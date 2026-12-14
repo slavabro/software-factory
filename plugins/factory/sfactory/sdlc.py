@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import config as config_mod
 from . import targets
 from .config import CONFIG_NAME, Config
 
@@ -55,7 +56,7 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
 }
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
-BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "touches", "takes",
+BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
                         "defaults", "checkout", "production"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 INPUT_KINDS = ("from", "template", "source", "path", "data", "decision")  # besides plain text
@@ -126,7 +127,8 @@ class Block:
     run: list[str] = field(default_factory=list)  # script: the commands
     run_from: str = ""  # script: a .factory.toml setting holding the commands (e.g. "verify")
     runs_in: list[str] = field(default_factory=list)
-    needs: list[str] = field(default_factory=list)  # .factory.toml settings that must be set
+    needs: list[str] = field(default_factory=list)  # project settings that must be set (config.fact names: `ci.gate`)
+    reads: list[str] = field(default_factory=list)  # project settings it uses when they are set; shown, never required
     touches: str = ""  # a resource its steps touch, shown with them (e.g. deploy)
     takes: list[str] = field(default_factory=list)  # inputs every step of it must be given (e.g. template)
     defaults: dict[str, Any] = field(default_factory=dict)
@@ -280,7 +282,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     for key in ("name", "does"):
         if not isinstance(raw.get(key), str) or not raw[key].strip():
             problems.append(f"`{key}` is required (text)")
-    for key in ("runs_in", "needs", "run", "takes"):
+    for key in ("runs_in", "needs", "reads", "run", "takes"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
     problems += [f"unknown executor `{x}`" for x in raw.get("runs_in", []) if x not in catalog.executors]
@@ -307,7 +309,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     block = Block(
         ref=ref, kind=kind, name=str(raw.get("name", "")), does=str(raw.get("does", "")), path=path,
         skill=str(raw.get("skill", "")), run=list(raw.get("run", [])), run_from=str(raw.get("run_from", "")),
-        runs_in=list(raw.get("runs_in", [])), needs=list(raw.get("needs", [])), touches=str(raw.get("touches", "")),
+        runs_in=list(raw.get("runs_in", [])), needs=list(raw.get("needs", [])), reads=list(raw.get("reads", [])),
+        touches=str(raw.get("touches", "")),
         takes=list(raw.get("takes", [])), defaults=dict(defaults), checkout=raw.get("checkout", True) is not False,
         production=str(raw.get("production", "")) if ref.startswith("factory:") else "",
     )
@@ -942,8 +945,9 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
     if missing := [x for x in runs_in if x not in block.runs_in]:
         found.append(f"block `{ref}` can't run in {', '.join(missing)} (it runs in {', '.join(block.runs_in)})")
     for need in block.needs:
-        if not getattr(project.cfg, need, None):
-            found.append(f"block `{ref}` needs `{need}` set in .factory.toml")
+        got = config_mod.fact(project.cfg, need)
+        if got is not None and not got[0]:
+            found.append(f"block `{ref}` needs `{need}` set in .factory.toml ({got[1]})")
     cat = project.catalog
     for key in sorted(set(step) & KIND_SETTINGS.get(kind, frozenset())):
         ids = earlier if key in ("on_fail", "inputs") else [i for i in top_ids if isinstance(i, str)] if key == "exits" else None
@@ -1063,6 +1067,9 @@ def check(cfg: Config) -> Report:
                           f"{RETIRED_ENV[name]}" for command in block.run for name in retired_env(command)]
         if block.run_from and not getattr(cfg, block.run_from, None):
             report.errors.append(f"{block.path}: run_from `{block.run_from}` is not a .factory.toml setting with commands")
+        report.errors += [f"{block.path}: `{name}` is not a .factory.toml setting (a block's needs and reads name one: "
+                          "`verify`, `ci.gate`, `merge.docs_only`)" for name in (*block.needs, *block.reads)
+                          if config_mod.fact(cfg, name) is None]
     from . import bindings
 
     report.errors += bindings.problems(cfg, project)
@@ -1075,6 +1082,21 @@ def check(cfg: Config) -> Report:
 # ----------------------------------------------------------------------------------------------------------- output
 
 
+def reads(project: Project, block: Block | None) -> list[dict[str, Any]]:
+    """What a block takes from the project's `.factory.toml`, for a person to see: each setting it needs (required) or
+    reads (used when set) with its value and where it is written. The same for every block of every kind."""
+    found = []
+    for names, required in (((block.needs if block else []), True), ((block.reads if block else []), False)):
+        for name in names:
+            got = config_mod.fact(project.cfg, name)
+            if got is None:
+                continue  # `check` says so; a listing shows what is there
+            value, where = got
+            found.append({"name": name, "value": config_mod.plain(value), "set": bool(value), "where": where,
+                          "required": required})
+    return found
+
+
 def card(project: Project, ref: str) -> dict[str, Any]:
     """Everything the Desk and the CLI show about a block: what it is, what it needs, and where it is used."""
     block = project.blocks[ref]
@@ -1084,7 +1106,7 @@ def card(project: Project, ref: str) -> dict[str, Any]:
         "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
         "skill": block.skill, "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
-        "runs_in": block.runs_in, "needs": block.needs, "touches": block.touches, "takes": block.takes,
+        "runs_in": block.runs_in, "needs": block.needs, "reads": block.reads, "touches": block.touches, "takes": block.takes,
         "defaults": {**project.catalog.defaults.get(block.kind, {}), **block.defaults}, "used_by": used,
     }
 
@@ -1092,7 +1114,7 @@ def card(project: Project, ref: str) -> dict[str, Any]:
 def _card_text(c: dict[str, Any]) -> str:
     lines = [f"{c['name']}  ({c['kind']}, {c['ref']})", f"  {c['does']}", ""]
     for label, key in (("Source", "source"), ("Skill", "skill"), ("Runs", "run"), ("Runs in", "runs_in"),
-                       ("Needs", "needs"), ("Touches", "touches"), ("Takes", "takes"), ("Defaults", "defaults"),
+                       ("Needs", "needs"), ("Reads", "reads"), ("Touches", "touches"), ("Takes", "takes"), ("Defaults", "defaults"),
                        ("Used by", "used_by")):
         value = c[key]
         if isinstance(value, dict):
@@ -1267,7 +1289,8 @@ def main(argv: list[str], cfg: Config) -> int:
             block = project.blocks.get(step.get("block", ""))
             values = resolve(step, block, project.catalog) if block else {}
             steps.append({"id": step.get("id"), "type": block.kind if block else "", "block": step.get("block"),
-                          "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()}})
+                          "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
+                          "reads": reads(project, block)})
         if args.json:
             print(json.dumps({"process": args.process, "name": proc.get("name"), "steps": steps}, indent=2))
         else:
@@ -1275,6 +1298,9 @@ def main(argv: list[str], cfg: Config) -> int:
             for s in steps:
                 settings = ", ".join(f"{k} {v['value']} ({v['from']})" for k, v in s["settings"].items())
                 print(f"  {s['id']:<16} {s['type']:<8} {s['block'] or '':<26} {settings}")
+                for r in s["reads"]:
+                    shown = r["value"] if r["set"] else "not set" + ("" if r["required"] else ", the default applies")
+                    print(f"  {'':<16} reads {r['name']} = {shown}  ({r['where']})")
         return 0
     if args.action == "starters":
         for tid, path in starters().items():
