@@ -1,0 +1,156 @@
+"""A run's dependencies (a venv, node_modules) built once per change of their inputs and shared by every run.
+
+A run used to build them from scratch in its own worktree: minutes and a gigabyte or more each, for thousands of runs.
+What the dependencies are is a function of a few files (a lockfile, a version pin), so the environment is keyed by their
+contents: the first run that sees a new key builds it, every other run links it, in a few milliseconds and no disk.
+
+    [worktree.env.python]
+    link   = ".venv"                                   # where the worktree sees it
+    inputs = ["requirements.txt", ".python-version"]    # files whose contents decide the key
+    build  = "python3 -m venv $ENV_DIR && $ENV_DIR/bin/python -m pip install -q -r requirements.txt"
+    private_for = ["upgrade"]                          # flows that change the environment get a build of their own
+
+The build runs in the worktree and must leave the finished environment in `$ENV_DIR`: the folder it will always live
+in, because a venv records its own path. It is shared read-only in spirit, never copied: a flow that installs into it
+(an upgrade) lists itself in `private_for` and gets its own build in the worktree, the old way, off the same package
+caches. Builds of one key never run twice at once, a failed build leaves nothing behind, and old keys are removed.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+READY = ".factory-env-ready"
+KEEP = 3  # keys kept per environment: the current one and the last few before it
+UNUSED_DAYS = 14  # an older key unused this long is removed
+BUILD_MINUTES = 30
+
+
+@dataclass
+class Env:
+    name: str
+    link: str
+    build: str
+    inputs: list[str] = field(default_factory=list)
+    private_for: list[str] = field(default_factory=list)
+
+
+def key(env: Env, worktree: Path) -> str:
+    """What the environment is: the contents of its input files, its build command and this machine's OS and CPU."""
+    digest = hashlib.sha256()
+    digest.update(f"{env.build}\0{platform.system()}\0{platform.machine()}\0".encode())
+    for name in sorted(env.inputs):
+        path = worktree / name
+        digest.update(f"{name}\0".encode())
+        digest.update(path.read_bytes() if path.is_file() else b"\0missing")
+    return digest.hexdigest()[:16]
+
+
+def folder(root: Path, env: Env, worktree: Path) -> Path:
+    return root / env.name / key(env, worktree)
+
+
+def _exclude(worktree: Path, links: list[str]) -> None:
+    """A link is a file to git, not a folder, so a `.venv/` ignore line does not cover it: exclude it by name."""
+    out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
+                         cwd=worktree, capture_output=True, text=True)
+    if out.returncode:
+        return
+    path = Path(out.stdout.strip())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = path.read_text().splitlines() if path.is_file() else []
+    add = [f"/{link.strip('/')}" for link in links if f"/{link.strip('/')}" not in lines]
+    if add:
+        path.write_text("\n".join([*lines, *add]) + "\n")
+
+
+def _run(command: str, worktree: Path, env: dict, log, env_dir: Path) -> int:
+    log.write(f"$ {command}   (ENV_DIR={env_dir})\n")
+    log.flush()
+    proc = subprocess.Popen(command, shell=True, cwd=worktree, env={**env, "ENV_DIR": str(env_dir)},
+                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        return proc.wait(timeout=BUILD_MINUTES * 60)
+    except BaseException:
+        try:
+            os.killpg(proc.pid, 15)
+        except OSError:
+            pass
+        raise
+
+
+def _clear(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _place(link: Path, target: Path) -> None:
+    _clear(link)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target, target_is_directory=True)
+
+
+def ensure(root: Path, envs: list[Env], worktree: Path, env: dict, log, process: str = "") -> bool:
+    """Give the worktree each environment: linked from the shared store, built there first when its key is new.
+    False (with the reason in the log) when a build fails."""
+    shared = [e for e in envs if process not in e.private_for]
+    for item in envs:
+        if item in shared:
+            continue
+        log.write(f"environment {item.name}: a build of its own for `{process}`\n")
+        _clear(worktree / item.link)
+        if _run(item.build, worktree, env, log, worktree / item.link):
+            log.write(f"environment {item.name}: the build failed\n")
+            return False
+    root.mkdir(parents=True, exist_ok=True)
+    for item in shared:
+        target = folder(root, item, worktree)
+        if not (target / READY).is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target.parent / f".{target.name}.lock", "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)  # one build per key; the others wait here, then find it ready
+                if not (target / READY).is_file():
+                    log.write(f"environment {item.name}: building {target.name} (once for these inputs)\n")
+                    shutil.rmtree(target, ignore_errors=True)
+                    started = time.time()
+                    try:
+                        code = _run(item.build, worktree, env, log, target)
+                    except BaseException:
+                        shutil.rmtree(target, ignore_errors=True)
+                        raise
+                    if code or not target.is_dir():
+                        shutil.rmtree(target, ignore_errors=True)
+                        log.write(f"environment {item.name}: the build failed" + ("" if code else " (it left no $ENV_DIR)") + "\n")
+                        return False
+                    (target / READY).write_text(f"{int(started)}\n")
+        else:
+            log.write(f"environment {item.name}: {target.name} is ready, linked\n")
+        os.utime(target / READY)  # used now: keeps it out of the cleanup
+        _place(worktree / item.link, target)
+    _exclude(worktree, [e.link for e in envs])
+    for item in shared:
+        prune(root / item.name)
+    return True
+
+
+def prune(store: Path, keep: int = KEEP, days: int = UNUSED_DAYS, now: float | None = None) -> list[str]:
+    """Remove all but the newest `keep` keys of an environment, those unused for `days` days first. A key a run is
+    using is only linked, never held open, so its mtime (touched by every use) is what says it is wanted."""
+    now = time.time() if now is None else now
+    ready = sorted((p for p in store.glob(f"*/{READY}")), key=lambda p: p.stat().st_mtime, reverse=True)
+    gone = []
+    for index, marker in enumerate(ready):
+        if index >= keep and now - marker.stat().st_mtime > days * 86400:
+            shutil.rmtree(marker.parent, ignore_errors=True)
+            gone.append(marker.parent.name)
+    return gone

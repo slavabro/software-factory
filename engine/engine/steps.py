@@ -36,7 +36,7 @@ def prepare(inp: StepInput) -> tuple[int, str]:
     env = run_env(cfg, inp.paths, Path(inp.paths.worktree).name)
     with open(inp.paths.log, "a") as log:
         log.write(f"factory engine: run in {inp.paths.worktree}\n")
-        code, _ = runner.prepare_worktree(cfg, Path(inp.paths.worktree), inp.paths.branch, env, log, reuse=True)
+        code, _ = runner.prepare_worktree(cfg, Path(inp.paths.worktree), inp.paths.branch, env, log, reuse=True, process=inp.process)
     messages = {
         0: "",
         runner._NOT_OPTED_IN: f"{NOT_OPTED_IN}: no .factory.toml on {cfg.default_branch}",

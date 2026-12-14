@@ -13,7 +13,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from . import costconfig, identity, oscheck
+from . import costconfig, envcache, identity, oscheck
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
 from .machine import settings as machine_settings
@@ -166,6 +166,7 @@ class Config:
     task_exists: str = "gh issue list --state open --search {query} --json number --jq 'length > 0' | grep -q true"
     worktree_setup: list[str] = field(default_factory=list)  # run in a fresh worktree; $REPO = the main checkout
     worktree_path: list[str] = field(default_factory=list)  # worktree-relative dirs put first on PATH (e.g. .venv/bin)
+    worktree_envs: list[envcache.Env] = field(default_factory=list)  # dependencies built once per change, shared (envcache.py)
     agent_command: list[str] = field(
         default_factory=lambda: [
             "claude", "-p", "{prompt}", "--allowedTools", "{allowed_tools}", "--disallowedTools", "{disallowed_tools}",
@@ -205,7 +206,7 @@ SECTIONS = {
     "repo": {"default_branch"},
     "verify": {"commands"},
     "tasks": {"system", "new", "exists", "id_pattern"},
-    "worktree": {"setup", "path"},
+    "worktree": {"setup", "path", "env"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
               "model_args", "result", "on_denied"},
     "report": {"with"},
@@ -272,6 +273,34 @@ def _check(raw: dict, path: Path) -> None:
         except re.error as e:
             raise ConfigError(f"{path}: tasks.id_pattern is not a regular expression ({e})") from None
     _check_efficiency(raw.get("efficiency", {}), path)
+
+
+ENV_KEYS = {"link", "inputs", "build", "private_for"}
+
+
+def _envs(raw: object, path: Path) -> list[envcache.Env]:
+    """`[worktree.env.<name>]` tables, checked: a link inside the repo, a build that fills $ENV_DIR."""
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: worktree.env must be a table of environments")
+    out = []
+    for name, body in raw.items():
+        where = f"{path}: worktree.env.{name}"
+        if not isinstance(body, dict):
+            raise ConfigError(f"{where} must be a table")
+        bad = sorted(set(body) - ENV_KEYS)
+        if bad:
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: {', '.join(sorted(ENV_KEYS))})")
+        link, build = body.get("link"), body.get("build")
+        if not isinstance(link, str) or not _inside(link):
+            raise ConfigError(f"{where}.link must be a folder name inside the repo, e.g. \".venv\"")
+        if not isinstance(build, str) or "$ENV_DIR" not in build and "${ENV_DIR}" not in build:
+            raise ConfigError(f"{where}.build must be a command that builds the environment into $ENV_DIR")
+        for key in ("inputs", "private_for"):
+            if not all(isinstance(v, str) and v.strip() for v in body.get(key, [])):
+                raise ConfigError(f"{where}.{key} must be a list of non-empty strings")
+        out.append(envcache.Env(name=name, link=link, build=build, inputs=list(body.get("inputs", [])),
+                                private_for=list(body.get("private_for", []))))
+    return out
 
 
 def _check_efficiency(eff: dict, path: Path) -> None:
@@ -366,6 +395,7 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     wt = raw.get("worktree", {})
     cfg.worktree_setup = list(wt.get("setup", cfg.worktree_setup))
     cfg.worktree_path = list(wt.get("path", cfg.worktree_path))
+    cfg.worktree_envs = _envs(wt.get("env", {}), path)
     agent = raw.get("agent", {})
     cfg.agent_command = list(agent.get("command", cfg.agent_command))
     cfg.agent_allowed_tools = list(agent.get("allowed_tools", cfg.agent_allowed_tools))

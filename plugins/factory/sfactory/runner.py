@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import agentresult, identity
+from . import agentresult, envcache, identity
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 
@@ -348,7 +348,7 @@ def _usable_worktree(worktree: Path, branch: str) -> bool:
 
 
 def prepare_worktree(
-    cfg: Config, worktree: Path, branch: str, env: dict, log, reuse: bool = False
+    cfg: Config, worktree: Path, branch: str, env: dict, log, reuse: bool = False, process: str = ""
 ) -> tuple[int, Config | None]:
     """Fresh worktree off the default branch, its config, then its setup. With `reuse` (an engine retry of the same
     run) a complete worktree on `branch` is kept, and anything else at that path is removed and recreated; without
@@ -377,6 +377,10 @@ def prepare_worktree(
         log.write(f"invalid config: {exc}\n")
         return _INVALID_CONFIG, None
     ignore_report_dir(worktree)
+    if wcfg.worktree_envs and not envcache.ensure(
+        HOME / "envs" / identity.slug(cfg.project), wcfg.worktree_envs, worktree, env, log, process
+    ):
+        return _SETUP_FAILED, None
     for cmd in wcfg.worktree_setup:
         if _sh(cmd, worktree, env, log, timeout=1800):
             log.write(f"worktree setup `{cmd}` failed\n")
@@ -395,7 +399,7 @@ def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model
 
 def _prepare_and_run(cfg: Config, capability: str, worktree: Path, branch: str, env: dict, log, log_path: Path) -> int:
     """Fresh worktree off the default branch, its config and setup, then the agent. Returns the agent's exit code."""
-    code, wcfg = prepare_worktree(cfg, worktree, branch, env, log)
+    code, wcfg = prepare_worktree(cfg, worktree, branch, env, log, process=capability)
     if code == _NOT_CREATED:
         print(f"factory: could not create the run worktree — see {log_path}")
         return code
