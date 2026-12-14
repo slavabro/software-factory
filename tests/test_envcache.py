@@ -53,6 +53,16 @@ class EnvCacheTest(unittest.TestCase):
         self.assertEqual((first / ".venv").resolve(), (second / ".venv").resolve())
         self.assertTrue((second / ".venv" / "bin" / "python").is_file())
 
+    def test_a_relative_store_still_builds_where_it_says(self):
+        tree = self.worktree("a")
+        here = os.getcwd()
+        os.chdir(self.base)
+        self.addCleanup(os.chdir, here)
+        with open(self.base / "run.log", "a") as log:
+            self.assertTrue(envcache.ensure(Path("store"), [self.env], tree, {"PATH": "/usr/bin:/bin"}, log, "x"))
+        self.assertTrue((tree / ".venv" / "bin" / "python").is_file())
+        self.assertTrue(Path(self.builds.read_text().strip()).is_absolute())
+
     def test_changed_inputs_are_a_new_environment(self):
         self.ensure(self.worktree("a"))
         self.ensure(self.worktree("b", "a==2\n"))
