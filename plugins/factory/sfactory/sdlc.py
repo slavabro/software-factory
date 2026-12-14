@@ -557,7 +557,8 @@ def cron_problem(cron: Any) -> str | None:
 def input_shape_problems(value: Any) -> list[str]:
     """`inputs`: {name: an input}. An input is plain text, or exactly one of {"from": an earlier step, "file": a file
     it makes}, {"template": a name}, {"source": a name}, {"path": a repo path}, {"data": a name of the run's data,
-    "default": text when the run has none}."""
+    "default": text when the run has none}, {"decision": an earlier human step}. Shape only: that a step is earlier,
+    and human, is `input_problems`'s."""
     if not isinstance(value, dict):
         return ['inputs: {name: input}, e.g. {"notes": {"from": "write", "file": "notes.md"}}']
     found = []
@@ -576,8 +577,6 @@ def input_shape_problems(value: Any) -> list[str]:
         elif "decision" in given:
             if set(given) != {"decision"} or not (isinstance(given["decision"], str) and ID.fullmatch(given["decision"])):
                 found.append(f"inputs.{name}: a person's decision is {{\"decision\": an earlier human step's id}}")
-            elif step_ids is not None and given["decision"] not in step_ids:
-                found.append(f"inputs.{name}: `{given['decision']}` is not an earlier step")
         elif "data" in given:
             if not (set(given) <= {"data", "default"} and all(isinstance(v, str) for v in given.values())
                     and INPUT.fullmatch(given["data"])):
@@ -639,6 +638,7 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
 
     found: list[str] = []
     made: dict[str, list[str]] = {}  # earlier steps' files, in run order
+    decidable: set[str] = set()  # earlier human steps: where a person's decision can be read
     names = set(templates.available(project.dir))
     for step in _all_steps(process):
         block = project.blocks.get(step.get("block", ""))
@@ -647,6 +647,10 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
         values = resolve(step, block, project.catalog)
         given = values.get("inputs", ({}, ""))[0]
         label = f"step `{step.get('id')}`"
+        required = step.get("requires")
+        if isinstance(required, dict):
+            found += [f"{label}: requires: `{sid}` is not an earlier human step" for sid in required
+                      if sid not in decidable]
         if isinstance(given, dict):
             for name, item in given.items():
                 if not isinstance(item, dict):
@@ -663,6 +667,8 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
                 elif "source" in item and item["source"] not in sources.SOURCES:
                     found.append(f"{label}: inputs.{name}: no source `{item['source']}` "
                                  f"(known: {', '.join(sources.SOURCES)})")
+                elif "decision" in item and isinstance(item["decision"], str) and item["decision"] not in decidable:
+                    found.append(f"{label}: inputs.{name}: `{item['decision']}` is not an earlier human step")
             missing = [t for t in block.takes if t not in given]
             if missing:
                 found.append(f"{label}: block `{block.ref}` takes inputs " + ", ".join(f"`{m}`" for m in missing))
@@ -680,6 +686,8 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
         if isinstance(step.get("id"), str):
             makes = values.get("makes", ([], ""))[0]
             made[step["id"]] = list(makes) if isinstance(makes, list) else []
+            if block.kind == "human":
+                decidable.add(step["id"])
     return found
 
 
