@@ -50,8 +50,8 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
     "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs"}),
-    "script": frozenset({"on_fail", "announce", "env", "makes", "inputs"}),
-    "human": frozenset({"asks", "shows", "exits", "trusted_since", "review"}),
+    "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries"}),
+    "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds"}),
 }
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
@@ -102,6 +102,8 @@ class Catalog:
     asks: list[str]
     executors: list[str]
     human_outcomes: list[str]
+    binds: list[str]
+    gated_resources: list[str]
     trust_after: int
     max_retries: int
     chain_depth: int
@@ -174,7 +176,7 @@ def _strs(value: Any) -> bool:
 def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     path = directory / "catalog.toml"
     raw = _toml(path)
-    lists = ("models", "asks", "executors", "human_outcomes")
+    lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources")
     tables = ("resources", "events")
     ints = ("trust_after", "max_retries", "chain_depth")
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions"}
@@ -209,8 +211,8 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     for aid, action in actions.items():
         problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
-        models=raw["models"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"],
-        trust_after=raw["trust_after"], max_retries=raw["max_retries"], chain_depth=raw["chain_depth"],
+        models=raw["models"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
+        gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], max_retries=raw["max_retries"], chain_depth=raw["chain_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions,
     )
@@ -461,6 +463,14 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return [] if isinstance(value, str) and value.strip() else [f"{key}: must be text"]
     if key == "asks":
         return one_of(catalog.asks)
+    if key == "binds":
+        return one_of(catalog.binds)
+    if key == "transient_retries":
+        ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= catalog.max_retries
+        return [] if ok else [f"transient_retries: 0 to {catalog.max_retries}"]
+    if key == "transient_exits":
+        ok = isinstance(value, list) and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 255 for v in value)
+        return [] if ok else ["transient_exits: a list of exit codes (1 to 255) that mean the world failed, not the work; [] for none"]
     if key == "inputs":
         return input_shape_problems(value)
     if key == "review":
@@ -772,7 +782,29 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
     problems += _stage_problems(steps)
     problems += input_problems(process, project)
     problems += production_problems(process, project)
+    problems += gate_problems(process, project)
     return problems
+
+
+def gate_problems(process: dict[str, Any], project: Project) -> list[str]:
+    """A gate nothing requires is decoration. In a flow with a human step, a step that touches a gated resource (the
+    catalog's `gated_resources`, e.g. a deploy) comes after it and `requires` one: the flow checks the decision, in the
+    run's own record, when the step starts, so a flow that goes back (a failure, a retry) and comes forward again cannot
+    reach it on a decision it never got for that work."""
+    found: list[str] = []
+    decisions: list[str] = []
+    for step in _all_steps(process):
+        block = project.blocks.get(step.get("block", ""))
+        if block is None or "steps" in step:
+            continue
+        if block.kind == "human":
+            decisions.append(str(step.get("id")))
+        elif decisions and block.touches in project.catalog.gated_resources \
+                and not set(step.get("requires") or ()) & set(decisions):
+            found.append(f"step `{step.get('id')}`: it touches {block.touches} after the decision at "
+                         f"{', '.join(f'`{d}`' for d in decisions)} but requires none of them: add "
+                         f"`requires` ({{\"{decisions[-1]}\": \"approved\"}})")
+    return found
 
 
 def production_problems(process: dict[str, Any], project: Project) -> list[str]:

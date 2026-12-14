@@ -49,7 +49,7 @@ CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
 CREATE INDEX IF NOT EXISTS runs_subject ON runs(project, target, subject);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
     result TEXT, model TEXT, auto INTEGER NOT NULL, who TEXT NOT NULL, person INTEGER NOT NULL,
-    PRIMARY KEY(run, seq));
+    cause TEXT NOT NULL DEFAULT '', basis TEXT NOT NULL DEFAULT '', PRIMARY KEY(run, seq));
 CREATE TABLE IF NOT EXISTS hooks(run TEXT, seq INTEGER, phase TEXT, name TEXT, kind TEXT, code INTEGER,
     seconds REAL, ts TEXT);
 CREATE TABLE IF NOT EXISTS trust_lost(project TEXT, process TEXT, step TEXT, at TEXT, reason TEXT, run TEXT);
@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS outputs(run TEXT, seq INTEGER, step TEXT, attempt INT
     head TEXT DEFAULT '', commit_sha TEXT DEFAULT '', files TEXT DEFAULT '[]', kept TEXT DEFAULT '[]',
     summary TEXT DEFAULT '', links TEXT DEFAULT '[]', note TEXT DEFAULT '', PRIMARY KEY(run, seq));
 """
+TRANSIENT = "transient"  # a step failure cause: the world failed (a cancelled runner, a network), not the work
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
 
 
@@ -89,6 +90,8 @@ class StepRow:
     auto: bool = False  # a human step that passed on its own (asks never, or trusted)
     who: str = ""  # who answered a human step (desk, cli, token:<name>)
     person: bool = False  # a person answered it: a person's face or token, never a script's or a flow step's
+    cause: str = ""  # why a failed step failed, when it was not the work: "transient" (the world: a runner, a network)
+    basis: str = ""  # the version of the work a decision was given for (flow.version); "" when it binds to nothing
 
 
 HOLDS = {"spend": "waits for the spend switch"}  # what holds a run besides a step, and how a page says it
@@ -137,7 +140,12 @@ class Run:
         return sum(s.step == step for s in self.steps)
 
     def failures(self, step: str) -> int:
-        return sum(s.step == step and s.result == "failed" for s in self.steps)
+        """How many times the step's own work failed: a failure the world caused (`cause`) is not one."""
+        return sum(s.step == step and s.result == "failed" and not s.cause for s in self.steps)
+
+    def transients(self, step: str) -> int:
+        """How many times the step failed because of the world, not its work (a cancelled runner, a network)."""
+        return sum(s.step == step and s.result == "failed" and s.cause == TRANSIENT for s in self.steps)
 
     def as_dict(self) -> dict:
         return {k: getattr(self, k) for k in RUN_FIELDS if k != "root"} | {"steps": [s.__dict__ for s in self.steps]}
@@ -161,8 +169,10 @@ RUN_COLUMNS = ", ".join(RUN_FIELDS)
 def _load(con: sqlite3.Connection, row: tuple) -> Run:
     got = dict(zip(RUN_FIELDS, row))
     run = Run(**{**got, "data": json.loads(got["data"]), "person": bool(got["person"])})
-    run.steps = [StepRow(*r[:7], auto=bool(r[7]), who=r[8], person=bool(r[9])) for r in con.execute(
-        "SELECT seq, step, attempt, begun, ended, result, model, auto, who, person FROM steps WHERE run=? ORDER BY seq",
+    run.steps = [StepRow(*r[:7], auto=bool(r[7]), who=r[8], person=bool(r[9]), cause=r[10], basis=r[11])
+                 for r in con.execute(
+        "SELECT seq, step, attempt, begun, ended, result, model, auto, who, person, cause, basis FROM steps "
+        "WHERE run=? ORDER BY seq",
         (run.id,))]
     return run
 
@@ -329,16 +339,18 @@ def begin(run_id: str, step: str, model: str = "") -> StepRow:
     return row
 
 
-def end(run_id: str, result: str, auto: bool = False, who: str = "", person: bool = False) -> StepRow:
+def end(run_id: str, result: str, auto: bool = False, who: str = "", person: bool = False, cause: str = "",
+        basis: str = "") -> StepRow:
     run = _need(run_id)
     row = run.open_step
     if row is None:
         raise RunLogError(f"no step is open in run `{run_id}`")
     row.ended, row.result, row.auto, row.who, row.person = now(), result, auto, who, person
+    row.cause, row.basis = cause, basis
     con = connect()
     try:
-        con.execute("UPDATE steps SET ended=?, result=?, auto=?, who=?, person=? WHERE run=? AND seq=?",
-                    (row.ended, result, int(auto), who, int(person), run_id, row.seq))
+        con.execute("UPDATE steps SET ended=?, result=?, auto=?, who=?, person=?, cause=?, basis=? WHERE run=? AND seq=?",
+                    (row.ended, result, int(auto), who, int(person), cause, basis, run_id, row.seq))
         con.commit()
     finally:
         con.close()

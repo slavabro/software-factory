@@ -467,6 +467,13 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
         head = (f'<div class="row"><strong>{e(i["step_name"])}</strong> <span class="note">· {e(i["name"])} · '
                 f'{e(project_label(i["project"]))}{on} · waiting {e(since)}</span></div>')
         shows = f'<p class="note">{e(i["shows"])}</p>' if i.get("shows") else ""
+        shows += "".join(f'<p><strong>{e(g["name"])}:</strong> {e(g["text"])}</p>' for g in i.get("glance", []))
+        made = i.get("outputs") or {}
+        mine = [link(kept_url(i["run"], k["seq"], k["name"]), k["name"]) + f' <span class="note">from {e(k["from"])}</span>'
+                for k in made.get("kept", [])] + [f"<code>{e(d)}</code>" for d in made.get("changed", [])]
+        if made.get("more"):
+            mine.append(f'<span class="note">and {made["more"]} more changed</span>')
+        shows += (f'<p><strong>To approve:</strong> {" · ".join(mine)}</p>' if mine else "")
         brief_link = link(decide_url(i["run"], i["step"]), "Review and approve…" if i.get("boxes") else "Open the brief")
         if i.get("executor") != "engine":
             act = f'<p class="note">This run is in a developer’s session: answer it there. {brief_link}</p>'

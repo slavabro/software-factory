@@ -49,7 +49,7 @@ class Store:
 
 STORES = (
     # a change to runlog.SCHEMA is a new version
-    Store("runs", 4, ".db", "sfactory/runlog.py", "FACTORY_RUNS_DB", "outputs", "SELECT id FROM runs"),
+    Store("runs", 5, ".db", "sfactory/runlog.py", "FACTORY_RUNS_DB", "outputs", "SELECT id FROM runs"),
     Store("api", 1, ".db", "engine/tokens.py"),
     Store("production-events", 1, "", "engine/watch.py"),  # what was seen, by project: one JSON file each
 )

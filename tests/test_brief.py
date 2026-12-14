@@ -106,6 +106,23 @@ class Brief(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, "review.detail must be str"):
             config.load(self.repo)
 
+    def test_glance_quotes_the_first_line_of_the_views_that_apply(self):
+        def view(name, text, applies=True, **more):
+            return {"name": name, "text": text, "applies": applies, **more}
+        shown = {"views": [view("A", "## Adds export\nmore"), view("B", "", False), view("C", "", pending="not written"),
+                           view("D", "3 files"), view("E", "x"), view("F", "y")]}
+        self.assertEqual(brief.glance(shown), [{"name": "A", "text": "Adds export"}, {"name": "D", "text": "3 files"},
+                                              {"name": "E", "text": "x"}])
+        self.assertEqual(brief.glance(None), [])
+
+    def test_deliverables_name_the_kept_files_and_changed_paths(self):
+        rec = {"outputs": [], "files": [{"path": f"f{i}"} for i in range(10)]}
+        kept = [{"name": "design.md", "from": "design", "seq": 2, "path": "p"}]
+        with mock.patch.object(brief, "record", return_value=rec), mock.patch.object(brief, "_kept", return_value=kept):
+            got = brief.deliverables(mock.Mock(id="r1"))
+        self.assertEqual(got["kept"], [{"name": "design.md", "from": "design", "seq": 2}])
+        self.assertEqual((len(got["changed"]), got["more"]), (brief.CHANGED_SHOWN, 2))
+
     def test_what_a_decision_shows_falls_back_from_step_to_project_to_quick_look(self):
         project = self.project()
         entry = {"review": {"set": "design"}}

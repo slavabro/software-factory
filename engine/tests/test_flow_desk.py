@@ -331,6 +331,13 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("answer it there", html)
         self.assertIn('name="outcome" value="changes"', html)
         self.assertEqual(pages.inbox_html([], settings), "")  # nothing waits: the overview's finding says so
+        glanced = pages.inbox_html([dict(item, glance=[{"name": "Summary", "text": "Adds CSV export <b>"}])], settings, "tok")
+        made = dict(item, outputs={"kept": [{"name": "design.md", "from": "design", "seq": 3}], "changed": ["docs/x.md"], "more": 2})
+        shown = pages.inbox_html([made], settings, "tok")
+        self.assertIn('<a href="/kept?run=demo-1&amp;seq=3&amp;name=design.md">design.md</a>', shown)
+        self.assertIn("<code>docs/x.md</code>", shown)
+        self.assertIn("and 2 more changed", shown)
+        self.assertIn("<strong>Summary:</strong> Adds CSV export &lt;b&gt;", glanced)  # what is asked, in the row
         self.assertIn("Nothing waits for you.", overview.finding(overview.Reads(pages.Live(None, "down")), settings, []))
         self.assertIn("by hand", pages.trigger_words(view()))
         trusted = dict(item, asks="until-trusted", streak=10, trust_after=10)

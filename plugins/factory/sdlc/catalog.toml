@@ -6,7 +6,9 @@ asks = ["always", "until-trusted", "never"]   # how a human step asks
 executors = ["session", "engine"]             # where a process may run
 human_outcomes = ["approved", "changes", "rejected", "timeout"]   # a human step's exits
 trust_after = 10                              # approvals as is in a row before trust is offered (D-7)
-max_retries = 5                               # a script's on_fail.retries ceiling
+max_retries = 5                               # a script's on_fail.retries ceiling (and its transient_retries')
+binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
+gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
 chain_depth = 3                               # processes starting each other through events stop at this depth
 
 # What a step may touch, shown with it ("Touches production").
@@ -43,9 +45,17 @@ budget_minutes = 30
 
 [defaults.script]
 on_fail = "stop"
+# A failure the world caused, not the work (a cancelled runner, a network, a busy service), is told apart by the exit
+# code the step ends with (75 is sysexits' "temporary failure"): the step runs again, up to transient_retries times, and
+# never goes back to earlier work, which is for a failure of the work. A step or block may name other codes, or none.
+transient_exits = [75]
+transient_retries = 2
 
 [defaults.human]
 asks = "always"
+# What the decision is for: `head` binds it to the work's head commit when it was given, and a step that `requires`
+# it refuses to run on other work (the flow went back and changed it): ask again. `none`: the decision stands.
+binds = "none"
 
 # What a "You decide" step can show (D-31). Each view is in one group, made from the run's record ("fact") or by one
 # cheap agent pass per head commit ("written"); a view that doesn't apply to a run shows nothing.
