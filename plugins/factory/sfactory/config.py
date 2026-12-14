@@ -11,7 +11,8 @@ import os
 import re
 import subprocess
 import tomllib
-from dataclasses import dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from typing import Any
 from pathlib import Path
 
 from . import costconfig, envcache, identity, oscheck
@@ -357,6 +358,34 @@ def _sandbox(raw: object, path: Path) -> Sandbox:
 
 
 ENV_KEYS = {"link", "inputs", "build", "private_for", "inside"}
+
+
+# Where a project setting lives in `.factory.toml`, when its name on `Config` is not the table it is written in.
+FACT_SOURCES = {"verify": "[verify] commands", "verify_tiers": "[[verify.tier]]", "worktree_setup": "[worktree] setup",
+                "worktree_path": "[worktree] path", "worktree_envs": "[worktree.env.<name>]"}
+
+
+def fact(cfg: "Config", name: str) -> tuple[Any, str] | None:
+    """A project setting by name, as a block names what it needs or reads: `verify`, `ci.gate`, `merge.docs_only`.
+    (its value, where it is set in .factory.toml), or None when the project has no such setting: the one reader of
+    "what does this project say", so a typo in a block is caught and a person can be shown where a value came from."""
+    value: Any = cfg
+    parts = name.split(".")
+    for part in parts:
+        if part.startswith("_") or not hasattr(value, part):
+            return None
+        value = getattr(value, part)
+    where = FACT_SOURCES.get(name) or (f"[{parts[0]}] {'.'.join(parts[1:])}" if len(parts) > 1 else f"[{name}]")
+    return value, where
+
+
+def plain(value: Any) -> Any:
+    """A setting's value as a person or JSON reads it."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return {k: plain(v) for k, v in asdict(value).items()}
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    return value
 
 
 @dataclass(frozen=True)

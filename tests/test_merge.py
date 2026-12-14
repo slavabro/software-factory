@@ -411,7 +411,7 @@ class FlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             (repo / ".factory" / "processes").mkdir(parents=True)
-            (repo / ".factory.toml").write_text("")
+            (repo / ".factory.toml").write_text('[ci]\ngate = "CI OK"\n[merge]\nwatch_deploy = "make deploy-status"\n')
             (repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
                 {"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "project"}],
                  "steps": steps}))

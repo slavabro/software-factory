@@ -3,3 +3,4 @@ name = "Watch the deploy"
 does = "Polls the project's `[merge] watch_deploy` command until the merge commit is live (exit 0), has failed (exit 1) or the time is up. A project that names none has nothing to watch."
 run = ["factory pr watch \"$(gh pr view --json number -q .number)\" --minutes \"${FACTORY_IN_WATCH_MINUTES:-15}\""]
 runs_in = ["session", "engine"]
+needs = ["merge.watch_deploy"]

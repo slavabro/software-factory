@@ -4,3 +4,4 @@ does = "Runs the repo's [verify] commands; the process goes on only when they pa
 run_from = "verify"
 runs_in = ["session", "engine"]
 needs = ["verify"]
+reads = ["verify_tiers"]
