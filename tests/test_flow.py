@@ -854,3 +854,36 @@ class DecisionsTest(unittest.TestCase):
         for bad, needle in [({"later": "approved"}, "not an earlier step"), ({"gate": "maybe"}, "one or more of"), ({}, "requires")]:
             problems = sdlc.requires_problems(bad, self.project.catalog, ["gate"])
             self.assertTrue(any(needle in p for p in problems), (bad, problems))
+
+
+class RunPathTest(unittest.TestCase):
+    """Everything the factory runs in a run's worktree finds the repo's own tools (`[worktree] path`), not only its agent."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / ".factory.toml").write_text('[worktree]\npath = [".venv/bin", "tools"]\n')
+        tool = self.root / ".venv" / "bin" / "repo-tool"
+        tool.parent.mkdir(parents=True)
+        tool.write_text("#!/bin/sh\necho found\n")
+        tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+        self.run_ = runlog.Run(id="r", project="x", root=str(self.root), process="p", target="project", subject="",
+                               who="", session="", executor="engine", billing="plan", started="t")
+
+    def test_a_steps_environment_has_the_repos_folders_first_on_path(self):
+        path = flow._env(self.run_, "verify", "run", 1)["PATH"].split(os.pathsep)
+        self.assertEqual(path[:2], [str(self.root / ".venv/bin"), str(self.root / "tools")])
+        self.assertIn(os.environ["PATH"].split(os.pathsep)[0], path)  # the rest of PATH follows
+
+    def test_a_command_a_step_runs_finds_a_tool_the_repos_environment_installs(self):
+        done = flow.run_action(self.root, {"run": "repo-tool", "name": "t"}, flow._env(self.run_, "verify", "run", 1))
+        self.assertEqual(done["code"], 0, done)
+
+    def test_a_repo_without_the_setting_gets_the_path_it_always_had(self):
+        (self.root / ".factory.toml").write_text("")
+        self.assertEqual(flow._env(self.run_, "verify", "run", 1)["PATH"], os.environ["PATH"])
+
+    def test_a_broken_config_leaves_the_step_its_environment(self):
+        (self.root / ".factory.toml").write_text("[nonsense\n")
+        self.assertEqual(flow._env(self.run_, "verify", "run", 1)["PATH"], os.environ["PATH"])

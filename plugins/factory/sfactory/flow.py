@@ -283,12 +283,21 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
     out = outputs.folder(run.id, step, attempt)
     subject_data = targets.BY_KEY[run.target].data if run.target in targets.BY_KEY else ""
     data = {**run.data, **({subject_data: run.subject} if subject_data and run.subject else {})}
-    return dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step, **{IN_FLOW: run.id},
+    env = dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step, **{IN_FLOW: run.id},
                 FACTORY_PHASE=phase, FACTORY_TARGET=run.target, FACTORY_SUBJECT=run.subject,
                 FACTORY_ATTEMPT=str(attempt),
                 FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)), FACTORY_PROJECT=run.project,
                 **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in data.items() if INPUT_NAME.fullmatch(k)},
                 **{f"FACTORY_IN_{k.upper()}": v for k, v in (given or {}).items()})
+    # The run's environment, for a step's command and its before/after actions as for its agent: the repo's own tools
+    # (`[worktree] path`, e.g. its virtualenv's bin) come first on PATH.
+    try:
+        cfg = config_mod.load(Path(run.root))
+    except (config_mod.ConfigError, ValueError):  # a repo whose config cannot be read keeps the environment it had
+        return env
+    if cfg.worktree_path:
+        env["PATH"] = cfg.run_path(Path(run.root), env.get("PATH", ""))
+    return env
 
 
 INPUT_NAME = sdlc.INPUT  # what the run was given (an action's inputs, an event's data): $FACTORY_DATA_<NAME>
