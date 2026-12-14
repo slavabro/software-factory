@@ -35,7 +35,7 @@ proved against recorded histories before it moves, and the extensions come after
 | all 13 handler names (update, signal and query forms: `approve`, `reject`, `rework`, `complete`, `choose_option`, `supersede`, `record_execution[_bulk]`, `skip_action[_bulk]`, `get_status`, `get_actions`, `get_content`, `get_summary`, `get_signal_history`) | every decorator carries `name=`; a test reads them with `WorkerDefinition.handlers` (replay_check cannot see queries) |
 | the activities the **module registers** (`resolve_decision_defaults_activity`, `persist_decision_activity`, `update_decision_status_activity`, `find_refusal_activity`, `supersede_topic_decision_activity`, `execute_batch_internal_actions_activity`, `process_external_execution_activity`, `process_bulk_external_executions_activity`) | `@activity.defn(name=…)` on methods of one class; names, argument and result shapes frozen |
 | the **host activities** the workflow calls by name and the product keeps (`send_notification_activity`, `emit_changes_activity`; FamilyOffice-only: `supersede_matter_decisions_activity`, `execute_internal_action_activity`) | listed as external activity names for `replay_check`; the module never registers them |
-| `REFUSAL_CHECK_PATCH = "decision-refusal-check"`, its exact guard expression and position | kept until `patch_report` says `can_remove` |
+| `REFUSAL_CHECK_PATCH = "decision-refusal-check"` and `CANCEL_SETTLE_PATCH = "decision-cancel-settle"`, their exact guard expressions and positions | kept until `patch_report` says `can_remove` |
 | the command order of `run()`: defaults, refusal check, persist, notify, wait, persist, actions, drain | the run loop is copied verbatim (§3) |
 | the `DecisionWorkflowInput` / `Result` JSON: field names, the string forms of enum values, every default | a new field is optional with a neutral default; an old field is read forever; `run` and `__init__` keep `Dict[str, Any]` |
 | workflow-id formats (`decision-{origin}-{process}-{uid}`, the meeting and matter forms), the visibility query `WorkflowType = 'DecisionWorkflow'` | tests; `DecisionWorkflow.__name__` stays |
@@ -251,14 +251,27 @@ the human-step handoff, the inbox from the store (§7) · 7 the gate and the rol
 - Production waves expire; designs and merges do not.
 - Whether the human-step handoff (§7) may change `flow_wait` and `flow_answer` now or waits for slice 6 (recommended: waits).
 
-## Known issue, found while testing the lift (not changed by it)
+## The cancel race, found while testing the lift and fixed after it
 
-A cancel that reaches a decision at the instant one of its activities is being scheduled (its first status write or
-notification at the start, or the write that records an approval) wedges the run: the workflow task fails with
-`ACTIVITY_UNKNOWN` (the server's refusal when a cancel meets an activity scheduled in the same task) and the decision
-neither completes nor records `CANCELLED`. The code is the first adopter's production code, copied unchanged, so the
-defect is theirs today. The lift must stay behaviour-neutral, so it is fixed afterwards, behind `workflow.patched`, with a
-recorded history of the race. The module's tests cancel only after the activity in flight has finished, and say why.
+**What it was.** A cancel that reached a decision at the instant one of its activities was being scheduled or resolved (its
+first write or notification, or the write that records an approval) wedged the run. The workflow cancelled the activity;
+the server refused (`ACTIVITY_UNKNOWN`); the workflow task failed and was retried for ever, and the decision never
+recorded `CANCELLED`. The timing window was a few milliseconds wide and moved with machine speed: in the module's own
+tests a cancel 10 ms after start wedged, one at 5 or 20 ms did not.
+
+**The rule that fixes it, for every activity of the workflow, not one call:** a decision that is cancelled does not
+cancel the activity in flight. The activity runs to its end; `run()` then settles (waits for what is in flight, without
+cancelling it), adopts a persist that finished while the cancel was being delivered (the row exists even though the code
+that awaited it never saw the result), and writes `CANCELLED` last. So no write is lost, none lands after it, and the
+server is never asked to cancel an activity it has already resolved. All nine activity calls go through one helper
+(`_call`), so a future activity gets the behaviour without anyone remembering it.
+
+**Why it replays.** The new path is behind `workflow.patched("decision-cancel-settle")`, decided at the first call. A
+history recorded before it has no marker, `patched` answers False, and the old calls run exactly as recorded: the 21
+recorded histories (including a cancel) still replay unchanged. A history recorded after it carries the marker; three
+are recorded (`settle_*`): a normal approval, a cancel while the approval is written, a cancel 10 ms after start. A run
+that is wedged today replays on the new code to a different command sequence and is released. The patch id stays until
+`patch_report` says `can_remove`.
 
 ## Review log
 

@@ -37,7 +37,7 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError, is_cancelled_exception
 from datetime import timedelta
-from typing import Callable, Optional, Dict, Any, List
+from typing import Callable, Optional, Dict, Any, List, Set
 from dataclasses import asdict
 import asyncio
 
@@ -83,6 +83,10 @@ _STATE_DESCRIPTIONS = {
     DecisionStatus.SUPERSEDED: "replaced by a newer proposal",
     DecisionStatus.WITHHELD: "withheld (you declined this before)",
 }
+
+# A cancel lets the activity in flight finish and writes CANCELLED last (see `_call`): a run started before it replays
+# without it. Keep the id for ever: `patch_report` says when it can go.
+CANCEL_SETTLE_PATCH = "decision-cancel-settle"
 
 # The refusal check before the first persist: a run started before it replays without it
 REFUSAL_CHECK_PATCH = "decision-refusal-check"
@@ -163,9 +167,52 @@ class DecisionWorkflow:
         # Audit trail
         self._signal_history: List[SignalHistoryEntry] = []
 
+        # Activities in flight, and whether this run lets them finish on a cancel (the patch, decided at its first call)
+        self._settle: Optional[bool] = None
+        self._inflight: Set[asyncio.Future[Any]] = set()
+        self._finished: Dict[str, asyncio.Future[Any]] = {}  # the last run of each activity that ended while settled
+
         # Refusals: the scope the landed reject kept; the refused decision that withheld this one
         self._refusal: RefusalScope = RefusalScope.ONCE
         self._withheld_by_id: Optional[str] = None
+
+    # =========================================================================
+    # ACTIVITIES: THEY FINISH, EVEN WHEN THE DECISION IS CANCELLED
+    # =========================================================================
+
+    async def _call(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        """Run an activity. A decision that is cancelled while one is in flight used to cancel it too, and a cancel that
+        meets an activity being scheduled or resolved in the same step is refused by the server (`ACTIVITY_UNKNOWN`): the
+        run wedged and recorded nothing. Now the activity is not cancelled: the awaiting code is released at once and the
+        activity runs to its end, then `run()` writes CANCELLED last, so no write is lost and none lands after it.
+        Runs recorded before the patch keep the old behaviour, which is what their history says."""
+        if self._settle is None:
+            self._settle = workflow.patched(CANCEL_SETTLE_PATCH)
+        if not self._settle:
+            return await workflow.execute_activity(name, *args, **kwargs)
+        task: asyncio.Future[Any] = asyncio.ensure_future(workflow.execute_activity(name, *args, **kwargs))
+        self._inflight.add(task)
+        task.add_done_callback(self._inflight.discard)
+        task.add_done_callback(lambda done: self._finished.__setitem__(name, done))
+        return await asyncio.shield(task)
+
+    def _adopt_persist_that_finished_unseen(self) -> None:
+        """The row may have been written while the cancel was being delivered: the activity finished, the code that
+        awaited it never saw the result. The row exists all the same, and CANCELLED is written over it."""
+        done = self._finished.get("persist_decision_activity")
+        if done is not None and not self._persisted and not done.cancelled() and done.exception() is None:
+            self._persisted = True
+            result = done.result()
+            if isinstance(result, dict) and result.get("id"):
+                self._db_id = result["id"]
+
+    async def _settle_inflight(self) -> None:
+        """Wait, without cancelling them, for the activities still in flight; nobody is waiting on their results any more."""
+        while self._inflight:
+            done, _ = await asyncio.wait(set(self._inflight))
+            for task in done:
+                if not task.cancelled():
+                    task.exception()  # retrieved: a failure here is already the awaiting code's, or no one's
 
     # =========================================================================
     # NOTIFICATION HELPER
@@ -176,7 +223,7 @@ class DecisionWorkflow:
         if not self._input.notify:
             return
         try:
-            await workflow.execute_activity(
+            await self._call(
                 "send_notification_activity",
                 {
                     "title": title,
@@ -219,6 +266,9 @@ class DecisionWorkflow:
             if not is_cancelled_exception(exc):
                 raise
             workflow.logger.info("Decision workflow cancelled; persisting CANCELLED status")
+            if self._settle:
+                await self._settle_inflight()
+                self._adopt_persist_that_finished_unseen()
             self._status = DecisionStatus.CANCELLED
             if self._persisted:
                 await asyncio.shield(self._persist_status_update())
@@ -242,7 +292,7 @@ class DecisionWorkflow:
 
         # Defaults come from host settings via an activity: the result is in
         # history, so replay is deterministic and workflow code never reads settings
-        defaults = await workflow.execute_activity(
+        defaults = await self._call(
             "resolve_decision_defaults_activity",
             start_to_close_timeout=timedelta(seconds=10),
             retry_policy=RetryPolicy(maximum_attempts=3),
@@ -261,7 +311,7 @@ class DecisionWorkflow:
         # the person's and stands, so it is tested again after the await. `patched` is evaluated last, so a run
         # with no actions or an early verdict writes no marker (replay-identical to before).
         if self._actions and not self._signal_history and workflow.patched(REFUSAL_CHECK_PATCH):
-            refused = await workflow.execute_activity(
+            refused = await self._call(
                 "find_refusal_activity",
                 RefusalCheckInput(origin=self._input.origin, actions=self._actions),
                 start_to_close_timeout=self._activity_timeout,
@@ -277,7 +327,7 @@ class DecisionWorkflow:
         # Temporal). A topic decision's row is the no-repeat gate's only view of it, so failing to write it fails
         # this workflow — and the process step that started it — instead of leaving a proposal no check can see.
         try:
-            persist_result = await workflow.execute_activity(
+            persist_result = await self._call(
                 "persist_decision_activity",
                 {
                     "decision_id": workflow.info().workflow_id,
@@ -729,8 +779,8 @@ class DecisionWorkflow:
         await self._await_initialized()
 
         # Second pass: side effects in one batch activity, before any state change
-        await workflow.execute_activity(
-            "process_bulk_external_executions_activity",  # type: ignore[arg-type, unused-ignore]
+        await self._call(
+            "process_bulk_external_executions_activity",
             {
                 "actions": [
                     {
@@ -740,7 +790,7 @@ class DecisionWorkflow:
                     for action, exec_data in pending
                 ]
             },
-            start_to_close_timeout=self._activity_timeout * len(pending),  # type: ignore[arg-type, operator]
+            start_to_close_timeout=self._activity_timeout * len(pending),  # type: ignore[operator]
             heartbeat_timeout=self._activity_timeout,
             retry_policy=RetryPolicy(maximum_attempts=3),
             summary=f"Apply side effects for {len(pending)} executed actions",
@@ -916,10 +966,10 @@ class DecisionWorkflow:
         batch_result = None  # type: ignore[var-annotated, unused-ignore]
         if internal_actions:
             try:
-                batch_result = await workflow.execute_activity(
-                    "execute_batch_internal_actions_activity",  # type: ignore[arg-type, unused-ignore]
+                batch_result = await self._call(
+                    "execute_batch_internal_actions_activity",
                     InternalActionsBatchInput(actions=internal_actions, origin=self._input.origin),
-                    start_to_close_timeout=self._internal_action_timeout * len(internal_actions),  # type: ignore[arg-type, operator]
+                    start_to_close_timeout=self._internal_action_timeout * len(internal_actions),  # type: ignore[operator]
                     heartbeat_timeout=self._internal_action_timeout,
                     retry_policy=RetryPolicy(maximum_attempts=3),
                     summary=f"Execute {len(internal_actions)} internal actions",
@@ -944,7 +994,7 @@ class DecisionWorkflow:
         # the batch try, so a failed batch emits nothing and a failed emit never marks an applied action FAILED
         if batch_result is not None and batch_result.get("changed"):
             try:
-                await workflow.execute_activity(
+                await self._call(
                     "emit_changes_activity",
                     batch_result[
                         "changes"
@@ -969,7 +1019,7 @@ class DecisionWorkflow:
         Dispatches to the generic side effects activity which routes
         to process-specific handlers registered in Phase 2.
         """
-        await workflow.execute_activity(
+        await self._call(
             "process_external_execution_activity",
             {
                 "action": action.model_dump(mode="json"),
@@ -990,7 +1040,7 @@ class DecisionWorkflow:
         decision_id = self._db_id or workflow.info().workflow_id
 
         try:
-            await workflow.execute_activity(
+            await self._call(
                 "update_decision_status_activity",
                 {
                     "decision_id": decision_id,

@@ -28,7 +28,7 @@ from factory_runtime.decisions import core
 from factory_runtime.decisions.bindings.temporal import activities as acts_module
 from factory_runtime.decisions.bindings.temporal import workflow as wf_module
 from factory_runtime.decisions.bindings.temporal.activities import ACTIVITY_NAMES, HOST_ACTIVITIES, DecisionActivities
-from factory_runtime.decisions.bindings.temporal.workflow import REFUSAL_CHECK_PATCH, DecisionWorkflow
+from factory_runtime.decisions.bindings.temporal.workflow import CANCEL_SETTLE_PATCH, REFUSAL_CHECK_PATCH, DecisionWorkflow
 from factory_runtime.decisions.core import (
     ApprovalSignal,
     DecisionAction,
@@ -72,8 +72,17 @@ def _replayer(**kw) -> Replayer:
 class ReplayTest(unittest.IsolatedAsyncioTestCase):
     def test_the_recorded_histories_are_all_here(self):
         names = {p.name for p in HISTORIES.glob("*.json")}
-        self.assertEqual(len(names), 21)
+        self.assertEqual(len(names), 24)  # 21 recorded from a product's workflow, 3 from this module's fixed cancel path
         self.assertIn("decision_pre_refusal_check.json", names)  # the marker-absent case
+
+    def test_the_fixed_cancel_path_is_recorded_with_its_patch_and_the_old_histories_are_not(self):
+        import re
+        def marked(path: Path) -> bool:
+            raw = path.read_text()
+            return any(CANCEL_SETTLE_PATCH in base64.b64decode(m).decode("utf-8", "ignore")
+                       for m in re.findall(r'"data":\s*"([A-Za-z0-9+/=]+)"', raw))
+        for path in sorted(HISTORIES.glob("*.json")):
+            self.assertEqual(marked(path), path.name.startswith("settle_"), path.name)  # the old ones replay without it
 
     async def test_every_history_recorded_from_a_products_workflow_replays_on_the_modules(self):
         for path in sorted(HISTORIES.glob("*.json")):
@@ -188,13 +197,14 @@ class NamesTest(unittest.TestCase):
         found = set()
         for node in ast.walk(ast.parse(inspect.getsource(wf_module))):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in {"execute_activity", "start_activity"} and node.args
+                    and node.func.attr in {"execute_activity", "start_activity", "_call"} and node.args
                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
                 found.add(node.args[0].value)
         self.assertEqual(found, set(ACTIVITY_NAMES) - {"supersede_topic_decision_activity"} | set(HOST_ACTIVITIES))
 
     def test_the_refusal_patch_id_and_the_notification_link_keep_their_recorded_form(self):
         self.assertEqual(REFUSAL_CHECK_PATCH, "decision-refusal-check")
+        self.assertEqual(CANCEL_SETTLE_PATCH, "decision-cancel-settle")
         self.assertEqual(core.decision_link("decision-a-b-1"), "/inbox?decision_id=decision-a-b-1")
         self.assertEqual(core.decision_link("a b&c"), "/inbox?decision_id=a+b%26c")
         self.assertEqual(core.NEEDS_YOU, "needs_you")
@@ -434,6 +444,32 @@ class EndToEndTest(unittest.IsolatedAsyncioTestCase):
         await handle.execute_update("reject", RejectionSignal())
         await handle.result()
         self.assertEqual(self.notes, [])
+
+    async def cancelled_after(self, delay: float, **kw) -> None:
+        handle = await self.start([action("test.do", ExecutionMode.EXTERNAL)], completion_mode="wait_all", **kw)
+        await asyncio.sleep(delay)
+        await handle.cancel()
+        with self.assertRaises(WorkflowFailureError):
+            await asyncio.wait_for(handle.result(), 20)  # a wedged run never answers
+        row = self.store.get(handle.id)
+        self.assertTrue(row is None or row.status == "CANCELLED", row and row.status)  # never a stale write over it
+
+    async def test_a_cancel_at_any_moment_of_the_start_cancels_the_decision(self):
+        for delay in (0, 0.005, 0.01, 0.02, 0.05, 0.1):  # before, during and after its first writes and notification
+            with self.subTest(delay=delay):
+                await self.cancelled_after(delay)
+
+    async def test_a_cancel_while_the_approval_is_being_written_cancels_the_decision(self):
+        for delay in (0, 0.005, 0.01, 0.02, 0.05):
+            with self.subTest(delay=delay):
+                handle = await self.start([action("test.do", ExecutionMode.EXTERNAL)], completion_mode="wait_all")
+                await self.pending(handle)
+                await handle.execute_update("approve", ApprovalSignal())  # returns before its status write is done
+                await asyncio.sleep(delay)
+                await handle.cancel()
+                with self.assertRaises(WorkflowFailureError):
+                    await asyncio.wait_for(handle.result(), 20)
+                self.assertEqual(self.store.get(handle.id).status, "CANCELLED")  # the cancel is the last write
 
     async def test_a_cancelled_approved_decision_is_recorded_as_cancelled(self):
         handle = await self.start([action("test.do", ExecutionMode.EXTERNAL)], completion_mode="wait_all")
