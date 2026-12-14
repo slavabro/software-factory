@@ -101,6 +101,13 @@ factory_runtime/<module>/
 
 A framework's dependency is an optional extra (`factory-runtime[temporal]`), so a core never pulls a framework in.
 
+**Checked in CI** (`runtime/tests/test_module_contract.py`, `factory_runtime/testing/contract.py`): a package with a `core/`
+is a module. Its `core/`, `ports.py` and `events.py` import only the standard library, pydantic and its own core, ports and
+events, and read no environment; its bindings may import its core and ports, never the reverse; no module imports another,
+except `factory_runtime.temporal` and, in bindings, the process module's step-type API (the one cross-import this section
+needs: a module adds its own step types). The packages that predate the contract (`process`, `temporal`, `testing`) are
+listed as exempt in the check, not skipped silently.
+
 **A module never:**
 - reads a product's config (everything comes in as arguments, as the Temporal core already does);
 - imports another module (they talk through events, section 6);
