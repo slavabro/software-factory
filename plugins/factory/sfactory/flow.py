@@ -86,11 +86,14 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      before=value.get("before", []), after=value.get("after", []))
     elif block.kind == "script":
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
-        entry.update(commands=commands, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""))
+        entry.update(commands=commands, run_from=block.run_from, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
+                     transient_exits=list(value.get("transient_exits", [])),
+                     transient_retries=value.get("transient_retries", 0))
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
                      outcomes=list(project.catalog.human_outcomes),
                      trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after,
+                     binds=value.get("binds", "none"),
                      review=dict(value.get("review") or {}))
         entry["sees"] = sdlc.effective_review(project, entry)  # what it shows, with the project's defaults
     return entry
@@ -181,6 +184,8 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
         return _following(order, last.step) or ("end", "ok") if target == "next" else target
     if result == "ok":
         return _following(order, last.step) or ("end", "ok")
+    if last.cause == runlog.TRANSIENT:  # the world failed, not the work: the same step again, never back to earlier work
+        return last.step if run.transients(last.step) <= entry.get("transient_retries", 0) else ("end", "failed")
     if kind == "script":
         on_fail = entry.get("on_fail", "stop")
         if isinstance(on_fail, dict):
@@ -188,6 +193,13 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
         if on_fail == "continue":
             return _following(order, last.step) or ("end", "ok")
     return ("end", "failed")
+
+
+def cause(entry: dict[str, Any], results: list[dict[str, Any]]) -> str:
+    """Why a step's blocking action failed: `transient` when it ended with one of the exit codes the step says mean the
+    world failed (`transient_exits`), else "" (the work). The one place that tells the two apart."""
+    failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
+    return runlog.TRANSIENT if failed and failed["code"] in entry.get("transient_exits", ()) else ""
 
 
 def _view(entry: dict[str, Any], attempt: int, opened: bool) -> dict[str, Any]:
@@ -217,7 +229,7 @@ def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             continue
         if entry["kind"] == "human" and passes(entry):
             runlog.begin(run.id, target)
-            runlog.end(run.id, "approved", auto=True)
+            runlog.end(run.id, "approved", auto=True, basis=version(run) if entry.get("binds") == "head" else "")
             run = _reload(run.id)
             continue
         return _view(entry, run.attempts(target) + 1, False)
@@ -366,6 +378,12 @@ _VALUE = closed.covering("flow._VALUE", sdlc.INPUT_FORMS, {
 })
 
 
+def version(run: runlog.Run) -> str:
+    """The version of the run's work now: the head commit its latest step left (the run log's outputs). What a decision
+    that `binds` to the work records, and what a step that requires it is checked against; "" before any step left one."""
+    return next((o["head"] for o in reversed(runlog.outputs(run.id)) if o["head"]), "")
+
+
 def decision(run: runlog.Run, step: str, outcomes: Iterable[str]) -> runlog.StepRow | None:
     """A person's latest decision at a human step of the run: its row, which says the outcome, who gave it and when.
     The run's record, written by the engine when the answer arrives: nothing in the worktree stands for it."""
@@ -382,6 +400,9 @@ def unmet(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
             return f"needs the decision at `{step_id}` to be {' or '.join(wanted)}; none was given in this run"
         if got.result not in wanted:
             return f"needs the decision at `{step_id}` to be {' or '.join(wanted)}; it was {got.result}"
+        if got.basis and got.basis != (now := version(run)):
+            return (f"the decision at `{step_id}` was given for the work at {got.basis[:10]}, and the work is now at "
+                    f"{now[:10]}: it must be asked again")
     return ""
 
 
@@ -624,13 +645,32 @@ def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = Non
         ok, said = (False, f"Not done: {problem}") if problem else _act_once(entry, _reload(run_id), row, given, act)
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
-        actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
+        actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in step_commands(project, run, entry)]
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
     ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)))
-    runlog.end(run_id, "ok" if ok else "failed")
+    runlog.end(run_id, "ok" if ok else "failed", cause="" if ok else cause(entry, results))
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)) if ok else []}
+
+
+def changed_paths(root: str, default_branch: str) -> list[str]:
+    """What the run's work changed against the default branch, as repo-relative paths ([] when it cannot be told)."""
+    for base in (f"origin/{default_branch}", default_branch):
+        done = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=root, capture_output=True, text=True)
+        if done.returncode == 0:
+            return done.stdout.split()
+    return []
+
+
+def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
+    """What a script step runs: its commands, and for the project's own gate (`run_from = "verify"`) the tiers the run's
+    change touches (`[[verify.tier]]`): the slow parts of the gate run when they matter, not for every change."""
+    commands = list(entry["commands"])
+    if entry.get("run_from") == "verify" and project.cfg.verify_tiers:
+        for tier in config_mod.tiers_for(project.cfg, changed_paths(run.root, project.cfg.default_branch)):
+            commands += [c for c in tier.commands if c not in commands]
+    return commands
 
 
 def _act_once(entry: dict[str, Any], run: runlog.Run, row: runlog.StepRow, given: dict[str, str],
@@ -684,10 +724,11 @@ def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str
     if outcome not in project.catalog.human_outcomes:
         raise FlowError(f"an answer is one of {', '.join(project.catalog.human_outcomes)}")
     run = _reload(run_id)
-    _expect(project, run, step, ("human",))
+    entry = _expect(project, run, step, ("human",))
     if run.open_step is None:
         runlog.begin(run_id, step)
-    runlog.end(run_id, outcome, who=who, person=person)
+    basis = version(run) if entry.get("binds") == "head" else ""
+    runlog.end(run_id, outcome, who=who, person=person, basis=basis)
     return {"step": step, "ok": True, "result": outcome}
 
 

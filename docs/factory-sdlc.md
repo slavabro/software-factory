@@ -240,8 +240,8 @@ model = "sonnet"
 | Kind | Settings |
 |------|----------|
 | agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes`, `inputs` |
-| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs` |
-| human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `trusted_since` (with `until-trusted`), `review` (what it shows: below) |
+| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `transient_exits`, `transient_retries` (a failure the world caused runs the step again: below); `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs` |
+| human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `binds` (`none` or `head`: below), `trusted_since` (with `until-trusted`), `review` (what it shows: below) |
 
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
 order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,
@@ -307,6 +307,27 @@ step) is checked when the step starts, and a step that has none, or another, fai
 at that step counts, so a design sent back and approved again passes. A step is also given the outcome as an input
 (`{"decision": "approve"}`, above). No project script reads a file to learn what a person decided, and a file that
 shows the decision to people (a ticked box in a design) is a view of the record, never the record.
+
+**A decision is of a version of the work (`binds`).** A human step with `binds: "head"` records, with the outcome, the head
+commit the run's work was at when it was given (the run log's outputs: what each step left). A step that `requires` it
+checks that against the work now, and refuses to run on other work: `the decision at approve was given for the work at
+2b1bf34b, and the work is now at b76edff6: it must be asked again`. So a flow that goes back (a failure, a retry) and
+changes what a person approved cannot reach a merge or a deploy on that approval; it asks again. `binds: "none"` (the
+catalog's default) leaves the decision standing whatever changed: a design's approval is for the design, which the
+build is meant to change the code of. The catalog's `binds` lists what a decision can bind to; a new kind is one more.
+
+**A gate nothing requires is refused.** In a flow with a human step, a step that touches one of the catalog's
+`gated_resources` (a `deploy`) after it must `require` one: `factory sdlc check` says so. Without it, the flow's order is
+the only thing between a retry and the step.
+
+**A failure has a cause, and the cause picks the remedy.** A script step that fails ends with an exit code. The codes in
+its `transient_exits` (the catalog's default: `[75]`, sysexits' "temporary failure") mean the world failed, not the work
+(a cancelled runner, a network, a busy service): the run records the cause `transient` and runs the *same step* again, up
+to `transient_retries` times (default 2), and never goes back to earlier work; when they are used up the run ends failed
+and its row says why. Any other code is the work's failure, and `on_fail` decides as before (`stop`, `continue`, or back
+to an earlier step). Both are settings of the step, its block or the catalog's `[defaults.script]`, so a project with a
+flaky dependency lists its code and a flow with an expensive step sets `transient_retries: 0`. A script says which it is
+by how it exits (`exit 75`), in any language; the factory reads no output for it.
 
 **Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).

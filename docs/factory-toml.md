@@ -14,6 +14,15 @@ default_branch = "main"
 [verify]
 commands = ["make ci"]        # proves the code still works; every upgrade PR must pass them
 
+# The slow parts of the gate run when a change touches what they cover, not for every change (a tier CI runs that the
+# gate above skips is otherwise found only after the pull request is approved). `when` globs match the whole repo-relative
+# path of what the run changed against the default branch (`common/**`, `**/*.sql`); the tier's commands run after the
+# gate's, in the same step, and `factory doctor` runs every tier.
+[[verify.tier]]
+name = "temporal"
+when = ["common/**", "workflows/**", "tests/temporal/**"]
+commands = ["make test-temporal"]
+
 [tasks]
 system = "factory"            # the factory's task system (docs/tasks.md); "commands" = the two commands below
 id_pattern = '...'            # regex for a task reference in prose; default per system: "factory" = its IDs

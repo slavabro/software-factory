@@ -186,6 +186,7 @@ class Config:
     project: str = ""  # the repository's id, the same on every machine (sfactory/identity.py)
     default_branch: str = "main"
     verify: list[str] = field(default_factory=lambda: ["make ci"])  # proves the code still works
+    verify_tiers: list["Tier"] = field(default_factory=list)  # more of it, when a change touches what a tier covers
     # Tasks: "factory" = the factory's task system (docs/tasks/, `factory task`); "commands" = new/exists below.
     tasks_system: str = "factory"
     tasks_id_pattern: str = TASK_ID_PATTERNS["factory"]  # a task reference in prose (regex); default per system
@@ -240,7 +241,7 @@ class ConfigError(ValueError):
 
 SECTIONS = {
     "repo": {"default_branch"},
-    "verify": {"commands"},
+    "verify": {"commands", "tier"},
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
@@ -340,6 +341,46 @@ def _sandbox(raw: object, path: Path) -> Sandbox:
 
 
 ENV_KEYS = {"link", "inputs", "build", "private_for", "inside"}
+
+
+@dataclass(frozen=True)
+class Tier:
+    """A part of the project's own gate that is too slow to run for every change: it runs when the change touches
+    the paths it covers (`[[verify.tier]]`). What CI runs and a run's gate would otherwise miss until the pull request."""
+    name: str
+    when: list[str]  # path globs (`common/**`, `*.sql`) a change must touch for it to run
+    commands: list[str]
+
+
+def _tiers(raw: object, path: Path) -> list[Tier]:
+    """`[[verify.tier]]` tables, checked: a name, the paths it covers, the commands it runs."""
+    if not isinstance(raw, list):
+        raise ConfigError(f"{path}: verify.tier must be an array of tables ([[verify.tier]])")
+    out = []
+    for n, body in enumerate(raw, 1):
+        where = f"{path}: verify.tier #{n}"
+        if not isinstance(body, dict):
+            raise ConfigError(f"{where} must be a table")
+        if bad := sorted(set(body) - {"name", "when", "commands"}):
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands)")
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{where}.name must be text")
+        for key in ("when", "commands"):
+            value = body.get(key)
+            if not isinstance(value, list) or not value or not all(isinstance(v, str) and v.strip() for v in value):
+                raise ConfigError(f"{where} ({name}).{key} must be a non-empty list of text")
+        out.append(Tier(name, list(body["when"]), list(body["commands"])))
+    if len({t.name for t in out}) != len(out):
+        raise ConfigError(f"{path}: verify.tier names must be distinct")
+    return out
+
+
+def tiers_for(cfg: "Config", changed: list[str]) -> list[Tier]:
+    """The tiers a change to `changed` (repo-relative paths) must also pass: those with a glob some path matches."""
+    from pathlib import PurePosixPath
+
+    return [t for t in cfg.verify_tiers if any(PurePosixPath(c).full_match(g) for c in changed for g in t.when)]
 
 
 def _envs(raw: object, path: Path) -> list[envcache.Env]:
@@ -452,6 +493,7 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     repo = raw.get("repo", {})
     cfg.default_branch = str(repo.get("default_branch", cfg.default_branch))
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
+    cfg.verify_tiers = _tiers(raw.get("verify", {}).get("tier", []), path)
     tasks = raw.get("tasks", {})
     cfg.tasks_system = str(tasks.get("system", "commands" if {"new", "exists"} & set(tasks) else cfg.tasks_system))
     if cfg.tasks_system not in ("factory", "commands"):

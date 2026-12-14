@@ -401,6 +401,32 @@ def unticked(project: sdlc.Project, process: str, step: str, outcome: str, ticke
     return [b for i, b in enumerate(form_boxes(project, process, step)) if not ticked or i not in ticked]
 
 
+CHANGED_SHOWN = 8  # changed files a list names before "and N more"
+
+
+def deliverables(run: runlog.Run) -> dict[str, Any]:
+    """What the run's steps left, whatever the step: the files they kept ({"name", "from", "seq"}, to open) and the
+    paths they changed (the first CHANGED_SHOWN, then how many more), each once."""
+    rec = record(run)
+    kept = [{"name": k["name"], "from": k["from"], "seq": k["seq"]} for k in _kept(run, rec["outputs"])]
+    paths = [f["path"] for f in rec["files"]]
+    return {"kept": kept, "changed": paths[:CHANGED_SHOWN], "more": max(0, len(paths) - CHANGED_SHOWN)}
+
+
+GLANCE_LINES = 3
+
+
+def glance(brief: dict[str, Any] | None) -> list[dict[str, str]]:
+    """What a decision is about, in a few lines for a list: the first line of the views the decision's own review
+    shows (its set, in its order) that were made and apply ({"name", "text"}), the first GLANCE_LINES of them."""
+    out = []
+    for v in (brief or {}).get("views", []):
+        first = next((ln.strip(" #*-") for ln in str(v["text"]).splitlines() if ln.strip(" #*-")), "")
+        if v["applies"] and not v.get("pending") and first:
+            out.append({"name": v["name"], "text": first})
+    return out[:GLANCE_LINES]
+
+
 def waiting() -> list[dict[str, Any]]:
     """Every decision that waits, oldest first, from sessions and the engine: its saved brief's head (written when it
     started waiting), else what the run's own checkout says."""

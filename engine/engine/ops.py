@@ -1681,6 +1681,8 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
                 item = factory_flow.waiting(project, run)
                 if item:
                     item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
+                    item["outputs"] = factory_brief.deliverables(run)
+                    item["glance"] = factory_brief.glance(factory_brief.load(run.id, item["step"]))
         except Exception:  # noqa: BLE001 — one unreadable run never hides the others
             continue
         if item:

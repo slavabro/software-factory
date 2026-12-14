@@ -1,0 +1,206 @@
+"""A failure has a cause and the cause picks the remedy; a decision is of a version of the work; a gate nothing requires
+is refused (sfactory/flow.py `cause`, `version`, `unmet`; sfactory/sdlc.py `gate_problems`). Every one is a setting a
+step, a block or the catalog's defaults can change, none a constant."""
+
+import contextlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
+
+from sfactory import config, flow, runlog, sdlc  # noqa: E402
+
+
+def process(**changes) -> dict:
+    """The feature flow with settings changed per step id: {"verify": {"on_fail": …}} or {"approve": {"binds": …}}."""
+    proc = json.loads(json.dumps(FEATURE))
+    for step in proc["steps"]:
+        step.update(changes.get(step["id"], {}))
+    return proc
+
+
+class Cases(Base):
+    made = 0
+
+    def project(self, proc: dict, verify: str, tiers: str = "") -> Path:
+        self.made += 1  # a project of its own each time: its origin, its checkout
+        return make_project(self.base / str(self.made), {"feature": proc},
+                            f'[verify]\ncommands = ["{verify}"]\n{tiers}')
+
+    @contextlib.contextmanager
+    def merged(self, repo: Path):
+        with flow.at_ref(repo, "origin/main") as project:
+            yield project
+
+    def to_verify(self, p, run, work: str = ""):
+        """Design, the decision, build (writing `work` when given), up to the verify step."""
+        flow.begin(p, run.id, "design")
+        flow.end(p, run.id, "design", "ok")
+        flow.answer(p, run.id, "approve", "approved")
+        flow.begin(p, run.id, "build")
+        if work:
+            (Path(run.root) / work).write_text("x\n")
+        flow.end(p, run.id, "build", "ok")
+
+
+class CauseTests(Cases):
+    def failing(self, code: int, **changes):
+        """Run until the verify step fails with `code`; the project, the run and what runs next."""
+        repo = self.project(process(**changes), f"exit {code}")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            self.to_verify(p, run)
+            flow.execute(p, run.id, "verify")
+            return p, run, flow.advance(p, runlog.get(run.id))
+
+    def test_a_failure_the_world_caused_runs_the_same_step_again_not_the_work_before_it(self):
+        p, run, nxt = self.failing(75)
+        self.assertEqual(nxt["step"]["id"], "verify")  # not `build`, where its on_fail goes back to
+        self.assertEqual((runlog.get(run.id).failures("verify"), runlog.get(run.id).transients("verify")), (0, 1))
+
+    def test_it_runs_again_as_often_as_the_catalog_says_then_ends_failed_naming_the_cause(self):
+        p, run, _ = self.failing(75)
+        for _ in range(2):
+            flow.execute(p, run.id, "verify")
+        end = flow.advance(p, runlog.get(run.id))
+        self.assertEqual((end["state"], end["result"]), ("done", "failed"))
+        row = runlog.get(run.id).steps[-1]
+        self.assertEqual((row.result, row.cause), ("failed", runlog.TRANSIENT))
+        self.assertEqual(runlog.get(run.id).transients("verify"), 3)  # the first try and the catalog's two again
+
+    def test_a_failure_of_the_work_still_goes_back(self):
+        _, _, nxt = self.failing(1)
+        self.assertEqual(nxt["step"]["id"], "build")
+
+    def test_a_step_can_say_no_exit_code_means_the_world_failed(self):
+        _, _, nxt = self.failing(75, verify={"on_fail": {"back_to": "build", "retries": 1}, "transient_exits": []})
+        self.assertEqual(nxt["step"]["id"], "build")  # none: 75 is the work's failure here
+
+    def test_a_step_can_name_its_own_exit_codes(self):
+        _, _, nxt = self.failing(3, verify={"on_fail": {"back_to": "build", "retries": 1}, "transient_exits": [3]})
+        self.assertEqual(nxt["step"]["id"], "verify")
+
+    def test_a_step_says_how_often(self):
+        p, run, _ = self.failing(75, verify={"transient_retries": 0})
+        self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+
+    def test_the_settings_are_checked(self):
+        catalog = sdlc.load_catalog()
+        for key, bad in (("transient_exits", [0]), ("transient_exits", "75"), ("transient_retries", -1),
+                         ("transient_retries", catalog.max_retries + 1), ("binds", "sometimes")):
+            self.assertTrue(sdlc._setting_problems("script" if key != "binds" else "human", key, bad, catalog, None), (key, bad))
+        for key, good in (("transient_exits", []), ("transient_exits", [75, 111]), ("transient_retries", 0), ("binds", "head")):
+            self.assertEqual(sdlc._setting_problems("script" if key != "binds" else "human", key, good, catalog, None), [])
+
+
+class BoundDecisionTests(Cases):
+    GATED = {"approve": {"binds": "head"}, "verify": {"requires": {"approve": ["approved"]}}}
+
+    def run_to(self, work: str = "", **changes):
+        repo = self.project(process(**(changes or self.GATED)), "true")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            self.to_verify(p, run, work)
+            entry = {e["id"]: e for e in flow.plan(p, "feature")}["verify"]
+            return p, run, entry
+
+    def test_a_decision_for_the_work_as_it_was_stands_while_the_work_is_unchanged(self):
+        p, run, entry = self.run_to()
+        approved = next(s for s in runlog.get(run.id).steps if s.step == "approve")
+        self.assertEqual(approved.basis, flow.version(runlog.get(run.id)) or approved.basis)
+        self.assertTrue(approved.basis)
+        self.assertEqual(flow.unmet(p, runlog.get(run.id), entry), "")
+
+    def test_it_is_asked_again_once_the_work_changed_after_it(self):
+        p, run, entry = self.run_to(work="new.txt")  # build commits a file after the approval
+        why = flow.unmet(p, runlog.get(run.id), entry)
+        self.assertIn("was given for the work at", why)
+        self.assertIn("must be asked again", why)
+        done = flow.execute(p, run.id, "verify")
+        self.assertFalse(done["ok"])  # the step does not run on work nobody approved
+        self.assertIn("asked again", done["outputs"]["note"])
+
+    def test_a_decision_that_binds_to_nothing_stands_whatever_changed(self):
+        p, run, entry = self.run_to(work="new.txt", verify={"requires": {"approve": ["approved"]}})
+        self.assertEqual(flow.unmet(p, runlog.get(run.id), entry), "")
+        self.assertEqual([s.basis for s in runlog.get(run.id).steps if s.step == "approve"], [""])
+
+
+TIER = '[[verify.tier]]\nname = "slow"\nwhen = ["slow/**", "*.sql"]\ncommands = ["exit 9"]\n'
+
+
+class TierTests(Cases):
+    """The slow part of a project's gate runs when a change touches what it covers, not for every change."""
+
+    def verified(self, work: str):
+        repo = self.project(process(), "true", TIER)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            self.to_verify(p, run, work)
+            return flow.execute(p, run.id, "verify")
+
+    def test_a_change_to_what_a_tier_covers_runs_it(self):
+        done = self.verified("one.sql")
+        self.assertFalse(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
+
+    def test_a_change_to_anything_else_runs_only_the_gate(self):
+        done = self.verified("other.txt")
+        self.assertTrue(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["true"])
+
+    def test_the_tiers_are_checked_when_the_config_loads(self):
+        root = Path(self.tmp.name)
+        for text, needle in (('[[verify.tier]]\nname = "a"\nwhen = []\ncommands = ["x"]\n', "when must be a non-empty list"),
+                             ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\ncommands = ["x"]\nextra = 1\n', "unknown key extra"),
+                             (TIER + TIER, "must be distinct")):
+            with self.assertRaisesRegex(config.ConfigError, needle):
+                config.parse(root, text, root / ".factory.toml", "p")
+
+    def test_a_glob_matches_the_whole_path(self):
+        cfg = config.parse(Path(self.tmp.name), TIER, Path("x"), "p")
+        names = lambda *paths: [t.name for t in config.tiers_for(cfg, list(paths))]  # noqa: E731
+        self.assertEqual(names("slow/a/b.py"), ["slow"])
+        self.assertEqual(names("one.sql"), ["slow"])
+        self.assertEqual(names("deep/one.sql", "slower/a.py"), [])  # `*.sql` is the top folder's: `**/*.sql` is any
+
+
+class GateRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        (self.repo / ".factory" / "processes").mkdir(parents=True)
+        (self.repo / ".factory.toml").write_text("")
+
+    def errors(self, steps) -> list[str]:
+        (self.repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
+            {"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "project"}],
+             "steps": steps}))
+        return sdlc.check(config.load(self.repo)).errors
+
+    DEPLOY = {"id": "ship", "block": "factory:machine", "env": "staging"}
+
+    def test_a_step_that_deploys_after_a_decision_must_require_one(self):
+        text = "\n".join(self.errors([{"id": "gate", "block": "factory:approve"}, self.DEPLOY]))
+        self.assertIn("step `ship`: it touches deploy after the decision at `gate` but requires none of them", text)
+
+    def test_requiring_it_satisfies_the_rule(self):
+        errors = self.errors([{"id": "gate", "block": "factory:approve"},
+                              {**self.DEPLOY, "requires": {"gate": "approved"}}])
+        self.assertEqual([e for e in errors if "requires none" in e], [])
+
+    def test_a_flow_with_no_decision_is_not_this_rules_to_judge(self):
+        self.assertEqual([e for e in self.errors([self.DEPLOY]) if "requires none" in e], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
