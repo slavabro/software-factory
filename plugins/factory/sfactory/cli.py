@@ -324,6 +324,10 @@ def main(argv: list[str] | None = None) -> int:
     spc = sub.add_parser("spec").add_subparsers(dest="action", required=True).add_parser("check")
     osc = sub.add_parser("os", help="OS-specific code only where [os] owners says: factory os check").add_subparsers(
         dest="action", required=True).add_parser("check")
+    ag = sub.add_parser("agent", help="the agent's isolation: factory agent probe").add_subparsers(dest="action", required=True)
+    agp = ag.add_parser("probe", help="run a fixed set of commands under a real run's sandbox and report what ran")
+    agp.add_argument("--model", default="haiku")
+    agp.add_argument("--keep", action="store_true", help="keep the scratch worktree")
     dc = sub.add_parser("doc").add_subparsers(dest="action", required=True).add_parser("check")
     dc.add_argument("document", nargs="?", type=Path)
     dc.add_argument("--template", default="", help="a template's name, or its file")
@@ -407,6 +411,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "doc":
         return doc_check(cfg, args.document, args.template)
+    if args.cmd == "agent":
+        from . import agentprobe
+
+        return agentprobe.run(cfg, args.model, args.keep)
     if args.cmd == "os":
         from . import oscheck
 

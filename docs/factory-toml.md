@@ -44,6 +44,14 @@ extra_allowed_tools = []      # added to it — usually what a repo wants (its o
 disallowed_tools = [...]      # replaces the default deny list (merge, push to the default branch, force push, …)
 extra_disallowed_tools = []   # added to it
 timeout_minutes = 180         # the agent's whole process group is killed after this
+isolation = "sandbox"         # how the agent is fenced. "sandbox" (default for the default command): the client's OS sandbox
+                              # confines it (writes only in the worktree and the run's folders, network only to the domains
+                              # below, credential folders unreadable) and everything inside is allowed, so no command ever
+                              # needs a rule; the deny list below and the guard hook hold in every mode, the few outward
+                              # commands (gh, git push) run outside the box under the allow and deny lists, and nothing
+                              # prompts. "allowlist": only the command list below fences it (a client with no sandbox, and
+                              # the default when `command` is your own). `factory agent probe` checks it end to end.
+isolation_args = ["--settings", "{settings}", "--permission-mode", "dontAsk"]  # appended in a sandbox; {settings} = the run's file
 dir_args = ["--add-dir", "{dir}"]    # appended once per folder outside the worktree a step is told to save files in (the run's output folders); [] for a client with no such flag
 model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
 result = "claude-json"        # how its output is read (sfactory/agentresult.py): its last message (the run's digest) and the
@@ -54,6 +62,15 @@ on_denied = "fail"            # "fail": a step whose agent was refused commands 
                               # allow them; one that found another way and produced its work goes on, the refusals kept
                               # in its log. "note": only recorded. An agent refused a command does not fail by
                               # itself: it says so politely and exits 0, so a step would "succeed" having done nothing
+
+[agent.sandbox]                # with isolation = "sandbox"
+# domains = [...]             # reachable from inside the box (default: GitHub, PyPI, the npm registry)
+extra_domains = []            # added to `domains`: what a repo needs (a package index, an API its tests call)
+write = []                    # folders writable besides the worktree, the run's folders and git's own
+excluded = [...]              # run outside the box and meet the allow/deny lists one by one (default: gh, git push/fetch/pull/clone)
+hide = [...]                  # unreadable inside the box (default: ~/.ssh, ~/.aws, ~/.gnupg, ~/.netrc, docker/npm/pypi credentials)
+tls_service = true            # macOS: lets `gh ... | jq` (gh stays in the box when piped) verify TLS; false closes that narrow channel
+format = "claude"             # whose settings document is written (sfactory/agentsandbox.py FORMATS)
 
 [report]
 with = ""                     # command run with {file} = the run's digest (e.g. post it somewhere); empty = path in the log
@@ -480,6 +497,7 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 | `factory cost org [--json]` | the org as resolved: each department and the skills, subagent types and capabilities it owns |
 | `factory cost check --capability C` | exit 1 with the reason when a hard budget stops this repo's C runs |
 | `factory ci status [--json]` · `pipeline ID` · `use pool,hosted\|default` · `tick` · `init` · `check` | the repo's CI ([factory-ci.md](factory-ci.md)): where it runs and why, each target's health, runners, pipelines as stages, what is stuck; set the live order; one pass of CI control; write the router workflow; check that every job follows it |
+| `factory agent probe [--model M] [--keep]` | one short agent session in a scratch worktree under a real run's settings: runs a fixed set of commands (write, commit, fetch, forge, allowed host; and write outside, unlisted host, credential folder, merge, push to the default branch, force push) and reports from files what ran: 0 when all came out as the config says |
 | `factory machine show` · `setup PART …` · `teardown [PART …]` · `resume PART` (`--dry-run`) | set this machine up for the parts it hosts, or leave it: the factory's stages in order, each project's `[machine]` pieces |
 | `factory engine backup [--to DIR]` · `uninstall [--dry-run] [--no-backup]` | one archive of the engine (Temporal's databases, the state, `engine.toml`, never a token); remove every engine service, container, volume, build, state and its own config files (`engine.toml`, `engine.env`, `desk.token`; never `machine.toml`, `factory.toml` or a fleet token), after a backup |
 | `factory engine install --repo PATH` | the engine runs this repo's flows: each flow's `schedule:` trigger becomes a Temporal Schedule (in the engine's time zone, `engine.toml` `time_zone`, default the machine's), paused until its first run by hand |
