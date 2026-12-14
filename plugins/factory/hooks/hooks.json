@@ -12,6 +12,11 @@
             "type": "command",
             "command": "PYTHONPATH=\"${CLAUDE_PLUGIN_ROOT}\" python3 -m sfactory cost hook 2>/dev/null || true",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "PYTHONPATH=\"${CLAUDE_PLUGIN_ROOT}\" python3 -m sfactory branches tidy --local >/dev/null 2>&1 || true",
+            "timeout": 5
           }
         ]
       }

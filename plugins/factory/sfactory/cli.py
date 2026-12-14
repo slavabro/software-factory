@@ -306,6 +306,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         hostos.notify(argv[1], argv[2])
         return 0
+    if argv[:1] == ["branches"]:  # this clone and its GitHub repo: merged branches leave no trace (sfactory/branches.py)
+        from . import branches
+
+        return branches.main(argv[1:])
     if argv[:1] == ["cost"]:  # machine-wide too: every repo's spend
         from . import cost
 
@@ -367,6 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("task", help="the task system: factory task --help")  # parsed by task() above
     sub.add_parser("sdlc", help="the repo's SDLC: factory sdlc --help")  # parsed by sdlc.main above
     sub.add_parser("fleet", help="this machine in the factory's fleet: join, report: factory fleet --help")
+    sub.add_parser("branches", help="merged branches leave no trace: factory branches tidy")  # parsed by branches above
     sub.add_parser("machine", help="set up and leave this machine: factory machine --help")
     sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
     rn = sub.add_parser("run")
