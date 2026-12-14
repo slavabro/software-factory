@@ -73,6 +73,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     if step.get("when"):
         entry["when"] = step["when"]
     entry["makes"] = list(value.get("makes", []))
+    entry["requires"] = {k: ([v] if isinstance(v, str) else list(v)) for k, v in step.get("requires", {}).items()}
     entry["inputs"] = dict(value.get("inputs", {}))
     entry["takes"] = list(block.takes)
     if block.kind == "agent":
@@ -338,6 +339,9 @@ def input_values(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], 
             out[name] = str(folder / f"{item['template']}.md")
         elif "source" in item:
             out[name] = str(folder / f"{item['source']}.md")
+        elif "decision" in item:
+            got = decision(run, item["decision"], project.catalog.human_outcomes)
+            out[name] = got.result if got and got.result else ""
         elif "data" in item:
             out[name] = str(run.data.get(item["data"]) or item.get("default", ""))
         else:
@@ -345,12 +349,33 @@ def input_values(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], 
     return out
 
 
+def decision(run: runlog.Run, step: str, outcomes: Iterable[str]) -> runlog.StepRow | None:
+    """A person's latest decision at a human step of the run: its row, which says the outcome, who gave it and when.
+    The run's record, written by the engine when the answer arrives: nothing in the worktree stands for it."""
+    wanted = set(outcomes)
+    rows = [r for r in run.steps if r.step == step and r.result in wanted]
+    return rows[-1] if rows else None
+
+
+def unmet(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+    """Why a step may not start yet: a decision it `requires` is missing or is another. "" when it may."""
+    for step_id, wanted in entry.get("requires", {}).items():
+        got = decision(run, step_id, project.catalog.human_outcomes)
+        if got is None:
+            return f"needs the decision at `{step_id}` to be {' or '.join(wanted)}; none was given in this run"
+        if got.result not in wanted:
+            return f"needs the decision at `{step_id}` to be {' or '.join(wanted)}; it was {got.result}"
+    return ""
+
+
 def prepare_inputs(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], attempt: int) -> tuple[dict[str, str], str]:
     """Make the step's inputs real when it starts: templates and sources written into its inputs folder, a file from
     an earlier step found. (the values, a problem that stops the step or "")"""
     values = input_values(project, run, entry, attempt)
+    if problem := unmet(project, run, entry):
+        return values, problem
     for name, item in entry.get("inputs", {}).items():
-        if isinstance(item, str) or "data" in item:
+        if isinstance(item, str) or "data" in item or "decision" in item:
             continue
         target = Path(values[name])
         if "from" in item and not target.is_file():
@@ -382,6 +407,7 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
                     else f" ({sources.SOURCES[item['source']].does})" if "source" in item and item["source"] in sources.SOURCES
                     else f" ({item['file']} from step {item['from']})" if "from" in item
                     else f" (the run's {item['data']})" if "data" in item
+                    else " (the person's decision there)" if "decision" in item
                     else " (a path in the repo)")
             lines.append(f"- {name}: {values[name]}{what}")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
