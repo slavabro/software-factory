@@ -88,6 +88,10 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         if not sha:
             print(f"DEPLOY: #{args.number} is not merged")
             return 1
+        files = forge.files(args.number)  # what the merge changed: documentation ships nothing, unless it is risky
+        if pol.is_docs_only(files) and not any(r.search(f) for r in pol.risky for f in files):
+            print("DEPLOY: docs-only, nothing to ship")
+            return 0
         return deploy(sha, args.minutes)
     return landing.land(forge, args.number, pol, clock, args.wait_minutes * 60, print, cfg.merge.method, args.fixes_base,
                         None if args.no_watch else lambda sha: deploy(sha, args.watch_minutes), hold)

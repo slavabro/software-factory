@@ -398,8 +398,19 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.run_cli(held, "merge", "7")[0], 1)
         self.assertFalse([c for c in held.calls if isinstance(c, tuple)])
 
+    def test_watch_ships_nothing_for_documentation_unless_it_is_risky(self):
+        merged = pr(merge_commit=SHA)
+        (self.repo / ".factory.toml").write_text(
+            '[ci]\ngate = "CI OK"\n[merge]\nwatch_deploy = "echo up"\ndocs_only = ["docs/**", "*.md"]\n')
+        code, text = self.run_cli(FakeForge(merged, files=DOCS), "watch", "7")
+        self.assertEqual((code, "docs-only, nothing to ship" in text, "live" in text), (0, True, False))
+        (self.repo / ".factory.toml").write_text(
+            '[ci]\ngate = "CI OK"\n[merge]\nwatch_deploy = "echo up"\ndocs_only = ["docs/**", "*.md"]\nrisky = ["README.md"]\n')
+        code, text = self.run_cli(FakeForge(merged, files=DOCS), "watch", "7")
+        self.assertEqual((code, "live" in text), (0, True))  # a risky path is watched whatever else changed
+
     def test_watch_polls_the_projects_command_for_the_merge_commit(self):
-        self.assertEqual(self.run_cli(FakeForge(pr(merge_commit=SHA)), "watch", "7")[0], 0)
+        self.assertEqual(self.run_cli(FakeForge(pr(merge_commit=SHA)), "watch", "7")[0], 0)  # CODE files
         code, text = self.run_cli(FakeForge(pr()), "watch", "7")
         self.assertEqual((code, "is not merged" in text), (1, True))
 
