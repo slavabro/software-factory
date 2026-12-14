@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import identity
+from . import agentresult, identity
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 
@@ -42,6 +42,7 @@ _INVALID_CONFIG = -1002
 _SETUP_FAILED = -1003
 _TIMED_OUT = 124
 _OVER_BUDGET = 125  # the run's hard per-run cap ([[budgets]] run_spend_usd) was passed
+_BLOCKED = 126  # the agent was refused commands it needed (`[agent] on_denied = "fail"`)
 
 
 def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None = None,
@@ -289,7 +290,24 @@ def run_budget_watch(cfg: Config, capability: str, worktree: Path) -> Callable[[
 
 
 def agent_output_path(log_path: Path) -> Path:
+    """What the agent said, readable: the run's digest."""
     return log_path.with_suffix(".agent.md")
+
+
+def agent_raw_path(log_path: Path) -> Path:
+    """What the agent client printed, as it printed it; `settle_agent_output` reads it into the digest."""
+    return log_path.with_suffix(".agent.raw")
+
+
+def settle_agent_output(cfg: Config, log_path: Path) -> agentresult.AgentResult:
+    """The agent has ended: read its raw output in the client's format, keep its message as the digest, and return
+    the result (its refusals included)."""
+    raw = agent_raw_path(log_path)
+    text = raw.read_text(errors="replace") if raw.is_file() else ""
+    result = agentresult.read(cfg.agent_result, text)
+    with open(agent_output_path(log_path), "a") as out:
+        out.write(result.message if result.message.endswith("\n") else result.message + "\n")
+    return result
 
 
 def collect_report(worktree: Path, log_path: Path, report: Path) -> None:
@@ -396,9 +414,16 @@ def _prepare_and_run(cfg: Config, capability: str, worktree: Path, branch: str, 
     log.write(f"\n$ {shlex.join(argv)}  (output → {agent_output_path(log_path)})\n")
     log.flush()
     watch = run_budget_watch(cfg, capability, worktree)
-    with open(agent_output_path(log_path), "w") as out:
+    with open(agent_raw_path(log_path), "w") as out:
         code = _sh(argv, worktree, run_env, out, timeout=wcfg.agent_timeout_minutes * 60, watch=watch,
                    every=float(os.environ.get("FACTORY_BUDGET_POLL", 60)))
+    result = settle_agent_output(wcfg, log_path)
+    if code == 0 and result.denials:
+        said = agentresult.blocked(result.denials)
+        log.write(f"\nfactory: {said}\n")
+        if wcfg.agent_on_denied == "fail":
+            print(f"factory: {capability} run: {said} — see {log_path}")
+            code = _BLOCKED
     if code == _OVER_BUDGET:
         print(f"factory: {capability} run stopped at its per-run spend cap — see {log_path}")
     return code

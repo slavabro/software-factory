@@ -35,6 +35,12 @@ disallowed_tools = [...]      # replaces the default deny list (merge, push to t
 extra_disallowed_tools = []   # added to it
 timeout_minutes = 180         # the agent's whole process group is killed after this
 model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
+result = "claude-json"        # how its output is read (sfactory/agentresult.py): its last message (the run's digest) and the
+                              # commands it was refused; the default command prints claude's JSON. A `command` you set here
+                              # reads as "text" (no refusals known) unless this names a format
+on_denied = "fail"            # "fail": a step whose agent was refused commands ends failed, naming the `extra_allowed_tools`
+                              # that would allow them; "note": only recorded. An agent refused a command does not fail by
+                              # itself: it says so politely and exits 0, so a step would "succeed" having done nothing
 
 [report]
 with = ""                     # command run with {file} = the run's digest (e.g. post it somewhere); empty = path in the log

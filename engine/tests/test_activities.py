@@ -144,6 +144,33 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
             await self.env.run(agent.run_agent_session, self.step)
         self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentInterrupted", False))
 
+    async def refused(self, extra: str = ""):
+        """An agent that prints claude's JSON: it could not read the task, and was refused two commands."""
+        reply = ('{"result": "I could not read the task.", "is_error": false, "permission_denials": ['
+                 '{"tool_name": "Bash", "tool_input": {"command": "scripts/factory task show 221"}}, '
+                 '{"tool_name": "Bash", "tool_input": {"command": "gh issue view 221 --repo o/r"}}]}')
+        self.repo, self.state, tmp = make_repo("", agent_toml=f'command = ["sh", "-c", """echo \'{reply}\'"""]\n'
+                                                              f'result = "claude-json"\n{extra}')
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        self.env = ActivityEnvironment()
+        plan = Plan(self.repo, "qa-20261113-feed")
+        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
+        await self.env.run(repo_acts.prepare_worktree, self.step)
+        return plan
+
+    async def test_an_agent_refused_commands_it_needed_fails_its_step_and_names_them(self):
+        plan = await self.refused()
+        result = await self.env.run(agent.run_agent_session, self.step)
+        self.assertFalse(result.ok)
+        self.assertIn("refused 2 commands", result.message)
+        self.assertIn("Bash(scripts/factory task show *), Bash(gh issue view *)", result.message)
+        self.assertIn("I could not read the task.", Path(plan.paths.log).with_suffix(".agent.md").read_text())  # the digest
+
+    async def test_a_repo_can_choose_to_only_note_what_was_refused(self):
+        await self.refused('on_denied = "note"\n')
+        self.assertTrue((await self.env.run(agent.run_agent_session, self.step)).ok)
+
     async def test_a_failing_agent_is_not_retried(self):
         await self.setup_repo("exit 3")
         with self.assertRaises(ApplicationError) as caught:

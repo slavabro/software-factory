@@ -169,8 +169,14 @@ class Config:
     agent_command: list[str] = field(
         default_factory=lambda: [
             "claude", "-p", "{prompt}", "--allowedTools", "{allowed_tools}", "--disallowedTools", "{disallowed_tools}",
+            "--output-format", "json",
         ]
     )
+    # How the client's output is read (sfactory/agentresult.py FORMATS): its final message and the commands it was
+    # refused. The default command prints claude's JSON; a command a repo sets itself reads as `text` unless it says.
+    agent_result: str = "claude-json"
+    # What a refusal means: "fail" ends the step failed, naming the commands to allow; "note" records them only.
+    agent_on_denied: str = "fail"
     agent_allowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS))
     agent_disallowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_DISALLOWED_TOOLS))
     agent_timeout_minutes: int = 180
@@ -201,7 +207,7 @@ SECTIONS = {
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
-              "model_args"},
+              "model_args", "result", "on_denied"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "specs": {f.name for f in fields(Specs)},
@@ -231,6 +237,13 @@ def _check(raw: dict, path: Path) -> None:
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
                 raise ConfigError(f"{path}: {section}.{key} must be {want.__name__}, got {type(value).__name__}")
+    from .agentresult import FORMATS
+
+    agent = raw.get("agent", {})
+    if str(agent.get("result", "text")) not in FORMATS:
+        raise ConfigError(f"{path}: agent.result must be one of {', '.join(sorted(FORMATS))}")
+    if str(agent.get("on_denied", "fail")) not in ("fail", "note"):
+        raise ConfigError(f"{path}: agent.on_denied must be fail or note")
     specs = raw.get("specs", {})
     from .specs import RESOLVERS  # the resolvers live with the check that runs them
 
@@ -361,6 +374,8 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_disallowed_tools += [t for t in agent.get("extra_disallowed_tools", []) if t not in cfg.agent_disallowed_tools]
     cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_model_args = [str(a) for a in agent.get("model_args", cfg.agent_model_args)]
+    cfg.agent_result = str(agent.get("result", "text" if "command" in agent else cfg.agent_result))
+    cfg.agent_on_denied = str(agent.get("on_denied", cfg.agent_on_denied))
     cfg.report_with = str(raw.get("report", {}).get("with", cfg.report_with))
     for key, value in raw.get("upgrade", {}).items():
         setattr(cfg.upgrade, key, value)

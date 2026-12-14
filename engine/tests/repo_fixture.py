@@ -22,8 +22,10 @@ def git(*args: str, cwd: Path) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def make_repo(agent_script: str, extra_toml: str = "") -> tuple[Path, Path, tempfile.TemporaryDirectory]:
-    """(repo, state dir, the temp dir to clean). The agent runs `sh -c <agent_script>` in the worktree."""
+def make_repo(agent_script: str, extra_toml: str = "",
+              agent_toml: str = "") -> tuple[Path, Path, tempfile.TemporaryDirectory]:
+    """(repo, state dir, the temp dir to clean). The agent runs `sh -c <agent_script>` in the worktree. `agent_toml`:
+    the whole body of `[agent]` instead (for a command whose text a Python repr cannot carry into TOML)."""
     tmp = tempfile.TemporaryDirectory()
     base = Path(tmp.name)
     origin, repo, state = base / "origin.git", base / "demo", base / "state"
@@ -32,7 +34,7 @@ def make_repo(agent_script: str, extra_toml: str = "") -> tuple[Path, Path, temp
     for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
         git("config", key, value, cwd=repo)
     (repo / ".factory.toml").write_text(
-        f'\n[agent]\ncommand = ["sh", "-c", {agent_script!r}]\n{extra_toml}'
+        f'\n[agent]\n{agent_toml}' if agent_toml else f'\n[agent]\ncommand = ["sh", "-c", {agent_script!r}]\n{extra_toml}'
     )
     (repo / ".factory/processes").mkdir(parents=True)
     (repo / ".factory/processes/qa.json").write_text(json.dumps(QA_FLOW, indent=2))

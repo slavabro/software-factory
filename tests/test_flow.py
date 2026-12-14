@@ -221,6 +221,16 @@ class RunTests(Base):
             self.assertFalse(began["ok"])
             self.assertEqual(began["hooks"][0]["tail"], ["no"])
             self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+        # why it failed is kept with the step, in a line a person reads: the check, its exit code, what it printed
+        self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["`gate` failed (exit 3): no"])
+        self.assertIn("note: `gate` failed (exit 3): no", flow.outputs_text(runlog.get(run.id)))
+
+    def test_a_reason_the_caller_knows_is_kept_as_the_failed_steps_note(self):
+        run = runlog.start(SHOP, str(self.repo), "feature")
+        with self.merged() as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "failed", "the agent was refused 1 command it needed")
+        self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["the agent was refused 1 command it needed"])
 
     def test_a_check_out_of_retries_fails_the_run_and_a_rejection_ends_it(self):
         run = runlog.start(SHOP, str(self.repo), "feature")

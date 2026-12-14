@@ -145,9 +145,9 @@ class FlowWorkflow:
             assert paths is not None
             budget = timedelta(minutes=nxt.budget_minutes)
             agents += 1
-            timed_out = False
+            timed_out, problem = False, ""
             try:
-                await workflow.execute_activity(
+                session = await workflow.execute_activity(
                     "run_agent_session", StepInput(repo=ref.repo, paths=paths, prompt=nxt.prompt, model=nxt.model),
                     result_type=StepResult, start_to_close_timeout=budget,
                     schedule_to_close_timeout=budget + timedelta(minutes=30), heartbeat_timeout=HEARTBEAT_TIMEOUT,
@@ -155,8 +155,10 @@ class FlowWorkflow:
                                                                                             "AgentMissing"]),
                     cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                     summary=f"agent: {nxt.prompt.splitlines()[0][:80]}")
-                result = "ok"
+                result = "ok" if session.ok else "failed"  # not ok: the agent ran but could not do its work
+                problem = "" if session.ok else session.message
             except ActivityError as e:
                 result, timed_out = "failed", isinstance(e.cause, TimeoutError)
-            await self._state("flow_end", this.model_copy(update={"result": result, "timed_out": timed_out}),
-                              FlowStepResult)
+                problem = str(e.cause or e)[:500]
+            await self._state("flow_end", this.model_copy(update={"result": result, "timed_out": timed_out,
+                                                                  "problem": problem}), FlowStepResult)

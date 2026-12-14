@@ -1610,6 +1610,13 @@ def run_actions(run_id: str) -> list[dict[str, Any]]:
     return found
 
 
+def run_outputs(run_id: str) -> list[dict[str, Any]]:
+    """What each step attempt left that a person reads: its summary and note (why it failed, in words), with the
+    step's name; the files and hashes stay with `factory brief`."""
+    return [{"seq": o["seq"], "step": o["step"], "attempt": o["attempt"], "summary": o["summary"], "note": o["note"]}
+            for o in factory_runlog.outputs(run_id)]
+
+
 # ---- flows run by the engine: by hand, the inbox's answers, events ------------------------------------------------
 
 def flow_root(settings: EngineSettings, project_id: str) -> Path:

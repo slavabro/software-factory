@@ -591,7 +591,7 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     run = factory_runlog.get(_need(p, "id")[0])
     if run is None:
         raise Refused("no such run", 404, "not-found")
-    return {"run": run, "actions": ops.run_actions(run.id)}
+    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id)}
 
 
 def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
