@@ -104,10 +104,11 @@ FLOW_DENIED = (
 
 
 def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | None = None,
-               deny: tuple[str, ...] = ()) -> list[str]:
+               deny: tuple[str, ...] = (), dirs: tuple[str, ...] = ()) -> list[str]:
     """The agent command with its placeholders filled; with a model, `[agent] model_args` appended. `tools`: the
     tools it may use instead of `[agent] allowed_tools` (a narrow agent, as a decision's brief writer), `deny` more it
-    may not. FLOW_DENIED is always denied."""
+    may not. FLOW_DENIED is always denied. `dirs`: folders outside the worktree the step is told to use, each given to
+    the agent with `[agent] dir_args`."""
     fill = {
         "{prompt}": prompt,
         "{allowed_tools}": ",".join(cfg.agent_allowed_tools if tools is None else tools),
@@ -120,6 +121,8 @@ def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | Non
         out.append(part.replace("{default_branch}", cfg.default_branch))
     if model:
         out += [a.replace("{model}", model) for a in cfg.agent_model_args]
+    for folder in dirs:
+        out += [a.replace("{dir}", folder) for a in cfg.agent_dir_args]
     return out
 
 
@@ -388,12 +391,13 @@ def prepare_worktree(
     return 0, wcfg
 
 
-def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "") -> tuple[list[str], dict] | None:
+def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
+                     dirs: tuple[str, ...] = ()) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH."""
     run_env = dict(env)
     if wcfg.worktree_path:
         run_env["PATH"] = os.pathsep.join([str(worktree / p) for p in wcfg.worktree_path] + [env.get("PATH", "")])
-    argv = agent_argv(wcfg, prompt, model)
+    argv = agent_argv(wcfg, prompt, model, dirs=dirs)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 
 
@@ -423,7 +427,7 @@ def _prepare_and_run(cfg: Config, capability: str, worktree: Path, branch: str, 
                    every=float(os.environ.get("FACTORY_BUDGET_POLL", 60)))
     result = settle_agent_output(wcfg, log_path)
     if code == 0 and result.denials:
-        said = agentresult.blocked(result.denials)
+        said = agentresult.blocked(result.denials, wcfg.agent_allowed_tools)
         log.write(f"\nfactory: {said}\n")
         if wcfg.agent_on_denied == "fail":
             print(f"factory: {capability} run: {said} — see {log_path}")

@@ -71,7 +71,7 @@ class EnvCacheTest(unittest.TestCase):
     def test_the_build_runs_where_the_environment_will_live(self):
         tree = self.worktree("a")
         self.ensure(tree)
-        self.assertEqual(Path(self.builds.read_text().strip()), envcache.folder(self.store, self.env, tree))
+        self.assertEqual(Path(self.builds.read_text().strip()), envcache.folder(self.store.resolve(), self.env, tree.resolve()))
 
     def test_a_flow_that_changes_the_environment_gets_its_own(self):
         tree = self.worktree("a")

@@ -44,6 +44,7 @@ extra_allowed_tools = []      # added to it — usually what a repo wants (its o
 disallowed_tools = [...]      # replaces the default deny list (merge, push to the default branch, force push, …)
 extra_disallowed_tools = []   # added to it
 timeout_minutes = 180         # the agent's whole process group is killed after this
+dir_args = ["--add-dir", "{dir}"]    # appended once per folder outside the worktree a step is told to save files in (the run's output folders); [] for a client with no such flag
 model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
 result = "claude-json"        # how its output is read (sfactory/agentresult.py): its last message (the run's digest) and the
                               # commands it was refused; the default command prints claude's JSON. A `command` you set here

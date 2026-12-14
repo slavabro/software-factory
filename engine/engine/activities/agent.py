@@ -23,7 +23,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
-from engine.factory import agentresult, config, runner
+from engine.factory import agentresult, config, outputs, runner
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
@@ -72,7 +72,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         cfg = _repo_config(inp.repo)
         wcfg = config.load(worktree)
         result: tuple[list[str], dict[str, str]] | None = runner.agent_invocation(
-            wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name), inp.model
+            wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name), inp.model,
+            dirs=(str(outputs.root() / Path(inp.paths.log).stem),),  # where the step is told to save its files
         )
         return result
 
@@ -129,7 +130,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(Path(inp.paths.log))}",
                                type="AgentFailed", non_retryable=True)
     if result.denials:
-        said = agentresult.blocked(result.denials)
+        said = agentresult.blocked(result.denials, config.load(worktree).agent_allowed_tools)
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: {said}\n")
         if config.load(worktree).agent_on_denied == "fail":

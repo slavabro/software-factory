@@ -184,6 +184,8 @@ class Config:
     # Appended to the agent command when a step names a model ({model} = the catalog alias, e.g. "sonnet"); [] when
     # the agent client takes no model.
     agent_model_args: list[str] = field(default_factory=lambda: ["--model", "{model}"])
+    # Appended once per folder outside the worktree the agent is told to use (the run's output folders); {dir} = it.
+    agent_dir_args: list[str] = field(default_factory=lambda: ["--add-dir", "{dir}"])
     report_with: str = ""  # shell command run with {file} = the run's digest; empty = path printed to the log
     upgrade: Upgrade = field(default_factory=Upgrade)
     specs: Specs = field(default_factory=Specs)
@@ -208,7 +210,7 @@ SECTIONS = {
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
-              "model_args", "result", "on_denied"},
+              "model_args", "dir_args", "result", "on_denied"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "specs": {f.name for f in fields(Specs)},
@@ -404,6 +406,7 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_disallowed_tools += [t for t in agent.get("extra_disallowed_tools", []) if t not in cfg.agent_disallowed_tools]
     cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_model_args = [str(a) for a in agent.get("model_args", cfg.agent_model_args)]
+    cfg.agent_dir_args = [str(a) for a in agent.get("dir_args", cfg.agent_dir_args)]
     cfg.agent_result = str(agent.get("result", "text" if "command" in agent else cfg.agent_result))
     cfg.agent_on_denied = str(agent.get("on_denied", cfg.agent_on_denied))
     cfg.report_with = str(raw.get("report", {}).get("with", cfg.report_with))
