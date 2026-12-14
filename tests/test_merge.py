@@ -95,6 +95,13 @@ class DecideTests(unittest.TestCase):
     def test_unknown_mergeability_waits(self):
         self.assertEqual(verdict(mergeable="UNKNOWN").verdict, Verdict.WAIT)
 
+    def test_plumbing_names_a_workflow_and_its_jobs_are_plumbing_too(self):
+        policy = replace(POLICY, non_gating=("CI retry", "skills / runner"))
+        for name in ("CI retry", "CI retry / Pick runner", "skills / runner"):
+            self.assertFalse(policy.gating(name), name)
+        for name in ("Tests / CI OK", "CI retry plus", "Skills"):
+            self.assertTrue(policy.gating(name), name)
+
     def test_a_check_that_never_decides_never_blocks(self):
         self.assertEqual(verdict(checks=(*GREEN, Check("CI retry", True, "failure"))).verdict, Verdict.MERGE)
 
@@ -398,8 +405,19 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.run_cli(held, "merge", "7")[0], 1)
         self.assertFalse([c for c in held.calls if isinstance(c, tuple)])
 
+    def test_watch_ships_nothing_for_documentation_unless_it_is_risky(self):
+        merged = pr(merge_commit=SHA)
+        (self.repo / ".factory.toml").write_text(
+            '[ci]\ngate = "CI OK"\n[merge]\nwatch_deploy = "echo up"\ndocs_only = ["docs/**", "*.md"]\n')
+        code, text = self.run_cli(FakeForge(merged, files=DOCS), "watch", "7")
+        self.assertEqual((code, "docs-only, nothing to ship" in text, "live" in text), (0, True, False))
+        (self.repo / ".factory.toml").write_text(
+            '[ci]\ngate = "CI OK"\n[merge]\nwatch_deploy = "echo up"\ndocs_only = ["docs/**", "*.md"]\nrisky = ["README.md"]\n')
+        code, text = self.run_cli(FakeForge(merged, files=DOCS), "watch", "7")
+        self.assertEqual((code, "live" in text), (0, True))  # a risky path is watched whatever else changed
+
     def test_watch_polls_the_projects_command_for_the_merge_commit(self):
-        self.assertEqual(self.run_cli(FakeForge(pr(merge_commit=SHA)), "watch", "7")[0], 0)
+        self.assertEqual(self.run_cli(FakeForge(pr(merge_commit=SHA)), "watch", "7")[0], 0)  # CODE files
         code, text = self.run_cli(FakeForge(pr()), "watch", "7")
         self.assertEqual((code, "is not merged" in text), (1, True))
 
