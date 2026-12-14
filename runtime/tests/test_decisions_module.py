@@ -10,6 +10,7 @@ import asyncio
 import base64
 import inspect
 import json
+import time
 import unittest
 import uuid
 import warnings
@@ -470,6 +471,25 @@ class EndToEndTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(WorkflowFailureError):
                     await asyncio.wait_for(handle.result(), 20)
                 self.assertEqual(self.store.get(handle.id).status, "CANCELLED")  # the cancel is the last write
+
+    async def test_a_write_in_flight_that_fails_after_the_cancel_still_ends_in_cancelled(self):
+        original = self.store.record
+
+        def slow_failing_approval(update):
+            if update.status == "APPROVED":  # the approval's own write: slow, then down, three attempts
+                time.sleep(0.2)
+                raise RuntimeError("the store is down")
+            return original(update)
+
+        self.store.record = slow_failing_approval
+        handle = await self.start([action("test.do", ExecutionMode.EXTERNAL)], completion_mode="wait_all")
+        await self.pending(handle)
+        await handle.execute_update("approve", ApprovalSignal())
+        await asyncio.sleep(0.1)  # the first attempt is in flight
+        await handle.cancel()
+        with self.assertRaises(WorkflowFailureError):
+            await asyncio.wait_for(handle.result(), 60)
+        self.assertEqual(self.store.get(handle.id).status, "CANCELLED")  # the cancel is the last write, after the retries
 
     async def test_a_cancelled_approved_decision_is_recorded_as_cancelled(self):
         handle = await self.start([action("test.do", ExecutionMode.EXTERNAL)], completion_mode="wait_all")

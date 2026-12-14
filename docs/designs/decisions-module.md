@@ -270,8 +270,23 @@ server is never asked to cancel an activity it has already resolved. All nine ac
 history recorded before it has no marker, `patched` answers False, and the old calls run exactly as recorded: the 21
 recorded histories (including a cancel) still replay unchanged. A history recorded after it carries the marker; three
 are recorded (`settle_*`): a normal approval, a cancel while the approval is written, a cancel 10 ms after start. A run
-that is wedged today replays on the new code to a different command sequence and is released. The patch id stays until
-`patch_report` says `can_remove`.
+that is **already wedged is not released** by this change: it has no marker, so it takes the old path that wedged, and the
+Replayer cannot see the server's refusal. It needs a terminate or a reset. The patch id stays until `patch_report` says
+`can_remove`.
+
+**What changes for a cancelled decision, said plainly.**
+- *Latency.* A cancel no longer interrupts an activity in flight, so it takes effect when that activity ends: bounded by
+  the activity's own timeouts and retries (a status write is at most 30 s per attempt; the batch of internal actions 30 s
+  per action, 3 attempts). A hung activity without a heartbeat delays the cancel to its start-to-close timeout.
+- *Side effects.* A batch of internal actions running when the cancel arrives now finishes and its actions are applied;
+  their statuses are not recorded, because the row ends CANCELLED. Before, the cancel interrupted the wait, the error was
+  caught and the actions were marked failed. Cancelling mid-batch is rare; cancelling the activity is what wedged runs.
+- *Order.* CANCELLED is the last write the workflow makes: the cancel path waits for what is in flight, then writes. It
+  rests on the order the SDK runs callbacks in, which the tests exercise; the types do not enforce it. As before this change,
+  `all_handlers_finished` is not awaited on the cancel path.
+- *Rollback.* A history recorded with the new marker cannot replay on code without it (`TMPRL1100`: a non-deprecated
+  patch marker with no matching change). Runs that started on a worker with the patch stay on workers that have it: the
+  rule for any `patched` change.
 
 ## Review log
 
