@@ -194,6 +194,7 @@ class DecisionWorkflow:
         self._inflight.add(task)
         task.add_done_callback(self._inflight.discard)
         task.add_done_callback(lambda done: self._finished.__setitem__(name, done))
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())  # retrieved: no 'never retrieved' noise
         return await asyncio.shield(task)
 
     def _adopt_persist_that_finished_unseen(self) -> None:
@@ -207,12 +208,9 @@ class DecisionWorkflow:
                 self._db_id = result["id"]
 
     async def _settle_inflight(self) -> None:
-        """Wait, without cancelling them, for the activities still in flight; nobody is waiting on their results any more."""
-        while self._inflight:
-            done, _ = await asyncio.wait(set(self._inflight))
-            for task in done:
-                if not task.cancelled():
-                    task.exception()  # retrieved: a failure here is already the awaiting code's, or no one's
+        """Wait, without cancelling them, for the activities still in flight (`wait_condition`: the SDK's own wait, which
+        the sandbox allows and which cancels nothing); nobody is waiting on their results any more."""
+        await workflow.wait_condition(lambda: not self._inflight)
 
     # =========================================================================
     # NOTIFICATION HELPER
