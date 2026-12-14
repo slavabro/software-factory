@@ -53,12 +53,12 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since", "review"}),
 }
-COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when"})
+COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "touches", "takes",
                         "defaults", "checkout", "production"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
-INPUT_KINDS = ("from", "template", "source", "path", "data")  # besides plain text
+INPUT_KINDS = ("from", "template", "source", "path", "data", "decision")  # besides plain text
 # What a production block does through the deploy record (engine/production.py, the same code as the Production
 # page's): only the factory's blocks declare one, the engine runs it itself, and its block touches `production`.
 PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
@@ -484,6 +484,21 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
     return []
 
 
+def requires_problems(value: Any, catalog: Catalog, earlier: list[str]) -> list[str]:
+    """`requires`: {an earlier step's id: the outcome, or a list of outcomes, a person's decision there must have}. The
+    flow checks it when the step starts, in the run's own record of who decided what: no file to tick or to edit."""
+    if not isinstance(value, dict) or not value:
+        return ["requires: {\"approve\": \"approved\"}: an earlier human step and the outcome it must have"]
+    found = []
+    for step_id, wanted in value.items():
+        if step_id not in earlier:
+            found.append(f"requires: `{step_id}` is not an earlier step")
+        options = [wanted] if isinstance(wanted, str) else wanted
+        if not isinstance(options, list) or not options or not all(o in catalog.human_outcomes for o in options):
+            found.append(f"requires.{step_id}: one or more of {', '.join(catalog.human_outcomes)}")
+    return found
+
+
 def hook_problems(phase: str, value: Any) -> list[str]:
     """`before` / `after`: a list of actions, each a shell command (`run`) or a repo script (`script`, `args`), with an
     optional `name`, `blocking` (default true: a failure fails the step) and `timeout_seconds` (default 600)."""
@@ -558,6 +573,11 @@ def input_shape_problems(value: Any) -> list[str]:
                 found.append(f"inputs.{name}: a file from an earlier step is {{\"from\": step, \"file\": name}}")
             elif not FILE_NAME.fullmatch(given["file"]):
                 found.append(f"inputs.{name}: `{given['file']}` is not a file name")
+        elif "decision" in given:
+            if set(given) != {"decision"} or not (isinstance(given["decision"], str) and ID.fullmatch(given["decision"])):
+                found.append(f"inputs.{name}: a person's decision is {{\"decision\": an earlier human step's id}}")
+            elif step_ids is not None and given["decision"] not in step_ids:
+                found.append(f"inputs.{name}: `{given['decision']}` is not an earlier step")
         elif "data" in given:
             if not (set(given) <= {"data", "default"} and all(isinstance(v, str) for v in given.values())
                     and INPUT.fullmatch(given["data"])):
@@ -873,8 +893,10 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
             found.append(f"block `{ref}` needs `{need}` set in .factory.toml")
     cat = project.catalog
     for key in sorted(set(step) & KIND_SETTINGS.get(kind, frozenset())):
-        ids = earlier if key == "on_fail" else [i for i in top_ids if isinstance(i, str)] if key == "exits" else None
+        ids = earlier if key in ("on_fail", "inputs") else [i for i in top_ids if isinstance(i, str)] if key == "exits" else None
         found += _setting_problems(kind, key, step[key], cat, ids)
+    if "requires" in step:
+        found += requires_problems(step["requires"], cat, earlier)
     if kind == "human" and "trusted_since" in step and resolve(step, block, cat)["asks"][0] != "until-trusted":
         found.append("`trusted_since` belongs only to a step that asks until-trusted (D-7)")
     if "when" in step and not (isinstance(step["when"], str) and INPUT.fullmatch(step["when"])):
@@ -1309,6 +1331,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                         how = ", ".join(e.get("commands", []))
                     hooks = "".join(f"  · {ph}: {', '.join(h.get('name') or h.get('run') or h.get('script') for h in e[ph])}"
                                     for ph in HOOK_PHASES if e.get(ph))
+                    hooks += "".join(f"  · needs {k} = {' or '.join(v)}" for k, v in e.get("requires", {}).items())
                     print(f"{i:>2} {e['id']:<14} {e['kind']:<7} {e.get('skill') or e['block']:<22} {how}{hooks}")
             return 0
         if args.action == "show":

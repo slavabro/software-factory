@@ -772,3 +772,57 @@ class EventTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecisionsTest(unittest.TestCase):
+    """A person's decision at a human step is the run's own record: a later step can require it or be given it, and
+    nothing in the worktree stands for it (sfactory/flow.py `decision`, `unmet`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        steps = [
+            {"id": "gate", "block": "factory:approve", "asks": "always"},
+            {"id": "build", "block": "factory:verify", "requires": {"gate": "approved"}},
+            {"id": "tell", "block": "factory:verify", "inputs": {"said": {"decision": "gate"}}},
+        ]
+        (self.repo / ".factory" / "processes").mkdir(parents=True)
+        (self.repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
+            {"name": "P", "description": "d", "runs_in": ["engine"], "steps": steps}))
+        (self.repo / ".factory.toml").write_text("")
+        self.project = sdlc.load(config.load(self.repo))
+
+    def run_with(self, *rows):
+        run = runlog.Run(id="r", project="x", root=str(self.repo), process="p", target="project", subject="", who="",
+                         session="", executor="engine", billing="plan", started="t")
+        run.steps = [runlog.StepRow(seq=i, step=s, attempt=1, begun="t", ended="t", result=r) for i, (s, r) in enumerate(rows)]
+        return run
+
+    def entry(self, step):
+        return {e["id"]: e for e in flow.plan(self.project, "p")}[step]
+
+    def test_a_step_waits_for_the_decision_it_requires(self):
+        entry = self.entry("build")
+        self.assertEqual(entry["requires"], {"gate": ["approved"]})
+        self.assertIn("none was given", flow.unmet(self.project, self.run_with(), entry))
+        self.assertEqual(flow.unmet(self.project, self.run_with(("gate", "approved")), entry), "")
+
+    def test_another_outcome_is_named_and_the_latest_answer_counts(self):
+        entry = self.entry("build")
+        self.assertIn("it was changes", flow.unmet(self.project, self.run_with(("gate", "changes")), entry))
+        self.assertEqual(flow.unmet(self.project, self.run_with(("gate", "changes"), ("gate", "approved")), entry), "")
+        self.assertIn("it was changes", flow.unmet(self.project, self.run_with(("gate", "approved"), ("gate", "changes")), entry))
+
+    def test_a_step_that_failed_or_is_open_is_no_decision(self):
+        self.assertIn("none was given", flow.unmet(self.project, self.run_with(("gate", None), ("gate", "failed")), self.entry("build")))
+
+    def test_a_step_can_be_given_the_decision_as_an_input(self):
+        got = flow.input_values(self.project, self.run_with(("gate", "rejected")), self.entry("tell"), 1)
+        self.assertEqual(got["said"], "rejected")
+        self.assertEqual(flow.input_values(self.project, self.run_with(), self.entry("tell"), 1)["said"], "")
+
+    def test_a_requirement_that_cannot_be_met_is_refused_at_check_time(self):
+        for bad, needle in [({"later": "approved"}, "not an earlier step"), ({"gate": "maybe"}, "one or more of"), ({}, "requires")]:
+            problems = sdlc.requires_problems(bad, self.project.catalog, ["gate"])
+            self.assertTrue(any(needle in p for p in problems), (bad, problems))

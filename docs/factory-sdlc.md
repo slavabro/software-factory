@@ -293,11 +293,20 @@ An agent or script step's `inputs` names what it is given, `{name: input}` (a na
 | `{"source": "merged-prs-since-release"}` | a source made into a file when the step starts | the factory knows it (`factory sdlc sources`) |
 | `{"path": "docs/architecture.md"}` | the repo file's path in the run's checkout | it stays inside the repo |
 | `{"data": "report_to", "default": "docs/incidents"}` | the run's data of that name (an action's input, an event's data), else the default | its shape |
+| `{"decision": "approve"}` | the outcome a person gave at that human step (`approved`, `changes`, …), "" when none yet | the step is earlier |
 
 A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text). An agent gets the same list in
 its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
 output folder, never in it. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
 start with the reason. A block's `takes` lists inputs every step of it must give.
+
+**A person's decision is the run's record.** When a human step is answered, the engine writes the outcome, who gave it
+and when into the run log, where nothing in the worktree (a file, a checkbox, an agent) can change it. A later agent
+or script step may `require` it: `"requires": {"approve": "approved"}` (an outcome, or a list of them; an earlier human
+step) is checked when the step starts, and a step that has none, or another, fails there saying so; the latest answer
+at that step counts, so a design sent back and approved again passes. A step is also given the outcome as an input
+(`{"decision": "approve"}`, above). No project script reads a file to learn what a person decided, and a file that
+shows the decision to people (a ticked box in a design) is a view of the record, never the record.
 
 **Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
