@@ -70,6 +70,50 @@ class ClaudeJsonTest(unittest.TestCase):
         self.assertEqual(said.count("Bash(tool0 run now *)"), 1)
 
 
+class PartsTest(unittest.TestCase):
+    ALLOWED = ["Read", "Bash(grep *)", "Bash(mkdir *)", "Bash(cp *)", "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(sed *)"]
+
+    def test_a_line_is_its_simple_commands(self):
+        line = "mkdir -p a b\ncd a\ncat > d.md <<'EOF'\n# x; rm -rf y | z\nEOF\ngrep -n foo f | head; ls && pwd || true"
+        self.assertEqual(agentresult.simple_commands(line),
+                         ["mkdir -p a b", "cd a", "cat > d.md <<'EOF'", "grep -n foo f", "head", "ls", "pwd", "true"])
+
+    def test_only_the_parts_the_allow_list_misses_get_a_rule(self):
+        denial = agentresult.Denial("Bash", "grep -rn foo . | head; scripts/factory task show 221; mkdir -p x")
+        said = agentresult.blocked((denial,), self.ALLOWED)
+        self.assertIn("Bash(scripts/factory task show *)", said)
+        self.assertNotIn("grep", said)
+        self.assertNotIn("mkdir", said)
+
+    def test_a_refusal_the_list_would_permit_is_about_where_it_reached(self):
+        denial = agentresult.Denial("Bash", "mkdir -p /elsewhere/out && cp a /elsewhere/out")
+        said = agentresult.blocked((denial,), self.ALLOWED)
+        self.assertIn("dir_args", said)
+        self.assertNotIn("extra_allowed_tools", said)
+
+    def test_without_an_allow_list_every_part_is_named(self):
+        said = agentresult.blocked((agentresult.Denial("Bash", "a one; b two"),))
+        self.assertIn("Bash(a one)", said)
+        self.assertIn("Bash(b two)", said)
+
+
+class DirArgsTest(unittest.TestCase):
+    def argv(self, toml: str, **kw) -> list[str]:
+        from sfactory import runner
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".factory.toml").write_text(toml)
+            return runner.agent_argv(config.load(Path(tmp)), "p", **kw)
+
+    def test_each_folder_is_given_to_the_agent(self):
+        argv = self.argv("", dirs=("/x/one", "/x/two"))
+        self.assertEqual([(a, b) for a, b in zip(argv, argv[1:]) if a == "--add-dir"],
+                         [("--add-dir", "/x/one"), ("--add-dir", "/x/two")])
+
+    def test_none_given_adds_nothing_and_a_client_may_have_no_flag(self):
+        self.assertNotIn("--add-dir", self.argv(""))
+        self.assertEqual(self.argv("[agent]\ndir_args = []\n", dirs=("/x",)), self.argv("[agent]\ndir_args = []\n"))
+
+
 class ConfigTest(unittest.TestCase):
     def load(self, toml: str) -> config.Config:
         with tempfile.TemporaryDirectory() as tmp:

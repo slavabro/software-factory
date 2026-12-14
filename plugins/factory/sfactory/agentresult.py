@@ -14,7 +14,9 @@ no structure, so nothing the agent said is lost.
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -33,6 +35,33 @@ class Denial:
             return self.tool
         words = self.what.split()
         return f"Bash({' '.join(words)})" if len(words) <= 3 else f"Bash({' '.join(words[:3])} *)"
+
+
+_HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?")
+
+
+def simple_commands(command: str) -> list[str]:
+    """The simple commands a shell line runs: heredoc bodies dropped, split at newlines, `;`, `&&`, `||` and `|`. The
+    client refuses a line when any part is not allowed, so it is the parts that need a rule, not the line."""
+    kept, end = [], ""
+    for line in command.splitlines():
+        if end:
+            if line.strip() == end:
+                end = ""
+            continue
+        kept.append(line)
+        if match := _HEREDOC.search(line):
+            end = match.group(1)
+    parts = re.split(r"&&|\|\||[;|\n]", "\n".join(kept))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def covered(command: str, allowed: tuple[str, ...] | list[str]) -> bool:
+    """Whether an allow list (`Bash(pattern)` rules) already permits this simple command."""
+    for rule in allowed:
+        if rule.startswith("Bash(") and rule.endswith(")") and fnmatch.fnmatchcase(command, rule[5:-1]):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -80,9 +109,23 @@ def read(fmt: str, raw: str) -> AgentResult:
         return _text(raw)
 
 
-def blocked(denials: tuple[Denial, ...]) -> str:
-    """Why a step that was refused commands did not do its work, and the line that fixes it."""
-    rules = list(dict.fromkeys(d.rule() for d in denials))
+def blocked(denials: tuple[Denial, ...], allowed: tuple[str, ...] | list[str] = ()) -> str:
+    """Why a step that was refused commands did not do its work, and the line that fixes it. With the allow list, only
+    the parts of a command it does not permit are named; when it permits every part, the refusal was about where the
+    command reached (a folder the agent was not given), and saying so is the fix."""
+    count = f"{len(denials)} command{'s' if len(denials) != 1 else ''}"
+    rules: list[str] = []
+    for denial in denials:
+        if denial.tool != "Bash" or not denial.what.strip():
+            rules.append(denial.tool)
+            continue
+        parts = [part for part in simple_commands(denial.what) if not covered(part, allowed)]
+        rules += [Denial("Bash", part).rule() for part in parts]
+    rules = list(dict.fromkeys(rules))
+    if not rules:
+        return (f"the agent was refused {count} although the allow list permits every command in them, so they reached "
+                "a folder the agent was not given (its worktree and the run's folders are given); grant the folder "
+                "with `[agent] dir_args`, or keep the command inside the worktree")
     shown = ", ".join(rules[:8]) + (f" and {len(rules) - 8} more" if len(rules) > 8 else "")
-    return (f"the agent was refused {len(denials)} command{'s' if len(denials) != 1 else ''} it needed, so the step "
-            f"cannot have done its work; to allow them add to `[agent] extra_allowed_tools`: {shown}")
+    return (f"the agent was refused {count} it needed, so the step cannot have done its work; "
+            f"to allow them add to `[agent] extra_allowed_tools`: {shown}")
