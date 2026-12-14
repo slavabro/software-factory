@@ -206,6 +206,20 @@ message only when the product names it stable, so a CPython or temporalio upgrad
 deliberate change re-records: `GOLDEN_RECORD=1` makes a test call `record_case` before comparing (the runtime's:
 `cd runtime && GOLDEN_RECORD=1 python -m unittest tests.test_process_golden`); review the diff of `recorded/`.
 
+**Decisions** (`factory_runtime.decisions`, F-13): the human-in-the-loop decision as a shared module
+(docs/designs/decisions-module.md). `core/` (models, the status table, the refusal matcher, the notification link: standard
+library and pydantic only), `ports.py` (`DecisionStore`, `ActionExecutor`, `ActionCatalog`, and the `DecisionDefaults`
+value), `bindings/temporal/` (`DecisionWorkflow`, the `DecisionActivities` class a product builds with its ports and registers
+with its worker, `decision_step_type(origin_for)` for the process engine) and `testing/` (in-memory ports, the store and
+executor conformance cases). The module names no product's domain: a product's own fields (a link to what a decision is
+about, a reference to the document it presents, an approval chain) ride through the input, the actions, the content and the
+stored record as given (`extra="allow"`), and the product types them in its own subclasses. A product registers
+`DecisionWorkflow` and `DecisionActivities(...).activities()`, keeps `HOST_ACTIVITIES` (`send_notification_activity`,
+`emit_changes_activity`) as its own, and adds `core.PASSTHROUGH_MODULES` to its sandbox. Every name and option a recorded
+history stores is frozen and tested: the tests replay histories recorded from a product's own workflow
+(`tests/fixtures/decisions/`, never re-recorded to make a failure pass). The layering is checked in CI
+(`factory_runtime.testing.contract`).
+
 **Version:** `factory_runtime.__version__`; a release is the factory tag `v<version>`.
 
 **Tests:** `pip install ./runtime`, then `cd runtime && python -m unittest discover -s tests -t .` (CI runs them
