@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   Activity steps and their options: defaults (60 s, 3 attempts), timeout, heartbeat, every retry key, args resolved
   from input and results (a missing path -> None, placeholders inside text filled in, a non-string value as text),

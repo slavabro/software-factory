@@ -1,6 +1,6 @@
 """`factory spec check`: capability specs, the pytest resolver, history refusal, workflow paths-ignore globs.
 
-The fixture tests/fixtures/specs/evaluations.md is FamilyOffice's worked example (docs/research/openspec-comparison.md
+The fixture tests/fixtures/specs/evaluations.md is a real project's worked example (docs/research/openspec-comparison.md
 §5.2 there), copied verbatim; each test here builds the repo it cites around it.
 Run: python3 -m unittest discover -s tests"""
 
@@ -20,7 +20,7 @@ from sfactory import cli, config, frontmatter, specs  # noqa: E402
 FIXTURE = (Path(__file__).parent / "fixtures" / "specs" / "evaluations.md").read_text()
 FACTORY_IDS = config.TASK_ID_PATTERNS["factory"]
 
-# The tests the worked example cites, as FamilyOffice has them: functions at module level.
+# The tests the worked example cites, as that project has them: functions at module level.
 CITED = {
     "tests/database/test_rule_pass.py": [
         "test_rates_holds_and_yields",

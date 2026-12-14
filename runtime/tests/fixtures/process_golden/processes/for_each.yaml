@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   for_each over activity (with retry options and {{item}} / {{item.field}} / a missing item field / an item field
   inside text), over a workflow child (fire and forget, abandon; waiting, with execution_timeout), items as a scalar

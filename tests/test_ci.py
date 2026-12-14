@@ -25,12 +25,12 @@ from sfactory.ci.settings import CiSettings, CiSettingsError, hosted, parse, poo
 
 NOW = 1_800_000_000.0
 FO = {"provider": "github-actions", "order": ["pool", "hosted"], "gate": "CI OK", "fail_over_minutes": 40,
-      "targets": {"pool": {"kind": "pool", "label": "familyoffice-ci"},
+      "targets": {"pool": {"kind": "pool", "label": "app-ci"},
                   "hosted": {"kind": "hosted", "light": "ubuntu-slim", "heavy": "ubuntu-latest"}}}
 
 
 def settings(**over) -> CiSettings:
-    return parse({**FO, **over}, "f.toml", "FamilyOffice")
+    return parse({**FO, **over}, "f.toml", "App")
 
 
 def job(name="j", state=State.PASSED, created=NOW - 600, started=NOW - 590, finished=NOW - 500, labels=(), **kw):
@@ -43,7 +43,7 @@ def pipe(pid="1", state=State.PASSED, jobs=(), workflow="Tests", branch="main", 
                     created=created, updated=NOW - 100, jobs=tuple(jobs), **kw)
 
 
-POOL = ("self-hosted", "familyoffice-ci")
+POOL = ("self-hosted", "app-ci")
 
 
 class SettingsTest(unittest.TestCase):
@@ -89,11 +89,11 @@ class SettingsTest(unittest.TestCase):
     def test_factory_toml_carries_ci(self):
         with tempfile.TemporaryDirectory() as d:
             subprocess.run(["git", "init", "-q", d], check=True)
-            subprocess.run(["git", "remote", "add", "origin", "git@github.com:acme/FamilyOffice.git"], cwd=d, check=True)
+            subprocess.run(["git", "remote", "add", "origin", "git@github.com:acme/App.git"], cwd=d, check=True)
             Path(d, ".factory.toml").write_text('[ci]\norder = ["pool", "hosted"]\n'
                                                 '[ci.targets.pool]\nkind = "pool"\n[ci.targets.hosted]\nkind = "hosted"\n')
             cfg = config.load(Path(d))
-            self.assertEqual(cfg.ci.targets["pool"].label, "familyoffice-ci")
+            self.assertEqual(cfg.ci.targets["pool"].label, "app-ci")
             Path(d, ".factory.toml").write_text("[ci]\norder = [\"nowhere\"]\n")
             with self.assertRaises(config.ConfigError):
                 config.load(Path(d))
@@ -249,8 +249,8 @@ JOBS = {"jobs": [
      "started_at": "2027-01-15T08:00:13Z", "completed_at": "2027-01-15T08:00:13Z", "labels": ["ubuntu-latest"],
      "runner_id": 0, "runner_name": None, "steps": []}]}
 RUNNERS = {"runners": [
-    {"name": "minipc-1", "status": "online", "busy": True, "labels": [{"name": "self-hosted"}, {"name": "familyoffice-ci"}]},
-    {"name": "minipc-2", "status": "offline", "busy": False, "labels": [{"name": "self-hosted"}, {"name": "familyoffice-ci"}]}]}
+    {"name": "minipc-1", "status": "online", "busy": True, "labels": [{"name": "self-hosted"}, {"name": "app-ci"}]},
+    {"name": "minipc-2", "status": "offline", "busy": False, "labels": [{"name": "self-hosted"}, {"name": "app-ci"}]}]}
 
 
 def gh_routes(over=None):
@@ -317,14 +317,14 @@ class GitHubTest(unittest.TestCase):
         self.assertTrue(p.health(settings().targets["hosted"], [], refused_at + 7200).ok)
 
     def test_routing_writes_the_labels_then_the_name_and_only_what_changed(self):
-        live = {"variables": [{"name": "FACTORY_CI_LIGHT", "value": '["self-hosted","familyoffice-ci"]'}]}
+        live = {"variables": [{"name": "FACTORY_CI_LIGHT", "value": '["self-hosted","app-ci"]'}]}
         p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/variables"): live}),
                                 missing={"FACTORY_CI_HEAVY", "FACTORY_CI_TARGET"})
         p.route(settings().targets["pool"])
         changes = [(m, path.rsplit("/", 1)[-1], f.get("value")) for m, path, f in fake.changes()]
         self.assertEqual(changes, [
-            ("PATCH", "FACTORY_CI_HEAVY", '["self-hosted","familyoffice-ci"]'),
-            ("POST", "variables", '["self-hosted","familyoffice-ci"]'),
+            ("PATCH", "FACTORY_CI_HEAVY", '["self-hosted","app-ci"]'),
+            ("POST", "variables", '["self-hosted","app-ci"]'),
             ("PATCH", "FACTORY_CI_TARGET", "pool"), ("POST", "variables", "pool")])
 
     def test_a_live_order_is_set_and_cleared(self):
@@ -351,7 +351,7 @@ class RouterTest(unittest.TestCase):
     def test_the_router_keeps_forks_off_the_pool_and_falls_back_to_the_first_target(self):
         text = github.render_router(settings())
         self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", text)
-        self.assertIn("vars.FACTORY_CI_LIGHT || '[\"self-hosted\",\"familyoffice-ci\"]'", text)
+        self.assertIn("vars.FACTORY_CI_LIGHT || '[\"self-hosted\",\"app-ci\"]'", text)
         self.assertIn("'\"ubuntu-slim\"'", text)  # a fork's runner
         self.assertIn("name: Pick runner", text)  # the check name deployers and gates already know
         self.assertNotIn("${{ vars", text.split("run: |")[1])  # values reach the shell through env, never inline
@@ -435,7 +435,7 @@ class ControlTest(unittest.TestCase):
         self.state = tempfile.mkdtemp()
         os.environ["FACTORY_ENGINE_STATE"] = self.state
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", isolation.STATE)  # back to the tests' own
-        self.proj = control.Project(Path("."), "acme/FamilyOffice", settings(), "main")
+        self.proj = control.Project(Path("."), "acme/App", settings(), "main")
         patcher = mock.patch.object(control, "project", lambda root: self.proj)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -446,7 +446,7 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(p.state["target"], "pool")
         self.assertIn("CI now runs on pool", report[0])
         self.assertEqual(control.tick(Path("."), p, NOW + 60), [])  # nothing changed: nothing said, nothing written
-        self.assertEqual(control.moves("acme/FamilyOffice")[0]["to"], "pool")
+        self.assertEqual(control.moves("acme/App")[0]["to"], "pool")
 
     def test_a_pool_that_stays_down_hands_ci_to_hosted_after_the_fail_over_time_and_gets_it_back(self):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
@@ -459,7 +459,7 @@ class ControlTest(unittest.TestCase):
         p._health["pool"] = True
         control.tick(Path("."), p, NOW + 60 + 41 * 60)
         self.assertEqual(p.state["target"], "pool")
-        self.assertEqual([m["to"] for m in control.moves("acme/FamilyOffice")], ["pool", "hosted", "pool"])
+        self.assertEqual([m["to"] for m in control.moves("acme/App")], ["pool", "hosted", "pool"])
 
     def test_a_live_order_takes_effect_at_once_and_default_returns_to_the_file(self):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
@@ -471,7 +471,7 @@ class ControlTest(unittest.TestCase):
         self.assertEqual((p.state["order"], p.state["target"]), ("", "pool"))
         with self.assertRaises(CiSettingsError):
             control.use(Path("."), ["gpu"], "desk", p, NOW)
-        whos = [m.get("who") for m in control.moves("acme/FamilyOffice") if "order" in m]
+        whos = [m.get("who") for m in control.moves("acme/App") if "order" in m]
         self.assertEqual(whos, ["desk", "desk"])
 
     def test_stuck_runs_are_rescued_only_where_the_jobs_follow_the_router(self):
@@ -587,7 +587,7 @@ fail_over_minutes = 40       # an image rebuild takes up to 30 minutes
 
 [ci.targets.pool]
 kind = "pool"
-label = "familyoffice-ci"    # the pool manager's label
+label = "app-ci"    # the pool manager's label
 
 [ci.targets.hosted]
 kind = "hosted"
@@ -608,7 +608,7 @@ class WriteTest(unittest.TestCase):
     """[ci] changed from a form: validated by the reader every run uses, written back with nothing else touched."""
 
     def test_a_change_rewrites_only_its_line_and_keeps_its_comment(self):
-        new, after, rows = write.apply(FO_TOML, "FamilyOffice", {"fail_over_minutes": "30"})
+        new, after, rows = write.apply(FO_TOML, "App", {"fail_over_minutes": "30"})
         self.assertEqual(rows, [("Fail over after (minutes)", "40", "30")])
         changed = [(a, b) for a, b in zip(FO_TOML.splitlines(), new.splitlines()) if a != b]
         self.assertEqual(changed, [("fail_over_minutes = 40       # an image rebuild takes up to 30 minutes",
@@ -617,15 +617,15 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(after.fail_over_minutes, 30)
 
     def test_the_form_as_shown_changes_nothing(self):
-        before = parse(__import__("tomllib").loads(FO_TOML)["ci"], "f", "FamilyOffice")
-        new, _, rows = write.apply(FO_TOML, "FamilyOffice", write.to_fields(before))
+        before = parse(__import__("tomllib").loads(FO_TOML)["ci"], "f", "App")
+        new, _, rows = write.apply(FO_TOML, "App", write.to_fields(before))
         self.assertEqual((new, rows), (FO_TOML, []))
 
     def test_stages_and_checks_are_lines_and_each_change_is_its_own_row(self):
         fields = {"stages": "Checks: SDLC, skills / *\nTests: *Tests",
                   "checks": "SDLC = the flows and the CI setup are valid\n*Tests = every tier passes",
                   "plumbing": "CI retry"}
-        new, after, rows = write.apply(FO_TOML, "FamilyOffice", fields)
+        new, after, rows = write.apply(FO_TOML, "App", fields)
         self.assertEqual(after.stages, (("Checks", ("SDLC", "skills / *")), ("Tests", ("*Tests",))))
         self.assertEqual([r[0] for r in rows], ["Plumbing", "Stage “Checks”", "Stage “Tests”", "What “SDLC” proves",
                                                 "What “*Tests” proves"])
@@ -636,7 +636,7 @@ class WriteTest(unittest.TestCase):
                               ({"stages": "no colon here"}, "Name: job"), ({"checks": "SDLC proves it"}, "job = what"),
                               ({"target.pool.colour": "x"}, "no such setting")):
             with self.subTest(fields=fields), self.assertRaises(CiSettingsError) as caught:
-                write.apply(FO_TOML, "FamilyOffice", fields)
+                write.apply(FO_TOML, "App", fields)
             self.assertIn(words, str(caught.exception))
 
     def test_a_project_without_ci_gets_its_table(self):

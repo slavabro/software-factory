@@ -2,7 +2,7 @@
 the settings, validated by the same reader every run uses (settings.parse), and written back into `.factory.toml`
 with everything outside `[ci]` untouched and each kept key's comment kept.
 
-    fields = {"order": "pool,hosted", "fail_over_minutes": "40", "target.pool.label": "familyoffice-ci",
+    fields = {"order": "pool,hosted", "fail_over_minutes": "40", "target.pool.label": "app-ci",
               "stages": "Checks: SDLC, skills / Skills\\nTests: *Tests", "checks": "SDLC = the flows are valid",
               "plumbing": "CI retry", "gate": "CI OK", "stall_minutes": "10"}
     text, settings, changes = apply(toml_text, repo_name, fields)

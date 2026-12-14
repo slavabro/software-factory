@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   Workflow (child) steps: default id `{name}_{uuid4}` and the parent's task queue, explicit workflow_id (with a
   placeholder) and task_queue, args as a dict, a one-element list (its element, as for an activity) and absent ({}), wait_for_result false ({"child_workflow_id"}), every

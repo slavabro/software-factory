@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   ParallelProcessWorkflow over every generic step type at once (decisions: parallel_decisions.yaml): all steps start
   in the first workflow task, in order, with no uuid4 draws but the child's default id; a false `condition` skips
