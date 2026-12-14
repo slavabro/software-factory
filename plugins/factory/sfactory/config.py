@@ -102,6 +102,7 @@ class Merge:
     light_check: str = ""  # a check whose success says "a change of settings only": no review block needed
     docs_only: list[str] = field(default_factory=list)  # globs: a PR touching only these needs its own checks, not the gate
     risky: list[str] = field(default_factory=list)  # globs: never block a merge; noted on the PR and the deploy is watched
+    ci_hold: str = ""  # a command asked about red CI (env MERGE_HEAD): exit 0 the CI system is re-running it, 2 it is not the code's
     watch_deploy: str = ""  # a command run after the merge: exit 0 live, 1 failed, anything else not yet (env MERGE_SHA)
 
 

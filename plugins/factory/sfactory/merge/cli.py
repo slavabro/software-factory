@@ -13,7 +13,7 @@ from .. import config as config_mod
 from . import land as landing
 from .decide import render
 from .github import GitHubForge
-from .settings import policy
+from .settings import command_hold, policy
 
 def trusted_config(root: Path) -> config_mod.Config:
     """The project's config as its default branch has it: a pull request cannot change the gate it is judged by (its
@@ -59,6 +59,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     pol = policy(cfg)
     forge = GitHubForge(cfg.root, gate_check=cfg.ci.gate)
     clock = landing.Clock()
+    hold = command_hold(cfg.merge.ci_hold, cfg.root) if cfg.merge.ci_hold else (lambda head: None)
 
     def deploy(sha: str, minutes: float) -> int:
         if not cfg.merge.watch_deploy:
@@ -68,7 +69,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
 
     if args.action == "gate":
         if args.wait_minutes:
-            code, g = landing.await_merge(forge, args.number, pol, clock, args.wait_minutes * 60, print, args.fixes_base)
+            code, g = landing.await_merge(forge, args.number, pol, clock, args.wait_minutes * 60, print, args.fixes_base, hold)
         else:
             g = landing.gather(forge, args.number, pol, clock.now(), args.fixes_base)
             if g.update and not args.no_update:
@@ -77,7 +78,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             code = {"MERGE": 0, "WAIT": 2}.get(g.verdict, 1)  # 1: FIX or ASK, a person has work; 2: nothing to do yet
         return code
     if args.action == "merge":
-        code, g = landing.await_merge(forge, args.number, pol, clock, 0, print, args.fixes_base)
+        code, g = landing.await_merge(forge, args.number, pol, clock, 0, print, args.fixes_base, hold)
         if not code and args.head and not g.head.startswith(args.head):
             print(f"NOT MERGED #{args.number}: it is at {g.head[:10]}, the decision was for {args.head[:10]}: ask again")
             return 1
@@ -89,7 +90,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             return 1
         return deploy(sha, args.minutes)
     return landing.land(forge, args.number, pol, clock, args.wait_minutes * 60, print, cfg.merge.method, args.fixes_base,
-                        None if args.no_watch else lambda sha: deploy(sha, args.watch_minutes))
+                        None if args.no_watch else lambda sha: deploy(sha, args.watch_minutes), hold)
 
 
 if __name__ == "__main__":
