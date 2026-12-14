@@ -59,6 +59,19 @@ BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "run
                         "defaults", "checkout", "production"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 INPUT_KINDS = ("from", "template", "source", "path", "data", "decision")  # besides plain text
+INPUT_FORMS = ("text", *INPUT_KINDS)  # every form an input takes: what each layer's table of them must cover
+
+
+def input_kind(item: Any) -> str:
+    """The form of one input: "text", or its kind. The one place that reads it: a layer keeps a table keyed by
+    `INPUT_FORMS` and looks the form up, so an unknown one stops here, loudly, and a new one is a new table row
+    (a test per table fails until it is there)."""
+    if isinstance(item, str):
+        return "text"
+    kinds = [k for k in INPUT_KINDS if isinstance(item, dict) and k in item]
+    if len(kinds) != 1:
+        raise ValueError(f"not an input: {item!r} (plain text, or one of {', '.join(INPUT_KINDS)})")
+    return kinds[0]
 # What a production block does through the deploy record (engine/production.py, the same code as the Production
 # page's): only the factory's blocks declare one, the engine runs it itself, and its block touches `production`.
 PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",

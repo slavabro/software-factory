@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import outputs, runenv, runlog, sdlc, sources, targets, templates
+from . import closed, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -340,25 +340,30 @@ def input_values(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], 
     the step's inputs folder; a repo path in the run's checkout), or the text as given. Pure: `prepare_inputs`
     writes the files."""
     folder = inputs_folder(run.id, entry["id"], attempt)
-    out: dict[str, str] = {}
-    for name, item in entry.get("inputs", {}).items():
-        if isinstance(item, str):
-            out[name] = item
-        elif "from" in item:
-            found = _latest_kept(run, item["from"], item["file"])
-            out[name] = str(found or outputs.folder(run.id, item["from"], 1) / item["file"])
-        elif "template" in item:
-            out[name] = str(folder / f"{item['template']}.md")
-        elif "source" in item:
-            out[name] = str(folder / f"{item['source']}.md")
-        elif "decision" in item:
-            got = decision(run, item["decision"], project.catalog.human_outcomes)
-            out[name] = got.result if got and got.result else ""
-        elif "data" in item:
-            out[name] = str(run.data.get(item["data"]) or item.get("default", ""))
-        else:
-            out[name] = str(Path(run.root) / item["path"])
-    return out
+    return {name: _VALUE[sdlc.input_kind(item)](project, run, folder, item)
+            for name, item in entry.get("inputs", {}).items()}
+
+
+def _from_file(project: sdlc.Project, run: runlog.Run, folder: Path, item: Any) -> str:
+    found = _latest_kept(run, item["from"], item["file"])
+    return str(found or outputs.folder(run.id, item["from"], 1) / item["file"])
+
+
+def _given_decision(project: sdlc.Project, run: runlog.Run, folder: Path, item: Any) -> str:
+    got = decision(run, item["decision"], project.catalog.human_outcomes)
+    return got.result if got and got.result else ""
+
+
+# How each input form becomes the value a step sees; keyed by `sdlc.INPUT_FORMS`, which `closed.covering` holds it to.
+_VALUE = closed.covering("flow._VALUE", sdlc.INPUT_FORMS, {
+    "text": lambda project, run, folder, item: item,
+    "from": _from_file,
+    "template": lambda project, run, folder, item: str(folder / f"{item['template']}.md"),
+    "source": lambda project, run, folder, item: str(folder / f"{item['source']}.md"),
+    "decision": _given_decision,
+    "data": lambda project, run, folder, item: str(run.data.get(item["data"]) or item.get("default", "")),
+    "path": lambda project, run, folder, item: str(Path(run.root) / item["path"]),
+})
 
 
 def decision(run: runlog.Run, step: str, outcomes: Iterable[str]) -> runlog.StepRow | None:
@@ -380,6 +385,40 @@ def unmet(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
     return ""
 
 
+def _kept_file(project: sdlc.Project, run: runlog.Run, item: Any, name: str, target: Path) -> str:
+    if target.is_file():
+        return ""
+    return f"input `{name}`: step `{item['from']}` hasn't kept `{item['file']}` in this run"
+
+
+def _write_template(project: sdlc.Project, run: runlog.Run, item: Any, name: str, target: Path) -> str:
+    found = templates.resolve(project.dir, item["template"])
+    if found is None:
+        return f"input `{name}`: no template `{item['template']}`"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(found.text)
+    return ""
+
+
+def _make_source(project: sdlc.Project, run: runlog.Run, item: Any, name: str, target: Path) -> str:
+    try:
+        sources.make(item["source"], Path(run.root), run, target)
+    except sources.SourceError as e:
+        return f"input `{name}`: {e}"
+    return ""
+
+
+def _nothing(project: sdlc.Project, run: runlog.Run, item: Any, name: str, target: Path) -> str:
+    return ""
+
+
+# What starting a step does to make each input form real (a problem, or ""); keyed by `sdlc.INPUT_FORMS` (`closed.covering`).
+_PREPARE = closed.covering("flow._PREPARE", sdlc.INPUT_FORMS, {
+    "text": _nothing, "data": _nothing, "decision": _nothing, "path": _nothing,
+    "from": _kept_file, "template": _write_template, "source": _make_source,
+})
+
+
 def prepare_inputs(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], attempt: int) -> tuple[dict[str, str], str]:
     """Make the step's inputs real when it starts: templates and sources written into its inputs folder, a file from
     an earlier step found. (the values, a problem that stops the step or "")"""
@@ -387,23 +426,21 @@ def prepare_inputs(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
     if problem := unmet(project, run, entry):
         return values, problem
     for name, item in entry.get("inputs", {}).items():
-        if isinstance(item, str) or "data" in item or "decision" in item:
-            continue
-        target = Path(values[name])
-        if "from" in item and not target.is_file():
-            return values, f"input `{name}`: step `{item['from']}` hasn't kept `{item['file']}` in this run"
-        if "template" in item:
-            found = templates.resolve(project.dir, item["template"])
-            if found is None:
-                return values, f"input `{name}`: no template `{item['template']}`"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(found.text)
-        elif "source" in item:
-            try:
-                sources.make(item["source"], Path(run.root), run, target)
-            except sources.SourceError as e:
-                return values, f"input `{name}`: {e}"
+        if problem := _PREPARE[sdlc.input_kind(item)](project, run, item, name, Path(values[name])):
+            return values, problem
     return values, ""
+
+
+# What an agent is told about each input form, after its value; keyed by `sdlc.INPUT_FORMS` (`closed.covering`).
+_ABOUT = closed.covering("flow._ABOUT", sdlc.INPUT_FORMS, {
+    "text": lambda item: "",
+    "template": lambda item: f" (the template {item['template']})",
+    "source": lambda item: f" ({sources.SOURCES[item['source']].does})" if item["source"] in sources.SOURCES else "",
+    "from": lambda item: f" ({item['file']} from step {item['from']})",
+    "data": lambda item: f" (the run's {item['data']})",
+    "decision": lambda item: " (the person's decision there)",
+    "path": lambda item: " (a path in the repo)",
+})
 
 
 def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
@@ -415,12 +452,7 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         values = input_values(project, run, entry, attempt)
         lines.append("Your inputs:")
         for name, item in entry["inputs"].items():
-            what = ("" if isinstance(item, str) else f" (the template {item['template']})" if "template" in item
-                    else f" ({sources.SOURCES[item['source']].does})" if "source" in item and item["source"] in sources.SOURCES
-                    else f" ({item['file']} from step {item['from']})" if "from" in item
-                    else f" (the run's {item['data']})" if "data" in item
-                    else " (the person's decision there)" if "decision" in item
-                    else " (a path in the repo)")
+            what = _ABOUT[sdlc.input_kind(item)](item)
             lines.append(f"- {name}: {values[name]}{what}")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step.")

@@ -232,6 +232,23 @@ class FlowRenderTest(unittest.TestCase):
         v.plan[0]["makes"] = ["design.md"]
         self.assertIn("makes 📄 design.md", pages.flow_page(settings, v, None, form="tok"))
 
+    def test_every_input_form_reads_in_words_and_the_flow_page_shows_it(self):
+        from sfactory import sdlc
+        samples = {"text": "plain", "from": {"from": "design", "file": "design.md"}, "template": {"template": "t"},
+                   "source": {"source": "s"}, "path": {"path": "p"}, "data": {"data": "d"},
+                   "decision": {"decision": "approve"}}
+        self.assertEqual(set(samples), set(sdlc.INPUT_FORMS), "give the new form a sample here")
+        names = {"approve": "Approve", "design": "Design"}
+        for form, item in samples.items():
+            self.assertTrue(ops.input_words(item, names), form)
+        self.assertIn("Approve", ops.input_words(samples["decision"], names))
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        v.plan[2]["inputs"] = {f"in_{f}": i for f, i in samples.items()}
+        page = pages.flow_page(settings, v, None, form="tok")
+        for form in samples:
+            self.assertIn(f"in_{form}", page)
+
     def test_inputs_are_picked_from_lists_and_come_back_as_one_change(self):
         v = view()
         v.plan[0]["makes"] = ["design.md"]
