@@ -86,7 +86,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      before=value.get("before", []), after=value.get("after", []))
     elif block.kind == "script":
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
-        entry.update(commands=commands, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
+        entry.update(commands=commands, run_from=block.run_from, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
                      transient_exits=list(value.get("transient_exits", [])),
                      transient_retries=value.get("transient_retries", 0))
     elif block.kind == "human":
@@ -645,13 +645,32 @@ def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = Non
         ok, said = (False, f"Not done: {problem}") if problem else _act_once(entry, _reload(run_id), row, given, act)
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
-        actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in entry["commands"]]
+        actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in step_commands(project, run, entry)]
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
     ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)))
     runlog.end(run_id, "ok" if ok else "failed", cause="" if ok else cause(entry, results))
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)) if ok else []}
+
+
+def changed_paths(root: str, default_branch: str) -> list[str]:
+    """What the run's work changed against the default branch, as repo-relative paths ([] when it cannot be told)."""
+    for base in (f"origin/{default_branch}", default_branch):
+        done = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=root, capture_output=True, text=True)
+        if done.returncode == 0:
+            return done.stdout.split()
+    return []
+
+
+def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
+    """What a script step runs: its commands, and for the project's own gate (`run_from = "verify"`) the tiers the run's
+    change touches (`[[verify.tier]]`): the slow parts of the gate run when they matter, not for every change."""
+    commands = list(entry["commands"])
+    if entry.get("run_from") == "verify" and project.cfg.verify_tiers:
+        for tier in config_mod.tiers_for(project.cfg, changed_paths(run.root, project.cfg.default_branch)):
+            commands += [c for c in tier.commands if c not in commands]
+    return commands
 
 
 def _act_once(entry: dict[str, Any], run: runlog.Run, row: runlog.StepRow, given: dict[str, str],

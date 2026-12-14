@@ -30,9 +30,10 @@ def process(**changes) -> dict:
 class Cases(Base):
     made = 0
 
-    def project(self, proc: dict, verify: str) -> Path:
+    def project(self, proc: dict, verify: str, tiers: str = "") -> Path:
         self.made += 1  # a project of its own each time: its origin, its checkout
-        return make_project(self.base / str(self.made), {"feature": proc}, f'[verify]\ncommands = ["{verify}"]\n')
+        return make_project(self.base / str(self.made), {"feature": proc},
+                            f'[verify]\ncommands = ["{verify}"]\n{tiers}')
 
     @contextlib.contextmanager
     def merged(self, repo: Path):
@@ -131,6 +132,45 @@ class BoundDecisionTests(Cases):
         p, run, entry = self.run_to(work="new.txt", verify={"requires": {"approve": ["approved"]}})
         self.assertEqual(flow.unmet(p, runlog.get(run.id), entry), "")
         self.assertEqual([s.basis for s in runlog.get(run.id).steps if s.step == "approve"], [""])
+
+
+TIER = '[[verify.tier]]\nname = "slow"\nwhen = ["slow/**", "*.sql"]\ncommands = ["exit 9"]\n'
+
+
+class TierTests(Cases):
+    """The slow part of a project's gate runs when a change touches what it covers, not for every change."""
+
+    def verified(self, work: str):
+        repo = self.project(process(), "true", TIER)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            self.to_verify(p, run, work)
+            return flow.execute(p, run.id, "verify")
+
+    def test_a_change_to_what_a_tier_covers_runs_it(self):
+        done = self.verified("one.sql")
+        self.assertFalse(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
+
+    def test_a_change_to_anything_else_runs_only_the_gate(self):
+        done = self.verified("other.txt")
+        self.assertTrue(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["true"])
+
+    def test_the_tiers_are_checked_when_the_config_loads(self):
+        root = Path(self.tmp.name)
+        for text, needle in (('[[verify.tier]]\nname = "a"\nwhen = []\ncommands = ["x"]\n', "when must be a non-empty list"),
+                             ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\ncommands = ["x"]\nextra = 1\n', "unknown key extra"),
+                             (TIER + TIER, "must be distinct")):
+            with self.assertRaisesRegex(config.ConfigError, needle):
+                config.parse(root, text, root / ".factory.toml", "p")
+
+    def test_a_glob_matches_the_whole_path(self):
+        cfg = config.parse(Path(self.tmp.name), TIER, Path("x"), "p")
+        names = lambda *paths: [t.name for t in config.tiers_for(cfg, list(paths))]  # noqa: E731
+        self.assertEqual(names("slow/a/b.py"), ["slow"])
+        self.assertEqual(names("one.sql"), ["slow"])
+        self.assertEqual(names("deep/one.sql", "slower/a.py"), [])  # `*.sql` is the top folder's: `**/*.sql` is any
 
 
 class GateRuleTests(unittest.TestCase):

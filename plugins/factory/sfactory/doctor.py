@@ -113,7 +113,7 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "haiku", keep: 
         out(report(checks[-1:]).splitlines()[1])
         if wcfg is not None:
             step_env = flow.step_env(_stub_run(wcfg, tree), "verify", "run", 1)
-            for command in wcfg.verify:
+            for command in [*wcfg.verify, *(c for tier in wcfg.verify_tiers for c in tier.commands)]:  # the whole gate
                 def gate(command: str = command) -> str:
                     done = flow.run_action(tree, {"run": command, "timeout_seconds": GATE_SECONDS}, step_env)
                     return "" if done["code"] == 0 else f"exit {done['code']}: {_tail(done['tail'])}"

@@ -130,6 +130,8 @@ def flow_commands(cfg: Config, process: str | None = None) -> dict[str, list[str
             lines = [c for c in entry.get("commands", []) if isinstance(c, str)]
             for phase in ("before", "after"):
                 lines += [a["run"] for a in entry.get(phase, []) if isinstance(a, dict) and isinstance(a.get("run"), str)]
+            if entry.get("run_from") == "verify":  # every tier the gate may add: each must be findable too
+                lines += [c for tier in cfg.verify_tiers for c in tier.commands]
             if lines:
                 found.setdefault(where, []).extend(lines)
     return found
