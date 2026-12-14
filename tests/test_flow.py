@@ -130,6 +130,27 @@ class PlanTests(Base):
                        "script `scripts/plain.sh` is not executable"):
             self.assertIn(needle, errors)
 
+    def test_a_script_or_command_that_reads_a_variable_the_factory_no_longer_sets_is_named(self):
+        old = json.loads(json.dumps(FEATURE))
+        old["steps"][0]["before"] = [{"script": "scripts/legacy.sh"}, {"script": "scripts/fine.sh"},
+                                     {"run": 'test -n "$FACTORY_TASK"'}]
+        repo = make_project(self.base, {"feature": old})
+        for name, body in (("legacy", 'task="${FACTORY_TASK:-}"\n'),
+                           ("fine", 'db="$FACTORY_TASKS_DB"; s="$FACTORY_SUBJECT"\n')):  # another name, and the new one
+            (repo / "scripts" / f"{name}.sh").write_text("#!/bin/sh\n" + body)
+            (repo / "scripts" / f"{name}.sh").chmod(0o755)
+        (repo / ".factory/blocks").mkdir(parents=True, exist_ok=True)
+        (repo / ".factory/blocks/legacy.toml").write_text(
+            'kind = "script"\nname = "Legacy"\ndoes = "Reads the old name."\nrun = ["echo $FACTORY_TASK"]\n'
+            'runs_in = ["session", "engine"]\n')
+        errors = sdlc.check(config.load(repo)).errors
+        said = "\n".join(errors)
+        self.assertIn("script `scripts/legacy.sh` reads $FACTORY_TASK, which the factory no longer sets: use "
+                      "FACTORY_SUBJECT, with FACTORY_TARGET set to `task`", said)
+        self.assertIn("before command reads $FACTORY_TASK", said)
+        self.assertIn("legacy.toml: a command reads $FACTORY_TASK", said)
+        self.assertNotIn("fine.sh", said)  # FACTORY_TASKS_DB and FACTORY_SUBJECT are not the retired name
+
     def test_a_steps_time_budget_its_own_then_the_processs_then_its_blocks(self):
         def entry(value, source):
             return {"settings": {"budget_minutes": {"value": value, "from": source}}}
