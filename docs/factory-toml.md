@@ -287,6 +287,26 @@ so the check skips them; every other line of `.factory.toml` is checked. Each sy
 factory's runtime package) keeps its own owner.
 A desktop notification from a flow step is `factory notify TITLE MESSAGE`, never an OS's own tool.
 
+## Merged branches (`[branches]`)
+
+`factory branches tidy` deletes branches fully merged into the default branch, in this clone and on the remote, and
+never the default branch, a branch still at its tip (just created), one a worktree has checked out, or one with a pull
+request open. It runs silently (`--local`: this clone only, no network) at every session start and fully after each
+fleet merge. The remote's host is a setting, not an assumption: GitHub, or `none` for plain git (a bare remote, a
+local mirror, no remote at all: merged then means merged into the local default branch).
+
+```toml
+[branches]
+host = "auto"             # "github", "none", or "auto" (GitHub when the remote's URL says github.com, else none)
+remote = "origin"         # the git remote that holds the project's branches
+keep = ["release/*"]      # branch globs never deleted, besides the default branch
+delete_local = true       # delete merged branches in this clone
+delete_remote = true      # delete merged branches on the remote, and have the host do it when a request merges
+```
+
+The default branch is `[repo] default_branch`, else the remote's HEAD, else `main`. A new host (GitLab, Gitea, …) is a
+class in `sfactory/branches/hosts.py` and a name in `settings.HOSTS`.
+
 ## Capability specs (`[specs]`)
 
 One file per capability, `<dir>/<capability>.md` (`CLAUDE.md` and `README.md` there are the folder's own notes):

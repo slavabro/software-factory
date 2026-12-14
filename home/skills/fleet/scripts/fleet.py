@@ -574,6 +574,13 @@ def cmd_land(args) -> int:
     return 0
 
 
+def tidy_branches(repo: str) -> None:
+    """Merged branches leave no trace, here and on GitHub (`factory branches tidy`); never blocks a cleanup."""
+    exe = shutil.which("factory")
+    if exe:
+        subprocess.run([exe, "branches", "tidy", "--repo", repo], capture_output=True, timeout=120, check=False)
+
+
 def cmd_cleanup(args) -> int:
     """Close the merged PR's agent and remove its worktree (Orca deletes the local branch too)."""
     repo = args.repo or os.getcwd()
@@ -587,6 +594,7 @@ def cmd_cleanup(args) -> int:
               None)
     if not wt:
         git(main_checkout(repo), "branch", "-D", branch)
+        tidy_branches(main_checkout(repo))
         print(f"no worktree on {branch}; local branch removed if it existed")
         return 0
     if git(wt["path"], "status", "--porcelain"):
@@ -606,6 +614,7 @@ def cmd_cleanup(args) -> int:
     spawned = jload("spawned.json", {})
     if spawned.pop(wt["worktreeId"], None):
         jsave("spawned.json", spawned)
+    tidy_branches(main_checkout(repo))
     print(f"CLEANED #{args.pr}: closed its agent, removed {wt['path']} and branch {branch}")
     return 0
 
