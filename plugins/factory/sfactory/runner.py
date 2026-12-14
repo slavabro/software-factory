@@ -360,7 +360,7 @@ def _usable_worktree(worktree: Path, branch: str) -> bool:
 
 
 def prepare_worktree(
-    cfg: Config, worktree: Path, branch: str, env: dict, log, reuse: bool = False, process: str = ""
+    cfg: Config, worktree: Path, branch: str, env: dict, log, reuse: bool = False, process: str = "", ref: str = ""
 ) -> tuple[int, Config | None]:
     """Fresh worktree off the default branch, its config, then its setup. With `reuse` (an engine retry of the same
     run) a complete worktree on `branch` is kept, and anything else at that path is removed and recreated; without
@@ -375,7 +375,7 @@ def prepare_worktree(
             _sh(["git", "worktree", "prune"], cfg.root, env, log)
             _sh(["git", "branch", "-D", branch], cfg.root, env, log)
         if _sh(["git", "fetch", "--quiet", "origin", cfg.default_branch], cfg.root, env, log) or _sh(
-            ["git", "worktree", "add", "--quiet", "-b", branch, str(worktree), f"origin/{cfg.default_branch}"],
+            ["git", "worktree", "add", "--quiet", "-b", branch, str(worktree), ref or f"origin/{cfg.default_branch}"],
             cfg.root, env, log,
         ):
             return _NOT_CREATED, None

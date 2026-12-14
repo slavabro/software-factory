@@ -98,6 +98,25 @@ class DoctorTest(unittest.TestCase):
         branches = subprocess.run(["git", "branch", "--list", "factory/doctor-*"], cwd=cfg.root, capture_output=True, text=True).stdout
         self.assertEqual(branches.strip(), "")
 
+    def test_the_reason_is_the_line_that_names_the_problem_not_the_end_of_a_trace(self):
+        trace = ["Error: Cannot find module 'debug'", "Require stack:", "- /x/eslint.js", "    at Module._load (node:internal)",
+                 "    at wrapModuleLoad (node:internal)", "make: *** [lint-fe] Error 2"]
+        self.assertEqual(doctor._tail(trace), "Error: Cannot find module 'debug' | ... | make: *** [lint-fe] Error 2")
+        self.assertEqual(doctor._tail(["only line"]), "only line")
+        self.assertEqual(doctor._tail([]), "")
+
+    def test_a_branch_can_be_checked_before_it_merges(self):
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["test ! -f broken"]\n')
+        clone = cfg.root
+        git("switch", "-q", "-c", "fix", cwd=clone)
+        (clone / "broken").write_text("x")
+        git("add", "-A", cwd=clone)
+        git("commit", "-q", "-m", "break it", cwd=clone)
+        git("push", "-q", "origin", "fix", cwd=clone)
+        lines: list[str] = []
+        self.assertEqual(doctor.run(cfg, agent=False, out=lines.append), 0)  # main is fine
+        self.assertEqual(doctor.run(cfg, agent=False, out=lines.append, ref="origin/fix"), 1)  # the branch is not
+
     def test_the_report_names_each_verdict_in_words(self):
         text = doctor.report([doctor.Check("a", True, 0.5), doctor.Check("b", False, 1.25, "why it broke")])
         self.assertIn("passes", text)

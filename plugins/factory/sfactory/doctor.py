@@ -22,6 +22,7 @@ client's version, and before the first ticket of a new project.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -60,8 +61,17 @@ def _stub_run(cfg: config_mod.Config, tree: Path) -> runlog.Run:
                       who="doctor", session="", executor="engine", billing="plan", started="")
 
 
+CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|refused|denied|missing|not permitted", re.IGNORECASE)
+
+
 def _tail(lines: list[str]) -> str:
-    return " | ".join(line.strip() for line in lines[-3:] if line.strip())[:300]
+    """The line that says why: the first of the last forty that names a problem, else the last non-empty line, with the
+    last line after it (what the command ended on)."""
+    text = [line.strip() for line in lines[-40:] if line.strip()]
+    if not text:
+        return ""
+    cause = next((line for line in text if CAUSE.search(line)), text[-1])
+    return (cause if cause == text[-1] else f"{cause} | ... | {text[-1]}")[:300]
 
 
 def report(checks: list[Check]) -> str:
@@ -76,8 +86,9 @@ def report(checks: list[Check]) -> str:
 
 
 def run(cfg: config_mod.Config, agent: bool = True, model: str = "haiku", keep: bool = False,
-        out: Callable[[str], None] = print) -> int:
-    """Prepare a scratch worktree like a run and check it; 0 when every check passes."""
+        out: Callable[[str], None] = print, ref: str = "") -> int:
+    """Prepare a scratch worktree like a run and check it; 0 when every check passes. `ref`: a branch or commit to check
+    instead of the default branch (a change to the config, before it merges)."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     tmp = Path(tempfile.mkdtemp(prefix="factory-doctor-"))
     tree, branch = tmp / "tree", f"factory/doctor-{stamp}"
@@ -89,7 +100,9 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "haiku", keep: 
     def prepare() -> str:
         nonlocal wcfg
         with open(log_path, "w") as log:
-            code, loaded = runner.prepare_worktree(cfg, tree, branch, env, log)
+            if ref:
+                subprocess.run(["git", "fetch", "-q", "origin", ref.removeprefix("origin/")], cwd=cfg.root, capture_output=True)
+            code, loaded = runner.prepare_worktree(cfg, tree, branch, env, log, ref=ref)
         if code or loaded is None:
             return f"code {code}: " + _tail(log_path.read_text().splitlines())
         wcfg = loaded

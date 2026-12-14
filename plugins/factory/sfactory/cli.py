@@ -336,6 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--no-agent", action="store_true", help="skip the sandbox probe (it runs one short agent session)")
     dr.add_argument("--model", default="haiku", help="the agent model the probe uses")
     dr.add_argument("--keep", action="store_true", help="keep the scratch worktree")
+    dr.add_argument("--ref", default="", help="check this branch or commit (e.g. origin/my-branch) instead of the default branch")
     dc = sub.add_parser("doc").add_subparsers(dest="action", required=True).add_parser("check")
     dc.add_argument("document", nargs="?", type=Path)
     dc.add_argument("--template", default="", help="a template's name, or its file")
@@ -423,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "doctor":
         from . import doctor
 
-        return doctor.run(cfg, agent=not args.no_agent, model=args.model, keep=args.keep)
+        return doctor.run(cfg, agent=not args.no_agent, model=args.model, keep=args.keep, ref=args.ref)
     if args.cmd == "agent":
         from . import agentprobe
 
