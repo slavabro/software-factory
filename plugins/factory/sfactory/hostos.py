@@ -380,6 +380,11 @@ def system() -> str:
     return f"{platform.system()} {platform.release()}"
 
 
+def platform_key() -> str:
+    """The OS family and CPU alone (`Darwin arm64`): what a built dependency depends on, not the release."""
+    return f"{platform.system()} {platform.machine()}"
+
+
 def hostname() -> str:
     """This machine's short name."""
     return platform.node().split(".")[0]

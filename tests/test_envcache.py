@@ -1,0 +1,146 @@
+"""Dependencies built once per change of their inputs and linked into every run (sfactory/envcache.py)."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+
+from sfactory import config, envcache  # noqa: E402
+
+
+class EnvCacheTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.store = self.base / "store"
+        self.builds = self.base / "builds.log"
+        # The build fills $ENV_DIR and notes that it ran, as a venv or node_modules build would.
+        self.env = envcache.Env(
+            "python", ".venv", f'mkdir -p "$ENV_DIR/bin" && echo "$ENV_DIR" >> {self.builds} && echo x > "$ENV_DIR/bin/python"',
+            inputs=["requirements.txt"], private_for=["upgrade"])
+
+    def worktree(self, name: str, requirements: str = "a==1\n") -> Path:
+        tree = self.base / name
+        tree.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
+        (tree / "requirements.txt").write_text(requirements)
+        return tree
+
+    def ensure(self, tree: Path, process: str = "feature-delivery", env=None) -> tuple[bool, str]:
+        path = self.base / "run.log"
+        with open(path, "a") as log:
+            ok = envcache.ensure(self.store, [env or self.env], tree, {"PATH": "/usr/bin:/bin"}, log, process)
+        return ok, path.read_text()
+
+    def built(self) -> int:
+        return len(self.builds.read_text().splitlines()) if self.builds.is_file() else 0
+
+    def test_the_first_run_builds_and_every_other_run_links_it(self):
+        first, second = self.worktree("a"), self.worktree("b")
+        self.assertTrue(self.ensure(first)[0])
+        ok, log = self.ensure(second)
+        self.assertTrue(ok)
+        self.assertEqual(self.built(), 1)
+        self.assertIn("is ready, linked", log)
+        self.assertTrue((second / ".venv").is_symlink())
+        self.assertEqual((first / ".venv").resolve(), (second / ".venv").resolve())
+        self.assertTrue((second / ".venv" / "bin" / "python").is_file())
+
+    def test_changed_inputs_are_a_new_environment(self):
+        self.ensure(self.worktree("a"))
+        self.ensure(self.worktree("b", "a==2\n"))
+        self.assertEqual(self.built(), 2)
+
+    def test_the_build_runs_where_the_environment_will_live(self):
+        tree = self.worktree("a")
+        self.ensure(tree)
+        self.assertEqual(Path(self.builds.read_text().strip()), envcache.folder(self.store, self.env, tree))
+
+    def test_a_flow_that_changes_the_environment_gets_its_own(self):
+        tree = self.worktree("a")
+        self.assertTrue(self.ensure(tree, "upgrade")[0])
+        self.assertFalse((tree / ".venv").is_symlink())
+        self.assertTrue((tree / ".venv" / "bin" / "python").is_file())
+        self.assertFalse(self.store.exists() and any(self.store.rglob(envcache.READY)))
+
+    def test_a_failed_build_leaves_nothing_and_reports_it(self):
+        bad = envcache.Env("python", ".venv", 'mkdir -p "$ENV_DIR" && exit 3', inputs=["requirements.txt"])
+        tree = self.worktree("a")
+        ok, log = self.ensure(tree, env=bad)
+        self.assertFalse(ok)
+        self.assertIn("the build failed", log)
+        self.assertEqual([p for p in self.store.rglob("*") if p.is_dir() and p.name != "python"], [])
+        self.assertFalse((tree / ".venv").exists())
+
+    def test_a_build_that_makes_no_folder_fails(self):
+        none = envcache.Env("python", ".venv", 'true "$ENV_DIR"', inputs=["requirements.txt"])
+        ok, log = self.ensure(self.worktree("a"), env=none)
+        self.assertFalse(ok)
+        self.assertIn("left no $ENV_DIR", log)
+
+    def test_the_link_stays_out_of_git(self):
+        tree = self.worktree("a")
+        self.ensure(tree)
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
+        self.assertNotIn(".venv", status)
+
+    def test_a_stale_folder_in_the_way_is_replaced(self):
+        tree = self.worktree("a")
+        (tree / ".venv").mkdir()
+        (tree / ".venv" / "old").write_text("x")
+        self.assertTrue(self.ensure(tree)[0])
+        self.assertTrue((tree / ".venv").is_symlink())
+
+    def test_old_unused_keys_are_removed_the_newest_kept(self):
+        for index, requirements in enumerate(["a==1\n", "a==2\n", "a==3\n", "a==4\n", "a==5\n"]):
+            self.ensure(self.worktree(f"w{index}", requirements))
+        store = self.store / "python"
+        markers = sorted(store.glob(f"*/{envcache.READY}"), key=lambda p: p.stat().st_mtime)
+        for age, marker in enumerate(markers):
+            old = time.time() - (30 - age) * 86400
+            os.utime(marker, (old, old))
+        gone = envcache.prune(store)
+        self.assertEqual(len(gone), 2)
+        self.assertEqual(len(list(store.glob(f"*/{envcache.READY}"))), 3)
+        self.assertEqual(envcache.prune(store), [])
+
+    def test_recently_used_keys_are_never_removed(self):
+        for index in range(5):
+            self.ensure(self.worktree(f"w{index}", f"a=={index}\n"))
+        self.assertEqual(envcache.prune(self.store / "python"), [])
+
+
+class EnvConfigTest(unittest.TestCase):
+    def load(self, body: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, ".factory.toml").write_text("[repo]\ndefault_branch = \"main\"\n" + body)
+            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+            return config.load(Path(tmp))
+
+    def test_an_environment_is_read(self):
+        cfg = self.load('[worktree.env.python]\nlink = ".venv"\ninputs = ["requirements.txt"]\n'
+                        'build = "python3 -m venv $ENV_DIR"\nprivate_for = ["upgrade"]\n')
+        env = cfg.worktree_envs[0]
+        self.assertEqual((env.name, env.link, env.inputs, env.private_for), ("python", ".venv", ["requirements.txt"], ["upgrade"]))
+
+    def test_mistakes_are_named(self):
+        for body, needle in [
+            ('[worktree.env.p]\nlink = "../x"\nbuild = "mk $ENV_DIR"\n', "link"),
+            ('[worktree.env.p]\nlink = ".venv"\nbuild = "make venv"\n', "$ENV_DIR"),
+            ('[worktree.env.p]\nlink = ".venv"\nbuild = "mk $ENV_DIR"\nbogus = 1\n', "bogus"),
+            ('[worktree.env.p]\nlink = ".venv"\nbuild = "mk $ENV_DIR"\ninputs = [1]\n', "inputs"),
+        ]:
+            with self.subTest(body=body), self.assertRaises(config.ConfigError) as ctx:
+                self.load(body)
+            self.assertIn(needle, str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

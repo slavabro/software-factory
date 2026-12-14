@@ -21,6 +21,7 @@ class StepInput(BaseModel):
     paths: RunPaths
     prompt: str = ""
     model: str = ""  # a flow step's model (the agent command's [agent] model_args); "" = the agent's default
+    process: str = ""  # the flow the worktree is for: an environment it changes gets its own build (`private_for`)
 
 
 class StepResult(BaseModel):

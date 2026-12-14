@@ -82,7 +82,7 @@ class FlowWorkflow:
             if started.checkout:  # a light flow (no step needs the code) starts at once, with no worktree
                 self.state = "preparing"
                 prepared = await workflow.execute_activity(
-                    "prepare_worktree", StepInput(repo=ref.repo, paths=started.paths), result_type=StepResult,
+                    "prepare_worktree", StepInput(repo=ref.repo, paths=started.paths, process=ref.process), result_type=StepResult,
                     start_to_close_timeout=timedelta(minutes=35), heartbeat_timeout=HEARTBEAT_TIMEOUT,
                     retry_policy=SHORT, cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                     summary="fresh worktree and the repo's setup")

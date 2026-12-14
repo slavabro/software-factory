@@ -27,6 +27,16 @@ setup = []                    # run in each fresh run worktree; $REPO = the main
                               # give the worktree its OWN venv / node_modules: an upgrade installs into them
 path = []                     # worktree-relative dirs put first on PATH for the agent (e.g. ".venv/bin")
 
+# Dependencies built once per change of their inputs, linked into every run (sfactory/envcache.py). Prefer this to
+# `setup` for a venv or node_modules: a run costs a symlink, not minutes and a gigabyte.
+[worktree.env.python]
+link = ".venv"                                  # where the worktree sees it
+inputs = ["requirements.txt", ".python-version"] # their contents (with the build command, OS and CPU) are the key
+build = "python3 -m venv $ENV_DIR && $ENV_DIR/bin/python -m pip install -q -r requirements.txt"
+                              # run in the worktree; must leave the finished environment in $ENV_DIR, the folder it
+                              # always lives in (a venv records its own path)
+private_for = ["upgrade"]     # flows that install into it get a build of their own in the worktree, never the shared one
+
 [agent]
 command = ["claude", "-p", "{prompt}", "--allowedTools", "{allowed_tools}", "--disallowedTools", "{disallowed_tools}"]
 allowed_tools = [...]         # replaces the default list (sfactory/config.py DEFAULT_ALLOWED_TOOLS) — narrow on purpose
