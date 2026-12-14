@@ -58,7 +58,7 @@ class StepTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = await time_skipping_env()
         self.addAsyncCleanup(self.env.shutdown)
-        self.store, self.defaults_calls = InMemoryStore(), 0
+        self.store, self.defaults_calls, self.notes = InMemoryStore(), 0, []
 
         @activity.defn(name="resolve_process_defaults_activity")
         async def process_defaults() -> dict:
@@ -68,6 +68,7 @@ class StepTest(unittest.IsolatedAsyncioTestCase):
 
         @activity.defn(name="send_notification_activity")
         async def notify(data: dict) -> dict:
+            self.notes.append(data)
             return {}
 
         @activity.defn(name="emit_changes_activity")
@@ -89,10 +90,13 @@ class StepTest(unittest.IsolatedAsyncioTestCase):
         return await self.env.client.start_workflow("DecisionProcess", definition, id=f"proc-{uuid.uuid4().hex[:8]}",
                                                     task_queue=self.queue)
 
-    async def decision_of(self, topic=None):
+    async def decision_of(self, topic=None, notified=None):
+        """The newest pending decision, once its row is written and its notification sent: a cancel that lands while
+        one of its activities is being scheduled wedges the run (docs/designs/decisions-module.md, known issue)."""
+        want = notified if notified is not None else len(self.store.rows) + 1 if topic is None else None
         for _ in range(500):
             rows = [r for r in self.store.rows if topic is None or r.topic_key == topic]
-            if rows and rows[-1].status == "PENDING":
+            if rows and rows[-1].status == "PENDING" and len(self.notes) >= (want or len(rows)):
                 return rows[-1]
             await asyncio.sleep(0.01)
         self.fail("no pending decision")

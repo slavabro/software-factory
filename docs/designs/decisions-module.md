@@ -253,11 +253,12 @@ the human-step handoff, the inbox from the store (§7) · 7 the gate and the rol
 
 ## Known issue, found while testing the lift (not changed by it)
 
-A cancel that reaches a decision at the instant its approval's status write is in flight wedges the run: the workflow task
-fails with `ACTIVITY_UNKNOWN` (Temporal's refusal when a cancel meets an activity scheduled in the same task) and the
-decision neither completes nor records `CANCELLED`. The code is the first adopter's production code, copied unchanged, so the
+A cancel that reaches a decision at the instant one of its activities is being scheduled (its first status write or
+notification at the start, or the write that records an approval) wedges the run: the workflow task fails with
+`ACTIVITY_UNKNOWN` (the server's refusal when a cancel meets an activity scheduled in the same task) and the decision
+neither completes nor records `CANCELLED`. The code is the first adopter's production code, copied unchanged, so the
 defect is theirs today. The lift must stay behaviour-neutral, so it is fixed afterwards, behind `workflow.patched`, with a
-recorded history of the race. The module's test cancels after the approval has settled and says why.
+recorded history of the race. The module's tests cancel only after the activity in flight has finished, and say why.
 
 ## Review log
 
