@@ -344,7 +344,7 @@ def _sandbox(raw: object, path: Path) -> Sandbox:
     return box
 
 
-ENV_KEYS = {"link", "inputs", "build", "private_for"}
+ENV_KEYS = {"link", "inputs", "build", "private_for", "inside"}
 
 
 def _envs(raw: object, path: Path) -> list[envcache.Env]:
@@ -364,11 +364,14 @@ def _envs(raw: object, path: Path) -> list[envcache.Env]:
             raise ConfigError(f"{where}.link must be a folder name inside the repo, e.g. \".venv\"")
         if not isinstance(build, str) or "$ENV_DIR" not in build and "${ENV_DIR}" not in build:
             raise ConfigError(f"{where}.build must be a command that builds the environment into $ENV_DIR")
+        inside = body.get("inside", "")
+        if not isinstance(inside, str) or (inside and not _inside(inside)):
+            raise ConfigError(f"{where}.inside must be a folder name inside the environment, e.g. \"node_modules\"")
         for key in ("inputs", "private_for"):
             if not all(isinstance(v, str) and v.strip() for v in body.get(key, [])):
                 raise ConfigError(f"{where}.{key} must be a list of non-empty strings")
         out.append(envcache.Env(name=name, link=link, build=build, inputs=list(body.get("inputs", [])),
-                                private_for=list(body.get("private_for", []))))
+                                private_for=list(body.get("private_for", [])), inside=inside))
     return out
 
 

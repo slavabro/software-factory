@@ -36,6 +36,11 @@ build = "python3 -m venv $ENV_DIR && $ENV_DIR/bin/python -m pip install -q -r re
                               # run in the worktree; must leave the finished environment in $ENV_DIR, the folder it
                               # always lives in (a venv records its own path)
 private_for = ["upgrade"]     # flows that install into it get a build of their own in the worktree, never the shared one
+inside = ""                   # the folder inside $ENV_DIR the link points at (default: $ENV_DIR itself). A tool that finds its
+                              # dependencies by the NAME of the folder they sit in needs it: node walks up from a module's real
+                              # path to a folder named `node_modules`, so `inside = "node_modules"` with a build that fills
+                              # `$ENV_DIR/node_modules`. A flow in `private_for` builds in the run's own folder
+                              # (`.factory-run/env/<name>`) and is linked the same way
 
 [agent]
 command = ["claude", "-p", "{prompt}", "--allowedTools", "{allowed_tools}", "--disallowedTools", "{disallowed_tools}"]

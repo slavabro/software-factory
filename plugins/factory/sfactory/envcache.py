@@ -6,8 +6,13 @@ contents: the first run that sees a new key builds it, every other run links it,
 
     [worktree.env.python]
     link   = ".venv"                                   # where the worktree sees it
+    inside = ""                                        # the folder inside $ENV_DIR the link points at (default: $ENV_DIR)
     inputs = ["requirements.txt", ".python-version"]    # files whose contents decide the key
     build  = "python3 -m venv $ENV_DIR && $ENV_DIR/bin/python -m pip install -q -r requirements.txt"
+                                                       # a tool that finds its dependencies by the NAME of the folder
+                                                       # they sit in (node: `node_modules`) needs `inside = "node_modules"`
+                                                       # and a build that fills `$ENV_DIR/node_modules`: the stored folder
+                                                       # is named by its key, and a link to it would hide the name
     private_for = ["upgrade"]                          # flows that change the environment get a build of their own
 
 The build runs in the worktree and must leave the finished environment in `$ENV_DIR`: the folder it will always live
@@ -30,6 +35,7 @@ from pathlib import Path
 from . import hostos
 
 READY = ".factory-env-ready"
+PRIVATE = Path(".factory-run") / "env"  # a flow that changes an environment builds its own here, in the run's folder
 KEEP = 3  # keys kept per environment: the current one and the last few before it
 UNUSED_DAYS = 14  # an older key unused this long is removed
 BUILD_MINUTES = 30
@@ -42,12 +48,13 @@ class Env:
     build: str
     inputs: list[str] = field(default_factory=list)
     private_for: list[str] = field(default_factory=list)
+    inside: str = ""  # the folder in $ENV_DIR the worktree's link points at, when the tool needs the folder's own name
 
 
 def key(env: Env, worktree: Path) -> str:
     """What the environment is: the contents of its input files, its build command and this machine's OS and CPU."""
     digest = hashlib.sha256()
-    digest.update(f"{env.build}\0{hostos.platform_key()}\0".encode())
+    digest.update(f"{env.build}\0{env.inside}\0{hostos.platform_key()}\0".encode())
     for name in sorted(env.inputs):
         path = worktree / name
         digest.update(f"{name}\0".encode())
@@ -95,6 +102,11 @@ def _clear(path: Path) -> None:
         shutil.rmtree(path)
 
 
+def _target(folder: Path, env: Env) -> Path:
+    """What the worktree's link points at: the environment's folder, or the folder inside it the tool needs by name."""
+    return folder / env.inside if env.inside else folder
+
+
 def _place(link: Path, target: Path) -> None:
     _clear(link)
     link.parent.mkdir(parents=True, exist_ok=True)
@@ -110,10 +122,13 @@ def ensure(root: Path, envs: list[Env], worktree: Path, env: dict, log, process:
         if item in shared:
             continue
         log.write(f"environment {item.name}: a build of its own for `{process}`\n")
-        _clear(worktree / item.link)
-        if _run(item.build, worktree, env, log, worktree / item.link):
-            log.write(f"environment {item.name}: the build failed\n")
+        own = worktree / PRIVATE / item.name
+        shutil.rmtree(own, ignore_errors=True)
+        own.parent.mkdir(parents=True, exist_ok=True)
+        if _run(item.build, worktree, env, log, own) or not _target(own, item).exists():
+            log.write(f"environment {item.name}: the build failed or left nothing in " + str(_target(own, item).name) + "\n")
             return False
+        _place(worktree / item.link, _target(own, item))
     root.mkdir(parents=True, exist_ok=True)
     for item in shared:
         target = folder(root, item, worktree)
@@ -130,15 +145,15 @@ def ensure(root: Path, envs: list[Env], worktree: Path, env: dict, log, process:
                     except BaseException:
                         shutil.rmtree(target, ignore_errors=True)
                         raise
-                    if code or not target.is_dir():
+                    if code or not _target(target, item).is_dir():
                         shutil.rmtree(target, ignore_errors=True)
-                        log.write(f"environment {item.name}: the build failed" + ("" if code else " (it left no $ENV_DIR)") + "\n")
+                        log.write(f"environment {item.name}: the build failed" + ("" if code else f" (it left no $ENV_DIR/{item.inside})" if item.inside else " (it left no $ENV_DIR)") + "\n")
                         return False
                     (target / READY).write_text(f"{int(started)}\n")
         else:
             log.write(f"environment {item.name}: {target.name} is ready, linked\n")
         os.utime(target / READY)  # used now: keeps it out of the cleanup
-        _place(worktree / item.link, target)
+        _place(worktree / item.link, _target(target, item))
     _exclude(worktree, [e.link for e in envs])
     for item in shared:
         prune(root / item.name)
