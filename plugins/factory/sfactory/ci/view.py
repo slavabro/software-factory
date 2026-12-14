@@ -6,7 +6,7 @@ render this; neither reads jobs directly.
   (`[ci] plumbing`, e.g. a retry workflow). It is never a stage.
 - **Stages** come from `[[ci.stages]]` (each claims jobs by name, in order) and, for jobs none claims, from when the
   jobs became ready (sfactory/ci/graph.py), named after what they hold.
-- **A check** is one job, or one job run across a matrix: `Engine (3.11)` and `Engine (3.13)` are the check `Engine`
+- **A check** is one job, or one job run across a matrix: `Engine (linux)` and `Engine (macos)` are the check `Engine`
   with two variants.
 - **Usual** is the median of the same check (and the whole run) in earlier passing runs of the same workflow on the
   default branch (sfactory/ui/fmt.py `usual`); without three of them there is none.

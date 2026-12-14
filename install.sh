@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the software factory on this machine (macOS or Linux; idempotent; needs python3 >= 3.11, git and gh).
+# Install the software factory on this machine (macOS or Linux; idempotent; needs the python3 in .python-version, git and gh).
 #   gh repo clone slavabro/software-factory ~/Dev/software-factory && ~/Dev/software-factory/install.sh [PART …]
 # With parts (and any `factory machine setup` option), it then sets them up: one command for a whole machine, e.g.
 #   install.sh factory owner/repo:dev        install.sh owner/repo:production
@@ -10,8 +10,9 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd)
 
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null \
-  || { echo "install: python3 >= 3.11 is required" >&2; exit 1; }
+PYTHON_WANT=$(cat "$ROOT/.python-version")  # the one Python the factory supports and tests
+[ "$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" = "$PYTHON_WANT" ] \
+  || { echo "install: python3 $PYTHON_WANT is required (see .python-version)" >&2; exit 1; }
 mkdir -p "$HOME/.claude/skills" "$HOME/.local/bin"
 
 link() {  # link SRC DST — replace an old link; move a real file or directory to ~/.claude/backups first

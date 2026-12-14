@@ -7,7 +7,7 @@ piece moves, its old copy is removed in the same change, so there are never two 
 
 ## 1. The shared runtime package (F-42)
 
-**Where and how.** `runtime/` in this repo (D-2), installable package `factory-runtime`, import name `factory_runtime`, Python 3.11+,
+**Where and how.** `runtime/` in this repo (D-2), installable package `factory-runtime`, import name `factory_runtime`, Python 3.15,
 dependencies `temporalio` and `pydantic` (more only when a slice needs them), tested in its own CI job. It ships
 with the factory's version tag.
 A product depends on
