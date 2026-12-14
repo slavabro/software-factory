@@ -1,6 +1,6 @@
 # Decisions: the one place a person's yes or no lives
 
-Status: proposed (F-13, the decisions module). Principle 5 of the vision, "decisions arrive as decisions, one inbox,
+Status: proposed; the build plan, revised after five reviews, is [decisions-module.md](decisions-module.md) (F-13, the decisions module). Principle 5 of the vision, "decisions arrive as decisions, one inbox,
 answered from any window", written down as a design.
 
 ## The problem
@@ -80,8 +80,8 @@ workflow, `decision/<project>/<id>`:
   taken.
 - **timers** do reminders, escalation (to a second person or channel) and expiry, as ordinary workflow code; nothing
   polls.
-- **search attributes** (`DecisionStatus`, `Project`, `Subject`, `AskedAt`) make the inbox a visibility query across
-  every project, with no table of its own to keep in step.
+- **search attributes** (`DecisionStatus`, `Project`, `Subject`, `AskedAt`) serve operations queries; the **inbox reads the
+  store** (visibility is eventually consistent and expires with the namespace's retention, which the record must outlive).
 - its **history is the audit**: who asked, who was reminded, who answered.
 - the asker (a flow step, a rollout wave, the merge gate, a script) either awaits it as a child workflow or just
   receives the module's event, `decision.answered` (modules emit events and never call each other, modules.md).
@@ -142,7 +142,7 @@ by timer. None keeps the record in a file a step can edit.
 3. **Flows use it**: a human step starts a decision workflow and waits on it; `requires` and the `decision` input (#257)
    read it; the Desk's inbox and `factory inbox` read the projection.
 4. **The merge gate and the rollout** ask the module (is there an `approved` decision for this PR at this head?); the
-   `hold` label and the rollout signal go.
+   `hold` label stays until a GitHub window exists, then becomes a mirror; the rollout signal stays as an alias.
 5. **Windows**: Telegram, a PR review; mirrors (a label, a ticked box) written from the record.
 6. **Agents ask**: `factory decision ask`, a step state "waiting on the decision", resume with the answer.
 
