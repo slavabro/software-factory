@@ -822,6 +822,34 @@ class DecisionsTest(unittest.TestCase):
         self.assertEqual(got["said"], "rejected")
         self.assertEqual(flow.input_values(self.project, self.run_with(), self.entry("tell"), 1)["said"], "")
 
+    def check(self, steps):
+        """`factory sdlc check` on a one-process project made of `steps`: its errors."""
+        (self.repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
+            {"name": "P", "description": "d", "runs_in": ["engine"], "steps": steps}))
+        return sdlc.check(config.load(self.repo)).errors
+
+    def test_the_check_accepts_a_requirement_and_a_decision_input_on_an_earlier_human_step(self):
+        errors = self.check([
+            {"id": "gate", "block": "factory:approve", "asks": "always"},
+            {"id": "build", "block": "factory:verify", "requires": {"gate": "approved"},
+             "inputs": {"said": {"decision": "gate"}}},
+        ])
+        self.assertEqual([e for e in errors if "requires" in e or "decision" in e], [], errors)
+
+    def test_the_check_refuses_a_requirement_or_a_decision_input_on_a_step_that_is_not_an_earlier_human_one(self):
+        errors = self.check([
+            {"id": "first", "block": "factory:verify", "requires": {"gate": "approved"}},
+            {"id": "gate", "block": "factory:approve", "asks": "always"},
+            {"id": "mid", "block": "factory:verify", "requires": {"first": "approved"},
+             "inputs": {"said": {"decision": "first"}, "later": {"decision": "last"}}},
+            {"id": "last", "block": "factory:approve", "asks": "always"},
+        ])
+        text = "\n".join(errors)
+        self.assertIn("step `first`: requires: `gate` is not an earlier human step", text)  # a later step
+        self.assertIn("step `mid`: requires: `first` is not an earlier human step", text)  # earlier, but not human
+        self.assertIn("step `mid`: inputs.said: `first` is not an earlier human step", text)
+        self.assertIn("step `mid`: inputs.later: `last` is not an earlier human step", text)
+
     def test_a_requirement_that_cannot_be_met_is_refused_at_check_time(self):
         for bad, needle in [({"later": "approved"}, "not an earlier step"), ({"gate": "maybe"}, "one or more of"), ({}, "requires")]:
             problems = sdlc.requires_problems(bad, self.project.catalog, ["gate"])
