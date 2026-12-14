@@ -148,7 +148,7 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         """An agent that prints claude's JSON: it could not read the task, and was refused two commands."""
         reply = ('{"result": "I could not read the task.", "is_error": false, "permission_denials": ['
                  '{"tool_name": "Bash", "tool_input": {"command": "scripts/factory task show 221"}}, '
-                 '{"tool_name": "Bash", "tool_input": {"command": "gh issue view 221 --repo o/r"}}]}')
+                 '{"tool_name": "Bash", "tool_input": {"command": "kubectl get pods -n prod"}}]}')
         self.repo, self.state, tmp = make_repo("", agent_toml=f'command = ["sh", "-c", """{work}echo \'{reply}\'"""]\n'
                                                               f'result = "claude-json"\n{extra}')
         self.addCleanup(tmp.cleanup)
@@ -164,7 +164,7 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         result = await self.env.run(agent.run_agent_session, self.step)
         self.assertFalse(result.ok)
         self.assertIn("refused 2 commands", result.message)
-        self.assertIn("Bash(scripts/factory task show *), Bash(gh issue view *)", result.message)
+        self.assertIn("Bash(scripts/factory task show *), Bash(kubectl get pods *)", result.message)
         self.assertIn("I could not read the task.", Path(plan.paths.log).with_suffix(".agent.md").read_text())  # the digest
 
     async def test_a_refusal_the_agent_worked_around_does_not_fail_a_step_that_produced_its_work(self):

@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import agentresult, envcache, identity, outputs
+from . import agentresult, agentsandbox, envcache, identity, outputs
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 
@@ -103,15 +103,26 @@ FLOW_DENIED = (
 )
 
 
+def _allowed(cfg: Config, tools: list[str] | None, sandboxed: bool) -> list[str]:
+    """The tools the agent may use. In a sandbox every shell command is allowed (the sandbox confines what it can touch
+    and the deny list forbids the outward few), so the per-command rules fall away and the shell is allowed whole; a
+    narrow agent (`tools`, as a decision's brief writer) keeps exactly the tools it was given."""
+    if tools is not None:
+        return list(tools)
+    if not sandboxed:
+        return list(cfg.agent_allowed_tools)
+    return [*[t for t in cfg.agent_allowed_tools if not t.startswith("Bash(")], "Bash"]
+
+
 def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | None = None,
-               deny: tuple[str, ...] = (), dirs: tuple[str, ...] = ()) -> list[str]:
+               deny: tuple[str, ...] = (), dirs: tuple[str, ...] = (), settings: Path | None = None) -> list[str]:
     """The agent command with its placeholders filled; with a model, `[agent] model_args` appended. `tools`: the
     tools it may use instead of `[agent] allowed_tools` (a narrow agent, as a decision's brief writer), `deny` more it
     may not. FLOW_DENIED is always denied. `dirs`: folders outside the worktree the step is told to use, each given to
     the agent with `[agent] dir_args`."""
     fill = {
         "{prompt}": prompt,
-        "{allowed_tools}": ",".join(cfg.agent_allowed_tools if tools is None else tools),
+        "{allowed_tools}": ",".join(_allowed(cfg, tools, settings is not None)),
         "{disallowed_tools}": ",".join(dict.fromkeys([*cfg.agent_disallowed_tools, *FLOW_DENIED, *deny])),
     }
     out = []
@@ -123,6 +134,8 @@ def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | Non
         out += [a.replace("{model}", model) for a in cfg.agent_model_args]
     for folder in dirs:
         out += [a.replace("{dir}", folder) for a in cfg.agent_dir_args]
+    if settings is not None:  # isolation = "sandbox": the client confines itself by the run's settings, and never prompts
+        out += [a.replace("{settings}", str(settings)) for a in cfg.agent_isolation_args]
     return out
 
 
@@ -406,7 +419,8 @@ def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model
     run_env = dict(env)
     if wcfg.worktree_path:
         run_env["PATH"] = os.pathsep.join([str(worktree / p) for p in wcfg.worktree_path] + [env.get("PATH", "")])
-    argv = agent_argv(wcfg, prompt, model, dirs=dirs)
+    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR)
+    argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 
 

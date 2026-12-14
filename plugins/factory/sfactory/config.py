@@ -32,7 +32,7 @@ DEFAULT_ALLOWED_TOOLS = [
     "Bash(git merge-base*)",
     "Bash(gh pr create *)", "Bash(gh pr list*)", "Bash(gh pr view*)", "Bash(gh pr checks*)", "Bash(gh pr edit *)",
     "Bash(gh run list*)", "Bash(gh run view*)", "Bash(gh run rerun *)", "Bash(gh issue create *)",
-    "Bash(gh issue list*)", "Bash(gh api repos/*/releases*)", "Bash(gh release view *)", "Bash(gh release list *)",
+    "Bash(gh issue list*)", "Bash(gh issue view*)", "Bash(gh api repos/*/releases*)", "Bash(gh release view *)", "Bash(gh release list *)",
     "Bash(factory *)", "Bash(skillcheck *)",
     "Bash(npm install *)", "Bash(npm ci*)", "Bash(npm run *)", "Bash(npm view *)", "Bash(npm outdated*)", "Bash(npm ls*)", "Bash(npm audit*)",
     "Bash(gh api /advisories*)", "Bash(gh api advisories*)",
@@ -46,9 +46,35 @@ DEFAULT_ALLOWED_TOOLS = [
 DEFAULT_DISALLOWED_TOOLS = [
     "Bash(gh pr merge*)", "Bash(gh api *merge*)", "Bash(gh api -X*)", "Bash(gh api --method*)", "Bash(gh repo *)",
     "Bash(gh secret *)", "Bash(gh release create*)", "Bash(factory step publish-release*)", "Bash(gh api graphql*)", "Bash(git push*--force*)",
-    "Bash(git push*-f *)", "Bash(git push*--delete*)", "Bash(git reset --hard*)", "Bash(git stash*)",
+    "Bash(git push*-f *)", "Bash(git push*--delete*)", "Bash(git push* {default_branch})", "Bash(git push*:{default_branch})",
+    "Bash(git push* {default_branch} *)", "Bash(git push*refs/heads/{default_branch}*)", "Bash(git push*--mirror*)", "Bash(git reset --hard*)", "Bash(git stash*)",
     "Bash(rm -rf /*)", "Bash(rm -rf ~*)", "Bash(sudo *)", "Bash(curl *|*sh*)",
 ]
+
+
+SANDBOX_DOMAINS = ["github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com",
+                   "pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]
+# What cannot run inside a sandbox (it needs the machine's credentials or its TLS service) and leaves the machine: these
+# run outside the box and meet the allow and deny lists one by one. The list is the outward commands, a short fixed set.
+SANDBOX_EXCLUDED = ["gh *", "git push *", "git fetch *", "git pull *", "git ls-remote *", "git clone *"]
+
+
+# Credentials a command inside the box must not read: the outward commands (run outside it) read their own. Not gh's own
+# folder: `gh ... | jq` runs inside the box and needs it (a repo that keeps its token there lists it in `hide`).
+SANDBOX_HIDDEN = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.docker/config.json", "~/.npmrc", "~/.pypirc"]
+
+
+@dataclass
+class Sandbox:
+    format: str = "claude"  # which client's settings document is written (agentsandbox.FORMATS)
+    domains: list[str] = field(default_factory=lambda: list(SANDBOX_DOMAINS))  # reachable from inside the box
+    extra_domains: list[str] = field(default_factory=list)  # added to `domains`: usually what a repo wants
+    write: list[str] = field(default_factory=list)  # folders it may write besides the worktree and the run's folders
+    excluded: list[str] = field(default_factory=lambda: list(SANDBOX_EXCLUDED))  # run outside the box, by allow rule
+    # macOS: lets `gh ... | jq` (gh left inside the box by the pipe) verify TLS through the system's trust service, which
+    # the box otherwise blocks. The service is a narrow channel data could leave by; false closes it and breaks piped gh.
+    tls_service: bool = True
+    hide: list[str] = field(default_factory=lambda: list(SANDBOX_HIDDEN))  # unreadable inside the box (`~` = the home folder)
 
 
 @dataclass
@@ -185,6 +211,10 @@ class Config:
     # the agent client takes no model.
     agent_model_args: list[str] = field(default_factory=lambda: ["--model", "{model}"])
     # Appended once per folder outside the worktree the agent is told to use (the run's output folders); {dir} = it.
+    agent_isolation: str = "sandbox"  # "sandbox": confine it, allow what is inside; "allowlist": the command list is the fence
+    # Appended when isolation is "sandbox" ({settings} = the run's settings file); the client then never waits on a prompt.
+    agent_isolation_args: list[str] = field(default_factory=lambda: ["--settings", "{settings}", "--permission-mode", "dontAsk"])
+    agent_sandbox: Sandbox = field(default_factory=Sandbox)
     agent_dir_args: list[str] = field(default_factory=lambda: ["--add-dir", "{dir}"])
     report_with: str = ""  # shell command run with {file} = the run's digest; empty = path printed to the log
     upgrade: Upgrade = field(default_factory=Upgrade)
@@ -210,7 +240,7 @@ SECTIONS = {
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
-              "model_args", "dir_args", "result", "on_denied"},
+              "model_args", "dir_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "specs": {f.name for f in fields(Specs)},
@@ -245,6 +275,8 @@ def _check(raw: dict, path: Path) -> None:
     agent = raw.get("agent", {})
     if str(agent.get("result", "text")) not in FORMATS:
         raise ConfigError(f"{path}: agent.result must be one of {', '.join(sorted(FORMATS))}")
+    if str(agent.get("isolation", "sandbox")) not in ("sandbox", "allowlist"):
+        raise ConfigError(f"{path}: agent.isolation must be sandbox or allowlist")
     if str(agent.get("on_denied", "fail")) not in ("fail", "note"):
         raise ConfigError(f"{path}: agent.on_denied must be fail or note")
     specs = raw.get("specs", {})
@@ -275,6 +307,32 @@ def _check(raw: dict, path: Path) -> None:
         except re.error as e:
             raise ConfigError(f"{path}: tasks.id_pattern is not a regular expression ({e})") from None
     _check_efficiency(raw.get("efficiency", {}), path)
+
+
+SANDBOX_KEYS = {"format", "domains", "extra_domains", "write", "excluded", "hide", "tls_service"}
+
+
+def _sandbox(raw: object, path: Path) -> Sandbox:
+    """`[agent.sandbox]`, checked: lists of strings, a format the factory can write."""
+    from . import agentsandbox
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: agent.sandbox must be a table")
+    bad = sorted(set(raw) - SANDBOX_KEYS)
+    if bad:
+        raise ConfigError(f"{path}: unknown key agent.sandbox.{bad[0]} (known: {', '.join(sorted(SANDBOX_KEYS))})")
+    box = Sandbox()
+    if raw.get("format", box.format) not in agentsandbox.FORMATS:
+        raise ConfigError(f"{path}: agent.sandbox.format must be one of {', '.join(agentsandbox.FORMATS)}")
+    box.format = str(raw.get("format", box.format))
+    if not isinstance(raw.get("tls_service", True), bool):
+        raise ConfigError(f"{path}: agent.sandbox.tls_service must be true or false")
+    box.tls_service = bool(raw.get("tls_service", box.tls_service))
+    for key in ("domains", "extra_domains", "write", "excluded", "hide"):
+        value = raw.get(key, getattr(box, key))
+        if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+            raise ConfigError(f"{path}: agent.sandbox.{key} must be a list of non-empty strings")
+        setattr(box, key, list(value))
+    return box
 
 
 ENV_KEYS = {"link", "inputs", "build", "private_for"}
@@ -407,6 +465,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_model_args = [str(a) for a in agent.get("model_args", cfg.agent_model_args)]
     cfg.agent_dir_args = [str(a) for a in agent.get("dir_args", cfg.agent_dir_args)]
+    cfg.agent_isolation = str(agent.get("isolation", "allowlist" if "command" in agent else cfg.agent_isolation))
+    cfg.agent_isolation_args = [str(a) for a in agent.get("isolation_args", cfg.agent_isolation_args)]
+    cfg.agent_sandbox = _sandbox(agent.get("sandbox", {}), path)
     cfg.agent_result = str(agent.get("result", "text" if "command" in agent else cfg.agent_result))
     cfg.agent_on_denied = str(agent.get("on_denied", cfg.agent_on_denied))
     cfg.report_with = str(raw.get("report", {}).get("with", cfg.report_with))
