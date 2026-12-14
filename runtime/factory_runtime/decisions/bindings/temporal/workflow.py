@@ -730,7 +730,7 @@ class DecisionWorkflow:
 
         # Second pass: side effects in one batch activity, before any state change
         await workflow.execute_activity(
-            "process_bulk_external_executions_activity",
+            "process_bulk_external_executions_activity",  # type: ignore[arg-type, unused-ignore]
             {
                 "actions": [
                     {
@@ -913,11 +913,11 @@ class DecisionWorkflow:
 
         # Batch-execute all INTERNAL actions in a single activity. The decision's origin travels with them
         # (workflow state from the input: deterministic) so each action learns who raised it.
-        batch_result = None
+        batch_result = None  # type: ignore[var-annotated, unused-ignore]
         if internal_actions:
             try:
                 batch_result = await workflow.execute_activity(
-                    "execute_batch_internal_actions_activity",
+                    "execute_batch_internal_actions_activity",  # type: ignore[arg-type, unused-ignore]
                     InternalActionsBatchInput(actions=internal_actions, origin=self._input.origin),
                     start_to_close_timeout=self._internal_action_timeout * len(internal_actions),  # type: ignore[arg-type, operator]
                     heartbeat_timeout=self._internal_action_timeout,
