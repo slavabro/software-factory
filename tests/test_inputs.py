@@ -179,6 +179,29 @@ class Inputs(unittest.TestCase):
             done = flow.execute(p, run.id, "check")
             self.assertTrue(done["ok"], done)
 
+    SAMPLES = {"text": "plain", "from": {"from": "write", "file": "notes.md"}, "template": {"template": "release-notes"},
+               "source": {"source": "task"}, "path": {"path": "CHANGELOG.md"}, "data": {"data": "tag", "default": "x"},
+               "decision": {"decision": "gate"}}
+
+    def test_every_input_form_is_handled_by_every_layer_that_reads_one(self):
+        """The tables are held to `INPUT_FORMS` on import (`closed.covering`); here one of every form goes through
+        every function that reads an input, and a form without a sample fails."""
+        self.assertEqual(set(self.SAMPLES), set(sdlc.INPUT_FORMS), "give the new form a sample here")
+        for form, item in self.SAMPLES.items():
+            self.assertEqual(sdlc.input_kind(item), form)
+        self.assertEqual(sdlc.input_shape_problems({f"in_{f}": i for f, i in self.SAMPLES.items()}), [])
+        for bad in ({}, {"made": "up"}, {"from": "a", "path": "b"}, 3, None):
+            with self.assertRaises(ValueError):
+                sdlc.input_kind(bad)
+        project = sdlc.load(config.load(self.repo))
+        run = runlog.Run(id="r", project="x", root=str(self.repo), process="notes", target="project", subject="",
+                         who="", session="", executor="engine", billing="plan", started="t")
+        entry = {"id": "write", "inputs": dict(self.SAMPLES)}
+        self.assertEqual(set(flow.input_values(project, run, entry, 1)), set(self.SAMPLES))
+        self.assertEqual(flow.context(project, entry, run, 1).count("\n- "), len(self.SAMPLES))
+        values, problem = flow.prepare_inputs(project, run, entry, 1)
+        self.assertEqual(set(values), set(self.SAMPLES))
+
     def test_a_missing_kept_file_or_source_stops_the_step_with_the_reason(self):
         run = runlog.start("shop", str(self.repo), "notes")
         with flow.at_ref(self.repo, "origin/main") as p:

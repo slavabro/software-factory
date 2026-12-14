@@ -56,6 +56,7 @@ from engine.factory import usage as factory_usage
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
+from engine.factory import closed as factory_closed
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
 from engine.factory import targets as factory_targets
@@ -1163,16 +1164,22 @@ def review_change(view: FlowView, entry: dict[str, Any], form: dict[str, str]) -
     return out
 
 
+# How each input form reads; keyed by `sdlc.INPUT_FORMS`, which `closed.covering` holds it to.
+_WORDS = factory_closed.covering("ops._WORDS", factory_sdlc.INPUT_FORMS, {
+    "text": lambda item, names: f"the text “{item}”",
+    "from": lambda item, names: f"📄 {item['file']} from {names.get(item['from'], item['from'])}",
+    "data": lambda item, names: f"the run's {item['data']}" + (f", else “{item['default']}”" if item.get("default") else ""),
+    "decision": lambda item, names: f"the person's answer at {names.get(item['decision'], item['decision'])}",
+    "template": lambda item, names: f"template {item['template']}",
+    "source": lambda item, names: f"source {item['source']}",
+    "path": lambda item, names: f"repo file {item['path']}",
+})
+
+
 def input_words(item: Any, names: dict[str, str]) -> str:
     """One input in words: "📄 notes.md from Write the notes", "template release-notes", "the text: users"."""
-    if isinstance(item, str):
-        return f"the text “{item}”"
-    if "from" in item:
-        return f"📄 {item['file']} from {names.get(item['from'], item['from'])}"
-    if "data" in item:
-        return f"the run's {item['data']}" + (f", else “{item['default']}”" if item.get("default") else "")
-    kind = next(iter(item))
-    return {"template": "template", "source": "source", "path": "repo file"}[kind] + f" {item[kind]}"
+    return _WORDS[factory_sdlc.input_kind(item)](item, names)
+
 
 
 @dataclass(frozen=True)
