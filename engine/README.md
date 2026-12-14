@@ -6,11 +6,11 @@ Design: [docs/designs/engine.md](../docs/designs/engine.md). Uses `runtime/` (fa
 standard-library runner (`plugins/factory/sfactory`), so it runs from the factory checkout:
 
 ```sh
-factory engine install --repo ~/Dev/FamilyOffice     # Docker project, this build's worker, schedules
+factory engine install --repo ~/Dev/my-app     # Docker project, this build's worker, schedules
 factory engine status                                # schedules, recent flow runs, whether the desk is up
 factory engine desk --open                           # sign this browser in to the Factory Desk
-factory engine flow run --repo ~/Dev/FamilyOffice --process upgrade
-factory engine resume --repo ~/Dev/FamilyOffice --flow upgrade   # after its first run by hand: its schedule runs
+factory engine flow run --repo ~/Dev/my-app --process upgrade
+factory engine resume --repo ~/Dev/my-app --flow upgrade   # after its first run by hand: its schedule runs
 factory engine spend off                             # the spend switch: no new agent session starts
 factory engine repo add ~/Dev/OtherRepo              # needs a .factory.toml on its default branch; reconciles
 factory engine upgrade                               # deploy a new build; retire drained ones (one at a time)

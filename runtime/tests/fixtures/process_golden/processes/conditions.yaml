@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   Conditions, honoured by every interpreter: literals, templates from results and input (string values as repr), a
   missing path and a skipped step resolving to None, an ordering comparison against such a None (false, so skipped,

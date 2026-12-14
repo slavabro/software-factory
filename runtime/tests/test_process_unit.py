@@ -1,5 +1,5 @@
 """The process engine's workflow-side code without a server: conditions, placeholders, the built-in steps, dispatch,
-pauses and resumes, with `temporalio.workflow` replaced by a mock (ported from FamilyOffice's engine unit tests)."""
+pauses and resumes, with `temporalio.workflow` replaced by a mock (ported from a product's engine unit tests)."""
 
 import asyncio
 import unittest

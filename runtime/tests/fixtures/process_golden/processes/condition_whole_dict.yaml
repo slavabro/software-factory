@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   A condition that compares a whole result (a dict) fails the run with a ProcessDefinitionError naming the step and
   the placeholder, instead of quietly skipping the step; the step before it shows as completed.

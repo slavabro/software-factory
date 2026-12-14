@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   Pause and approval steps: resumed by the resume_step update (answer pinned) and by the signal alias, with and
   without timeout (timer started, then cancelled on resume), expiring ({"action": "expired"}), a signal sent before

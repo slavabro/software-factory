@@ -58,7 +58,9 @@ AUTOMERGE = os.environ.get("TOWER_AUTOMERGE", "1") != "0"
 GATE_CHECK = os.environ.get("FLEET_GATE_CHECK", "CI OK")  # the one aggregate check that means "CI passed"
 HOLD_LABEL = "hold"
 NUDGE_MINUTES = int(os.environ.get("FLEET_NUDGE_MINUTES", "30"))
-DEPLOY_DIR = Path(os.environ.get("FLEET_DEPLOY_DIR", str(Path.home() / "FamilyOffice-prod")))
+# The folder of the clone a production deployer watches (it holds `.deploy/`). Unset: the tower watches no deploys.
+_DEPLOY = os.environ.get("FLEET_DEPLOY_DIR")
+DEPLOY_DIR: Path | None = Path(_DEPLOY).expanduser() if _DEPLOY else None
 # A PR touching any of these is never merged by the tower alone: schema, deploy machinery, secrets, CI.
 ASK_PATHS = re.compile(r"(^|/)(migrations|alembic)/|^infra/|^\.github/workflows/|(^|/)\.env|"
                        r"^scripts/(deployer|start_prod|stop_prod|smoke_prod|init_prod)\b|^Makefile$|"
@@ -611,6 +613,8 @@ def cmd_cleanup(args) -> int:
 # ---------- watchdog: prod deploys + base-branch CI ----------
 
 def deploy_state() -> dict:
+    if DEPLOY_DIR is None:
+        return {}
     try:
         return json.loads((DEPLOY_DIR / ".deploy" / "state.json").read_text())
     except (OSError, ValueError):
@@ -619,12 +623,16 @@ def deploy_state() -> dict:
 
 def deploys_from(repo: str) -> bool:
     """Whether the watched prod clone deploys this repo (same origin)."""
+    if DEPLOY_DIR is None:
+        return False
     return bool(git(repo, "remote", "get-url", "origin")) and \
         git(repo, "remote", "get-url", "origin") == git(str(DEPLOY_DIR), "remote", "get-url", "origin")
 
 
 def deploy_events() -> list[str]:
     """New lines in the deployer's history since the last look (read-only; never runs prod commands)."""
+    if DEPLOY_DIR is None:
+        return []
     path = DEPLOY_DIR / ".deploy" / "history.jsonl"
     try:
         lines = path.read_text().splitlines()

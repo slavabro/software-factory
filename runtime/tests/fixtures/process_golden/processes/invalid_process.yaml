@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   A definition with every kind of mistake fails the run before any step runs, with one non-retryable
   ProcessDefinitionError naming each problem and its step (the same checks validate_process runs when a file

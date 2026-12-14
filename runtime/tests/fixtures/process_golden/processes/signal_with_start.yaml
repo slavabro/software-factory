@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   A resume_step signal delivered with the start (signal-with-start) is kept until its pause step is reached and
   consumed there, with and without a timeout on the step; empty and missing input.

@@ -106,7 +106,7 @@ Next: approve 1.98? answer 0.33? merge the ledger fix?
   prompt, show the exact command or path. Flag anything destructive, outward-facing
   (push, deploy, send, publish) or touching prod/`.env`.
 - For a done agent: the result in one line, plus the **proposed next step**. In a repo whose
-  CLAUDE.md defines a task pipeline (FamilyOffice: `/design-task → /review-design →
+  CLAUDE.md defines a task pipeline (for example `/design-task → /review-design →
   /compact-design → /implement-feature → /sync-docs → /complete-feature`), that's the next
   stage. After the last stage it's the PR.
 - If a repo's default-branch CI is failing, say so on the first line. New branches
@@ -190,8 +190,8 @@ them", explain exactly that.
 
 ## Release manager (PRs, merges, deploys)
 
-You own landing. **Merging to the default branch is a prod deploy** in FamilyOffice (the
-deployer on the prod box ships every green merge), so merges follow `F gate`, never your
+You own landing. **Merging to the default branch is a prod deploy** in a repo whose deployer
+ships every green merge (`FLEET_DEPLOY_DIR` names its folder; unset, no deploys are watched), so merges follow `F gate`, never your
 judgement. A `pre-push` hook rejects pushes to `main` from linked worktrees; you never push.
 
 `F gate <n> --repo <worktree path>` returns one verdict:
@@ -218,9 +218,9 @@ judgement. A `pre-push` hook rejects pushes to `main` from linked worktrees; you
   terminals and removes the worktree and its branch. Remote branches are deleted by `land`.
 - `DEPLOY-ROLLED-BACK`, `DEPLOY-PAUSED`, `DEPLOY-BACKUP-FAILED`: top of the report and
   Telegram at once. Spawn an agent to investigate (`F spawn`, brief: the event line, "find
-  why the deploy failed; read `make deploy-status` and `~/FamilyOffice-prod/.deploy/deployer.log`;
+  why the deploy failed; read `make deploy-status` and `$FLEET_DEPLOY_DIR/.deploy/deployer.log`;
   do not run prod commands, propose the fix as a PR"). Never run `make deploy-*`,
-  `deployer.py`, docker or anything in `~/FamilyOffice-prod` yourself.
+  `deployer.py`, docker or anything in `$FLEET_DEPLOY_DIR` yourself.
 - A docs-only merge doesn't deploy, so there's no deploy event; clean up right after `land`.
 
 ## Watchdog

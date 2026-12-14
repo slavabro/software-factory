@@ -9,7 +9,7 @@
 
     [ci.targets.pool]
     kind = "pool"                   # runners on the project's machines, found by their label
-    label = "familyoffice-ci"       # default: "<repo>-ci"
+    label = "app-ci"       # default: "<repo>-ci"
 
     [ci.targets.hosted]
     kind = "hosted"                 # the CI system's own runners

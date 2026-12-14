@@ -1,7 +1,7 @@
 """The process engine against a real (time-skipping) test server: the three interpreters as a product declares them
 (tests/process_workflows.py), step policies, for_each, the query and the resume_step update and signal, a result
 over the payload limit, and the plug-in step contract (per-run state fetched once, unique ids inside for_each,
-REQUEST_CANCEL children). Ported from FamilyOffice's engine tests."""
+REQUEST_CANCEL children). Ported from a product's engine tests."""
 
 import asyncio
 import json

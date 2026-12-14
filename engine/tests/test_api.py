@@ -47,8 +47,8 @@ class TableTest(unittest.TestCase):
     def test_paths_take_any_forges_ids_and_previews_have_their_own(self):
         entry, values, preview = api.match("GET", "/projects/git.example.com/team/sub/app/ci")
         self.assertEqual((entry.name, values, preview), ("ci", {"project": "git.example.com/team/sub/app"}, False))
-        entry, values, preview = api.match("POST", "/projects/slavabro/FamilyOffice/ci/use/preview")
-        self.assertEqual((entry.name, values["project"], preview), ("ci-use", "slavabro/FamilyOffice", True))
+        entry, values, preview = api.match("POST", "/projects/acme/app/ci/use/preview")
+        self.assertEqual((entry.name, values["project"], preview), ("ci-use", "acme/app", True))
         self.assertIsNone(api.match("GET", "/projects/../etc/ci"))
         self.assertIsNone(api.match("POST", "/engine/spend/off/preview"))  # it says what it does: no preview
 

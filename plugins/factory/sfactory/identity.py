@@ -68,7 +68,7 @@ def _safe(name: str) -> str:
 
 
 def label(project: str) -> str:
-    """How a page names the project in running text: its repository's own name (`FamilyOffice`); anything that is not
+    """How a page names the project in running text: its repository's own name (`my-app` for `acme/my-app`); anything that is not
     an id ("home", a folder) as it is."""
     return project.rsplit("/", 1)[-1]
 

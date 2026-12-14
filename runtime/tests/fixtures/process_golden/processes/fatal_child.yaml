@@ -1,4 +1,4 @@
-scope: generic  # generic: built-in step types only; decision: uses FamilyOffice's decision step
+scope: generic  # generic: built-in step types only; decision: uses a product's decision step
 description: >
   A failing child workflow step without on_error fails the run; the step before it shows as completed, the step
   after it never runs.
