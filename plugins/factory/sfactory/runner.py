@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import agentresult, envcache, identity
+from . import agentresult, envcache, identity, outputs
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 
@@ -391,6 +391,15 @@ def prepare_worktree(
     return 0, wcfg
 
 
+def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> bool:
+    """Whether an agent step produced anything: the working tree is not the tree it started from (`before`, a
+    snapshot), or a file in the folders it was told to save in is newer than `since`. A step refused a command that
+    still did this found another way, and is not failed for the refusal."""
+    if before and outputs.snapshot(worktree) != before:
+        return True
+    return any(p.stat().st_mtime >= since for f in folders if f.is_dir() for p in f.rglob("*") if p.is_file())
+
+
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
                      dirs: tuple[str, ...] = ()) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH."""
@@ -422,14 +431,16 @@ def _prepare_and_run(cfg: Config, capability: str, worktree: Path, branch: str, 
     log.write(f"\n$ {shlex.join(argv)}  (output → {agent_output_path(log_path)})\n")
     log.flush()
     watch = run_budget_watch(cfg, capability, worktree)
+    before, started = outputs.snapshot(worktree), time.time()
     with open(agent_raw_path(log_path), "w") as out:
         code = _sh(argv, worktree, run_env, out, timeout=wcfg.agent_timeout_minutes * 60, watch=watch,
                    every=float(os.environ.get("FACTORY_BUDGET_POLL", 60)))
     result = settle_agent_output(wcfg, log_path)
     if code == 0 and result.denials:
         said = agentresult.blocked(result.denials, wcfg.agent_allowed_tools)
-        log.write(f"\nfactory: {said}\n")
-        if wcfg.agent_on_denied == "fail":
+        worked = did_work(worktree, before, [], started)
+        log.write(f"\nfactory: {said}" + ("; the run produced its work another way, so it goes on" if worked else "") + "\n")
+        if wcfg.agent_on_denied == "fail" and not worked:
             print(f"factory: {capability} run: {said} — see {log_path}")
             code = _BLOCKED
     if code == _OVER_BUDGET:

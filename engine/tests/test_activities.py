@@ -144,12 +144,12 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
             await self.env.run(agent.run_agent_session, self.step)
         self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentInterrupted", False))
 
-    async def refused(self, extra: str = ""):
+    async def refused(self, extra: str = "", work: str = ""):
         """An agent that prints claude's JSON: it could not read the task, and was refused two commands."""
         reply = ('{"result": "I could not read the task.", "is_error": false, "permission_denials": ['
                  '{"tool_name": "Bash", "tool_input": {"command": "scripts/factory task show 221"}}, '
                  '{"tool_name": "Bash", "tool_input": {"command": "gh issue view 221 --repo o/r"}}]}')
-        self.repo, self.state, tmp = make_repo("", agent_toml=f'command = ["sh", "-c", """echo \'{reply}\'"""]\n'
+        self.repo, self.state, tmp = make_repo("", agent_toml=f'command = ["sh", "-c", """{work}echo \'{reply}\'"""]\n'
                                                               f'result = "claude-json"\n{extra}')
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
@@ -166,6 +166,12 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("refused 2 commands", result.message)
         self.assertIn("Bash(scripts/factory task show *), Bash(gh issue view *)", result.message)
         self.assertIn("I could not read the task.", Path(plan.paths.log).with_suffix(".agent.md").read_text())  # the digest
+
+    async def test_a_refusal_the_agent_worked_around_does_not_fail_a_step_that_produced_its_work(self):
+        plan = await self.refused(work="echo done > made.txt; ")
+        result = await self.env.run(agent.run_agent_session, self.step)
+        self.assertTrue(result.ok, result.message)
+        self.assertIn("another way", Path(plan.paths.log).read_text())  # the refusals stay in the log
 
     async def test_a_repo_can_choose_to_only_note_what_was_refused(self):
         await self.refused('on_denied = "note"\n')

@@ -114,6 +114,34 @@ class DirArgsTest(unittest.TestCase):
         self.assertEqual(self.argv("[agent]\ndir_args = []\n", dirs=("/x",)), self.argv("[agent]\ndir_args = []\n"))
 
 
+class DidWorkTest(unittest.TestCase):
+    def setUp(self):
+        import subprocess
+        from sfactory import outputs, runner
+        self.runner, self.outputs = runner, outputs
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tree = Path(self.tmp.name) / "tree"
+        self.tree.mkdir()
+        for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", *args], cwd=self.tree, check=True)
+        self.before = outputs.snapshot(self.tree)
+
+    def test_a_step_that_changed_nothing_produced_nothing(self):
+        self.assertFalse(self.runner.did_work(self.tree, self.before, [], 0))
+
+    def test_a_changed_tree_is_work_even_when_the_agent_committed_it(self):
+        (self.tree / "a.md").write_text("x")
+        self.assertTrue(self.runner.did_work(self.tree, self.before, [], 0))
+
+    def test_a_file_in_the_run_folder_is_work(self):
+        folder = Path(self.tmp.name) / "out"
+        folder.mkdir()
+        (folder / "design.md").write_text("x")
+        self.assertTrue(self.runner.did_work(self.tree, self.before, [folder], 0))
+        self.assertFalse(self.runner.did_work(self.tree, self.before, [folder], 4_000_000_000))  # older than the step
+
+
 class ConfigTest(unittest.TestCase):
     def load(self, toml: str) -> config.Config:
         with tempfile.TemporaryDirectory() as tmp:

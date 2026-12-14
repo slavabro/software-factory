@@ -49,8 +49,10 @@ model_args = ["--model", "{model}"]   # appended when a flow step names a model;
 result = "claude-json"        # how its output is read (sfactory/agentresult.py): its last message (the run's digest) and the
                               # commands it was refused; the default command prints claude's JSON. A `command` you set here
                               # reads as "text" (no refusals known) unless this names a format
-on_denied = "fail"            # "fail": a step whose agent was refused commands ends failed, naming the `extra_allowed_tools`
-                              # that would allow them; "note": only recorded. An agent refused a command does not fail by
+on_denied = "fail"            # "fail": a step whose agent was refused commands AND produced nothing (the worktree and the
+                              # run's output folder unchanged) ends failed, naming the `extra_allowed_tools` that would
+                              # allow them; one that found another way and produced its work goes on, the refusals kept
+                              # in its log. "note": only recorded. An agent refused a command does not fail by
                               # itself: it says so politely and exits 0, so a step would "succeed" having done nothing
 
 [report]

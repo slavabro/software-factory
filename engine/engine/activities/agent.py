@@ -87,6 +87,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     if not await asyncio.to_thread(lock.acquire, LOCK_WAIT):
         raise ApplicationError(f"another session holds {worktree}", type="WorktreeBusy")
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
+    started = time.time()
+    before = await asyncio.to_thread(outputs.snapshot, worktree)  # what "the step produced something" is judged against
     try:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: attempt {activity.info().attempt}"
@@ -99,7 +101,6 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         await asyncio.to_thread(process.write_pidfile, worktree, proc.pid)
         awake = process.keep_awake(proc.pid)
         watch = _resume_watch()
-        started = time.time()
         try:
             while True:
                 try:
@@ -130,9 +131,12 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(Path(inp.paths.log))}",
                                type="AgentFailed", non_retryable=True)
     if result.denials:
-        said = agentresult.blocked(result.denials, config.load(worktree).agent_allowed_tools)
+        wcfg = config.load(worktree)
+        said = agentresult.blocked(result.denials, wcfg.agent_allowed_tools)
+        folder = outputs.root() / Path(inp.paths.log).stem
+        worked = await asyncio.to_thread(runner.did_work, worktree, before, [folder], started)
         with open(inp.paths.log, "a") as log:
-            log.write(f"\nfactory engine: {said}\n")
-        if config.load(worktree).agent_on_denied == "fail":
-            return StepResult(ok=False, message=said)  # the step ends failed with the reason; a retry changes nothing
+            log.write(f"\nfactory engine: {said}" + ("; the step produced its work another way, so it goes on" if worked else "") + "\n")
+        if wcfg.agent_on_denied == "fail" and not worked:
+            return StepResult(ok=False, message=said)  # nothing produced: failed with the reason; a retry changes nothing
     return StepResult(ok=True, message=f"agent finished in {int(time.time() - started) // 60} min")
