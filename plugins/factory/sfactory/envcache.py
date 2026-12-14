@@ -21,12 +21,13 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
-import platform
 import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import hostos
 
 READY = ".factory-env-ready"
 KEEP = 3  # keys kept per environment: the current one and the last few before it
@@ -46,7 +47,7 @@ class Env:
 def key(env: Env, worktree: Path) -> str:
     """What the environment is: the contents of its input files, its build command and this machine's OS and CPU."""
     digest = hashlib.sha256()
-    digest.update(f"{env.build}\0{platform.system()}\0{platform.machine()}\0".encode())
+    digest.update(f"{env.build}\0{hostos.platform_key()}\0".encode())
     for name in sorted(env.inputs):
         path = worktree / name
         digest.update(f"{name}\0".encode())
