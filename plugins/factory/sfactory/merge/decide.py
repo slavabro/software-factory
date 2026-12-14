@@ -42,7 +42,10 @@ class Policy:
     non_gating: tuple[str, ...] = ()  # globs of the checks that never decide (CI's own plumbing)
 
     def gating(self, name: str) -> bool:
-        return not any(fnmatchcase(name, glob) for glob in self.non_gating)
+        """A check decides unless it only runs CI itself: a plumbing glob names a check, or a workflow, whose checks
+        are shown as `<workflow> / <job>`."""
+        workflow = name.split(" / ", 1)[0]
+        return not any(fnmatchcase(name, glob) or fnmatchcase(workflow, glob) for glob in self.non_gating)
 
     def is_docs_only(self, paths: tuple[str, ...] | list[str]) -> bool:
         return bool(paths) and all(any(p.match(path) for p in self.docs_only) for path in paths)

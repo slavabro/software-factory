@@ -95,6 +95,13 @@ class DecideTests(unittest.TestCase):
     def test_unknown_mergeability_waits(self):
         self.assertEqual(verdict(mergeable="UNKNOWN").verdict, Verdict.WAIT)
 
+    def test_plumbing_names_a_workflow_and_its_jobs_are_plumbing_too(self):
+        policy = replace(POLICY, non_gating=("CI retry", "skills / runner"))
+        for name in ("CI retry", "CI retry / Pick runner", "skills / runner"):
+            self.assertFalse(policy.gating(name), name)
+        for name in ("Tests / CI OK", "CI retry plus", "Skills"):
+            self.assertTrue(policy.gating(name), name)
+
     def test_a_check_that_never_decides_never_blocks(self):
         self.assertEqual(verdict(checks=(*GREEN, Check("CI retry", True, "failure"))).verdict, Verdict.MERGE)
 
