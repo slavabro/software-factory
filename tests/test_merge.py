@@ -520,6 +520,35 @@ class ReviewFindingsTests(unittest.TestCase):
             config.parse(Path("."), '[merge]\nreview_block = "## R"\nreview_check = "true"\n', Path("x"), "p")
 
 
+class HoldAndHeadingTests(unittest.TestCase):
+    def test_a_deeper_heading_stays_inside_the_review_block_a_shallower_or_equal_one_ends_it(self):
+        check = settings.heading_review("## Review gate")
+        self.assertEqual(check("## Review gate\n### Findings\nnone\n## Summary\nx", "a"), (True, ""))
+        self.assertEqual(check("## Review gate\n\n## Summary\nx", "a")[0], False)  # nothing before the next section
+        self.assertEqual(check("## Review gate\nfine\n# Title\n", "a"), (True, ""))
+        self.assertEqual(check("## Review gate\n# Title\ntext", "a")[0], False)
+        deep = settings.heading_review("### Notes")
+        self.assertEqual(deep("### Notes\n#### sub\ntext\n## Next", "a"), (True, ""))
+
+    def test_the_projects_ci_hold_command_says_whether_its_ci_system_is_re_running_it(self):
+        hold = settings.command_hold('echo "runner lost: $MERGE_HEAD"; exit $CODE', Path("."))
+        for code, want in (("0", (True, f"runner lost: {HEAD}")), ("2", (False, f"runner lost: {HEAD}")), ("1", None)):
+            with mock.patch.dict("os.environ", {"CODE": code}):
+                self.assertEqual(hold(HEAD), want, code)
+
+    def test_a_hold_command_that_hangs_gives_no_word(self):
+        with mock.patch.object(settings.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 120)):
+            self.assertIsNone(settings.command_hold("hang", Path("."))(HEAD))
+
+    def test_the_cli_waits_while_the_ci_system_re_runs_a_red_head(self):
+        red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
+        forge = FakeForge(red, red, pr())
+        answers = iter([(True, "re-running elsewhere"), (True, "re-running elsewhere"), None])
+        code, said = run_land(forge, hold=lambda head: next(answers, None))
+        self.assertEqual(code, 0)  # the third look is green
+        self.assertEqual(said.count("CI SYSTEM: re-running elsewhere"), 1)
+
+
 class TrustedConfigTests(unittest.TestCase):
     def test_a_pull_request_cannot_change_the_gate_it_is_judged_by(self):
         with tempfile.TemporaryDirectory() as tmp:

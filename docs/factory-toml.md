@@ -97,6 +97,7 @@ review_exempt = ["dependabot[bot]"]   # authors whose PRs need no review block
 light_check = "Settings only"     # a check whose success means "settings only": no review block needed
 docs_only = ["docs/**", "*.md"]   # a mirror of the paths CI skips: a PR touching only these needs its own checks, not the gate
 risky = ["infra/**", "**/migrations/**"]   # never block a merge: noted on the PR, and the deploy is watched
+ci_hold = "python3 scripts/ci_hold.py"     # asked about red CI (env MERGE_HEAD): exit 0 the CI system is re-running it, 2 it is not the code's
 watch_deploy = "make deploy-status"        # after the merge: exit 0 live, 1 failed, other not yet (env MERGE_SHA)
 # hold_label = "hold"; method = "merge" (or squash, rebase)
 

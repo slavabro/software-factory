@@ -11,13 +11,16 @@ from .decide import Policy, Review, glob_regex
 
 def heading_review(heading: str) -> Review:
     """A body passes when it has `heading` on a line of its own, followed by something."""
+    level = len(heading) - len(heading.lstrip("#"))  # `##` is 2: a deeper heading stays inside the block
+
     def check(body: str, author: str) -> tuple[bool, str]:
         lines = [line.rstrip() for line in body.splitlines()]
         for i, line in enumerate(lines):
             if line.strip().lower() == heading.strip().lower():
-                section = []  # the block ends at the next heading
+                section = []  # the block ends at the next heading of its own level or a higher one
                 for rest in lines[i + 1:]:
-                    if rest.lstrip().startswith("#"):
+                    mark = len(rest) - len(rest.lstrip("#"))
+                    if 0 < mark <= max(level, 1) and rest[mark:mark + 1] in (" ", "\t"):
                         break
                     section.append(rest)
                 if any(r.strip() for r in section):
@@ -38,6 +41,23 @@ def command_review(command: str, cwd: Path) -> Review:
             return False, "the review command took longer than 60 s"
         return done.returncode == 0, (done.stdout or done.stderr).strip()[:400]
     return check
+
+
+def command_hold(command: str, cwd: Path):
+    """The project's word on a red CI that its CI system handles: the command is given the head (env MERGE_HEAD). Exit 0:
+    the CI system is re-running it, wait; exit 2: it is the CI system's, not the code's, and it is not re-running it;
+    anything else (or no answer in time): no word, the red stands. Its last line of output says why."""
+    def hold(head: str) -> tuple[bool, str] | None:
+        import os
+        try:
+            done = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=120,
+                                  env={**os.environ, "MERGE_HEAD": head})
+        except subprocess.TimeoutExpired:
+            return None
+        said = (done.stdout or "").strip().splitlines()
+        words = said[-1] if said else "the CI system has it"
+        return {0: (True, words), 2: (False, words)}.get(done.returncode)
+    return hold
 
 
 def policy(cfg: Config) -> Policy:
