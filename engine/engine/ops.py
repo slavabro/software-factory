@@ -22,6 +22,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1165,7 +1166,7 @@ def review_change(view: FlowView, entry: dict[str, Any], form: dict[str, str]) -
 
 
 # How each input form reads; keyed by `sdlc.INPUT_FORMS`, which `closed.covering` holds it to.
-_WORDS = factory_closed.covering("ops._WORDS", factory_sdlc.INPUT_FORMS, {
+_WORDS: dict[str, Callable[[Any, dict[str, str]], str]] = factory_closed.covering("ops._WORDS", factory_sdlc.INPUT_FORMS, {
     "text": lambda item, names: f"the text “{item}”",
     "from": lambda item, names: f"📄 {item['file']} from {names.get(item['from'], item['from'])}",
     "data": lambda item, names: f"the run's {item['data']}" + (f", else “{item['default']}”" if item.get("default") else ""),
