@@ -16,6 +16,7 @@ from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, BaseCi, Check, Compare
 
 PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,mergeable,headRefName,headRefOid,baseRefName,body,"
              "author,labels,statusCheckRollup,updatedAt,mergeCommit")
+READ, WRITE = 60, 120  # seconds a read, and a merge or a branch update, may take (gh.run's default is for small reads)
 BASE_COMMITS_LOOKED_AT = 5  # the base's newest commits searched for a finished run of the gate check
 REPO = "repos/{owner}/{repo}"  # gh fills it in from the checkout's remote
 
@@ -39,13 +40,13 @@ class GitHubForge:
     def _run(self, *args: str):
         """`gh <args>` whose answer is JSON."""
         try:
-            return gh.run(self.root, *args, runner=self.runner)
+            return gh.run(self.root, *args, runner=self.runner, timeout=READ)
         except gh.GhError as e:
             raise ForgeError(str(e)) from None
 
-    def _api(self, path: str, *flags: str, **kw):
+    def _api(self, path: str, *flags: str, timeout: int = READ, **kw):
         try:
-            return gh.api(self.root, *flags, path, run_=self.runner, **kw)
+            return gh.api(self.root, *flags, path, run_=self.runner, timeout=timeout, **kw)
         except gh.GhError as e:
             raise ForgeError(str(e)) from None
 
@@ -86,7 +87,8 @@ class GitHubForge:
             return BaseCi(red=False)
         commits = self._api(f"{REPO}/commits?sha={quote(base, safe='')}&per_page={BASE_COMMITS_LOOKED_AT}") or []
         for commit in commits:
-            runs = (self._api(f"{REPO}/commits/{commit['sha']}/check-runs?per_page=100") or {}).get("check_runs", [])
+            found = self._api(f"{REPO}/commits/{commit['sha']}/check-runs?check_name={quote(self.gate_check)}&per_page=10")
+            runs = (found or {}).get("check_runs", [])  # only the gate check's own runs: never past a page of others
             done = next((r for r in runs if r.get("name") == self.gate_check and r.get("status") == "completed"), None)
             if done:
                 return BaseCi(red=(done.get("conclusion") or "") in FAILED_CONCLUSIONS, url=done.get("html_url", ""))
@@ -111,7 +113,8 @@ class GitHubForge:
         self._text("gh", "pr", "comment", str(number), "--body", body)
 
     def merge(self, number: int, head: str, method: str) -> str:
-        done = self._api(f"{REPO}/pulls/{number}/merge", method="PUT", fields={"merge_method": method, "sha": head})
+        done = self._api(f"{REPO}/pulls/{number}/merge", timeout=WRITE, method="PUT",
+                         fields={"merge_method": method, "sha": head})
         sha = (done or {}).get("sha") if isinstance(done, dict) else None
         if not sha:
             raise ForgeError("the forge did not say which commit it made")
@@ -119,7 +122,7 @@ class GitHubForge:
 
     def delete_branch(self, branch: str) -> str:
         try:
-            self._api(f"{REPO}/git/refs/heads/{quote(branch, safe='/')}", method="DELETE")
+            self._api(f"{REPO}/git/refs/heads/{quote(branch, safe='/')}", timeout=WRITE, method="DELETE")
         except ForgeError as e:
             return f"the remote branch stays ({e})"
         ok, _ = self._text("git", "branch", "-d", branch)  # -d, not -D: commits that never reached the PR stay

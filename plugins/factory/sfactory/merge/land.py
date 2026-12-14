@@ -46,25 +46,33 @@ def bring_current(forge: Forge, g: Gate, base: str = "the base branch") -> Gate:
 
 
 def note_risky(forge: Forge, g: Gate) -> None:
-    """One comment naming the risky paths (idempotent by marker); never blocks."""
-    if g.risky and not forge.noted(g.pr, RISKY_NOTE_MARKER):
-        forge.comment(g.pr, f"{RISKY_NOTE_MARKER}\n**Risky paths, merging anyway:** "
-                      + ", ".join(f"`{p}`" for p in g.risky) + ".\nThe deploy is watched.")
+    """One comment naming the risky paths (idempotent by marker); it never blocks, so a forge that cannot be asked
+    only means no note."""
+    try:
+        if g.risky and not forge.noted(g.pr, RISKY_NOTE_MARKER):
+            forge.comment(g.pr, f"{RISKY_NOTE_MARKER}\n**Risky paths, merging anyway:** "
+                          + ", ".join(f"`{p}`" for p in g.risky) + ".\nThe deploy is watched.")
+    except ForgeError:
+        pass
 
 
 def watch(command: str, sha: str, clock: Clock, seconds: float, say: Say, cwd: str | None = None) -> int:
-    """Poll the project's deploy command until the merge is live. Exit 0: live; 1: the deploy failed; any other code:
-    not yet. 0 when live, 1 when it failed or never came."""
+    """Poll the project's deploy command until the merge is live. The command's exit: 0 live, 1 failed, any other
+    code (or a command that takes too long) not yet. The watch's: 0 live; 1 failed, or not live by the deadline (the
+    step fails, and the flow's own `on_fail` says what that means)."""
     deadline = clock.now() + seconds
     while True:
-        done = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=300,
-                              env={**os.environ, "MERGE_SHA": sha})
-        said = (done.stdout or done.stderr).strip().splitlines()
+        try:
+            done = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=300,
+                                  env={**os.environ, "MERGE_SHA": sha})
+            code, said = done.returncode, (done.stdout or done.stderr).strip().splitlines()
+        except subprocess.TimeoutExpired:
+            code, said = 124, ["the deploy command took longer than 300 s"]
         last = said[-1] if said else ""
-        if done.returncode == 0:
+        if code == 0:
             say(f"DEPLOY: live ({last})" if last else "DEPLOY: live")
             return 0
-        if done.returncode == 1:
+        if code == 1:
             say(f"DEPLOY: failed ({last})" if last else "DEPLOY: failed")
             return 1
         if clock.now() >= deadline:
@@ -93,7 +101,8 @@ def await_merge(forge: Forge, number: int, policy: Policy, clock: Clock, wait_se
         if g.verdict is Verdict.MERGE:
             return 0, g
         waiting = g.verdict is Verdict.WAIT
-        answer = hold(g.head) if g.verdict is Verdict.FIX and g.head and g.settled else None
+        red_ci_only = g.verdict is Verdict.FIX and g.head and g.settled and g.reasons[-1:] == [f"CI {g.ci}"]
+        answer = hold(g.head) if red_ci_only else None
         if answer and answer[1] != held:
             say(f"CI SYSTEM: {answer[1]}")
             held = answer[1]
@@ -104,7 +113,10 @@ def await_merge(forge: Forge, number: int, policy: Policy, clock: Clock, wait_se
         elif world and g.head not in reran:  # the world ended a job: run it again, once per head
             reran.add(g.head)
             say(f"CI: the world ended a job, not the code: re-running {short(g.head)}")
-            waiting = forge.rerun_world_failures(g.head)
+            try:
+                waiting = forge.rerun_world_failures(g.head)
+            except ForgeError:
+                waiting = False  # it could not be asked: the world's failure stands
         if world and not waiting:
             say(f"NOT MERGED #{number}: the world, not the code, ended a CI job (exit {TEMPFAIL}: run it again)")
             return TEMPFAIL, g
@@ -124,9 +136,16 @@ def merge_now(forge: Forge, g: Gate, method: str = "merge", say: Say = print) ->
     try:
         sha = forge.merge(g.pr, g.head, method)
     except ForgeError as e:
-        say(f"MERGE FAILED #{g.pr}: {e}")
-        return 1, ""
-    say(f"MERGED #{g.pr} as {short(sha)} ({forge.delete_branch(g.branch)})  {g.title}")
+        try:  # the forge may have merged and been slow to say so: look before calling it a failure
+            done = forge.pull_request(g.pr)
+        except ForgeError:
+            done = None
+        if done is None or done.state != "MERGED" or not done.merge_commit:
+            say(f"MERGE FAILED #{g.pr}: {e}")
+            return 1, ""
+        sha = done.merge_commit
+    left = "a fork's branch is left alone" if g.fork else forge.delete_branch(g.branch)  # a fork's name is not ours
+    say(f"MERGED #{g.pr} as {short(sha)} ({left})  {g.title}")
     return 0, sha
 
 

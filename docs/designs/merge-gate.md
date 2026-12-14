@@ -1,6 +1,6 @@
 # The merge gate: one owner of "may this land", for every project
 
-Status: built (slices 1 and 2: `sfactory/merge/`, `factory pr`, the blocks); slices 3 and 4 are a project's move. Found landing the first ticket end to end: a project's own 775-line script decided *may this pull
+Status: built (slices 1 and 2: `sfactory/merge/`, `factory pr`, the blocks, reviewed against the script it replaces); slices 3 and 4 are a project's move. Found landing the first ticket end to end: a project's own 775-line script decided *may this pull
 request merge*, a second (900 lines) decided *was the red CI the code's or the runner's*, and a third watched the
 deploy. All three are the same three questions in every project, answered by a project's code: the factory's flow
 could not tell a cancelled runner from a failed test, so it sent a pull request back to be rebuilt. A rule a
@@ -47,7 +47,8 @@ A framework-free core (`sfactory/merge/`: the verdict, `decide` as a pure functi
 classifier), a port for the forge (the pull request, its checks and files, merge, update-branch, re-run), a GitHub
 binding over `gh` beside the CI provider (`sfactory/ci/github.py`), and a conformance suite any forge binding passes.
 `factory pr gate <n> [--json]` and `factory pr land <n>` are thin; `factory:land-pr` is the block a flow uses. Exit
-codes: 0 merged (or MERGE), 1 FIX or ASK, 2 still WAIT at the deadline, 75 the world failed twice.
+codes: 0 merged (or MERGE), 1 FIX or ASK (a person has work), 2 WAIT (nothing to do yet, or still waiting at the deadline), 75
+the world failed twice. The policy is read from the default branch: a pull request cannot change its own gate.
 
 ## Slices
 

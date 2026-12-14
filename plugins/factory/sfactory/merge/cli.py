@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -13,6 +14,17 @@ from . import land as landing
 from .decide import render
 from .github import GitHubForge
 from .settings import policy
+
+def trusted_config(root: Path) -> config_mod.Config:
+    """The project's config as its default branch has it: a pull request cannot change the gate it is judged by (its
+    own `[merge]`, `[ci] gate`, `review_check`). A checkout with no such branch reads its own."""
+    here = config_mod.load(root)
+    shown = subprocess.run(["git", "show", f"origin/{here.default_branch}:{config_mod.CONFIG_NAME}"], cwd=root,
+                           capture_output=True, text=True)
+    if shown.returncode:
+        return here
+    return config_mod.parse(root, shown.stdout, root / config_mod.CONFIG_NAME)
+
 
 DEFAULT_WAIT_MINUTES = 45  # a full CI run after bringing the branch current, plus queueing
 DEFAULT_WATCH_MINUTES = 30  # the deploy, after the merge
@@ -29,6 +41,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     gate.add_argument("--wait-minutes", type=float, default=0)
     merge = sub.add_parser("merge", help="merge a pull request the gate says MERGE for, pinned to its head")
     merge.add_argument("number", type=int)
+    merge.add_argument("--head", default="", help="merge only if the pull request is at this commit (what a decision was for)")
     watch = sub.add_parser("watch", help="poll [merge] watch_deploy until a merged pull request's commit is live")
     watch.add_argument("number", type=int)
     watch.add_argument("--minutes", type=float, default=DEFAULT_WATCH_MINUTES)
@@ -42,7 +55,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     for p in (gate, merge, watch, land):
         p.add_argument("--repo", type=Path, default=repo or Path("."))
     args = ap.parse_args(argv)
-    cfg = config_mod.load(args.repo.resolve())
+    cfg = trusted_config(args.repo.resolve())
     pol = policy(cfg)
     forge = GitHubForge(cfg.root, gate_check=cfg.ci.gate)
     clock = landing.Clock()
@@ -61,10 +74,13 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             if g.update and not args.no_update:
                 g = landing.bring_current(forge, g, cfg.default_branch)
             print(json.dumps(asdict(g), default=str) if args.json else render(g))
-            code = 0 if g.verdict == "MERGE" else 1
+            code = {"MERGE": 0, "WAIT": 2}.get(g.verdict, 1)  # 1: FIX or ASK, a person has work; 2: nothing to do yet
         return code
     if args.action == "merge":
         code, g = landing.await_merge(forge, args.number, pol, clock, 0, print, args.fixes_base)
+        if not code and args.head and not g.head.startswith(args.head):
+            print(f"NOT MERGED #{args.number}: it is at {g.head[:10]}, the decision was for {args.head[:10]}: ask again")
+            return 1
         return code or landing.merge_now(forge, g, cfg.merge.method)[0]
     if args.action == "watch":
         sha = forge.pull_request(args.number).merge_commit

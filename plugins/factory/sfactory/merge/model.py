@@ -89,5 +89,6 @@ class Gate:
     risky: list[str] = field(default_factory=list)
     update: bool = False  # behind in code: bring current, then wait for CI
     retry: bool = True  # a WAIT that clears by itself; False: don't sit waiting on it
-    world: bool = False  # red CI that is the world's doing, not the code's
+    fork: bool = False  # from a fork: its branch is not ours to delete
+    world: bool = False  # red CI that is the world's doing, not the code's (set only when red CI is why it is FIX)
     settled: bool = False  # no check is still running

@@ -97,6 +97,7 @@ class Merge:
     method: str = "merge"  # merge, squash or rebase
     review_block: str = ""  # the heading a code PR's body must carry ("" for none), e.g. "## Review gate"
     review_check: str = ""  # a command that judges the body instead (stdin: the body; env MERGE_AUTHOR): exit 0 passes
+    review_exempt: list[str] = field(default_factory=list)  # authors whose PRs need no review block (a dependency bot)
     light_check: str = ""  # a check whose success says "a change of settings only": no review block needed
     docs_only: list[str] = field(default_factory=list)  # globs: a PR touching only these needs its own checks, not the gate
     risky: list[str] = field(default_factory=list)  # globs: never block a merge; noted on the PR and the deploy is watched
@@ -541,9 +542,11 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.merge, key, value)
     if cfg.merge.method not in ("merge", "squash", "rebase"):
         raise ConfigError(f"{path}: merge.method must be merge, squash or rebase")
-    for key in ("docs_only", "risky"):
+    for key in ("docs_only", "risky", "review_exempt"):
         if not all(isinstance(g, str) and g.strip() for g in getattr(cfg.merge, key)):
-            raise ConfigError(f"{path}: merge.{key} must be a list of path globs")
+            raise ConfigError(f"{path}: merge.{key} must be a list of {'logins' if key == 'review_exempt' else 'path globs'}")
+    if cfg.merge.review_block and cfg.merge.review_check:
+        raise ConfigError(f"{path}: merge.review_block and merge.review_check are two ways to judge the body: set one")
     for key, value in raw.get("specs", {}).items():
         setattr(cfg.specs, key, value)
     for key, value in raw.get("sdlc", {}).items():

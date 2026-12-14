@@ -198,6 +198,7 @@ class FakeForge:
         return SHA
 
     def delete_branch(self, branch):
+        self.calls.append(("delete", branch))
         return "branch deleted"
 
     def rerun_world_failures(self, head):
@@ -298,7 +299,7 @@ class LandTests(unittest.TestCase):
         forge = FakeForge(red, red, pr())
         answers = iter([(True, "billing: re-running elsewhere"), None])
         code, said = run_land(forge, hold=lambda head: next(answers, None))
-        self.assertTrue(code == 2 or code == 1)  # a failing test is still the code's once the hold is gone
+        self.assertEqual(code, 1)  # a failing test is still the code's once the CI system stops re-running it
         self.assertIn("CI SYSTEM: billing: re-running elsewhere", said)
 
     def test_what_the_world_ended_is_re_run_once_then_it_says_run_it_again(self):
@@ -367,6 +368,17 @@ class CliTests(unittest.TestCase):
             code = merge_cli.main([*argv, "--repo", str(self.repo)])
         return code, out.getvalue()
 
+    def test_gate_exits_1_for_a_person_and_2_for_nothing_to_do_yet(self):
+        self.assertEqual(self.run_cli(FakeForge(pr(mergeable="CONFLICTING")), "gate", "7")[0], 1)
+        self.assertEqual(self.run_cli(FakeForge(pr(checks=(Check("CI OK", False),))), "gate", "7")[0], 2)
+
+    def test_merge_refuses_a_head_the_decision_was_not_for(self):
+        forge = FakeForge(pr())
+        code, text = self.run_cli(forge, "merge", "7", "--head", "b" * 40)
+        self.assertEqual((code, "ask again" in text), (1, True))
+        self.assertFalse([c for c in forge.calls if isinstance(c, tuple)])
+        self.assertEqual(self.run_cli(FakeForge(pr()), "merge", "7", "--head", HEAD[:10])[0], 0)
+
     def test_gate_says_the_verdict_and_its_exit(self):
         code, text = self.run_cli(FakeForge(pr()), "gate", "7")
         self.assertEqual((code, "GATE #7 MERGE" in text), (0, True))
@@ -423,6 +435,107 @@ class FlowTests(unittest.TestCase):
     def test_the_all_in_one_block_is_still_there(self):
         self.assertEqual(self.errors([self.GATE, {"id": "land", "block": "factory:land-pr", "env": "production",
                                                   "requires": {"approve-merge": "approved"}}]), [])
+
+
+class ReviewFindingsTests(unittest.TestCase):
+    """What an independent review of the port found: each is pinned so it cannot come back."""
+
+    def test_a_forks_branch_is_never_deleted_by_name(self):
+        forge = FakeForge(pr(cross_repo=True, branch="release-1"))
+        code, g = land.await_merge(forge, 7, POLICY, Clock(), 0, lambda s: None)
+        self.assertTrue(g.fork)
+        land.merge_now(forge, g, "merge", lambda s: None)
+        self.assertNotIn(("delete", "release-1"), forge.calls)
+        own = FakeForge(pr())
+        land.merge_now(own, land.await_merge(own, 7, POLICY, Clock(), 0, lambda s: None)[1], "merge", lambda s: None)
+        self.assertIn(("delete", "topic"), own.calls)
+
+    def test_a_conflict_beside_a_cancelled_job_is_the_authors_not_the_worlds(self):
+        both = pr(mergeable="CONFLICTING", checks=(Check("Lint", True, "cancelled"), Check("CI OK", True, "failure")))
+        self.assertFalse(d.decide(snap(mergeable="CONFLICTING", checks=both.checks), POLICY, NOW).world)
+        code, _ = run_land(FakeForge(both))
+        self.assertEqual(code, 1)  # "resolve the conflict", not "run it again"
+
+    def test_a_code_pr_with_no_check_yet_waits_even_when_no_gate_is_named(self):
+        bare = replace(POLICY, gate_check="")
+        self.assertEqual(verdict(policy=bare, checks=()).verdict, Verdict.WAIT)
+
+    def test_the_review_block_ends_at_the_next_heading(self):
+        check = settings.heading_review("## Review gate")
+        self.assertEqual(check("## Review gate\n\n## Summary\nfoo", "a")[0], False)  # empty, then another section
+        self.assertEqual(check("## Review gate\nfine\n## Summary\nfoo", "a"), (True, ""))
+        self.assertEqual(check("Review gate\nfine", "a")[0], False)  # the heading as written
+
+    def test_an_author_the_project_exempts_needs_no_review_block(self):
+        bot = replace(POLICY, review_exempt=("dependabot[bot]",))
+        self.assertEqual(verdict(policy=bot, author="dependabot[bot]", body="").verdict, Verdict.MERGE)
+        self.assertEqual(verdict(policy=bot, author="dev", body="").verdict, Verdict.FIX)
+
+    def test_a_merge_the_forge_was_slow_to_confirm_is_not_a_failure_when_it_landed(self):
+        landed = pr(state="MERGED", merge_commit=SHA)
+        forge = FakeForge(pr(), merge_error="took longer than 20 s")
+        _, g = land.await_merge(forge, 7, POLICY, Clock(), 0, lambda s: None)
+        forge.states = [landed]
+        self.assertEqual(land.merge_now(forge, g, "merge", lambda s: None), (0, SHA))
+
+    def test_a_forge_that_cannot_note_or_re_run_ends_in_an_exit_not_a_traceback(self):
+        forge = FakeForge(pr(), files=("infra/a.yml",))
+        forge.noted = lambda number, marker: (_ for _ in ()).throw(ForgeError("down"))
+        self.assertEqual(run_land(forge)[0], 0)  # the note is a courtesy
+        cancelled = pr(checks=(Check("Lint", True, "cancelled"), Check("CI OK", True, "failure")))
+        broken = FakeForge(cancelled)
+        broken.rerun_world_failures = lambda head: (_ for _ in ()).throw(ForgeError("down"))
+        self.assertEqual(run_land(broken)[0], TEMPFAIL)
+
+    def test_a_deploy_command_that_hangs_is_not_yet_not_a_traceback(self):
+        with mock.patch.object(land.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 300)):
+            said = []
+            self.assertEqual(land.watch("hang", SHA, Clock(), 30, said.append), 1)
+        self.assertIn("not live after", said[-1])
+
+    def test_a_review_command_that_hangs_fails_the_review(self):
+        check = settings.command_review("sleep 5", Path("."))
+        with mock.patch.object(settings.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 60)):
+            self.assertEqual(check("body", "a")[0], False)
+
+    def test_the_binding_gives_a_merge_longer_than_a_read(self):
+        seen = {}
+
+        def runner(argv, **kw):
+            seen[tuple(argv[:4])] = kw["timeout"]
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"sha": SHA}), "")
+        forge = github.GitHubForge(Path("."), runner, gate_check="CI OK")
+        forge.merge(7, HEAD, "merge")
+        self.assertEqual(seen[("gh", "api", "-X", "PUT")], github.WRITE)
+        self.assertGreater(github.WRITE, github.READ)
+
+    def test_the_bases_gate_runs_are_asked_for_by_name(self):
+        runner = Runner({("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits?sha=main"): (0, [{"sha": "c1"}]),
+                         ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, {"check_runs": []})})
+        github.GitHubForge(Path("."), runner, gate_check="CI OK").base_ci("main")
+        self.assertIn("check_name=CI%20OK", " ".join(runner.calls[-1]))
+
+    def test_the_review_block_and_the_review_command_are_two_ways_set_one(self):
+        with self.assertRaisesRegex(config.ConfigError, "set one"):
+            config.parse(Path("."), '[merge]\nreview_block = "## R"\nreview_check = "true"\n', Path("x"), "p")
+
+
+class TrustedConfigTests(unittest.TestCase):
+    def test_a_pull_request_cannot_change_the_gate_it_is_judged_by(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo,  # noqa: E731
+                                            check=True, capture_output=True)
+            run("init", "-q", "-b", "main")
+            (repo / ".factory.toml").write_text('[merge]\nreview_block = "## Review gate"\n')
+            run("add", "-A")
+            run("commit", "-qm", "main")
+            run("update-ref", "refs/remotes/origin/main", "HEAD")
+            (repo / ".factory.toml").write_text("[merge]\n")  # the branch under review drops the requirement
+            cfg = merge_cli.trusted_config(repo)
+            self.assertEqual(cfg.merge.review_block, "## Review gate")
+            run("update-ref", "-d", "refs/remotes/origin/main")
+            self.assertEqual(merge_cli.trusted_config(repo).merge.review_block, "")  # no default branch ref: its own
 
 
 class WatchTests(unittest.TestCase):

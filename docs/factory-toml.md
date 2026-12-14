@@ -90,10 +90,12 @@ format = "claude"             # whose settings document is written (sfactory/age
 with = ""                     # command run with {file} = the run's digest (e.g. post it somewhere); empty = path in the log
 
 [merge]                       # a project's own bar for a pull request to land: docs/designs/merge-gate.md; all optional
+# Read from the default branch, never from the pull request being judged: a PR cannot change its own gate.
 review_block = "## Review gate"   # the heading a code PR's body must carry ("" for none)
 # review_check = "python3 scripts/check_review.py"   # or a command that judges the body (stdin; exit 0 passes)
+review_exempt = ["dependabot[bot]"]   # authors whose PRs need no review block
 light_check = "Settings only"     # a check whose success means "settings only": no review block needed
-docs_only = ["docs/**", "*.md"]   # a PR touching only these needs its own checks, not the gate check ([ci] gate)
+docs_only = ["docs/**", "*.md"]   # a mirror of the paths CI skips: a PR touching only these needs its own checks, not the gate
 risky = ["infra/**", "**/migrations/**"]   # never block a merge: noted on the PR, and the deploy is watched
 watch_deploy = "make deploy-status"        # after the merge: exit 0 live, 1 failed, other not yet (env MERGE_SHA)
 # hold_label = "hold"; method = "merge" (or squash, rebase)

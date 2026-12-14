@@ -38,6 +38,7 @@ class Policy:
     risky: tuple[re.Pattern[str], ...] = ()
     light_check: str = ""  # a check whose success says "no review block needed" (a change of settings only)
     review: Review | None = None  # None: a pull request needs no review block
+    review_exempt: tuple[str, ...] = ()  # authors whose pull requests need none (a dependency bot)
     non_gating: tuple[str, ...] = ()  # globs of the checks that never decide (CI's own plumbing)
 
     def gating(self, name: str) -> bool:
@@ -77,13 +78,13 @@ def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False)
     """The verdict from what the forge says. `fixes_base`: this PR repairs a red default branch, so it may land on it."""
     pr = snap.pr
     g = Gate(pr=pr.number, verdict=Verdict.WAIT, title=pr.title, url=pr.url, branch=pr.branch, head=pr.head,
-             docs_only=policy.is_docs_only(snap.files))
+             docs_only=policy.is_docs_only(snap.files), fork=pr.cross_repo)
     g.risky = sorted({f for f in snap.files if any(p.search(f) for p in policy.risky)})
     if g.risky:
         g.notes.append("touches " + ", ".join(g.risky[:4]) + (" …" if len(g.risky) > 4 else "") + ": deploy is watched")
     checks = [c for c in pr.checks if c.name]
     g.ci, failed, pending = ci_words(checks, policy)
-    g.world, g.settled = world_failed(checks, policy), not pending
+    g.settled = not pending
     base = pr.base
 
     def wait(reason: str, retry: bool = True) -> Gate:
@@ -113,13 +114,14 @@ def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False)
     light = bool(light_seen) and light_seen.conclusion == "success"
     if light:
         g.notes.append("settings-only change: no review block needed")
-    if policy.review is not None and not g.docs_only and not light:
+    if policy.review is not None and not g.docs_only and not light and pr.author not in policy.review_exempt:
         ok, message = policy.review(pr.body, pr.author)
         if not ok:
             if (light_seen is None or not light_seen.completed) and pending and policy.light_check:
                 return wait("CI has not yet said whether this is a settings-only change")
             return fix("no review block in the PR body", message)
     if failed:
+        g.world = world_failed(checks, policy)  # only when red CI is why it is FIX: a conflict is never "the world"
         return fix(f"CI {g.ci}", "Read the failing job's log, fix on this branch, push.")
     if snap.behind.count and (snap.behind.capped or not policy.is_docs_only(snap.behind.paths)) and not g.docs_only:
         g.update = True
@@ -128,8 +130,8 @@ def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False)
         return wait("the forge is still computing mergeability")
     if pending:
         return wait(f"CI {g.ci}")
-    gate_green = not policy.gate_check or any(
-        c.name == policy.gate_check and c.conclusion == "success" for c in checks)
+    gate_green = any(c.name == policy.gate_check and c.conclusion == "success" for c in checks) \
+        if policy.gate_check else bool(checks)  # no gate named: at least one check, all passed (a push CI has not seen)
     if not g.docs_only and not gate_green:
         return wait(f"no green '{policy.gate_check}' on {short(pr.head)} yet")
     if g.docs_only and not checks:
