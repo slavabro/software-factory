@@ -418,7 +418,7 @@ def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH."""
     run_env = dict(env)
     if wcfg.worktree_path:
-        run_env["PATH"] = os.pathsep.join([str(worktree / p) for p in wcfg.worktree_path] + [env.get("PATH", "")])
+        run_env["PATH"] = wcfg.run_path(worktree, env.get("PATH", ""))
     settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR)
     argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None

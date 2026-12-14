@@ -7,6 +7,7 @@ safety setting). Reference with every key: docs/factory-toml.md.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tomllib
@@ -230,6 +231,12 @@ class Config:
     machine: machine_settings.MachineSettings = field(default_factory=machine_settings.MachineSettings)  # [machine]
     os: oscheck.OsSettings = field(default_factory=oscheck.OsSettings)  # [os]: where OS-specific code lives
     branches: branches_settings.BranchSettings = field(default_factory=branches_settings.BranchSettings)  # [branches]
+
+    def run_path(self, worktree: Path, path: str = "") -> str:
+        """`path` with this repo's `[worktree] path` folders first, as a run in `worktree` sees it. The one owner of the
+        composition: everything the factory runs in a worktree (an agent session, a step's command, a before or after
+        action, a check) is given this PATH, so a tool the repo's environment installs is found by all of them."""
+        return os.pathsep.join([str(worktree / p) for p in self.worktree_path] + ([path] if path else []))
 
 
 class ConfigError(ValueError):
