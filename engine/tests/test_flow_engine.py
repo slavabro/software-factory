@@ -7,6 +7,7 @@ Schedules, and the spend switch."""
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 import os
 import uuid
@@ -140,7 +141,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
 
     def calls(self) -> list[str]:
         """Each call as its prompt's first line and its model, e.g. `/write-plan T-1 --model sonnet`."""
-        return [c.splitlines()[0] + " " + " ".join(c.split()[-2:]) for c in self.prompts()]
+        return [c.splitlines()[0] + " " + " ".join(re.sub(r"--add-dir \S+", "", c).split()[-2:]) for c in self.prompts()]
 
     async def test_a_run_waits_for_a_person_then_goes_on_and_starts_the_flow_listening(self):
         async with self.worker:
@@ -247,6 +248,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             res = await self.result(wid)
             self.assertEqual(res["state"], "waiting")  # it went on: the agent ran, then the decision waits
             self.assertEqual(self.calls(), ["/write-plan T-4 --model sonnet"])
+            self.assertIn("--add-dir", self.prompts()[0])  # the run's output folder, where the step is told to save files
             self.assertEqual(runlog.get(run.id).held, "")
 
     async def test_a_merged_pr_read_from_github_starts_the_flow_listening_once(self):
