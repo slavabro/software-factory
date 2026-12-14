@@ -45,7 +45,7 @@ step of its own, changes steps, not code. A project's constants are `[merge]`; n
 
 A framework-free core (`sfactory/merge/`: the verdict, `decide` as a pure function of a snapshot, the code/world
 classifier), a port for the forge (the pull request, its checks and files, merge, update-branch, re-run), a GitHub
-binding over `gh` beside the CI provider (`sfactory/ci/github.py`), and a conformance suite any forge binding passes.
+binding over `gh` beside the CI provider (`sfactory/ci/github.py`), The core's tests run on a fake forge; the conformance suite a second binding must pass arrives with that binding.
 `factory pr gate <n> [--json]` and `factory pr land <n>` are thin; `factory:land-pr` is the block a flow uses. Exit
 codes: 0 merged (or MERGE), 1 FIX or ASK (a person has work), 2 WAIT (nothing to do yet, or still waiting at the deadline), 75
 the world failed twice. The policy is read from the default branch: a pull request cannot change its own gate.
