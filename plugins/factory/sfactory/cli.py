@@ -286,6 +286,10 @@ def main(argv: list[str] | None = None) -> int:
         from .ci import cli as ci_cli
 
         return ci_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[lead:lead + 1] == ["pr"]:  # the merge gate: its own parser, like ci
+        from .merge import cli as merge_cli
+
+        return merge_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
     if argv[:1] == ["rules"]:  # the factory's own files: no repo needed
         return show_rules(argv[1] if len(argv) > 1 else "")
     if argv[:1] == ["engine"]:  # machine-wide, not per repo: it takes its own --repo options
@@ -379,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("branches", help="merged branches leave no trace: factory branches tidy")  # parsed by branches above
     sub.add_parser("machine", help="set up and leave this machine: factory machine --help")
     sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
+    sub.add_parser("pr", help="the merge gate: may a pull request land, and landing it: factory pr --help")  # parsed by merge.cli above
     rn = sub.add_parser("run")
     rn.add_argument("capability")
     rn.add_argument("--dry-run", action="store_true")

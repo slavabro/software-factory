@@ -1,0 +1,160 @@
+"""The verdict: a pure function of a snapshot and the project's policy. No I/O, no clock but the `now` it is given."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
+
+from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, Check, Gate, Snapshot, Verdict
+
+DOCS_SETTLE_SECONDS = 300  # a docs-only PR with no checks at all must be this old, so CI isn't simply late to appear
+
+Review = Callable[[str, str], tuple[bool, str]]  # (the PR's body, its author) -> (ok, what is missing)
+
+
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    """A path glob as a regex, as CI path filters mean it: `**` crosses `/`, `*` does not."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(f"^{out}$")
+
+
+@dataclass(frozen=True)
+class Policy:
+    """What a project says (`[merge]`), already compiled; the gate check's name is `[ci] gate`."""
+    gate_check: str = ""  # the check the merge waits for; "" means every check must pass and none is singled out
+    hold_label: str = "hold"
+    docs_only: tuple[re.Pattern[str], ...] = ()
+    risky: tuple[re.Pattern[str], ...] = ()
+    light_check: str = ""  # a check whose success says "no review block needed" (a change of settings only)
+    review: Review | None = None  # None: a pull request needs no review block
+    non_gating: tuple[str, ...] = ()  # globs of the checks that never decide (CI's own plumbing)
+
+    def gating(self, name: str) -> bool:
+        return not any(fnmatchcase(name, glob) for glob in self.non_gating)
+
+    def is_docs_only(self, paths: tuple[str, ...] | list[str]) -> bool:
+        return bool(paths) and all(any(p.match(path) for p in self.docs_only) for path in paths)
+
+
+def short(sha: str) -> str:
+    return sha[:7]
+
+
+def world_failed(checks: tuple[Check, ...] | list[Check], policy: Policy = Policy()) -> bool:
+    """Some gating check is red, and every red one ended the way the world ends a job, never `failure`. The gate over
+    the rest is their consequence, not a cause, so it is not counted."""
+    red = [c.conclusion for c in checks if policy.gating(c.name) and c.name != policy.gate_check
+           and c.conclusion in FAILED_CONCLUSIONS]
+    return bool(red) and all(r in WORLD_CONCLUSIONS for r in red)
+
+
+def ci_words(checks: tuple[Check, ...] | list[Check], policy: Policy = Policy()) -> tuple[str, list[str], list[str]]:
+    """(summary, failed names, pending names) over every gating check on the head."""
+    checks = [c for c in checks if policy.gating(c.name)]
+    failed = sorted({c.name for c in checks if c.conclusion in FAILED_CONCLUSIONS})
+    pending = sorted({c.name for c in checks if not c.completed})
+    if not checks:
+        return "no checks yet", failed, pending
+    if failed:
+        return f"failed: {', '.join(failed)}", failed, pending
+    if pending:
+        return f"running ({len(checks) - len(pending)}/{len(checks)} finished)", failed, pending
+    return f"passed ({len(checks)}/{len(checks)})", failed, pending
+
+
+def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False) -> Gate:
+    """The verdict from what the forge says. `fixes_base`: this PR repairs a red default branch, so it may land on it."""
+    pr = snap.pr
+    g = Gate(pr=pr.number, verdict=Verdict.WAIT, title=pr.title, url=pr.url, branch=pr.branch, head=pr.head,
+             docs_only=policy.is_docs_only(snap.files))
+    g.risky = sorted({f for f in snap.files if any(p.search(f) for p in policy.risky)})
+    if g.risky:
+        g.notes.append("touches " + ", ".join(g.risky[:4]) + (" …" if len(g.risky) > 4 else "") + ": deploy is watched")
+    checks = [c for c in pr.checks if c.name]
+    g.ci, failed, pending = ci_words(checks, policy)
+    g.world, g.settled = world_failed(checks, policy), not pending
+    base = pr.base
+
+    def wait(reason: str, retry: bool = True) -> Gate:
+        g.verdict, g.retry = Verdict.WAIT, retry
+        g.reasons.append(reason)
+        return g
+
+    def fix(reason: str, what: str) -> Gate:
+        g.verdict, g.fix = Verdict.FIX, what
+        g.reasons.append(reason)
+        return g
+
+    if pr.state != "OPEN":
+        return wait(f"PR is {pr.state.lower()}", retry=False)
+    if pr.draft:
+        return wait("draft", retry=False)
+    if policy.hold_label in pr.labels:
+        g.verdict = Verdict.ASK
+        g.ask.append(f"labelled '{policy.hold_label}': a person releases it")
+        return g
+    if snap.pushed and snap.pushed != pr.head:  # a push the forge has not filed on the PR yet: its checks are older
+        return wait(f"the forge has not yet put the push ({short(snap.pushed)}) on the PR")
+    if pr.mergeable == "CONFLICTING":
+        return fix(f"merge conflict with {base}",
+                   f"Merge origin/{base} into the branch, resolve the conflicts, run the project's checks, push.")
+    light_seen = next((c for c in checks if policy.light_check and c.name == policy.light_check), None)
+    light = bool(light_seen) and light_seen.conclusion == "success"
+    if light:
+        g.notes.append("settings-only change: no review block needed")
+    if policy.review is not None and not g.docs_only and not light:
+        ok, message = policy.review(pr.body, pr.author)
+        if not ok:
+            if (light_seen is None or not light_seen.completed) and pending and policy.light_check:
+                return wait("CI has not yet said whether this is a settings-only change")
+            return fix("no review block in the PR body", message)
+    if failed:
+        return fix(f"CI {g.ci}", "Read the failing job's log, fix on this branch, push.")
+    if snap.behind.count and (snap.behind.capped or not policy.is_docs_only(snap.behind.paths)) and not g.docs_only:
+        g.update = True
+        return wait(f"{snap.behind.count} commit(s) behind {base} in code: bringing it current")
+    if pr.mergeable != "MERGEABLE":
+        return wait("the forge is still computing mergeability")
+    if pending:
+        return wait(f"CI {g.ci}")
+    gate_green = not policy.gate_check or any(
+        c.name == policy.gate_check and c.conclusion == "success" for c in checks)
+    if not g.docs_only and not gate_green:
+        return wait(f"no green '{policy.gate_check}' on {short(pr.head)} yet")
+    if g.docs_only and not checks:
+        if now - pr.updated < DOCS_SETTLE_SECONDS:
+            return wait("docs-only PR: giving its checks a moment to appear")
+        g.ci = "docs-only, no checks"
+    if snap.base_ci.red and not fixes_base:
+        return wait(f"{base}'s CI is red ({snap.base_ci.url}): land nothing on top of it "
+                    "(a PR that repairs it lands with --fixes-base)", retry=False)
+    if snap.base_ci.red:
+        g.notes.append(f"{base}'s CI is red ({snap.base_ci.url}): landing as its fix")
+    g.verdict = Verdict.MERGE
+    return g
+
+
+def render(g: Gate) -> str:
+    lines = [f"GATE #{g.pr} {g.verdict}  {g.title}"]
+    if g.ci:
+        lines.append(f"   ci:    {g.ci}")
+    lines += [f"   wait:  {r}" for r in (g.reasons if g.verdict is Verdict.WAIT else [])]
+    lines += [f"   ask:   {r}" for r in g.ask]
+    if g.fix:
+        lines += [f"   why:   {r}" for r in g.reasons]
+        lines.append(f"   fix:   {g.fix}")
+    lines += [f"   note:  {n}" for n in g.notes]
+    if g.url:
+        lines.append(f"   {g.url}")
+    return "\n".join(lines)

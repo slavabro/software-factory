@@ -1,0 +1,543 @@
+"""The merge gate (sfactory/merge): the verdict for each rule, the landing loop, the code-or-world rule, and the GitHub
+binding. The rules are the ones a project's own gate script was held to before the factory owned them."""
+
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from dataclasses import replace
+from pathlib import Path
+
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+
+from sfactory import config, sdlc  # noqa: E402
+from sfactory.merge import cli as merge_cli  # noqa: E402
+from sfactory.merge import decide as d  # noqa: E402
+from sfactory.merge import github, land, settings  # noqa: E402
+from sfactory.merge.forge import ForgeError  # noqa: E402
+from sfactory.merge.model import (  # noqa: E402
+    TEMPFAIL, BaseCi, Check, Compare, PullRequest, Snapshot, Verdict)
+
+HEAD, SHA = "a" * 40, "m" * 40
+NOW = 2_000_000_000.0
+BODY = "## Review gate\n\nReviewed it.\n\n**Blocking:** none\n"
+CODE, DOCS = ("src/x.py", "docs/notes.md"), ("docs/notes.md", "README.md")
+POLICY = d.Policy(gate_check="CI OK", docs_only=(d.glob_regex("docs/**"), d.glob_regex("*.md")),
+                  risky=(d.glob_regex("**/migrations/**"), d.glob_regex("infra/**")), light_check="Settings only",
+                  review=settings.heading_review("## Review gate"), non_gating=("CI retry",))
+
+
+def ok(name):
+    return Check(name, True, "success")
+
+
+GREEN = (ok("Tests"), ok("Skills"), ok("CI OK"))
+
+
+def snap(files=CODE, behind=Compare(0, ()), base_ci=BaseCi(False), pushed=None, **over):
+    base = dict(number=7, title="feat: thing", url="https://forge/pull/7", head=HEAD, base="main", branch="topic",
+                body=BODY, author="dev", checks=GREEN, updated=NOW - 10_000)
+    return Snapshot(pr=PullRequest(**{**base, **over}), files=tuple(files), behind=behind, base_ci=base_ci, pushed=pushed)
+
+
+def verdict(policy=POLICY, fixes_base=False, **kw):
+    return d.decide(snap(**kw), policy, NOW, fixes_base)
+
+
+class DecideTests(unittest.TestCase):
+    def test_merge_when_every_rule_holds(self):
+        self.assertEqual(verdict().verdict, Verdict.MERGE)
+
+    def test_risky_paths_add_a_note_never_a_stop(self):
+        g = verdict(files=("db/migrations/001.sql", "src/x.py"))
+        self.assertEqual((g.verdict, g.risky), (Verdict.MERGE, ["db/migrations/001.sql"]))
+        self.assertIn("deploy is watched", g.notes[0])
+
+    def test_the_hold_label_asks_a_person(self):
+        g = verdict(labels=("hold",))
+        self.assertEqual(g.verdict, Verdict.ASK)
+        self.assertEqual(verdict(policy=replace(POLICY, hold_label="wait-for-me"), labels=("hold",)).verdict, Verdict.MERGE)
+
+    def test_a_conflict_is_fix(self):
+        self.assertEqual(verdict(mergeable="CONFLICTING").verdict, Verdict.FIX)
+
+    def test_red_ci_is_fix_and_so_is_a_red_check_beside_the_gate(self):
+        for checks in ((ok("Tests"), Check("CI OK", True, "failure")), (ok("CI OK"), Check("Lint", True, "failure"))):
+            self.assertEqual(verdict(checks=checks).verdict, Verdict.FIX, checks)
+
+    def test_a_code_pr_without_the_review_block_is_fix_and_a_docs_one_needs_none(self):
+        self.assertEqual(verdict(body="no block").verdict, Verdict.FIX)
+        self.assertEqual(verdict(body="## Review gate\n").verdict, Verdict.FIX)  # empty
+        self.assertEqual(verdict(files=DOCS, body="no block").verdict, Verdict.MERGE)
+
+    def test_no_review_policy_asks_for_none(self):
+        self.assertEqual(verdict(policy=replace(POLICY, review=None), body="").verdict, Verdict.MERGE)
+
+    def test_a_settings_only_change_needs_no_review_block_only_once_ci_says_so(self):
+        light = (*GREEN, ok("Settings only"))
+        self.assertEqual(verdict(body="", checks=light).verdict, Verdict.MERGE)
+        skipped = (*GREEN, Check("Settings only", True, "skipped"))
+        self.assertEqual(verdict(body="", checks=skipped).verdict, Verdict.FIX)
+        undecided = (ok("Tests"), Check("CI OK", False), Check("Settings only", False))
+        self.assertEqual(verdict(body="", checks=undecided).verdict, Verdict.WAIT)
+
+    def test_running_ci_waits_and_the_gate_must_be_green_on_a_code_pr(self):
+        self.assertEqual(verdict(checks=(ok("Tests"), Check("CI OK", False))).verdict, Verdict.WAIT)
+        self.assertEqual(verdict(checks=(ok("Tests"),)).verdict, Verdict.WAIT)
+        self.assertEqual(verdict(checks=()).verdict, Verdict.WAIT)
+
+    def test_unknown_mergeability_waits(self):
+        self.assertEqual(verdict(mergeable="UNKNOWN").verdict, Verdict.WAIT)
+
+    def test_a_check_that_never_decides_never_blocks(self):
+        self.assertEqual(verdict(checks=(*GREEN, Check("CI retry", True, "failure"))).verdict, Verdict.MERGE)
+
+    def test_a_red_base_waits_without_retry_unless_this_pr_repairs_it(self):
+        red = BaseCi(True, "https://forge/run/1")
+        g = verdict(base_ci=red)
+        self.assertEqual((g.verdict, g.retry), (Verdict.WAIT, False))
+        self.assertEqual(verdict(base_ci=red, fixes_base=True).verdict, Verdict.MERGE)
+
+    def test_a_closed_or_draft_pr_waits_without_retry(self):
+        for over in ({"state": "MERGED"}, {"draft": True}):
+            g = verdict(**over)
+            self.assertEqual((g.verdict, g.retry), (Verdict.WAIT, False), over)
+
+    def test_behind_in_code_is_brought_current_by_the_gate_not_a_person(self):
+        g = verdict(behind=Compare(3, ("src/y.py",)))
+        self.assertEqual((g.verdict, g.update), (Verdict.WAIT, True))
+        self.assertEqual(verdict(behind=Compare(2, ("docs/a.md",))).verdict, Verdict.MERGE)  # docs never count
+        self.assertTrue(verdict(behind=Compare(2, ("docs/a.md",), capped=True)).update)  # a full page may hide code
+        self.assertEqual(verdict(files=DOCS, behind=Compare(3, ("src/y.py",))).verdict, Verdict.MERGE)
+
+    def test_a_docs_only_pr_passes_on_its_own_checks_and_settles_first(self):
+        self.assertEqual(verdict(files=DOCS, checks=(ok("Skills"),)).verdict, Verdict.MERGE)
+        self.assertEqual(verdict(files=DOCS, checks=(Check("Skills", True, "failure"),)).verdict, Verdict.FIX)
+        fresh = verdict(files=DOCS, checks=(), updated=NOW - 60)
+        self.assertEqual(fresh.verdict, Verdict.WAIT)
+        old = verdict(files=DOCS, checks=())
+        self.assertEqual((old.verdict, old.ci), (Verdict.MERGE, "docs-only, no checks"))
+
+    def test_a_push_the_forge_has_not_filed_on_the_pr_waits(self):
+        g = verdict(pushed="b" * 40)
+        self.assertEqual(g.verdict, Verdict.WAIT)
+        self.assertIn("not yet put the push", g.reasons[0])
+
+    def test_no_gate_check_named_means_every_check_must_pass(self):
+        bare = replace(POLICY, gate_check="")
+        self.assertEqual(verdict(policy=bare, checks=(ok("Tests"),)).verdict, Verdict.MERGE)
+        self.assertEqual(verdict(policy=bare, checks=(ok("Tests"), Check("Lint", True, "failure"))).verdict, Verdict.FIX)
+
+    def test_a_glob_means_what_a_ci_path_filter_means(self):
+        rx = d.glob_regex("docs/**")
+        self.assertTrue(rx.match("docs/a/b.md") and not rx.match("docs2/a.md"))
+        self.assertTrue(d.glob_regex("*.md").match("README.md") and not d.glob_regex("*.md").match("a/README.md"))
+        self.assertTrue(d.glob_regex("**/migrations/**").match("migrations/1.sql"))
+
+
+class WorldTests(unittest.TestCase):
+    def test_a_check_the_world_ended_is_not_a_code_failure(self):
+        red = lambda name, c: Check(name, True, c)  # noqa: E731
+        for checks, world in (((red("A", "cancelled"), red("CI OK", "failure")), True),
+                              ((red("A", "timed_out"), red("B", "startup_failure")), True),
+                              ((red("A", "cancelled"), red("T", "failure")), False),  # a red test is the code's
+                              ((red("CI OK", "failure"),), False),  # the gate alone says nothing
+                              (GREEN, False)):
+            self.assertEqual(d.world_failed(checks, POLICY), world, checks)
+
+    def test_the_gate_records_whether_it_is_the_worlds_and_whether_it_is_settled(self):
+        g = verdict(checks=(Check("Tests", True, "cancelled"), Check("Skills", False)))
+        self.assertEqual((g.verdict, g.world, g.settled), (Verdict.FIX, True, False))
+
+
+class FakeForge:
+    """A forge that answers from a script: each read takes the next pull request (the last repeats)."""
+
+    def __init__(self, *states, files=CODE, behind=Compare(0, ()), base_ci=BaseCi(False), rerun=True, merge_error=None):
+        self.states, self.files_, self.behind_, self.base_ci_ = list(states), files, behind, base_ci
+        self.rerun, self.merge_error, self.calls, self.comments, self.current = rerun, merge_error, [], [], states[0]
+
+    def pull_request(self, number):
+        self.current = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        if isinstance(self.current, Exception):
+            raise self.current
+        return self.current
+
+    def files(self, number):
+        return tuple(self.files_)
+
+    def compare(self, head, base):
+        return self.behind_
+
+    def base_ci(self, base):
+        return self.base_ci_
+
+    def pushed(self, branch):
+        return None
+
+    def update_branch(self, number):
+        self.calls.append("update")
+        return ""
+
+    def noted(self, number, marker):
+        return any(marker in c for c in self.comments)
+
+    def comment(self, number, body):
+        self.comments.append(body)
+
+    def merge(self, number, head, method):
+        self.calls.append(("merge", head, method))
+        if self.merge_error:
+            raise ForgeError(self.merge_error)
+        return SHA
+
+    def delete_branch(self, branch):
+        return "branch deleted"
+
+    def rerun_world_failures(self, head):
+        self.calls.append("rerun")
+        return self.rerun
+
+
+def pr(**over):
+    return snap(**over).pr
+
+
+class Clock(land.Clock):
+    def __init__(self):
+        self.t = NOW
+        super().__init__(now=lambda: self.t, sleep=self._sleep)
+
+    def _sleep(self, seconds):
+        self.t += seconds
+
+
+def run_land(forge, wait=3600, **kw):
+    said = []
+    code = land.land(forge, 7, kw.pop("policy", POLICY), Clock(), wait, said.append, **kw)
+    return code, said
+
+
+class LandTests(unittest.TestCase):
+    def test_it_waits_for_ci_then_merges_pinned_to_the_head(self):
+        running = pr(checks=(ok("Tests"), Check("CI OK", False)))
+        forge = FakeForge(running, pr())
+        code, said = run_land(forge)
+        self.assertEqual(code, 0)
+        self.assertIn(("merge", HEAD, "merge"), forge.calls)
+        self.assertTrue(any(s.startswith("MERGED #7 as mmmmmmm") for s in said))
+
+    def test_it_uses_the_method_the_project_chose(self):
+        forge = FakeForge(pr())
+        run_land(forge, method="squash")
+        self.assertIn(("merge", HEAD, "squash"), forge.calls)
+
+    def test_it_stops_on_a_fix_an_ask_or_a_wait_that_will_not_clear(self):
+        for over in ({"mergeable": "CONFLICTING"}, {"labels": ("hold",)}, {"draft": True}):
+            forge = FakeForge(pr(**over))
+            code, said = run_land(forge)
+            self.assertEqual(code, 1, over)
+            self.assertTrue(said[-1].startswith("NOT MERGED"))
+            self.assertFalse([c for c in forge.calls if isinstance(c, tuple)])
+
+    def test_it_gives_up_after_the_wait(self):
+        code, said = run_land(FakeForge(pr(checks=(Check("CI OK", False),))), wait=90)
+        self.assertEqual(code, 2)
+        self.assertIn("still WAIT", said[-1])
+
+    def test_a_behind_branch_is_brought_current_then_waited_on(self):
+        forge = FakeForge(pr(), behind=Compare(0, ()))
+        forge.behind_ = Compare(1, ("src/y.py",))
+        original = forge.update_branch
+
+        def update(number):
+            forge.behind_ = Compare(0, ())  # the new head catches up
+            return original(number)
+        forge.update_branch = update
+        code, _ = run_land(forge)
+        self.assertEqual(code, 0)
+        self.assertEqual(forge.calls[0], "update")
+
+    def test_a_failed_update_is_fix(self):
+        forge = FakeForge(pr(), behind=Compare(1, ("src/y.py",)))
+        forge.update_branch = lambda number: "conflicts"
+        code, said = run_land(forge)
+        self.assertEqual(code, 1)
+        self.assertIn("updating the branch failed (conflicts)", "\n".join(said))
+
+    def test_risky_paths_are_noted_once_and_a_docs_only_merge_watches_nothing(self):
+        forge = FakeForge(pr(), files=("infra/a.yml", "src/x.py"))
+        watched = []
+        run_land(forge, deploy=lambda sha: watched.append(sha) or 0)
+        run_land(forge)
+        self.assertEqual(len(forge.comments), 1)
+        self.assertEqual(watched, [SHA])
+        docs = FakeForge(pr(files=DOCS, checks=(ok("Skills"),)), files=DOCS)
+        watched.clear()
+        run_land(docs, deploy=lambda sha: watched.append(sha) or 0)
+        self.assertEqual(watched, [])
+
+    def test_a_failed_merge_is_reported(self):
+        code, said = run_land(FakeForge(pr(), merge_error="head moved"))
+        self.assertEqual(code, 1)
+        self.assertIn("MERGE FAILED #7: head moved", said[-1])
+
+    def test_a_forge_that_cannot_be_read_waits_it_never_guesses(self):
+        code, said = run_land(FakeForge(ForgeError("down")), wait=60)
+        self.assertEqual(code, 2)
+        self.assertIn("the forge could not be read: down", "\n".join(said))
+
+    def test_the_ci_system_re_running_it_is_waited_on(self):
+        red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
+        forge = FakeForge(red, red, pr())
+        answers = iter([(True, "billing: re-running elsewhere"), None])
+        code, said = run_land(forge, hold=lambda head: next(answers, None))
+        self.assertTrue(code == 2 or code == 1)  # a failing test is still the code's once the hold is gone
+        self.assertIn("CI SYSTEM: billing: re-running elsewhere", said)
+
+    def test_what_the_world_ended_is_re_run_once_then_it_says_run_it_again(self):
+        cancelled = pr(checks=(Check("Lint", True, "cancelled"), ok("Tests"), Check("CI OK", True, "failure")))
+        forge = FakeForge(cancelled)
+        code, said = run_land(forge)
+        self.assertEqual(code, TEMPFAIL)
+        self.assertEqual(forge.calls.count("rerun"), 1)
+        self.assertFalse([c for c in forge.calls if isinstance(c, tuple)])
+
+    def test_a_re_run_the_forge_refused_is_the_worlds_failure_at_once(self):
+        cancelled = pr(checks=(Check("Lint", True, "cancelled"), Check("CI OK", True, "failure")))
+        code, _ = run_land(FakeForge(cancelled, rerun=False))
+        self.assertEqual(code, TEMPFAIL)
+
+    def test_it_waits_for_what_still_runs_before_calling_a_red_check_the_worlds(self):
+        mid = pr(checks=(Check("Lint", True, "cancelled"), Check("Tests", False)))
+        red = pr(checks=(Check("Lint", True, "cancelled"), Check("Tests", True, "failure")))
+        forge = FakeForge(mid, red)
+        code, _ = run_land(forge)
+        self.assertEqual(code, 1)  # a red test showed up: the code's, no re-run
+        self.assertNotIn("rerun", forge.calls)
+
+    def test_a_re_run_that_goes_green_merges(self):
+        cancelled = pr(checks=(Check("Lint", True, "cancelled"), Check("CI OK", True, "failure")))
+        forge = FakeForge(cancelled, pr())
+        code, _ = run_land(forge)
+        self.assertEqual(code, 0)
+        self.assertEqual(forge.calls.count("rerun"), 1)
+
+
+class ComposeTests(unittest.TestCase):
+    """What a flow does as separate steps (wait for the gate, merge, watch) is the same as `land` in one call."""
+
+    def test_waiting_then_merging_is_landing(self):
+        forge = FakeForge(pr(checks=(ok("Tests"), Check("CI OK", False))), pr())
+        code, g = land.await_merge(forge, 7, POLICY, Clock(), 3600, lambda s: None)
+        self.assertEqual((code, g.verdict), (0, Verdict.MERGE))
+        self.assertFalse([c for c in forge.calls if isinstance(c, tuple)])  # waiting merged nothing
+        self.assertEqual(land.merge_now(forge, g, "squash", lambda s: None), (0, SHA))
+        self.assertIn(("merge", HEAD, "squash"), forge.calls)
+
+    def test_the_gate_step_ends_the_way_a_flow_reads_it(self):
+        for state, code in ((pr(), 0), (pr(labels=("hold",)), 1), (pr(mergeable="CONFLICTING"), 1)):
+            self.assertEqual(land.await_merge(FakeForge(state), 7, POLICY, Clock(), 0, lambda s: None)[0], code)
+
+    def test_a_merge_the_gate_would_refuse_is_not_made(self):
+        forge = FakeForge(pr(labels=("hold",)))
+        code, g = land.await_merge(forge, 7, POLICY, Clock(), 0, lambda s: None)
+        self.assertEqual(code, 1)
+        self.assertFalse([c for c in forge.calls if isinstance(c, tuple)])
+
+
+class CliTests(unittest.TestCase):
+    """`factory pr gate|merge|watch|land` over a fake forge: the exit codes a flow's steps read."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        (self.repo / ".factory.toml").write_text('[ci]\ngate = "CI OK"\n[merge]\nwatch_deploy = "echo up"\n')
+
+    def run_cli(self, forge, *argv):
+        out = io.StringIO()
+        with mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: forge), contextlib.redirect_stdout(out):
+            code = merge_cli.main([*argv, "--repo", str(self.repo)])
+        return code, out.getvalue()
+
+    def test_gate_says_the_verdict_and_its_exit(self):
+        code, text = self.run_cli(FakeForge(pr()), "gate", "7")
+        self.assertEqual((code, "GATE #7 MERGE" in text), (0, True))
+        code, text = self.run_cli(FakeForge(pr(labels=("hold",))), "gate", "7", "--json")
+        self.assertEqual((code, json.loads(text)["verdict"]), (1, "ASK"))
+
+    def test_gate_can_wait_and_says_75_when_the_world_ended_a_job_twice(self):
+        cancelled = pr(checks=(Check("Lint", True, "cancelled"), Check("CI OK", True, "failure")))
+        with mock.patch.object(land, "Clock", Clock):
+            self.assertEqual(self.run_cli(FakeForge(cancelled), "gate", "7", "--wait-minutes", "5")[0], TEMPFAIL)
+
+    def test_merge_merges_what_the_gate_passes_and_nothing_else(self):
+        forge = FakeForge(pr())
+        self.assertEqual(self.run_cli(forge, "merge", "7")[0], 0)
+        self.assertIn(("merge", HEAD, "merge"), forge.calls)
+        held = FakeForge(pr(labels=("hold",)))
+        self.assertEqual(self.run_cli(held, "merge", "7")[0], 1)
+        self.assertFalse([c for c in held.calls if isinstance(c, tuple)])
+
+    def test_watch_polls_the_projects_command_for_the_merge_commit(self):
+        self.assertEqual(self.run_cli(FakeForge(pr(merge_commit=SHA)), "watch", "7")[0], 0)
+        code, text = self.run_cli(FakeForge(pr()), "watch", "7")
+        self.assertEqual((code, "is not merged" in text), (1, True))
+
+
+class FlowTests(unittest.TestCase):
+    """A flow built from the merge blocks passes the factory's own checks, and the gate rule holds for them."""
+
+    def errors(self, steps):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / ".factory" / "processes").mkdir(parents=True)
+            (repo / ".factory.toml").write_text("")
+            (repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
+                {"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "project"}],
+                 "steps": steps}))
+            return sdlc.check(config.load(repo)).errors
+
+    GATE = {"id": "approve-merge", "block": "factory:approve", "binds": "head"}
+
+    def test_the_gate_the_merge_and_the_watch_are_steps_a_flow_orders_and_settles_itself(self):
+        errors = self.errors([
+            self.GATE,
+            {"id": "gate", "block": "factory:merge-gate", "inputs": {"wait_minutes": "20"},
+             "transient_retries": 3, "on_fail": {"back_to": "approve-merge", "retries": 1}},
+            {"id": "merge", "block": "factory:merge", "env": "production", "requires": {"approve-merge": "approved"}},
+            {"id": "watch", "block": "factory:watch-deploy", "on_fail": "continue"}])
+        self.assertEqual(errors, [])
+
+    def test_the_merge_step_must_require_the_decision(self):
+        text = "\n".join(self.errors([self.GATE, {"id": "merge", "block": "factory:merge", "env": "production"}]))
+        self.assertIn("step `merge`: it touches deploy after the decision at `approve-merge` but requires none", text)
+
+    def test_the_all_in_one_block_is_still_there(self):
+        self.assertEqual(self.errors([self.GATE, {"id": "land", "block": "factory:land-pr", "env": "production",
+                                                  "requires": {"approve-merge": "approved"}}]), [])
+
+
+class WatchTests(unittest.TestCase):
+    def watch(self, command, seconds=600):
+        said = []
+        return land.watch(command, SHA, Clock(), seconds, said.append), said
+
+    def test_exit_0_is_live_1_is_failed_and_the_sha_is_given(self):
+        self.assertEqual(self.watch('test "$MERGE_SHA" = ' + SHA + " && echo up")[0], 0)
+        code, said = self.watch("echo broke; exit 1")
+        self.assertEqual((code, said), (1, ["DEPLOY: failed (broke)"]))
+
+    def test_any_other_code_means_not_yet_until_the_deadline(self):
+        code, said = self.watch("exit 2", seconds=70)
+        self.assertEqual(code, 1)
+        self.assertIn("not live after", said[-1])
+
+
+class SettingsTests(unittest.TestCase):
+    def test_a_projects_merge_section_becomes_the_policy(self):
+        text = ('[ci]\ngate = "CI OK"\nplumbing = ["CI retry"]\n[merge]\nreview_block = "## Review gate"\n'
+                'docs_only = ["docs/**"]\nrisky = ["infra/**"]\nlight_check = "Settings only"\n')
+        pol = settings.policy(config.parse(Path("."), text, Path("x"), "p"))
+        self.assertEqual((pol.gate_check, pol.light_check, pol.hold_label), ("CI OK", "Settings only", "hold"))
+        self.assertTrue(pol.is_docs_only(["docs/a.md"]) and not pol.gating("CI retry") and pol.gating("Tests"))
+        self.assertEqual(pol.review("## Review gate\nfine", "a"), (True, ""))
+
+    def test_nothing_set_asks_for_nothing_beyond_the_hold(self):
+        pol = settings.policy(config.parse(Path("."), "[merge]\n", Path("x"), "p"))
+        self.assertIsNone(pol.review)
+        self.assertEqual(verdict(policy=pol, body="").verdict, Verdict.MERGE)
+
+    def test_a_review_command_judges_the_body(self):
+        text = '[merge]\nreview_check = "grep -q APPROVED && echo ok || (echo needs APPROVED; exit 1)"\n'
+        pol = settings.policy(config.parse(Path("."), text, Path("x"), "p"))
+        self.assertEqual(pol.review("APPROVED", "a")[0], True)
+        self.assertEqual(pol.review("nope", "a"), (False, "needs APPROVED"))
+
+    def test_the_section_is_checked(self):
+        for text, needle in (('[merge]\nmethod = "fast"\n', "merge.method"), ("[merge]\nrisky = [1]\n", "merge.risky"),
+                             ("[merge]\nextra = 1\n", "unknown key merge.extra")):
+            with self.assertRaisesRegex(config.ConfigError, needle):
+                config.parse(Path("."), text, Path("x"), "p")
+
+
+class Runner:
+    """Stands in for subprocess.run: answers by the longest command prefix, records every call."""
+
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(argv)
+        for prefix in sorted(self.answers, key=len, reverse=True):
+            if tuple(argv[:len(prefix) - 1]) == prefix[:-1] and len(argv) >= len(prefix) \
+                    and argv[len(prefix) - 1].startswith(prefix[-1]):  # the last word may be the start of a path
+                code, out = self.answers[prefix]
+                return subprocess.CompletedProcess(argv, code, out if isinstance(out, str) else json.dumps(out), "")
+        return subprocess.CompletedProcess(argv, 1, "", f"unexpected: {argv}")
+
+
+RAW_PR = {"number": 7, "title": "t", "url": "u", "state": "OPEN", "isDraft": False, "isCrossRepository": False,
+          "mergeable": "MERGEABLE", "headRefName": "topic", "headRefOid": HEAD, "baseRefName": "main", "body": "b",
+          "author": {"login": "dev"}, "labels": [{"name": "hold"}], "updatedAt": "2033-05-18T03:33:20Z",
+          "statusCheckRollup": [{"name": "Tests", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                                {"name": "CI OK", "status": "IN_PROGRESS", "conclusion": ""}, {"context": "old-style"}]}
+
+
+class GitHubTests(unittest.TestCase):
+    def forge(self, answers):
+        runner = Runner(answers)
+        return github.GitHubForge(Path("."), runner, gate_check="CI OK"), runner
+
+    def test_a_pull_request_is_read_into_the_model(self):
+        forge, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR)})
+        pr_ = forge.pull_request(7)
+        self.assertEqual((pr_.head, pr_.base, pr_.author, pr_.labels, pr_.mergeable), (HEAD, "main", "dev", ("hold",), "MERGEABLE"))
+        self.assertEqual([(c.name, c.completed, c.conclusion) for c in pr_.checks], [("Tests", True, "success"), ("CI OK", False, "")])
+        self.assertEqual(pr_.updated, 2_000_000_000.0)
+
+    def test_a_forge_that_says_no_is_a_forge_error(self):
+        forge, _ = self.forge({})
+        with self.assertRaises(ForgeError):
+            forge.pull_request(7)
+
+    def test_files_and_the_compare_come_from_the_api(self):
+        forge, _ = self.forge({("gh", "api", "-X", "GET", "--paginate", "--slurp"): (0, [[{"filename": "a"}], [{"filename": "b"}]]),
+                               ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/compare"): (0, {"ahead_by": 2, "files": [{"filename": "c"}]})})
+        self.assertEqual(forge.files(7), ("a", "b"))
+        self.assertEqual(forge.compare(HEAD, "main"), Compare(2, ("c",)))
+
+    def test_the_bases_state_is_its_latest_finished_run_of_the_gate_check(self):
+        forge, _ = self.forge({
+            ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits?sha=main"): (0, [{"sha": "c1"}, {"sha": "c2"}]),
+            ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, {"check_runs": [{"name": "CI OK", "status": "in_progress"}]}),
+            ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c2/check-runs"): (0, {"check_runs": [{"name": "CI OK", "status": "completed", "conclusion": "failure", "html_url": "u"}]})})
+        self.assertEqual(forge.base_ci("main"), BaseCi(True, "u"))
+
+    def test_a_merge_is_pinned_to_the_head_and_the_branch_deleted(self):
+        forge, runner = self.forge({("gh", "api", "-X", "PUT"): (0, {"sha": SHA}), ("gh", "api", "-X", "DELETE"): (0, ""),
+                                    ("git", "branch", "-d"): (0, "")})
+        self.assertEqual(forge.merge(7, HEAD, "squash"), SHA)
+        put = next(c for c in runner.calls if "PUT" in c)
+        self.assertIn("merge_method=squash", put)
+        self.assertIn(f"sha={HEAD}", put)
+        self.assertEqual(forge.delete_branch("topic"), "branch deleted")
+
+    def test_only_world_failed_runs_are_re_run(self):
+        runs = [{"databaseId": 1, "status": "completed", "conclusion": "cancelled"},
+                {"databaseId": 2, "status": "completed", "conclusion": "failure"},
+                {"databaseId": 3, "status": "in_progress", "conclusion": ""}]
+        forge, runner = self.forge({("gh", "run", "list"): (0, runs), ("gh", "run", "rerun"): (0, "")})
+        self.assertTrue(forge.rerun_world_failures(HEAD))
+        self.assertEqual([c for c in runner.calls if "rerun" in c], [["gh", "run", "rerun", "1", "--failed"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

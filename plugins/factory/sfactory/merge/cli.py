@@ -1,0 +1,80 @@
+"""`factory pr gate <n>` and `factory pr land <n>`: may it land, and landing it. See docs/designs/merge-gate.md."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+from .. import config as config_mod
+from . import land as landing
+from .decide import render
+from .github import GitHubForge
+from .settings import policy
+
+DEFAULT_WAIT_MINUTES = 45  # a full CI run after bringing the branch current, plus queueing
+DEFAULT_WATCH_MINUTES = 30  # the deploy, after the merge
+
+
+def main(argv: list[str], repo: Path | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="factory pr", description=__doc__)
+    sub = ap.add_subparsers(dest="action", required=True)
+    gate = sub.add_parser("gate", help="the verdict for a pull request: MERGE, ASK, FIX or WAIT; with --wait-minutes, "
+                          "wait for MERGE (bringing the branch current, re-running what the world ended once)")
+    gate.add_argument("number", type=int)
+    gate.add_argument("--json", action="store_true")
+    gate.add_argument("--no-update", action="store_true", help="do not bring a behind branch current")
+    gate.add_argument("--wait-minutes", type=float, default=0)
+    merge = sub.add_parser("merge", help="merge a pull request the gate says MERGE for, pinned to its head")
+    merge.add_argument("number", type=int)
+    watch = sub.add_parser("watch", help="poll [merge] watch_deploy until a merged pull request's commit is live")
+    watch.add_argument("number", type=int)
+    watch.add_argument("--minutes", type=float, default=DEFAULT_WATCH_MINUTES)
+    land = sub.add_parser("land", help="gate --wait-minutes, merge and watch in one call")
+    land.add_argument("number", type=int)
+    land.add_argument("--wait-minutes", type=float, default=DEFAULT_WAIT_MINUTES)
+    land.add_argument("--watch-minutes", type=float, default=DEFAULT_WATCH_MINUTES)
+    land.add_argument("--no-watch", action="store_true")
+    for p in (gate, merge, land):
+        p.add_argument("--fixes-base", action="store_true", help="this PR repairs a red default branch")
+    for p in (gate, merge, watch, land):
+        p.add_argument("--repo", type=Path, default=repo or Path("."))
+    args = ap.parse_args(argv)
+    cfg = config_mod.load(args.repo.resolve())
+    pol = policy(cfg)
+    forge = GitHubForge(cfg.root, gate_check=cfg.ci.gate)
+    clock = landing.Clock()
+
+    def deploy(sha: str, minutes: float) -> int:
+        if not cfg.merge.watch_deploy:
+            print("DEPLOY: nothing to watch ([merge] watch_deploy names no command)")
+            return 0
+        return landing.watch(cfg.merge.watch_deploy, sha, clock, minutes * 60, print, str(cfg.root))
+
+    if args.action == "gate":
+        if args.wait_minutes:
+            code, g = landing.await_merge(forge, args.number, pol, clock, args.wait_minutes * 60, print, args.fixes_base)
+        else:
+            g = landing.gather(forge, args.number, pol, clock.now(), args.fixes_base)
+            if g.update and not args.no_update:
+                g = landing.bring_current(forge, g, cfg.default_branch)
+            print(json.dumps(asdict(g), default=str) if args.json else render(g))
+            code = 0 if g.verdict == "MERGE" else 1
+        return code
+    if args.action == "merge":
+        code, g = landing.await_merge(forge, args.number, pol, clock, 0, print, args.fixes_base)
+        return code or landing.merge_now(forge, g, cfg.merge.method)[0]
+    if args.action == "watch":
+        sha = forge.pull_request(args.number).merge_commit
+        if not sha:
+            print(f"DEPLOY: #{args.number} is not merged")
+            return 1
+        return deploy(sha, args.minutes)
+    return landing.land(forge, args.number, pol, clock, args.wait_minutes * 60, print, cfg.merge.method, args.fixes_base,
+                        None if args.no_watch else lambda sha: deploy(sha, args.watch_minutes))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

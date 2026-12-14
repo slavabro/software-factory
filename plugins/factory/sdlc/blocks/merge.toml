@@ -1,0 +1,6 @@
+kind = "script"
+name = "Merge the PR"
+does = "Merges the run's pull request when the gate says MERGE, pinned to the head it said it for: a push since fails it. The merge method is the project's (`[merge] method`). The merged branch is deleted. The step's `env` names the environment the merge deploys to."
+run = ["factory pr merge \"$(gh pr view --json number -q .number)\""]
+runs_in = ["session", "engine"]
+touches = "deploy"

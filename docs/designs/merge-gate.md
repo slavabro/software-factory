@@ -1,6 +1,6 @@
 # The merge gate: one owner of "may this land", for every project
 
-Status: proposed. Found landing the first ticket end to end: a project's own 775-line script decided *may this pull
+Status: built (slices 1 and 2: `sfactory/merge/`, `factory pr`, the blocks); slices 3 and 4 are a project's move. Found landing the first ticket end to end: a project's own 775-line script decided *may this pull
 request merge*, a second (900 lines) decided *was the red CI the code's or the runner's*, and a third watched the
 deploy. All three are the same three questions in every project, answered by a project's code: the factory's flow
 could not tell a cancelled runner from a failed test, so it sent a pull request back to be rebuilt. A rule a
@@ -29,6 +29,17 @@ watch_deploy = "make deploy-status"
 
 Everything else has the default above. Nothing here is a flow setting: *whether* a flow asks a person is the flow's
 (`asks`, `binds`, `requires`); *may it land* is the gate's, the same answer for a person at a terminal and a flow.
+
+## Steps, not a script
+
+Landing is not one thing a flow calls: it is a gate, a merge and a deploy watch, and a flow decides which it has, in
+what order, and what each does when it fails. So each is a command and a block (`factory pr gate --wait-minutes`,
+`merge`, `watch`; `factory:merge-gate`, `factory:merge`, `factory:watch-deploy`), and `factory:land-pr` is only the
+three in a row. Each step is then an ordinary step with the settings every step has: `requires` the decision to merge
+(and a decision `binds: head`, so a retry that changed the work asks again), `on_fail` (stop, continue, back to an
+earlier step), `transient_exits` and `transient_retries` for the world's failures (the gate exits 75 itself), `inputs`
+for how long to wait, `env` for what the merge deploys to. A flow that merges without a gate, or watches a deploy by a
+step of its own, changes steps, not code. A project's constants are `[merge]`; nothing here is a script to edit.
 
 ## Shape (modules.md)
 
