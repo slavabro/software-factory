@@ -8,7 +8,7 @@ supersede activity only for a step with a `topic_key`, then the child with `REQU
 the step doesn't know fails the step with a non-retryable `DecisionStatusError`."""
 
 from datetime import timedelta
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -50,17 +50,21 @@ async def _process_defaults(wf: ProcessWorkflowBase) -> Dict[str, Any]:
     """The decision defaults, fetched once per run (`wf.once`: in the run's `step_state`, never on a module)."""
 
     async def fetch() -> Dict[str, Any]:
-        return await workflow.execute_activity(
+        found: Dict[str, Any] = await workflow.execute_activity(
             PROCESS_DEFAULTS_ACTIVITY,
             start_to_close_timeout=PROCESS_DEFAULTS_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=DEFAULT_STEP_MAX_ATTEMPTS),
             result_type=dict,
         )
+        return found
 
-    return await wf.once(_DEFAULTS_KEY, fetch)
+    result: Dict[str, Any] = await wf.once(_DEFAULTS_KEY, fetch)
+    return result
 
 
-def make_decision_step(origin_for: Callable[[Dict[str, Any]], Optional[str]]):
+def make_decision_step(
+    origin_for: Callable[[Dict[str, Any]], Optional[str]],
+) -> Callable[[ProcessWorkflowBase, Dict[str, Any], StepContext], Awaitable[Dict[str, Any]]]:
     """The step function. `origin_for(metadata)` is the origin string a process's decisions carry when a step names none,
     read from the process's `metadata` (None when it says nothing): the one convention a product brings."""
 
@@ -105,7 +109,7 @@ def make_decision_step(origin_for: Callable[[Dict[str, Any]], Optional[str]]):
                 content = resolved_content
         else:  # Option B: build inline
             content_type = step.get("content_type", defaults.get("decision_content_type"))
-            content = DecisionContent(type=content_type, data=ctx.resolve(step.get("content_data", {})))
+            content = DecisionContent(type=content_type, data=ctx.resolve(step.get("content_data", {})))  # type: ignore[arg-type]
 
         timeout_days = step.get("timeout_days")
         completion_mode_str = step.get("completion_mode")

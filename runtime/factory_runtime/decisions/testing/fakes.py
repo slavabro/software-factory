@@ -127,8 +127,12 @@ class RecordingExecutor:
                                 "error": f"Unknown action type: {action.action_type}"})
                 continue
             ok = action.action_type not in self.fail
-            results.append({"action_id": str(action.id), "status": "applied" if ok else "failed",
-                            **({"result": {}} if ok else {"error": "refused"})})
+            entry: Dict[str, Any] = {"action_id": str(action.id), "status": "applied" if ok else "failed"}
+            if ok:
+                entry["result"] = {}
+            else:
+                entry["error"] = "refused"
+            results.append(entry)
         return {"processed": len(results), "results": results, **(self.changes or {})}
 
     async def after_external(self, action: Dict[str, Any], execution_result: Dict[str, Any]) -> Dict[str, Any]:
@@ -150,7 +154,7 @@ class StaticCatalog:
     def descriptive_params(self, action_type: str) -> frozenset[str]:
         return self.table.get(action_type, (frozenset(), None))[0]
 
-    def target_of(self, action_type: str, parameters: dict) -> Optional[str]:
+    def target_of(self, action_type: str, parameters: dict[str, Any]) -> Optional[str]:
         key = self.table.get(action_type, (frozenset(), None))[1]
         return str(parameters[key]) if key and key in parameters else None
 

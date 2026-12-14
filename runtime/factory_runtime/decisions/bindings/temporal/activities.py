@@ -199,7 +199,7 @@ class DecisionActivities:
         """All INTERNAL actions of a decision in one activity. SYNC on purpose: an operation's execute blocks, so the
         worker runs this on its activity_executor thread pool, never the event loop, and heartbeats keep flowing. The
         product's executor owns how (shared resources, per-action context, the change notice)."""
-        run = ExecutionRun(workflow_id=activity.info().workflow_id, origin=data.origin, heartbeat=activity.heartbeat)
+        run = ExecutionRun(workflow_id=activity.info().workflow_id or "", origin=data.origin, heartbeat=activity.heartbeat)
         return self._executor.run_internal(data.actions, run)
 
     @activity.defn(name="process_external_execution_activity")

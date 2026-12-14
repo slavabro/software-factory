@@ -261,7 +261,7 @@ class HumanDecisionCreate(BaseModel):
     model_config = ConfigDict(extra="allow")  # a product's own fields (a link to what it decides) reach its store
 
     @model_validator(mode="after")
-    def _born_pending_or_withheld(self):
+    def _born_pending_or_withheld(self) -> "HumanDecisionCreate":
         """Mirrors ck_human_decisions_withheld_names_refused."""
         if self.status not in (DecisionStatus.PENDING, DecisionStatus.WITHHELD):
             raise ValueError("a decision is created PENDING or WITHHELD")

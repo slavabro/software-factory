@@ -19,7 +19,7 @@ class ActionCatalog(Protocol):
     def descriptive_params(self, action_type: str) -> frozenset[str]:
         """The parameters that only describe an action (display text), ignored when comparing. Empty if unknown."""
 
-    def target_of(self, action_type: str, parameters: dict) -> Optional[str]:
+    def target_of(self, action_type: str, parameters: dict[str, Any]) -> Optional[str]:
         """What the action applies to, or None when it cannot say (an unknown action type)."""
 
     def may_be_withheld(self, origin: Optional[str]) -> bool:
@@ -62,7 +62,7 @@ def _target(action: DecisionAction, catalog: ActionCatalog) -> Optional[tuple[st
     return (action.action_type, target) if target else None
 
 
-def refusal_options(actions: Sequence[DecisionAction], subject: str, catalog: ActionCatalog) -> list[dict]:
+def refusal_options(actions: Sequence[DecisionAction], subject: str, catalog: ActionCatalog) -> list[dict[str, Any]]:
     """What the Reject panel offers, in order: exact (the default), matching (one action with a target), once.
     Empty for a decision without actions: a reject of it keeps nothing."""
     if not actions:
@@ -78,7 +78,7 @@ def refusal_options(actions: Sequence[DecisionAction], subject: str, catalog: Ac
 
 def offered_refusal(
     actions: Sequence[DecisionAction], subject: str, requested: Optional[str], catalog: ActionCatalog
-) -> Optional[dict]:
+) -> Optional[dict[str, Any]]:
     """The option a reject asking for `requested` gets: {scope, label}, or None when the decision does not offer it.
     No request, or `once`, is always offered (it keeps nothing). Chat's `decide` asks it; the reject route checks the
     decision view's `refusal_options`, built by `refusal_options` above — one offer either way."""

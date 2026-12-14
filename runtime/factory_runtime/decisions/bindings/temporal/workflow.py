@@ -446,7 +446,7 @@ class DecisionWorkflow:
         unknown = [str(i) for i in action_ids if not self._find_action(i)]
         if unknown:
             raise ValueError(f"Unknown action(s): {', '.join(unknown)}")
-        if not any(self._find_action(i).status == DecisionActionStatus.PENDING for i in action_ids):
+        if not any(self._find_action(i).status == DecisionActionStatus.PENDING for i in action_ids):  # type: ignore[union-attr]
             raise ValueError("None of the given actions is pending")
 
     # =========================================================================
@@ -579,7 +579,7 @@ class DecisionWorkflow:
             )
         if self._completion_mode != CompletionMode.FLEXIBLE:
             raise ApplicationError(
-                self._not_flexible_reason(self._completion_mode), non_retryable=True
+                self._not_flexible_reason(self._completion_mode), non_retryable=True  # type: ignore[arg-type]
             )
         if self._complete_received:  # a second complete() passed the validator during the wait
             raise ApplicationError(
@@ -740,7 +740,7 @@ class DecisionWorkflow:
                     for action, exec_data in pending
                 ]
             },
-            start_to_close_timeout=self._activity_timeout * len(pending),
+            start_to_close_timeout=self._activity_timeout * len(pending),  # type: ignore[arg-type, operator]
             heartbeat_timeout=self._activity_timeout,
             retry_policy=RetryPolicy(maximum_attempts=3),
             summary=f"Apply side effects for {len(pending)} executed actions",
@@ -919,7 +919,7 @@ class DecisionWorkflow:
                 batch_result = await workflow.execute_activity(
                     "execute_batch_internal_actions_activity",
                     InternalActionsBatchInput(actions=internal_actions, origin=self._input.origin),
-                    start_to_close_timeout=self._internal_action_timeout * len(internal_actions),
+                    start_to_close_timeout=self._internal_action_timeout * len(internal_actions),  # type: ignore[arg-type, operator]
                     heartbeat_timeout=self._internal_action_timeout,
                     retry_policy=RetryPolicy(maximum_attempts=3),
                     summary=f"Execute {len(internal_actions)} internal actions",
@@ -1039,8 +1039,8 @@ class DecisionWorkflow:
         return DecisionWorkflowResult(
             decision_id=workflow.info().workflow_id,
             status=self._status,
-            decided_at=self._decided_at,
-            executed_at=self._executed_at,
+            decided_at=self._decided_at,  # type: ignore[arg-type]
+            executed_at=self._executed_at,  # type: ignore[arg-type]
             execution_summary=execution_summary,
             user_comment=self._user_comment,
         )
