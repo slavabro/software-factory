@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import outputs, runlog, sdlc, sources, targets, templates
+from . import outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -295,9 +295,12 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
         cfg = config_mod.load(Path(run.root))
     except (config_mod.ConfigError, ValueError):  # a repo whose config cannot be read keeps the environment it had
         return env
-    if cfg.worktree_path:
-        env["PATH"] = cfg.run_path(Path(run.root), env.get("PATH", ""))
-    return env
+    return runenv.with_tools(cfg, Path(run.root), env)
+
+
+def step_env(run: runlog.Run, step: str, phase: str, attempt: int, given: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment a flow step's commands, actions and checks run in (the one `factory doctor` also uses)."""
+    return _env(run, step, phase, attempt, given)
 
 
 INPUT_NAME = sdlc.INPUT  # what the run was given (an action's inputs, an event's data): $FACTORY_DATA_<NAME>

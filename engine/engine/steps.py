@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from engine.factory import config, flow, runner
+from engine.factory import config, flow, runenv, runner
 from engine.models import RunPaths, StepInput
 
 NOT_OPTED_IN = "not opted in"
@@ -20,12 +20,8 @@ FINAL = {runner._NOT_OPTED_IN, runner._INVALID_CONFIG}
 
 def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
     """The environment a run's commands see: the caller's, scrubbed, plus the run's names (as `factory run` sets)."""
-    env = {k: v for k, v in os.environ.items() if k not in runner.SCRUB}
-    env.update(
-        REPO=str(cfg.root), WORKTREE=paths.worktree, FACTORY_RUN=run_name, FACTORY_BRANCH=paths.branch,
-        FACTORY_REPORT=runner.REPORT_REL, FACTORY_DEFAULT_BRANCH=cfg.default_branch,
-        **{flow.IN_FLOW: run_name},  # a flow step: its agent and its setup may neither answer nor act on production
-    )
+    env: dict[str, str] = runenv.start(cfg, Path(paths.worktree), run_name, paths.branch)
+    env[flow.IN_FLOW] = run_name  # a flow step: its agent and its setup may neither answer nor act on production
     return env
 
 
@@ -36,7 +32,16 @@ def prepare(inp: StepInput) -> tuple[int, str]:
     env = run_env(cfg, inp.paths, Path(inp.paths.worktree).name)
     with open(inp.paths.log, "a") as log:
         log.write(f"factory engine: run in {inp.paths.worktree}\n")
-        code, _ = runner.prepare_worktree(cfg, Path(inp.paths.worktree), inp.paths.branch, env, log, reuse=True, process=inp.process)
+        code, prepared = runner.prepare_worktree(cfg, Path(inp.paths.worktree), inp.paths.branch, env, log, reuse=True, process=inp.process)
+        if code == 0 and prepared is not None:
+            # Before any agent runs: can this environment execute what the flow itself runs? A tool the flow's steps call that
+            # the run cannot find is refused here, in one line, not found an hour in by the step that needs it.
+            problems = runenv.preflight(prepared, Path(inp.paths.worktree), env, inp.process or None)
+            if problems:
+                said = "the flow cannot run in this environment: " + "; ".join(problems[:3]) + (
+                    f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
+                log.write(f"factory engine: {said}\n")
+                return runner._SETUP_FAILED, said
     messages = {
         0: "",
         runner._NOT_OPTED_IN: f"{NOT_OPTED_IN}: no .factory.toml on {cfg.default_branch}",

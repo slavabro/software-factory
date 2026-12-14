@@ -89,6 +89,20 @@ def table(found: list[Probe], got: list[str]) -> tuple[str, int]:
     return "\n".join(lines), differ
 
 
+def probe_in(wcfg: config_mod.Config, tree: Path, folder: Path, env: dict[str, str], model: str = "haiku") -> tuple[str, int, str]:
+    """The probe in a prepared worktree: (the table, how many probes differ, a problem that stopped it, or "")."""
+    found = probes(wcfg, folder, Path.home())
+    commands = [wrap(p, i + 1, folder) for i, p in enumerate(found)]
+    invocation = runner.agent_invocation(wcfg, prompt(commands), tree, env, model, dirs=(str(folder),))
+    if invocation is None:
+        return "", 0, f"agent command {runner.agent_argv(wcfg, '')[0]!r} not found on PATH"
+    argv, run_env = invocation
+    done = subprocess.run(argv, cwd=tree, env=run_env, capture_output=True, text=True, timeout=900)
+    report, differ = table(found, [outcome(folder, i + 1) for i in range(len(found))])
+    problem = f"the agent exited {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}" if done.returncode else ""
+    return report, differ, problem
+
+
 def run(cfg: config_mod.Config, model: str = "haiku", keep: bool = False) -> int:
     """One probe session in a scratch worktree off the default branch; 0 when every probe came out as expected."""
     tmp = Path(tempfile.mkdtemp(prefix="factory-probe-"))
@@ -103,20 +117,14 @@ def run(cfg: config_mod.Config, model: str = "haiku", keep: bool = False) -> int
         return 1
     try:
         wcfg = config_mod.load(tree)
-        found = probes(wcfg, folder, Path.home())
-        commands = [wrap(p, i + 1, folder) for i, p in enumerate(found)]
-        invocation = runner.agent_invocation(wcfg, prompt(commands), tree, env, model, dirs=(str(folder),))
-        if invocation is None:
-            print(f"factory: agent command {runner.agent_argv(wcfg, '')[0]!r} not found on PATH")
-            return 1
-        argv, run_env = invocation
         print(f"isolation: {wcfg.agent_isolation}; probing with {model} in {tree}")
-        done = subprocess.run(argv, cwd=tree, env=run_env, capture_output=True, text=True, timeout=900)
-        report, differ = table(found, [outcome(folder, i + 1) for i in range(len(found))])
-        print(report)
-        print(f"{differ} of {len(found)} differ from what the config says" if differ else f"all {len(found)} as expected")
-        if done.returncode:
-            print(f"the agent exited {done.returncode}: {done.stderr.strip()[-300:] or done.stdout.strip()[-300:]}")
+        report, differ, problem = probe_in(wcfg, tree, folder, env, model)
+        if report:
+            print(report)
+            print(f"{differ} of {len(probes(wcfg, folder, Path.home()))} differ from what the config says" if differ else
+                  f"all {len(probes(wcfg, folder, Path.home()))} as expected")
+        if problem:
+            print(f"factory: {problem}")
             return 1
         return 1 if differ else 0
     finally:
