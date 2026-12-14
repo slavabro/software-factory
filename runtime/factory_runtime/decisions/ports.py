@@ -15,23 +15,28 @@ __all__ = ["ActionCatalog", "ActionExecutor", "DecisionStore"]
 
 class DecisionStore(Protocol):
     """Where decisions live. **A write is the atomic unit**: whatever else a product must change in the same transaction
-    (the docket following a decision, notes settled) it does inside these methods, in its adapter. Errors are the
+    (a record that follows the decision, notes settled) it does inside these methods, in its adapter. Errors are the
     module's: `DecisionNotFound`, `ReferenceNotFound`, `StateConflict` (core.errors)."""
 
     def create(self, data: HumanDecisionCreate) -> HumanDecision:
-        """Write a decision, idempotent on `data.workflow_id`: a second call returns the row that is there."""
+        """Write a decision, idempotent on `data.workflow_id`: a second call returns the row that is there, also when two
+        retried calls race (use the database's ON CONFLICT, or catch the unique violation and read). A `workflow_id` of
+        None is never a duplicate. A `withheld_by_id` that names nothing raises `ReferenceNotFound`; a kept refusal on
+        a decision that is not REJECTED, `StateConflict`."""
 
     def record(self, update: StatusRecord) -> None:
-        """Apply one status write in one transaction. Raises DecisionNotFound when `update.ref` names nothing."""
+        """Apply one status write in one transaction (it overwrites: see `StatusRecord`). Raises DecisionNotFound when
+        `update.ref` names nothing, StateConflict when it keeps a refusal on a decision that is not REJECTED."""
 
     def get(self, ref: str) -> Optional[HumanDecision]:
         """By uuid or workflow id."""
 
     def find(self, selection: DecisionFilter) -> List[HumanDecision]:
-        """Decisions matching every set field of the filter, oldest first."""
+        """Decisions matching every set field of the filter, oldest first, ties by id. No default limit."""
 
     def kept_refusals(self) -> List[HumanDecision]:
-        """Rejected decisions whose refusal is kept and not lifted, oldest first."""
+        """Rejected decisions whose refusal is kept and not lifted, by `decided_at` then id: `find_refusal` names the oldest
+        match. (Lifting a refusal is the product's business: no workflow reads it.)"""
 
 
 class ActionExecutor(Protocol):

@@ -1,6 +1,6 @@
 """The link a notification carries to one decision. Pure: workflow code calls it (a workflow cannot call a port).
 
-Byte-compatible with FamilyOffice's `inbox_href(decision_ref=…)`: the activity argument is recorded in history."""
+The link is an activity argument, recorded in history: its form is frozen."""
 
 from urllib.parse import urlencode
 

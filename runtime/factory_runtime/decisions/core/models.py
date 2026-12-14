@@ -1,19 +1,17 @@
 """The decision's models: what a person is asked, what they answered, and the states in between.
 
-Lifted from FamilyOffice's `common/models/decision_models.py`, byte-compatible: the same field names, defaults and JSON
-shapes, because recorded workflow histories and stored rows carry them (docs/designs/decisions-module.md §1). Standard
-library and pydantic only. What stays in a product: the origin vocabulary, `DecisionExecutionContext`, the views.
-
-Fields that name a product's domain (`lot_selection`, `specific_lot_ids`, `matter_id`, `memo`) are kept, as they are in
-every stored decision, and move to opaque `refs` in a later, additive change (§6).
-"""
+A product's own fields travel with them without the module naming them: the models that cross the workflow and the store
+allow extra fields (`extra="allow"`), kept as given through the workflow input, the store write and a recorded history.
+A product that wants them typed subclasses the model. Standard library and pydantic only."""
 
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 from datetime import datetime
 from uuid import UUID, uuid4
 from enum import Enum, StrEnum
+
+__all__ = ['AcknowledgmentContent', 'ActionsDecisionContent', 'ActionsStatusResponse', 'ApprovalSignal', 'BulkExecutionRecordSignal', 'BulkSkipSignal', 'ChooseOptionSignal', 'CompleteSignal', 'CompletionMode', 'DECISION_STATUSES', 'DECISION_STEP_OPTIONAL_KEYS', 'DECISION_STEP_REQUIRED_KEYS', 'DecisionAction', 'DecisionActionStatus', 'DecisionContent', 'DecisionOption', 'DecisionStatus', 'DecisionStatusResponse', 'DecisionStatusSpec', 'DecisionStepResult', 'DecisionWorkflowInput', 'DecisionWorkflowResult', 'ExecutionMode', 'ExecutionRecordSignal', 'HumanDecision', 'HumanDecisionCreate', 'InternalActionsBatchInput', 'OPEN_DECISION_STATUSES', 'RefusalCheckInput', 'RefusalScope', 'RejectionSignal', 'ReworkSignal', 'SignalHistoryEntry', 'SkipActionSignal', 'SupersedeSignal', 'SupersedeTopicInput', 'check_decision_step', 'generate_decision_workflow_id']
 
 
 
@@ -51,11 +49,11 @@ class DecisionStatus(str, Enum):
     NO_ACTION = "NO_ACTION"  # Nothing to decide — early return
     CANCELLED = "CANCELLED"  # Workflow cancelled before it reached a terminal status
     SUPERSEDED = "SUPERSEDED"  # Replaced by a newer proposal on its topic (`supersede`)
-    WITHHELD = "WITHHELD"  # Matched a refusal the principal kept; never raised (task 1.100a)
+    WITHHELD = "WITHHELD"  # Matched a refusal a person kept; never raised
 
 
 class RefusalScope(StrEnum):
-    """What a reject keeps (task 1.100a). ONCE keeps nothing and is never stored (the column stays NULL)."""
+    """What a reject keeps. ONCE keeps nothing and is never stored."""
 
     EXACT = "exact"
     MATCHING = "matching"
@@ -114,33 +112,27 @@ def check_decision_step(step: Dict[str, Any]) -> List[str]:
 # =============================================================================
 
 
-# =============================================================================
-# ORIGIN — who raised a decision (one codec: built and read only here)
-# =============================================================================
-
-
-
 class DecisionAction(BaseModel):
     """
     Generic action within a decision.
 
     Examples:
-        # Trade (external)
+        # Something a person does outside the system (external)
         DecisionAction(
-            action_type="sell",
+            action_type="send_payment",
             execution_mode=ExecutionMode.EXTERNAL,
-            target_type="investment",
+            target_type="account",
             target_id=UUID("..."),
-            parameters={"symbol": "AAPL", "quantity": 10},
+            parameters={"amount": 10},
         )
 
-        # Config change (internal)
+        # A change the system makes itself (internal)
         DecisionAction(
-            action_type="update_allocation",
+            action_type="update_setting",
             execution_mode=ExecutionMode.INTERNAL,
             target_type="config",
-            target_ref="allocations.equities",
-            parameters={"new_value": 0.55},
+            target_ref="limits.daily",
+            parameters={"new_value": 55},
         )
     """
 
@@ -167,11 +159,8 @@ class DecisionAction(BaseModel):
     error_message: Optional[str] = None
     skip_reason: Optional[str] = None
 
-    # Future: Tax lot tracking (for 2.12)
-    lot_selection: Optional[Literal["fifo", "lifo", "specific"]] = None
-    specific_lot_ids: Optional[List[UUID]] = None
-
-    model_config = ConfigDict(use_enum_values=True)
+    # A product's own fields on an action ride along (extra="allow"), typed in its subclass.
+    model_config = ConfigDict(use_enum_values=True, extra="allow")
 
 
 # =============================================================================
@@ -187,17 +176,6 @@ class InternalActionsBatchInput(BaseModel):
     origin: str
 
 
-
-
-class MemoRef(BaseModel):
-    """The versioned document a decision presents (decision content `memo`): its id, version and digest. Kept under
-    this name and these fields for byte-compatibility with stored decisions."""
-
-    memo_id: UUID
-    version: int
-    digest: str
-
-
 class DecisionContent(BaseModel):
     """
     Polymorphic content container.
@@ -211,8 +189,7 @@ class DecisionContent(BaseModel):
 
 
 class DecisionOption(BaseModel):
-    """One alternative the principal can switch to before approving: a view of a memo alternative that changes
-    something (common/memos/decision.memo_decision_content). `choose_option` swaps the decision's actions for its."""
+    """One alternative a person can switch to before approving. `choose_option` swaps the decision's actions for its."""
 
     key: str
     label: str
@@ -223,9 +200,9 @@ class ActionsDecisionContent(BaseModel):
     """
     Content for decisions with a list of actions.
 
-    A decision built from a memo carries `memo` (the version it presents) and its options are the memo's
-    alternatives that change something; `chosen_option` names the one whose actions are in `actions`. Decisions not
-    yet built from a memo (#306, #307, #308 move them) use `summary` and `metadata`.
+    `options` are alternatives a person may switch to before approving; `chosen_option` names the one whose actions are
+    in `actions`. A product's own fields (a reference to the document the decision presents, say) ride along
+    (extra="allow") and reach the stored content.
     """
 
     type: Literal["actions"] = "actions"
@@ -234,21 +211,12 @@ class ActionsDecisionContent(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     options: List[DecisionOption] = Field(default_factory=list)
     chosen_option: Optional[str] = None
-    memo: Optional[MemoRef] = None
+
+    model_config = ConfigDict(extra="allow")
 
     def to_decision_content(self) -> DecisionContent:
-        """Convert to generic DecisionContent for workflow input."""
-        return DecisionContent(
-            type=self.type,
-            data={
-                "actions": [a.model_dump(mode="json") for a in self.actions],
-                "summary": self.summary,
-                "metadata": self.metadata,
-                "options": [o.model_dump(mode="json") for o in self.options],
-                "chosen_option": self.chosen_option,
-                "memo": self.memo.model_dump(mode="json") if self.memo else None,
-            },
-        )
+        """Convert to generic DecisionContent for workflow input: every field but the type, extras included."""
+        return DecisionContent(type=self.type, data=self.model_dump(mode="json", exclude={"type"}))
 
 
 class AcknowledgmentContent(BaseModel):
@@ -278,9 +246,7 @@ class HumanDecisionCreate(BaseModel):
     subject: str
     content: DecisionContent
     insight: str
-    topic_key: Optional[str] = None  # one open proposal per topic (1.113c); None = no topic
-    # The docket matter it decides (1.121e: MatterWorkflow sets it); None: a decision not on the docket
-    matter_id: Optional[UUID] = None
+    topic_key: Optional[str] = None  # one open proposal per topic; None = no topic
     process_workflow_id: Optional[str] = (
         None  # the process run that raised it (None: started outside a workflow)
     )
@@ -292,6 +258,8 @@ class HumanDecisionCreate(BaseModel):
         None  # the rejected decision whose kept refusal withheld this one
     )
 
+    model_config = ConfigDict(extra="allow")  # a product's own fields (a link to what it decides) reach its store
+
     @model_validator(mode="after")
     def _born_pending_or_withheld(self):
         """Mirrors ck_human_decisions_withheld_names_refused."""
@@ -302,24 +270,6 @@ class HumanDecisionCreate(BaseModel):
         return self
 
 
-class HumanDecisionUpdate(BaseModel):
-    """Data for updating an existing decision record."""
-
-    status: Optional[str] = None
-    user_comment: Optional[str] = None
-    decided_at: Optional[datetime] = None
-    executed_at: Optional[datetime] = None
-    execution_data: Optional[Dict[str, Any]] = None
-    content: Optional[DecisionContent] = None  # For updating action statuses
-    # What a reject kept (task 1.100a) — written by the reject's status update only; ONCE is never stored
-    kept_refusal: Optional[Literal[RefusalScope.EXACT, RefusalScope.MATCHING]] = None
-
-
-# =============================================================================
-# PYDANTIC MODEL FOR DATABASE ENTITY
-# =============================================================================
-
-
 class HumanDecision(BaseModel):
     """Human-in-the-Loop decision item (Pydantic model for database entity)."""
 
@@ -327,7 +277,7 @@ class HumanDecision(BaseModel):
     workflow_id: Optional[str] = Field(None, description="Temporal workflow ID for deduplication")
     origin: str = Field(..., min_length=1, description="Who raised it (see describe_origin)")
     process_name: str = Field(..., min_length=1, description="The process that raised it")
-    subject: str = Field(..., min_length=1, description="What the principal is approving")
+    subject: str = Field(..., min_length=1, description="What the person is approving")
     content: DecisionContent = Field(..., description="Polymorphic decision content")
     insight: str = Field(..., min_length=1, description="Agent reasoning or summary")
     created_at: Optional[datetime] = Field(None, description="Decision creation timestamp")
@@ -344,11 +294,7 @@ class HumanDecision(BaseModel):
     process_workflow_id: Optional[str] = Field(
         None, description="Workflow id of the process run that raised it"
     )
-    matter_id: Optional[UUID] = Field(
-        default=None,
-        description="The docket matter this decision was raised on (1.121a); None for a decision outside the docket",
-    )
-    # Task 1.100a — a refusal kept on this (rejected) decision, its lift, and a withheld decision's refused one
+    # A refusal kept on this (rejected) decision, its lift, and a withheld decision's refused one
     kept_refusal: Optional[RefusalScope] = Field(None, description="What its reject kept")
     refusal_lifted_at: Optional[datetime] = Field(None, description="When its refusal was lifted")
     refusal_lifted_by: Optional[str] = Field(None, description="Who lifted its refusal (an origin)")
@@ -356,11 +302,11 @@ class HumanDecision(BaseModel):
         None, description="On a WITHHELD decision: the rejected decision that withheld it"
     )
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, extra="allow")
 
     @property
     def is_kept_refusal(self) -> bool:
-        """A refusal the office enforces now: kept on a reject and not lifted."""
+        """A refusal in force now: kept on a reject and not lifted."""
         return self.kept_refusal is not None and self.refusal_lifted_at is None
 
 
@@ -372,14 +318,14 @@ class HumanDecision(BaseModel):
 class DecisionWorkflowInput(BaseModel):
     """Input to start a DecisionWorkflow."""
 
-    origin: str = Field(..., description="Who raised it — built by department_origin() etc.")
+    origin: str = Field(..., description="Who raised it: a person, team or system, in the product's own convention")
     process_name: str = Field(
-        ..., min_length=1, description="The process that raised it ('Portfolio Rebalancing')"
+        ..., min_length=1, description="The process that raised it ('Quarterly Review')"
     )
     subject: str = Field(
         ...,
         min_length=1,
-        description="What the principal is approving, in words ('Rebalance the portfolio') — "
+        description="What the person is approving, in words ('Rotate the signing key') — "
         "the decision's title and the notification's 'For your approval: <subject>'",
     )
     content: DecisionContent
@@ -403,21 +349,16 @@ class DecisionWorkflowInput(BaseModel):
         description="Send decision notifications (pending, no-action). Set false to suppress.",
     )
 
-    # One open proposal per topic (1.113c): a decision step that sets it first supersedes every PENDING decision on
-    # the topic; a topic decision must be persisted (the row is the no-repeat gate's only view of it)
+    # One open proposal per topic: a decision step that sets it first supersedes every PENDING decision on
+    # the topic; a topic decision must be persisted (the row is a no-repeat check's only view of it)
     topic_key: Optional[str] = Field(
         default=None,
         description="Topic of this decision; at most one PENDING decision per topic stays open",
     )
 
-    # The docket matter it decides (1.121e: MatterWorkflow, its parent, sets it); None: not on the docket
-    matter_id: Optional[UUID] = None
-
-    # Future: Multi-department approval (for 2.7 CoS Mediator)
-    approval_chain_id: Optional[str] = None
-    required_approvers: Optional[List[str]] = None
-
-    model_config = ConfigDict(use_enum_values=True)
+    # A product's own fields (a link to what it decides, an approval chain) ride along (extra="allow"): the workflow
+    # keeps them as given, the persist activity hands them to the store, and a recorded history still builds.
+    model_config = ConfigDict(use_enum_values=True, extra="allow")
 
     def approval_title(self) -> str:
         """The pending-decision notification title: "For your approval: <what is approved>"."""
@@ -438,7 +379,7 @@ class DecisionWorkflowResult(BaseModel):
 
 
 class RefusalCheckInput(BaseModel):
-    """find_refusal_activity's input: who raised the proposal and what it would do (task 1.100a)."""
+    """find_refusal_activity's input: who raised the proposal and what it would do."""
 
     origin: str
     actions: List[DecisionAction]
@@ -457,11 +398,11 @@ class DecisionStatusSpec:
 
     step_outcome: DecisionStepOutcome  # what a YAML `decision` step reports when the child ends in this status
     open: bool = False  # not yet terminal: the topic's open proposal (at most one per topic)
-    awaiting_principal: bool = (
+    awaiting_person: bool = (
         False  # waiting for the verdict — the only status a newer proposal may supersede
     )
     declined: bool = (
-        False  # the principal said no: the gate's quiet period after a decline runs from decided_at
+        False  # a person said no: a gate's quiet period after a decline runs from decided_at
     )
 
 
@@ -469,7 +410,7 @@ class DecisionStatusSpec:
 # CANCELLED never come back from a finished DecisionWorkflow (a cancelled one re-raises); their step outcome reads
 # "rejected", as the step's old `.get(..., "rejected")` fallback did.
 DECISION_STATUSES: Dict[DecisionStatus, DecisionStatusSpec] = {
-    DecisionStatus.PENDING: DecisionStatusSpec("rejected", open=True, awaiting_principal=True),
+    DecisionStatus.PENDING: DecisionStatusSpec("rejected", open=True, awaiting_person=True),
     DecisionStatus.APPROVED: DecisionStatusSpec(
         "approved", open=True
     ),  # actions still being carried out
@@ -480,7 +421,7 @@ DECISION_STATUSES: Dict[DecisionStatus, DecisionStatusSpec] = {
     DecisionStatus.NO_ACTION: DecisionStatusSpec("no_action"),
     DecisionStatus.CANCELLED: DecisionStatusSpec("rejected"),
     DecisionStatus.SUPERSEDED: DecisionStatusSpec("superseded"),
-    # Declined on the principal's standing word: the gate's quiet period runs from its decided_at
+    # Declined on a person's standing word: the quiet period runs from its decided_at
     DecisionStatus.WITHHELD: DecisionStatusSpec("withheld", declined=True),
 }
 
@@ -518,7 +459,7 @@ class ApprovalSignal:
 
 @dataclass
 class RejectionSignal:
-    """Signal to reject a decision. `refusal`: what the office keeps from it (task 1.100a). Only the reject panel
+    """Signal to reject a decision. `refusal`: what is kept from it. Only the reject panel
     and a confirmed `decide` send a scope; every other caller keeps the default, which keeps nothing."""
 
     comment: Optional[str] = None
@@ -653,7 +594,7 @@ def generate_decision_workflow_id(
     Format: decision-{origin}-{process_name}-{unique_id}
 
     Args:
-        origin: The department/agent creating the decision
+        origin: Who is creating the decision (a person, team or system, in the product's own convention)
         process_name: Name of the process
         unique_id: Optional unique identifier (8-char UUID prefix if not provided)
 

@@ -8,6 +8,15 @@ production.
 
 ## 0. The shape of the work
 
+**The module is generic.** The factory is not aware of any product it manages, and neither is its runtime: nothing in
+`factory_runtime/decisions/` (code, comments, tests, fixtures) names a product or its domain. What a product brings, it
+brings through two open seams. *Fields*: the models that cross the workflow and the store allow extra fields
+(`extra="allow"`), kept as given through the input, an action, the content and the stored record, so a product's own
+link or reference rides along and a recorded history that carries one still builds; the product types them in a
+subclass. *Conventions*: the origin a process stands for (`origin_for(metadata)`), what an action is called and what it
+applies to (`ActionCatalog`), how a write happens (the store), how an action runs (the executor). The first adopter is
+named in this document as an example only.
+
 Two things are being done and they must not be mixed in one change:
 
 1. **The lift** (§1 to §6): move FamilyOffice's decision workflow into `factory_runtime.decisions`, **byte-compatible and
@@ -50,8 +59,8 @@ module's CI and in FamilyOffice's, and the six process goldens stay where they a
 
 ## 3. Core, ports, and what stays
 
-**Core** (`factory_runtime/decisions/core/`, standard library and pydantic only): the status spec table, `CompletionMode`,
-`ExecutionMode`, `DecisionAction`, `DecisionContent`, the signal payloads, the input and result models, the step shape
+**Core** (`factory_runtime/decisions/core/`, standard library and pydantic only, **naming no product's domain**): the status spec
+table, `CompletionMode`, `ExecutionMode`, `DecisionAction`, `DecisionContent`, the signal payloads, the input and result models, the step shape
 (`check_decision_step`), `generate_decision_workflow_id`, the notification link as a **pure function with a template**
 (the workflow cannot call a port), and the pure rules the workflow already has: the guard table (which update is legal in
 which status), `apply_verdict`, the completion predicates, and the **refusal matcher** (generic text canonicalisation;
@@ -77,9 +86,13 @@ exactly as today, and a `client` argument to the activities (a callable returnin
 fan-out, a binding argument, not a core port. **Not ports:** `Notifier` (a host activity called by name with today's
 payload), `Linker` (a pure core function), `OriginCodec` (the views' business, deferred), `RefusalPolicy` (split above).
 
-**Stays in FamilyOffice:** the docket (`matter_id`, `follow_decision`, `MatterWorkflow`), memos (`MemoRef`,
-`memo_decision_content`), operations and `DecisionExecutionContext`, the origin vocabulary and the views, the API routes
-(until §6, step 3e), the dashboard, the table and its migrations.
+**Stays in the product** (the first adopter's list, as the example): the record a decision follows (its `matter_id` and the
+code that moves a matter when a decision is written, in the store adapter's transaction), the document a decision presents
+(`memo`), its operations and the context they are handed, its origin vocabulary and views, its API routes (until §6, step
+3e), its dashboard, its table and migrations. Its typed fields are subclasses of the module's models: an action with
+`lot_selection`, a content with `memo`, an input with `matter_id`; the module's open `extra="allow"` carries them through
+the workflow, the persist activity (which hands every field the module does not know to the store, as extras) and a
+recorded history unchanged.
 
 **Package:**
 
@@ -123,8 +136,11 @@ No `fastapi/` and no store binding in slice 1: a product keeps its table; the en
 3. **Switch FamilyOffice**, branch by abstraction, each its own PR, each revertable alone, all behaviour-neutral:
    - 3a: seams inside FamilyOffice around the existing code (an adapter over `decision_data`, over the registry); no
      workflow change; replayed against the histories.
-   - 3b: the models (the core), `decision_models.py` becomes a shim; **the same field set**, `matter_id` and `memo` still
-     declared; the pin bumped in its own preparatory PR so tool drift is isolated.
+   - 3b: the models: the product's `decision_models.py` re-exports the module's and **subclasses** `DecisionAction`,
+     `ActionsDecisionContent`, `DecisionWorkflowInput` and `HumanDecision*` to add its typed fields (so its JSON is
+     byte-identical to what it records today, `matter_id: null` and `memo: null` included), and its `MemoRef` is the
+     one class its subclass uses; the status spec's flag `awaiting_principal` is `awaiting_person` in the module, renamed
+     at the product's call sites; the pin bumped in its own preparatory PR so tool drift is isolated.
    - 3c: the workflow and activities, registered by the same worker, with the module's passthrough in
      `WORKFLOW_PASSTHROUGH_MODULES`; `workflows/decisions/` keeps its import paths (lazy exports) and
      `workforce_tracker.py`, `definition.py` and the router stay untouched.
@@ -235,11 +251,19 @@ the human-step handoff, the inbox from the store (§7) · 7 the gate and the rol
 - Production waves expire; designs and merges do not.
 - Whether the human-step handoff (§7) may change `flow_wait` and `flow_answer` now or waits for slice 6 (recommended: waits).
 
+## Known issue, found while testing the lift (not changed by it)
+
+A cancel that reaches a decision at the instant its approval's status write is in flight wedges the run: the workflow task
+fails with `ACTIVITY_UNKNOWN` (Temporal's refusal when a cancel meets an activity scheduled in the same task) and the
+decision neither completes nor records `CANCELLED`. The code is the first adopter's production code, copied unchanged, so the
+defect is theirs today. The lift must stay behaviour-neutral, so it is fixed afterwards, behind `workflow.patched`, with a
+recorded history of the race. The module's test cancels after the approval has settled and says why.
+
 ## Review log
 
 Five reviewers, each a different lens. What changed because of them:
 - **Replay:** the goldens do not exercise the real workflow (§2); pin every name, split module-registered from host
-  activities (§1); the sandbox passthrough and empty package inits; the `refs` field moves to a later expand/contract;
+  activities (§1); the sandbox passthrough and empty package inits; a product's own fields ride as extras (`extra="allow"`) instead of named fields;
   the patch guard and command order are untouchable; a pure-core rewrite of `run()` is out of slice 1.
 - **Layering:** four ports (three, plus a value) instead of seven; the store write is one operation with a core error
   contract; sync ports; `ExecutionMode` to core; the matcher into core; no `Linker`/`OriginCodec`/`Notifier` ports; the

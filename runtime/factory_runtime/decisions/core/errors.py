@@ -7,7 +7,7 @@ class DecisionNotFound(LookupError):
 
 
 class ReferenceNotFound(LookupError):
-    """A thing the decision points at is gone (the refused decision, a matter): a retry cannot bring it back."""
+    """A thing the decision points at is gone (the refused decision, a record it links to): a retry cannot bring it back."""
 
 
 class StateConflict(RuntimeError):

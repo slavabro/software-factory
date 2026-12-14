@@ -1,6 +1,6 @@
 # factory_runtime/decisions/bindings/temporal/workflow.py
-# Lifted from FamilyOffice workflows/decisions/decision_workflow.py. The run loop and every handler are copied verbatim:
-# only the imports, the explicit names and the notification link changed (docs/designs/decisions-module.md §1, §3).
+# The run loop and every handler are frozen: a decision can wait for weeks and replays on whatever code runs when it
+# wakes (docs/designs/decisions-module.md §1, §3). Change nothing here that a recorded history would not replay.
 """
 DecisionWorkflow - Temporal workflow for human-in-the-loop decisions.
 
@@ -8,7 +8,7 @@ This workflow:
 1. Resolves host-side defaults through an activity (no `settings` reads here)
 2. Persists the decision to the database (for querying)
 3. Waits for a human verdict (approve / reject / rework) or expiry; while pending, the
-   principal may swap the actions for one of the decision's options (choose_option)
+   person may swap the actions for one of the decision's options (choose_option)
 4. On approval, executes INTERNAL actions via activities
 5. For EXTERNAL actions, optionally waits for execution to be recorded
 6. Completes when all actions are processed or the user marks it complete
@@ -84,7 +84,7 @@ _STATE_DESCRIPTIONS = {
     DecisionStatus.WITHHELD: "withheld (you declined this before)",
 }
 
-# The refusal check before the first persist (task 1.100a): a run started before it replays without it
+# The refusal check before the first persist: a run started before it replays without it
 REFUSAL_CHECK_PATCH = "decision-refusal-check"
 
 # Persisting the row: ~1 min of retries so a short DB blip does not throw away a plan and its review.
@@ -163,7 +163,7 @@ class DecisionWorkflow:
         # Audit trail
         self._signal_history: List[SignalHistoryEntry] = []
 
-        # Refusals (task 1.100a): the scope the landed reject kept; the refused decision that withheld this one
+        # Refusals: the scope the landed reject kept; the refused decision that withheld this one
         self._refusal: RefusalScope = RefusalScope.ONCE
         self._withheld_by_id: Optional[str] = None
 
@@ -183,7 +183,7 @@ class DecisionWorkflow:
                     "body": body,
                     # Names this decision, so the note is filed under its to-do, never as news
                     "link": decision_link(workflow.info().workflow_id),
-                    # A decision waits on the principal
+                    # A decision waits on a person
                     "severity": NEEDS_YOU,
                 },
                 start_to_close_timeout=timedelta(seconds=30),
@@ -226,7 +226,7 @@ class DecisionWorkflow:
 
     async def _run(self) -> Dict[str, Any]:
         # ── No-action guard ──
-        # Nothing to decide is not news: the NO_ACTION row is the record (1.104a).
+        # Nothing to decide is not news: the NO_ACTION row is the record.
         if self._input.content.type == "no_action":
             rationale = self._input.content.data.get("rationale", "Nothing to act on")
             workflow.logger.info(f"Decision has nothing to decide: {rationale}")
@@ -256,9 +256,9 @@ class DecisionWorkflow:
         )
         execution_timeout = timedelta(days=defaults["execution_timeout_days"])
 
-        # ── Withhold what the principal refused (task 1.100a) ──
+        # ── Withhold what a person refused ──
         # Only while no human message has landed: a verdict or chosen option before run() or during the check is
-        # the principal's and stands, so it is tested again after the await. `patched` is evaluated last, so a run
+        # the person's and stands, so it is tested again after the await. `patched` is evaluated last, so a run
         # with no actions or an early verdict writes no marker (replay-identical to before).
         if self._actions and not self._signal_history and workflow.patched(REFUSAL_CHECK_PATCH):
             refused = await workflow.execute_activity(
@@ -266,14 +266,14 @@ class DecisionWorkflow:
                 RefusalCheckInput(origin=self._input.origin, actions=self._actions),
                 start_to_close_timeout=self._activity_timeout,
                 retry_policy=_PERSIST_RETRY,  # its failure fails the decision: ride out a DB blip like the persist
-                summary="Check the principal's refusals",
+                summary="Check the person's refusals",
             )
             if refused and not self._signal_history:
                 self._status = DecisionStatus.WITHHELD
                 self._withheld_by_id = refused["id"]
                 self._decided_at = workflow.now().isoformat()
 
-        # Persist to database. Tolerated for a decision without a topic (the dashboard lists running decisions from
+        # Persist to database. Tolerated for a decision without a topic (a product's inbox lists running decisions from
         # Temporal). A topic decision's row is the no-repeat gate's only view of it, so failing to write it fails
         # this workflow — and the process step that started it — instead of leaving a proposal no check can see.
         try:
@@ -314,7 +314,7 @@ class DecisionWorkflow:
                 self._build_result()
             )  # never raised: no notification, no wait
 
-        # Notify principal of pending decision (gated on notify flag)
+        # Notify the person of a pending decision (gated on notify flag)
         await self._send_notification(self._input.approval_title(), self._input.insight or "")
 
         # Wait for a verdict (approve / reject / rework) or expiry. A chosen option is persisted as
@@ -912,7 +912,7 @@ class DecisionWorkflow:
             # EXTERNAL actions remain PENDING - wait for user
 
         # Batch-execute all INTERNAL actions in a single activity. The decision's origin travels with them
-        # (workflow state from the input: deterministic) so each action learns who raised it (task 1.113u).
+        # (workflow state from the input: deterministic) so each action learns who raised it.
         batch_result = None
         if internal_actions:
             try:
@@ -940,7 +940,7 @@ class DecisionWorkflow:
                 for action in internal_actions:
                     action.status = DecisionActionStatus.FAILED
                     action.error_message = str(e)
-        # What the applied actions changed (task 1.115d): the batch merged their notices; emitted after (never inside)
+        # What the applied actions changed: the batch merged their notices; emitted after (never inside)
         # the batch try, so a failed batch emits nothing and a failed emit never marks an applied action FAILED
         if batch_result is not None and batch_result.get("changed"):
             try:
@@ -1000,7 +1000,7 @@ class DecisionWorkflow:
                     "user_comment": self._user_comment,
                     "actions": [a.model_dump(mode="json") for a in self._actions],
                     "chosen_option": self._chosen_option,
-                    # What the reject kept (task 1.100a): only a REJECTED row with actions keeps a scope; never ONCE
+                    # What the reject kept: only a REJECTED row with actions keeps a scope; never ONCE
                     **(
                         {"kept_refusal": self._refusal.value}
                         if self._status == DecisionStatus.REJECTED

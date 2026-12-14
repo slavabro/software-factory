@@ -13,6 +13,8 @@ from factory_runtime.decisions.core import (
     DecisionFilter,
     DecisionNotFound,
     DecisionStatus,
+    ReferenceNotFound,
+    StateConflict,
     HumanDecisionCreate,
     RefusalScope,
     StatusRecord,
@@ -93,6 +95,51 @@ class StoreCases:
         row = self.store.create(new("decision-g", status=DecisionStatus.WITHHELD, withheld_by_id=refused.id,
                                     decided_at=datetime(2026, 1, 3, tzinfo=timezone.utc)))
         self.assertEqual(self.store.get(str(row.id)).status, "WITHHELD")
+
+
+    def test_a_status_write_overwrites_what_it_names_none_included(self):
+        self.store.create(new("decision-h"))
+        when = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        self.store.record(StatusRecord(ref="decision-h", status="APPROVED", user_comment="ok", decided_at=when,
+                                       actions=[{"id": "1"}]))
+        self.store.record(StatusRecord(ref="decision-h", status="EXECUTED", executed_at=when, actions=[{"id": "1", "s": "x"}]))
+        got = self.store.get("decision-h")
+        self.assertEqual((got.status, got.user_comment, got.decided_at, got.executed_at), ("EXECUTED", None, None, when))
+        self.assertEqual(got.execution_data, {"actions": [{"id": "1", "s": "x"}]})
+
+    def test_kept_refusals_come_oldest_decision_first(self):
+        for name, day in (("decision-i1", 5), ("decision-i2", 3)):
+            self.store.create(new(name))
+            self.store.record(StatusRecord(ref=name, status="REJECTED", decided_at=datetime(2026, 1, day, tzinfo=timezone.utc),
+                                           has_refusal=True, kept_refusal=RefusalScope.EXACT))
+        self.store.create(new("decision-i3"))
+        self.store.record(StatusRecord(ref="decision-i3", status="REJECTED"))  # rejected, nothing kept
+        self.assertEqual([r.workflow_id for r in self.store.kept_refusals()], ["decision-i2", "decision-i1"])
+
+    def test_a_refusal_is_kept_only_on_a_rejected_decision(self):
+        self.store.create(new("decision-j"))
+        with self.assertRaises(StateConflict):
+            self.store.record(StatusRecord(ref="decision-j", status="APPROVED", has_refusal=True,
+                                           kept_refusal=RefusalScope.EXACT))
+
+    def test_a_withheld_decision_must_name_a_refused_one_that_exists(self):
+        with self.assertRaises(ReferenceNotFound):
+            self.store.create(new("decision-k", status=DecisionStatus.WITHHELD, withheld_by_id=uuid4(),
+                                  decided_at=datetime(2026, 1, 3, tzinfo=timezone.utc)))
+
+    def test_what_the_store_returns_is_a_copy(self):
+        row = self.store.create(new("decision-l"))
+        self.store.record(StatusRecord(ref="decision-l", status="REJECTED"))
+        self.assertEqual(row.status, "PENDING")  # the earlier read does not change under a later write
+
+    def test_a_decision_with_no_workflow_id_is_never_a_duplicate(self):
+        one = self.store.create(new().model_copy(update={"workflow_id": None}))
+        two = self.store.create(new().model_copy(update={"workflow_id": None}))
+        self.assertNotEqual(one.id, two.id)
+
+    def test_a_limit_of_zero_is_none_not_unlimited(self):
+        self.store.create(new("decision-m"))
+        self.assertEqual(self.store.find(DecisionFilter(limit=0)), [])
 
 
 class _Unused(unittest.TestCase):  # keeps `unittest` imported for subclasses' convenience

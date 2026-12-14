@@ -1,12 +1,13 @@
-"""The decisions module (factory_runtime.decisions), lifted from FamilyOffice, byte-compatible.
+"""The decisions module (factory_runtime.decisions).
 
-The first group is the proof a running decision survives the move: every history recorded from FamilyOffice's own
+The first group is the proof a running decision survives the module: every history recorded from a product's own
 workflow replays on the module's, the names a history stores are pinned, and the notification link and the defaults keep
 their recorded shapes. The second runs the real workflow end to end against the in-memory ports. The third pins the
 core's matcher and the activities' contract with the ports."""
 
 import ast
 import asyncio
+import base64
 import inspect
 import json
 import unittest
@@ -15,8 +16,11 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from datetime import timedelta
+
 from temporalio import activity, workflow
-from temporalio.client import WorkflowHistory, WorkflowUpdateFailedError
+from temporalio.api.enums.v1 import EventType
+from temporalio.client import WorkflowFailureError, WorkflowHistory, WorkflowUpdateFailedError
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Replayer
 
@@ -37,6 +41,7 @@ from factory_runtime.decisions.core import (
     RefusalScope,
     RejectionSignal,
 )
+from factory_runtime.decisions.testing.executor_cases import ExecutorCases
 from factory_runtime.decisions.testing.fakes import InMemoryStore, RecordingExecutor, StaticCatalog
 from factory_runtime.decisions.testing.store_cases import StoreCases
 from factory_runtime.temporal import data_converter
@@ -47,7 +52,7 @@ HISTORIES = Path(__file__).parent / "fixtures" / "decisions"
 DEFAULTS = DecisionDefaults(timeout_days=7, completion_mode="auto", activity_timeout_seconds=30,
                             execution_timeout_days=7, internal_action_timeout_seconds=30)
 
-# The names a recorded history stores, as FamilyOffice's own pin test holds them (tests/temporal/test_decision_histories.py)
+# The names a recorded history stores
 UPDATES = {"approve", "choose_option", "complete", "record_execution", "record_execution_bulk", "reject", "rework",
            "skip_action", "skip_action_bulk", "supersede"}
 SIGNALS = {"approve", "complete", "record_execution", "record_execution_bulk", "reject", "rework", "skip_action",
@@ -70,7 +75,7 @@ class ReplayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(names), 21)
         self.assertIn("decision_pre_refusal_check.json", names)  # the marker-absent case
 
-    async def test_every_history_recorded_from_familyoffices_workflow_replays_on_the_modules(self):
+    async def test_every_history_recorded_from_a_products_workflow_replays_on_the_modules(self):
         for path in sorted(HISTORIES.glob("*.json")):
             with self.subTest(history=path.name):
                 await _replayer().replay_workflow(_load(path))
@@ -80,6 +85,79 @@ class ReplayTest(unittest.IsolatedAsyncioTestCase):
             warnings.simplefilter("always")
             await _replayer(import_policy=STRICT_IMPORT_POLICY).replay_workflow(_load(HISTORIES / "approve_approval_only.history.json"))
         self.assertEqual([str(w.message) for w in caught if "import" in str(w.message).lower()], [])
+
+
+# What the workflow schedules and with which options, as the recorded histories carry it: (start_to_close, heartbeat,
+# maximum_attempts, initial_interval, backoff) in seconds. The replayer compares command types and activity names, never
+# options, so a retry or timeout that changes would reach a decision already waiting without any replay failing.
+OPTIONS = {
+    "emit_changes_activity": (30, 0, 2, 1, 2.0),
+    "execute_batch_internal_actions_activity": (None, 30, 3, 1, 2.0),  # start_to_close is 30 s per action
+    "find_refusal_activity": (30, 0, 5, 2, 2.0),
+    "persist_decision_activity": (30, 0, 5, 2, 2.0),
+    "process_bulk_external_executions_activity": (60, 30, 3, 1, 2.0),
+    "process_external_execution_activity": (30, 0, 3, 1, 2.0),
+    "resolve_decision_defaults_activity": (10, 0, 3, 1, 2.0),
+    "send_notification_activity": (30, 0, 2, 5, 2.0),
+    "update_decision_status_activity": (30, 0, 3, 1, 2.0),
+}
+DAY, WEEK = 86400, 604800
+
+
+def scheduled(history) -> list[tuple[str, tuple]]:
+    """(activity name, options) of every activity a history scheduled."""
+    out = []
+    for e in history.events:
+        if e.event_type != EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
+            continue
+        a = e.activity_task_scheduled_event_attributes
+        r = a.retry_policy
+        out.append((a.activity_type.name, (a.start_to_close_timeout.ToTimedelta().total_seconds(),
+                                           a.heartbeat_timeout.ToTimedelta().total_seconds(), r.maximum_attempts,
+                                           r.initial_interval.ToTimedelta().total_seconds(), r.backoff_coefficient)))
+    return out
+
+
+def timers(history) -> list[float]:
+    return [e.timer_started_event_attributes.start_to_fire_timeout.ToTimedelta().total_seconds()
+            for e in history.events if e.event_type == EventType.EVENT_TYPE_TIMER_STARTED]
+
+
+def check_options(case: unittest.TestCase, history, label: str) -> None:
+    for name, (start, heartbeat, attempts, interval, backoff) in scheduled(history):
+        want = OPTIONS[name]
+        got = (None if want[0] is None else start, heartbeat, attempts, interval, backoff)
+        case.assertEqual(got, want, f"{label}: {name}")
+
+
+class OptionsTest(unittest.TestCase):
+    def test_the_recorded_histories_carry_exactly_the_frozen_options(self):
+        seen = set()
+        for path in sorted(HISTORIES.glob("*.json")):
+            history = _load(path)
+            check_options(self, history, path.name)
+            seen |= {name for name, _ in scheduled(history)}
+        self.assertEqual(seen, set(OPTIONS))  # every activity the table names appears in some history
+
+    def test_the_expiry_deadline_is_a_day_in_the_recorded_expiry_and_a_week_by_default(self):
+        self.assertEqual(timers(_load(HISTORIES / "expiry_timeout.history.json")), [DAY])
+        self.assertEqual(sorted(set(timers(_load(HISTORIES / "approve_external_record_execution.history.json")))), [DAY, WEEK])
+
+    def test_the_batch_is_a_plain_function_so_it_runs_on_the_thread_pool(self):
+        self.assertFalse(inspect.iscoroutinefunction(DecisionActivities.execute_batch_internal_actions))
+        for name in ("persist_decision", "update_decision_status", "find_refusal", "supersede_topic_decision",
+                     "process_external_execution", "process_bulk_external_executions", "resolve_decision_defaults"):
+            self.assertTrue(inspect.iscoroutinefunction(getattr(DecisionActivities, name)), name)
+
+    def test_a_recorded_input_builds_the_model_and_keeps_every_field_it_had(self):
+        for path in sorted(HISTORIES.glob("*.history.json")):
+            events = json.loads(path.read_text())["events"]
+            started = next(e for e in events if "workflowExecutionStartedEventAttributes" in e)
+            payload = started["workflowExecutionStartedEventAttributes"]["input"]["payloads"][0]
+            recorded = json.loads(base64.b64decode(payload["data"]))
+            built = DecisionWorkflowInput(**recorded).model_dump(mode="json")
+            for key, value in recorded.items():
+                self.assertEqual(built.get(key), value, f"{path.name}: {key} changed through the model")
 
 
 class NamesTest(unittest.TestCase):
@@ -134,13 +212,48 @@ class NamesTest(unittest.TestCase):
             self.assertTrue(payload["data"], path.name)  # decoded in the replay test; here: present
 
 
-class FamilyOfficeStatusesTest(unittest.TestCase):
+class ProductFieldsTest(unittest.TestCase):
+    """A product's own fields ride through the models without the module naming them."""
+
+    def test_an_action_keeps_a_field_the_module_does_not_know(self):
+        a = DecisionAction(action_type="x", target_type="t", extra_choice="first", custom={"a": 1})
+        self.assertEqual(a.model_dump(mode="json")["extra_choice"], "first")
+        self.assertEqual(DecisionAction(**a.model_dump(mode="json")).model_dump(mode="json")["custom"], {"a": 1})
+
+    def test_the_input_keeps_a_link_the_product_adds_and_the_store_receives_it(self):
+        link = str(uuid.uuid4())
+        given = DecisionWorkflowInput(origin="o", process_name="p", subject="s", insight="i",
+                                      content=DecisionContent(type="t", data={}), link_id=link, chain=["a"])
+        self.assertEqual(given.model_dump(mode="json")["link_id"], link)
+        self.assertEqual(given.model_dump(mode="json")["chain"], ["a"])
+
+    def test_actions_content_carries_extras_into_the_stored_content(self):
+        from factory_runtime.decisions.core import ActionsDecisionContent
+        content = ActionsDecisionContent(summary="s", reference={"id": "r", "version": 2}).to_decision_content()
+        self.assertEqual(content.data["reference"], {"id": "r", "version": 2})
+        self.assertEqual(set(content.data), {"actions", "summary", "metadata", "options", "chosen_option", "reference"})
+
+    def test_a_decision_record_keeps_a_field_the_product_adds(self):
+        row = HumanDecision(id=uuid.uuid4(), origin="o", process_name="p", subject="s", insight="i",
+                            content=DecisionContent(type="t", data={}), link="L")
+        self.assertEqual(row.model_extra, {"link": "L"})
+
+
+class StatusRecordTest(unittest.TestCase):
+    def test_a_refusal_that_keeps_nothing_is_never_stored(self):
+        from factory_runtime.decisions.core import StatusRecord
+        with self.assertRaises(ValueError):
+            StatusRecord(ref="x", status="REJECTED", has_refusal=True, kept_refusal=RefusalScope.ONCE)
+        StatusRecord(ref="x", status="REJECTED", has_refusal=True, kept_refusal=RefusalScope.EXACT)
+
+
+class StatusTableTest(unittest.TestCase):
     def test_the_status_table_is_complete_and_unchanged(self):
         self.assertEqual({s.value for s in core.DecisionStatus}, {
             "PENDING", "APPROVED", "REJECTED", "REWORK", "EXPIRED", "EXECUTED", "NO_ACTION", "CANCELLED",
             "SUPERSEDED", "WITHHELD"})
         self.assertEqual(set(core.DECISION_STATUSES), set(core.DecisionStatus))
-        self.assertEqual(core.DECISION_STATUSES[core.DecisionStatus.PENDING].awaiting_principal, True)
+        self.assertEqual(core.DECISION_STATUSES[core.DecisionStatus.PENDING].awaiting_person, True)
         self.assertEqual(core.DECISION_STATUSES[core.DecisionStatus.EXPIRED].step_outcome, "expired")
         self.assertFalse(core.DECISION_STATUSES[core.DecisionStatus.EXPIRED].open)
         self.assertEqual(core.OPEN_DECISION_STATUSES,
@@ -155,6 +268,11 @@ class FamilyOfficeStatusesTest(unittest.TestCase):
 class InMemoryStoreTest(StoreCases, unittest.TestCase):
     def make_store(self):
         return InMemoryStore()
+
+
+class RecordingExecutorTest(ExecutorCases, unittest.TestCase):
+    def make_executor(self, known):
+        return RecordingExecutor(fail={"test.fail"}, known=known)
 
 
 def action(kind="test.do", mode=ExecutionMode.APPROVAL_ONLY, **params) -> DecisionAction:
@@ -194,17 +312,24 @@ class EndToEndTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.worker.__aexit__, None, None, None)
 
     def start(self, actions=None, wid=None, **kw):
+        kw.setdefault("completion_mode", "auto")  # finishes at once on approval; "wait_all" waits for external actions
         content = DecisionContent(type="actions", data={"actions": [a.model_dump(mode="json") for a in actions or []]})
         payload = DecisionWorkflowInput(origin="tests", process_name="proc", subject="Do it", content=content,
-                                        insight="why", completion_mode="auto", **kw).model_dump(mode="json")
+                                        insight="why", **kw).model_dump(mode="json")
         return self.env.client.start_workflow("DecisionWorkflow", payload, id=wid or f"decision-{uuid.uuid4().hex[:8]}",
                                               task_queue=self.queue)
 
     async def pending(self, handle):
-        for _ in range(50):
-            if (await handle.query("get_status"))["status"] == "PENDING":
+        """Wait until the row is written and the decision waits for a person."""
+        for _ in range(500):
+            row = self.store.get(handle.id)
+            if row is not None and (await handle.query("get_status"))["status"] == "PENDING":
                 return
+            await asyncio.sleep(0.01)
         self.fail("never pending")
+
+    async def history(self, handle):
+        return await self.env.client.get_workflow_handle(handle.id).fetch_history()
 
     async def test_an_approval_ends_executed_and_every_write_lands_in_the_store(self):
         handle = await self.start([action()])
@@ -253,14 +378,77 @@ class EndToEndTest(unittest.IsolatedAsyncioTestCase):
         await third.execute_update("reject", RejectionSignal())
         await third.result()
 
-    async def test_a_second_verdict_after_the_first_is_refused(self):
-        handle = await self.start([action()])
+    async def test_a_second_verdict_after_the_first_is_refused_with_the_reason(self):
+        handle = await self.start([action("test.do", ExecutionMode.EXTERNAL)], completion_mode="wait_all")
+        await self.pending(handle)
+        await handle.execute_update("approve", ApprovalSignal())
+        with self.assertRaises(WorkflowUpdateFailedError) as caught:
+            await handle.execute_update("reject", RejectionSignal())
+        self.assertIn("already approved", str(caught.exception.cause))
+        await handle.cancel()
+
+    async def test_the_live_workflow_schedules_with_the_frozen_options(self):
+        handle = await self.start([action("test.do", ExecutionMode.INTERNAL), action("test.do", ExecutionMode.INTERNAL)],
+                                  timeout_days=1)
         await self.pending(handle)
         await handle.execute_update("approve", ApprovalSignal())
         await handle.result()
-        with self.assertRaises(Exception) as caught:
-            await handle.execute_update("reject", RejectionSignal())
-        self.assertIsInstance(caught.exception, (WorkflowUpdateFailedError, Exception))
+        history = await self.history(handle)
+        check_options(self, history, "live")
+        names = {n for n, _ in scheduled(history)}
+        self.assertTrue({"resolve_decision_defaults_activity", "find_refusal_activity", "persist_decision_activity",
+                         "send_notification_activity", "execute_batch_internal_actions_activity",
+                         "update_decision_status_activity"} <= names, names)
+        batch = next(o for n, o in scheduled(history) if n == "execute_batch_internal_actions_activity")
+        self.assertEqual(batch[0], 60)  # 30 s per internal action
+
+    async def test_a_reported_change_is_announced_after_the_batch_and_never_inside_it(self):
+        self.executor.changes = {"changed": True, "changes": {"kinds": ["x"]}}
+        handle = await self.start([action("test.do", ExecutionMode.INTERNAL)])
+        await self.pending(handle)
+        await handle.execute_update("approve", ApprovalSignal())
+        await handle.result()
+        order = [n for n, _ in scheduled(await self.history(handle))]
+        self.assertLess(order.index("execute_batch_internal_actions_activity"), order.index("emit_changes_activity"))
+
+    async def test_the_deadline_expires_a_pending_decision_after_the_days_it_was_given(self):
+        handle = await self.start([action()], timeout_days=1)
+        await self.pending(handle)
+        await self.env.sleep(timedelta(hours=23))
+        self.assertEqual((await handle.query("get_status"))["status"], "PENDING")
+        await self.env.sleep(timedelta(hours=2))
+        self.assertEqual((await handle.result())["status"], "EXPIRED")
+        self.assertEqual(self.store.get(handle.id).status, "EXPIRED")
+        self.assertEqual(timers(await self.history(handle))[0], DAY)
+
+    async def test_no_refusal_is_looked_for_when_there_is_nothing_to_refuse(self):
+        handle = await self.start([])
+        await self.pending(handle)
+        await handle.execute_update("approve", ApprovalSignal())
+        await handle.result()
+        self.assertNotIn("find_refusal_activity", [n for n, _ in scheduled(await self.history(handle))])
+
+    async def test_a_decision_with_notify_off_never_tells_anyone(self):
+        handle = await self.start([action()], notify=False)
+        await self.pending(handle)
+        await handle.execute_update("reject", RejectionSignal())
+        await handle.result()
+        self.assertEqual(self.notes, [])
+
+    async def test_a_cancelled_approved_decision_is_recorded_as_cancelled(self):
+        handle = await self.start([action("test.do", ExecutionMode.EXTERNAL)], completion_mode="wait_all")
+        await self.pending(handle)
+        await handle.execute_update("approve", ApprovalSignal())  # approved, now waiting for the external action
+        for _ in range(500):  # let the approval's status write settle: a cancel that lands while it is in flight wedges
+            if self.store.get(handle.id).status == "APPROVED":  # the run (a known issue, docs/designs/decisions-module.md)
+                break
+            await asyncio.sleep(0.01)
+        await handle.cancel()
+        with self.assertRaises(WorkflowFailureError):
+            await asyncio.wait_for(handle.result(), 30)
+        self.assertEqual(self.store.get(handle.id).status, "CANCELLED")
+        names = [EventType.Name(e.event_type) for e in (await self.history(handle)).events]  # the run is closed, not hanging
+        self.assertEqual(names[-1], "EVENT_TYPE_WORKFLOW_EXECUTION_CANCELED")
 
 
 class ActivityTest(unittest.IsolatedAsyncioTestCase):
@@ -296,7 +484,7 @@ class ActivityTest(unittest.IsolatedAsyncioTestCase):
                                 insight="i", status="REJECTED", kept_refusal=RefusalScope.EXACT)
         self.store.rows.append(refused)
         same = RefusalCheckInput(origin="tests", actions=[action()])
-        mine = RefusalCheckInput(origin="principal", actions=[action()])
+        mine = RefusalCheckInput(origin="approver", actions=[action()])
         self.assertEqual((await self.env.run(self.acts.find_refusal, same))["id"], str(refused.id))
         self.assertIsNone(await self.env.run(self.acts.find_refusal, mine))
 

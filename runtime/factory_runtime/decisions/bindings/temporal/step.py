@@ -1,6 +1,6 @@
 """The `decision` step: the human-in-the-loop gate, as a step type of the process engine (`factory_runtime.process`).
-Lifted from FamilyOffice's `workflows/interpreters/decision_step.py`; the one product convention it had, the origin a
-process's department stands for, is an argument (`make_decision_step`).
+The one product convention it needs, the origin a process stands for when a step names none, is an argument
+(`make_decision_step`).
 
 It starts `DecisionWorkflow` as a child and waits for the verdict: the defaults activity at most once per run (decision
 steps running at once in a parallel process share the one call) and only when a step leaves a defaulted key out, the
@@ -8,13 +8,13 @@ supersede activity only for a step with a `topic_key`, then the child with `REQU
 the step doesn't know fails the step with a non-retryable `DecisionStatusError`."""
 
 from datetime import timedelta
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
-from factory_runtime.process import DEFAULT_STEP_MAX_ATTEMPTS, ProcessWorkflowBase, StepContext
+from factory_runtime.process import DEFAULT_STEP_MAX_ATTEMPTS, ProcessWorkflowBase, StepContext, StepType
 
 # Pure Pydantic models: share the host's module objects instead of re-importing them in the sandbox on every load.
 with workflow.unsafe.imports_passed_through():
@@ -24,8 +24,11 @@ with workflow.unsafe.imports_passed_through():
         DecisionContent,
         DecisionStatus,
         DecisionStepResult,
+        DECISION_STEP_OPTIONAL_KEYS,
+        DECISION_STEP_REQUIRED_KEYS,
         DecisionWorkflowInput,
         SupersedeTopicInput,
+        check_decision_step,
         generate_decision_workflow_id,
     )
 
@@ -57,19 +60,18 @@ async def _process_defaults(wf: ProcessWorkflowBase) -> Dict[str, Any]:
     return await wf.once(_DEFAULTS_KEY, fetch)
 
 
-def make_decision_step(origin_of_department: Callable[[str], str]):
-    """The step function, for a product whose processes name a department (`metadata.department`) that raises the
-    decision: `origin_of_department("investment")` is the origin string that department's decisions carry."""
+def make_decision_step(origin_for: Callable[[Dict[str, Any]], Optional[str]]):
+    """The step function. `origin_for(metadata)` is the origin string a process's decisions carry when a step names none,
+    read from the process's `metadata` (None when it says nothing): the one convention a product brings."""
 
     async def decision_step(wf: ProcessWorkflowBase, step: Dict[str, Any], ctx: StepContext) -> Dict[str, Any]:
         """Start DecisionWorkflow for this step and return its DecisionStepResult (as JSON).
 
-        `subject` is required (what the person approves). Omitted `origin` is the process's `metadata.department`;
-        omitted `process_name` / `insight` / `content_type` (and `origin` with no department) come from the defaults
+        `subject` is required (what the person approves). Omitted `origin` is `origin_for(process metadata)`;
+        omitted `process_name` / `insight` / `content_type` (and `origin` when that says nothing) come from the defaults
         activity. The decision id uses `ctx.unique_id`, so each `for_each` iteration gets its own."""
-        process_department = (ctx.process_def.get("metadata") or {}).get("department")
         content_ref = step.get("content")
-        step_origin = step.get("origin") or (origin_of_department(process_department) if process_department else None)
+        step_origin = step.get("origin") or origin_for(ctx.process_def.get("metadata") or {})
         needs_defaults = (
             step_origin is None
             or any(step.get(key) is None for key in ("process_name", "insight"))
@@ -177,3 +179,15 @@ def make_decision_step(origin_of_department: Callable[[str], str]):
         return step_result.model_dump(mode="json")
 
     return decision_step
+
+
+def decision_step_type(origin_for: Callable[[Dict[str, Any]], Optional[str]]) -> StepType:
+    """The `decision` step type for a product's process engine: its shape (the keys a step must and may have, and the
+    check of their values) with `make_decision_step`'s function. Allowed inside `for_each`."""
+    return StepType(
+        make_decision_step(origin_for),
+        for_each=True,
+        required=DECISION_STEP_REQUIRED_KEYS,
+        optional=DECISION_STEP_OPTIONAL_KEYS,
+        check=check_decision_step,
+    )

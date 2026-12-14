@@ -1,13 +1,11 @@
-"""The decision workflow's activities, as one class that takes the ports. Lifted from FamilyOffice's
-`workflows/decisions/decision_activities.py`.
+"""The decision workflow's activities, as one class that takes the ports.
 
-Names are what a recorded history stores, so every method carries `@activity.defn(name=…)` with the name FamilyOffice
-has always registered; a bound method registers like the module-level function it replaces. Argument and result shapes
-are unchanged. A product builds one instance in its composition root and registers `activities()` with its worker.
+Names are what a recorded history stores, so every method carries `@activity.defn(name=…)` with a fixed name, and a
+decision already running keeps working across a module upgrade. Argument and result shapes are frozen. A product builds
+one instance in its composition root and registers `activities()` with its worker.
 
 Not here, because they are the product's and the workflow calls them by name (`HOST_ACTIVITIES`): the notification
-(`send_notification_activity`), the change notice (`emit_changes_activity`), and FamilyOffice's own
-`supersede_matter_decisions_activity` and `execute_internal_action_activity`."""
+(`send_notification_activity`) and the change notice (`emit_changes_activity`)."""
 
 import asyncio
 from dataclasses import asdict
@@ -27,6 +25,7 @@ from factory_runtime.decisions.core import (
     DecisionDefaults,
     DecisionFilter,
     DecisionNotFound,
+    DecisionWorkflowInput,
     DecisionStatus,
     ExecutionRun,
     HumanDecisionCreate,
@@ -100,7 +99,7 @@ class DecisionActivities:
             content=DecisionContent(**input_data["content"]),
             insight=input_data["insight"],
             topic_key=input_data.get("topic_key"),
-            matter_id=input_data.get("matter_id"),
+            **{k: v for k, v in input_data.items() if k not in DecisionWorkflowInput.model_fields},  # a product's own
             process_workflow_id=data.get("process_workflow_id"),
             status=DecisionStatus(data.get("status") or DecisionStatus.PENDING.value),
             decided_at=datetime.fromisoformat(data["decided_at"]) if data.get("decided_at") else None,
@@ -108,7 +107,7 @@ class DecisionActivities:
         )
         try:
             decision = await asyncio.to_thread(self._store.create, create_data)
-        except ReferenceNotFound as e:  # the refused decision or the matter is gone: a retry cannot bring it back
+        except ReferenceNotFound as e:  # the refused decision or a record it links to is gone: a retry cannot bring it back
             raise ApplicationError(
                 f"Decision not persisted: {e}", type="ReferencedEntityNotFoundError", non_retryable=True
             ) from e
@@ -162,14 +161,14 @@ class DecisionActivities:
         one, not just the newest: a double-open left by an earlier failed supersede heals here. A decision whose
         workflow closed (NOT_FOUND) or that was decided meanwhile (the validator refused) has nothing open to replace:
         skipped, which also makes a retried attempt harmless."""
-        awaiting = [s.value for s, spec in DECISION_STATUSES.items() if spec.awaiting_principal]
+        awaiting = [s.value for s, spec in DECISION_STATUSES.items() if spec.awaiting_person]
         pending = await asyncio.to_thread(
             self._store.find, DecisionFilter(statuses=awaiting, topic_key=data.topic_key)
         )
         client = await self._client()
         superseded: List[str] = []
         skipped: List[str] = []
-        for decision in pending:
+        for decision in reversed(pending):  # newest first, as the listing the workflow was written against gave
             if decision.workflow_id is None or decision.workflow_id == data.superseded_by:
                 skipped.append(str(decision.id))
                 continue

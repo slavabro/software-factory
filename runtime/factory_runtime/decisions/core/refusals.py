@@ -1,6 +1,6 @@
-"""When a proposal is the same thing the principal refused. Pure: no I/O, no LLM, no similarity.
+"""When a proposal is the same thing a person refused. Pure: no I/O, no LLM, no similarity.
 
-Lifted from FamilyOffice's `common/operations/refusals.py`. Callers pass the kept refusals and an `ActionCatalog`, the
+Callers pass the kept refusals and an `ActionCatalog`, the
 one thing a product knows: which parameters of an action only describe it, and what an action applies to. An action the
 catalog does not know compares every parameter and offers no "matching"."""
 

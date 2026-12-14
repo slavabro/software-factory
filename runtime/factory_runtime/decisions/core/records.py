@@ -1,6 +1,6 @@
 """What crosses the ports: the arguments of a store and an executor, and the defaults a run starts with.
 
-New in the module (FamilyOffice's DAL took these as loose arguments); no field of a recorded history is among them."""
+No field of a recorded history is among them."""
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -12,7 +12,11 @@ from .models import RefusalScope
 @dataclass(frozen=True)
 class StatusRecord:
     """One status write, whole. The store applies it in a single transaction, merging the live actions and the chosen
-    option into the decision's content itself (a read-modify-write across two sessions would race)."""
+    option into the decision's content itself (a read-modify-write across two sessions would race).
+
+    **It overwrites**: the comment, `decided_at` and `executed_at` take the values given, None included, and the
+    decision's `execution_data` becomes `{"actions": actions}`, as the first adopter's store has always written it (an
+    explicit None counts as set). An adapter that updates only the non-None fields diverges on real data."""
 
     ref: str  # a decision's uuid or its workflow id
     status: str
@@ -24,6 +28,12 @@ class StatusRecord:
     # What a reject kept: written only when the workflow sent it (`has_refusal`), so other updates leave it alone
     has_refusal: bool = False
     kept_refusal: Optional[RefusalScope] = None
+
+    def __post_init__(self) -> None:
+        # "once" keeps nothing and is never stored (the first adopter's store refused it too): a store that held
+        # it would withhold the same proposal for ever.
+        if self.kept_refusal is RefusalScope.ONCE:
+            raise ValueError("a refusal that keeps nothing (once) is never stored")
 
 
 @dataclass(frozen=True)
