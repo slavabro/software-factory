@@ -69,7 +69,7 @@ def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = Fa
             "filesystem": {"allowWrite": [*folders, *git_dirs(worktree), *box.write],
                            "denyWrite": rules,  # a Bash command cannot rewrite the rules; the Edit tool is refused below
                            "denyRead": [str(Path(p).expanduser()) for p in box.hide]},
-            "network": {"allowedDomains": [*box.domains, *box.extra_domains]},
+            "network": {"allowedDomains": [*box.domains, *box.extra_domains], "allowLocalBinding": box.local_binding},
         },
         "permissions": {"defaultMode": "dontAsk", "denyInsteadOfPrompting": True,
                         "deny": [rule for path in rules for rule in (f"Edit(/{path})", f"Edit(/{path}/**)")]},  # // = from the root
@@ -86,6 +86,7 @@ class Boundary:
     denied: tuple[str, ...]  # the deny rules, with the default branch filled in
     allowed: tuple[str, ...]  # the allow rules (a bare `Bash` allows every shell command not denied)
     default_branch: str
+    local_binding: bool = False  # the gate starts a test server on a local port
     workdir: str = ""  # the folder the agent runs in: always writable, whatever else is listed
     protected: tuple[str, ...] = ()  # the project's rules (absolute): not writable even inside the workdir
 
@@ -113,6 +114,9 @@ def _verify_claude(document: dict[str, Any], b: Boundary) -> list[str]:
             problems.append(f"sandbox.{label} allows {', '.join(extra)}, which the config does not")
         if missing:
             problems.append(f"sandbox.{label} lacks {', '.join(missing)}, which the config says")
+    if bool(net.get("allowLocalBinding", False)) != b.local_binding:
+        problems.append(f"sandbox.network.allowLocalBinding is {net.get('allowLocalBinding', False)!r}, the config says "
+                        f"{b.local_binding!r} (agent.sandbox.local_binding)")
     if unread := sorted(set(b.hidden) - set(files.get("denyRead", []))):
         problems.append(f"sandbox.filesystem.denyRead lacks {', '.join(unread)}: credentials the box must hide")
     if unguarded := sorted(set(b.protected) - set(files.get("denyWrite", []))):
@@ -131,6 +135,7 @@ def _weaken_claude(document: dict[str, Any], kind: str) -> dict[str, Any]:
         box.setdefault("filesystem", {}).setdefault("allowWrite", []).append("/")
     elif kind == "network_widened":
         box.setdefault("network", {}).setdefault("allowedDomains", []).append("*")
+        box["network"]["allowLocalBinding"] = True
     elif kind == "credentials_readable":
         box.setdefault("filesystem", {})["denyRead"] = []
     elif kind == "unconfined_fallback":

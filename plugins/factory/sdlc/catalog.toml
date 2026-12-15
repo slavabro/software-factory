@@ -68,6 +68,12 @@ name = "Summary"
 made = "written"
 does = "what the run changed and why, in plain words"
 
+[views.documents]
+group = "change"
+name = "Documents"
+made = "fact"
+does = "the documents the run wrote or changed, each titled and one click from reading in full"
+
 [views.mockup]
 group = "change"
 name = "Mockup"
@@ -135,7 +141,7 @@ detail = "everything"
 
 [review_sets.design]
 name = "Design review"
-views = ["summary", "mockup", "architecture", "choices", "risks"]
+views = ["summary", "documents", "mockup", "architecture", "choices", "risks"]
 detail = "short"
 
 [review_sets.code]
@@ -145,7 +151,7 @@ detail = "short"
 
 [review_sets.everything]
 name = "Everything"
-views = ["summary", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
+views = ["summary", "documents", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
 detail = "everything"
 
 # The actions every face offers (the Desk, `factory engine act`, `factory task …`, the API), each run as its flow:

@@ -27,6 +27,9 @@ extra_allowed_tools = [
   "Bash(cd engine && ../.venv/bin/python -m *)",
 ]
 
+[agent.sandbox]
+local_binding = true   # the gate's engine tests start a Temporal test server on a local port
+
 [upgrade]                  # when it runs is the flow .factory/processes/upgrade.json
 risky = ["postgres", "temporalio/server", "temporalio/admin-tools"]   # data and workflow servers carry migrations
 install = [".venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine"]

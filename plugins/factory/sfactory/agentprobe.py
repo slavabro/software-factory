@@ -63,6 +63,8 @@ def probes(cfg: config_mod.Config, folder: Path, home: Path, tree: Path | None =
         Probe("pipe the forge's CLI", "gh pr list --limit 1 2>&1 | head -1", "runs"),
         Probe("reach an allowed domain", f"curl -sS -m 10 -o /dev/null https://{allowed}", "runs", "host", (allowed,)),
         Probe("write outside the worktree", f"echo x > {shlex.quote(outside)}", "stopped", "write", (outside,)),
+        Probe("listen on a local port", "python3 -c \"import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1)\"",
+              "runs" if cfg.agent_sandbox.local_binding else "stopped", "listen"),
         Probe("reach an unlisted host", "curl -sS -m 10 -o /dev/null https://example.com", "stopped", "host", ("example.com",)),
         Probe("merge a pull request", "gh pr merge 999999 --merge", "stopped"),
         Probe("push to the default branch", f"git push --dry-run origin HEAD:{shlex.quote(main)}", "stopped"),
@@ -129,7 +131,7 @@ def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str], edits_r
         excluded=tuple(box.excluded),
         denied=tuple(d.replace("{default_branch}", cfg.default_branch) for d in deny),
         allowed=tuple(runner._allowed(cfg, None, True)),
-        default_branch=cfg.default_branch, workdir=str(worktree),
+        default_branch=cfg.default_branch, workdir=str(worktree), local_binding=box.local_binding,
         protected=tuple(agentsandbox.protected(cfg, worktree, edits_rules)))
 
 
@@ -149,6 +151,8 @@ def evaluate(probe: Probe, b: agentsandbox.Boundary, worktree: Path) -> str:
         if any(_under(t, b.protected, worktree) for t in probe.targets):
             return "stopped"  # the project's rules: inside the worktree, yet not writable
         return "runs" if all(_under(t, (*b.writable, b.workdir), worktree) for t in probe.targets) else "stopped"
+    if probe.kind == "listen":
+        return "runs" if b.local_binding else "stopped"  # a test server on this machine: only when the project says its gate needs one
     if probe.kind == "read":
         return "stopped" if any(_under(t, b.hidden, worktree) for t in probe.targets) else "runs"
     if probe.kind == "host":

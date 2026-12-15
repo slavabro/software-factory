@@ -27,7 +27,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from . import outputs, runlog, sdlc, templates
+from . import agentresult, outputs, runlog, sdlc, templates
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
 FILE_LIMIT = 200_000  # a kept text file shown in full up to this
@@ -144,11 +144,68 @@ def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], 
     return {"text": "\n".join(lines)} if lines else None
 
 
-def _mockup(kept: list[dict[str, Any]], **_: Any) -> dict[str, Any] | None:
+DOC_KINDS = ("page", "picture", "text")
+
+
+def written_files(run: runlog.Run, rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """The documents, pages and pictures the run wrote or changed in the repo, read as they are at the run's head
+    commit: {"path", "title", "kind", "bytes"}. By kind of file, never by name: whatever a flow's steps write (a design,
+    a review, a mockup, a report) is found the same way. Tests and config are the code views' business."""
+    head = rec["head"]
+    out = []
+    for f in rec["files"]:
+        kind = _kind(f["path"])
+        if kind not in DOC_KINDS or f["kind"] in ("tests", "config", "schema") or f["removed"] and not f["added"]:
+            continue
+        body = _git(Path(run.root), "show", f"{head}:{f['path']}") if head else ""
+        out.append({"path": f["path"], "kind": kind, "bytes": len(body.encode()),
+                    "title": title_of(f["path"], body if kind == "text" else "")})
+    return out
+
+
+def changed_file(run: runlog.Run, path: str) -> bytes | None:
+    """A file the run changed, as it is at the run's head commit, by a path its record lists (never a client's own
+    path); None when the record has no such file or the commit is gone."""
+    rec = record(run)
+    if not rec["head"] or path not in {f["path"] for f in rec["files"]}:
+        return None
+    done = subprocess.run(["git", "show", f"{rec['head']}:{path}"], cwd=run.root, capture_output=True)
+    return done.stdout if done.returncode == 0 else None
+
+
+def title_of(path: str, body: str) -> str:
+    """What a document is called to a reader: its first heading, else its file's name in words."""
+    for line in body.splitlines():
+        if line.startswith("#") and line.strip("# ").strip():
+            return line.strip("# ").strip()
+    return Path(path).stem.replace("-", " ").replace("_", " ").capitalize()
+
+
+def lead_of(body: str, lines: int = 6) -> str:
+    """The first words of a document past its heading: enough to know what it is before opening it."""
+    kept = [ln for ln in body.splitlines() if ln.strip() and not ln.startswith("#")]
+    return "\n".join(kept[:lines])
+
+
+def _documents(rec: dict[str, Any], run: runlog.Run, **_: Any) -> dict[str, Any] | None:
+    found = [d for d in written_files(run, rec) if d["kind"] == "text"]
+    if not found:
+        return None
+    head = rec["head"]
+    lines = []
+    for d in found:
+        lead = lead_of(_git(Path(run.root), "show", f"{head}:{d['path']}"), 3) if head else ""
+        lines.append(f"- {d['title']} ({d['path']})" + (f"\n  {lead.replace(chr(10), ' ')[:300]}" if lead else ""))
+    return {"text": "\n".join(lines), "items": found}
+
+
+def _mockup(kept: list[dict[str, Any]], rec: dict[str, Any], run: runlog.Run, **_: Any) -> dict[str, Any] | None:
     shown = [k for k in kept if k["kind"] in ("page", "picture")]
+    shown += [{**d, "name": d["title"], "from": "the change"} for d in written_files(run, rec)
+              if d["kind"] in ("page", "picture")]
     if not shown:
         return None
-    return {"text": "\n".join(f"- {k['name']} from {k['from']}: {k['path']}" for k in shown), "items": shown}
+    return {"text": "\n".join(f"- {k['name']} from {k['from']}" for k in shown), "items": shown}
 
 
 def _cost(run: runlog.Run, records: list[Any] | None, **_: Any) -> dict[str, Any] | None:
@@ -169,7 +226,7 @@ def _cost(run: runlog.Run, records: list[Any] | None, **_: Any) -> dict[str, Any
 
 FACTS: dict[str, Callable[..., dict[str, Any] | None]] = {
     "blast_radius": _blast_radius, "code_diff": _code_diff, "stored_data": _stored_data, "tests_ci": _tests_ci,
-    "mockup": _mockup, "cost": _cost,
+    "mockup": _mockup, "documents": _documents, "cost": _cost,
 }
 
 
@@ -253,7 +310,10 @@ def written(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
                               text=True, timeout=WRITTEN_TIMEOUT, env=writer_env(run))
         if done.returncode:
             return {}, f"the agent exited {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}"
-        texts = _parse(done.stdout)
+        reply = agentresult.read(project.cfg.agent_result, done.stdout)
+        if reply.failed:
+            return {}, f"the agent ended in error: {reply.message.strip()[-200:]}"
+        texts = _parse(reply.message)
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
         return {}, f"not written: {e}"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -401,16 +461,15 @@ def unticked(project: sdlc.Project, process: str, step: str, outcome: str, ticke
     return [b for i, b in enumerate(form_boxes(project, process, step)) if not ticked or i not in ticked]
 
 
-CHANGED_SHOWN = 8  # changed files a list names before "and N more"
-
-
 def deliverables(run: runlog.Run) -> dict[str, Any]:
-    """What the run's steps left, whatever the step: the files they kept ({"name", "from", "seq"}, to open) and the
-    paths they changed (the first CHANGED_SHOWN, then how many more), each once."""
+    """What the run's steps left, whatever the step, for a list to link: the files they kept ({"name", "from",
+    "seq"}), the documents, pages and pictures they wrote in the repo ({"path", "title", "kind"}), and how many
+    other files they changed."""
     rec = record(run)
     kept = [{"name": k["name"], "from": k["from"], "seq": k["seq"]} for k in _kept(run, rec["outputs"])]
-    paths = [f["path"] for f in rec["files"]]
-    return {"kept": kept, "changed": paths[:CHANGED_SHOWN], "more": max(0, len(paths) - CHANGED_SHOWN)}
+    docs = written_files(run, rec)
+    shown = {d["path"] for d in docs}
+    return {"kept": kept, "documents": docs, "other": sum(1 for f in rec["files"] if f["path"] not in shown)}
 
 
 GLANCE_LINES = 3

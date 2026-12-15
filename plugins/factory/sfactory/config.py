@@ -77,6 +77,9 @@ class Sandbox:
     # macOS: lets `gh ... | jq` (gh left inside the box by the pipe) verify TLS through the system's trust service, which
     # the box otherwise blocks. The service is a narrow channel data could leave by; false closes it and breaks piped gh.
     tls_service: bool = True
+    # a gate that starts a test server on this machine (a database, a workflow engine's test server) binds a local port; the box
+    # refuses that unless the project says its gate needs it. Local only: no host beyond `domains` is reachable by it.
+    local_binding: bool = False
     hide: list[str] = field(default_factory=lambda: list(SANDBOX_HIDDEN))  # unreadable inside the box (`~` = the home folder)
 
 
@@ -342,7 +345,7 @@ def _check(raw: dict, path: Path) -> None:
     _check_efficiency(raw.get("efficiency", {}), path)
 
 
-SANDBOX_KEYS = {"format", "domains", "extra_domains", "write", "excluded", "hide", "tls_service"}
+SANDBOX_KEYS = {"format", "domains", "extra_domains", "write", "excluded", "hide", "tls_service", "local_binding"}
 
 
 def _sandbox(raw: object, path: Path) -> Sandbox:
@@ -360,6 +363,9 @@ def _sandbox(raw: object, path: Path) -> Sandbox:
     if not isinstance(raw.get("tls_service", True), bool):
         raise ConfigError(f"{path}: agent.sandbox.tls_service must be true or false")
     box.tls_service = bool(raw.get("tls_service", box.tls_service))
+    if not isinstance(raw.get("local_binding", False), bool):
+        raise ConfigError(f"{path}: agent.sandbox.local_binding must be true or false")
+    box.local_binding = bool(raw.get("local_binding", box.local_binding))
     for key in ("domains", "extra_domains", "write", "excluded", "hide"):
         value = raw.get(key, getattr(box, key))
         if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
