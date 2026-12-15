@@ -124,6 +124,20 @@ Mandatory sections, in this order:
 - If the design changes what a person sees, write `mockup.html` next to it, following
   [references/mockup-spec.md](references/mockup-spec.md). Otherwise skip it.
 
+## Capability specs (when the repo has them)
+
+Applies only when the project has a specs folder: `factory config` shows `[specs] dir` and that folder exists. When it
+does not, do nothing about specs and do not mention them in your output.
+
+- Read `<specs dir>/<capability>.md` for each capability the task touches, before you write the design.
+- Add a `## Capability changes` section after Constraints & Verification. Per capability: `ADDED <slug>` and
+  `MODIFIED <slug>` with the full new SHALL/MUST sentence and the tests that prove it (they appear in the Testing
+  Approach too); `REMOVED <slug>` with why. A slug is the requirement's `##` heading in the spec.
+- This section replaces the behavioural part of Acceptance Criteria: keep there only what is not a promise
+  (a file exists, a migration ran).
+- In `REVIEW.md` add the "Promises that change" section from the template: the same sentences in plain words, so the
+  approver approves promises, not code.
+
 ## 8. Finish
 
 1. Check every design section is in the design file and follows the format; fix what does not.

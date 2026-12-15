@@ -81,6 +81,9 @@ PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
 PRODUCTION = "production"  # the resource a production block touches: no other block may name it
 PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from"})
 PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "runs_in", "triggers", "limits"})
+# A factory block or flow that was renamed keeps its old id here for a release, so a project's flow that names it still runs and
+# `check` says what to change: {"factory:old-id": "factory:new-id"}. Step ids and block ids of the shipped flows are a contract.
+BLOCK_ALIASES: dict[str, str] = {}
 NEEDS_UNSET = "set in .factory.toml"  # how a block's unmet need reads: a flow the factory ships is not refused for it by `check`
 PATCH_KEYS = frozenset({"set", "skip", "insert"})  # a patch flow: change a step, drop a step, add a step to a shipped flow
 ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs", "by_department"})
@@ -499,7 +502,11 @@ def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str) -> tuple[
             problems.append(f"{label}: patch.set names step `{step_id}`, which {label.split(' ')[0]}'s base does not have"
                             if at is None else f"{label}: patch.set.{step_id} is a table of settings")
             continue
-        at[0][at[1]].update(changes)
+        for key, value in changes.items():  # null removes the key: the block's or the catalog's default applies again
+            if value is None:
+                at[0][at[1]].pop(key, None)
+            else:
+                at[0][at[1]][key] = value
     for step_id in patch.get("skip") or []:
         at = find(step_id)
         if at is None:
@@ -517,6 +524,71 @@ def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str) -> tuple[
         else:
             at[0].insert(at[1] + (1 if "after" in ins else 0), copy.deepcopy(ins["step"]))
     return out, problems
+
+
+def base_flow(project: "Project", ref: str) -> dict[str, Any] | None:
+    """The flow a patch extends, whole: `factory:<id>` is a shipped one, any other id a flow of the project (as resolved)."""
+    if ref.startswith("factory:"):
+        path = starters().get(ref.removeprefix("factory:"))
+        data, _ = _json(path) if path else (None, [])
+        return data if isinstance(data, dict) else None
+    got = project.processes.get(ref)
+    return got if isinstance(got, dict) else None
+
+
+PATCH_TOP = ("name", "description", "department", "runs_in", "triggers", "limits")
+
+
+def diff_to_patch(base: dict[str, Any], changed: dict[str, Any]) -> dict[str, Any]:
+    """The patch flow (its top-level overrides and `patch`) that turns `base` into `changed`: the steps changed, dropped and
+    added. SdlcError when it cannot be said so (steps put in another order): that flow is a copy, `factory sdlc detach`."""
+    top = {k: changed[k] for k in PATCH_TOP if k in changed and changed[k] != base.get(k)}
+    old, new = base.get("steps", []), changed.get("steps", [])
+    old_ids, new_ids = [s["id"] for s in old], [s["id"] for s in new]
+    kept = [i for i in new_ids if i in old_ids]
+    if kept != [i for i in old_ids if i in new_ids]:
+        raise SdlcError("the steps are in another order than the shipped flow's: a flow of its own order is a copy "
+                        "(`factory sdlc detach`), not a patch")
+    before, after = {s["id"]: s for s in old}, {s["id"]: s for s in new}
+    patch: dict[str, Any] = {}
+    setting: dict[str, Any] = {}
+    for i in kept:
+        diff = {k: v for k, v in after[i].items() if before[i].get(k) != v}
+        diff |= {k: None for k in before[i] if k not in after[i]}
+        if diff:
+            setting[i] = diff
+    if setting:
+        patch["set"] = setting
+    if skip := [i for i in old_ids if i not in new_ids]:
+        patch["skip"] = skip
+    insert = []
+    for n, step in enumerate(new):
+        if step["id"] not in before:
+            anchor = {"after": new[n - 1]["id"]} if n else {"before": new[n + 1]["id"]}
+            insert.append({**anchor, "step": step})
+    if insert:
+        patch["insert"] = insert
+    return {**top, **({"patch": patch} if patch else {})}
+
+
+def write_patch_flow(project: "Project", pid: str, base_ref: str, changed: dict[str, Any]) -> Path:
+    """Write flow `pid` as a patch of `base_ref` that yields `changed` (validated by applying it back): a change to a shipped
+    flow is a patch, never a fork."""
+    base = base_flow(project, base_ref)
+    if base is None:
+        raise SdlcError(f"{pid}: its base `{base_ref}` is not a flow")
+    raw = {"extends": base_ref, **diff_to_patch(base, changed)}
+    again, problems = apply_patch(base, raw, pid)
+    if problems or again != changed:
+        raise SdlcError(f"{pid}: that change cannot be written as a patch of `{base_ref}`" + (f" ({'; '.join(problems)})" if problems else ""))
+    folder = project.dir / "processes"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{pid}.json"
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f".{pid}.", suffix=".json")
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(raw, indent=2) + "\n")
+    os.replace(tmp, target)
+    return target
 
 
 def resolve_patch_flows(processes: dict[str, Any], paths: dict[str, Path], report: "Report") -> dict[str, str]:
@@ -585,6 +657,10 @@ def load(cfg: Config) -> Project:
     report.errors += problems
     blocks.update(skill_blocks(cfg))
     blocks.update(own)
+    for old, new in BLOCK_ALIASES.items():
+        if old not in blocks and new in blocks:
+            blocks[old] = blocks[new]
+            report.warnings.append(f"block `{old}` was renamed `{new}`: change the flows that name it")
     replaced: dict[str, str] = {}
     for old, new in cfg.sdlc.replace.items():  # explicit and checked: a same-named skill of the repo replaces nothing
         if old not in blocks or new not in blocks:
@@ -1434,9 +1510,14 @@ def main(argv: list[str], cfg: Config) -> int:
     ra.add_argument("outcome")
     ra.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     sub.add_parser("starters", help="the factory's ready-made flows")
-    np = sub.add_parser("new", help="start a flow from a starter")
+    np = sub.add_parser("new", help="start a flow from a starter: a copy (--from), or a patch that keeps following it (--extends)")
     np.add_argument("process")
-    np.add_argument("--from", dest="starter", required=True)
+    source = np.add_mutually_exclusive_group(required=True)
+    source.add_argument("--from", dest="starter", help="copy a starter: the flow is then yours, and `check` says when the factory's moves on")
+    source.add_argument("--extends", help="a flow that patches a shipped one (`factory:<id>`) or another flow of the project: "
+                        "change a step or add or drop one with `factory sdlc set`, and every fix of the base still reaches it")
+    dp = sub.add_parser("detach", help="turn a flow that extends another into a copy of what it is today")
+    dp.add_argument("process")
     tp = sub.add_parser("templates", help="every document template: the factory's, overridden here, or the project's")
     tp.add_argument("--json", action="store_true")
     t1 = sub.add_parser("template", help="one document template: show it, or override the factory's here")
@@ -1526,6 +1607,34 @@ def main(argv: list[str], cfg: Config) -> int:
         return 0
     if args.action in ("templates", "template", "sources"):
         return _templates_main(args, cfg, project)
+    if args.action == "detach":
+        base = project.patched.get(args.process) or (f"factory:{args.process}" if args.process in project.factory_flows else "")
+        if not base:
+            print(f"`{args.process}` is a flow of its own: nothing to detach from", file=sys.stderr)
+            return 1
+        data = dict(project.processes[args.process])
+        if base.startswith("factory:") and base.removeprefix("factory:") in starters():
+            data["copied_from"] = f"{base.removeprefix('factory:')}@{file_hash(starters()[base.removeprefix('factory:')])}"
+        try:
+            print(f"wrote {write_process(project, args.process, data)}")
+        except SdlcError as e:
+            print(e, file=sys.stderr)
+            return 1
+        return 0
+    if args.action == "new" and args.extends:
+        base = base_flow(project, args.extends)
+        if base is None:
+            print(f"`{args.extends}` is not a flow (factory:<id> or a flow of this project)", file=sys.stderr)
+            return 1
+        if args.process in project.processes and args.process not in project.factory_flows:
+            print(f"process `{args.process}` already exists", file=sys.stderr)
+            return 1
+        try:
+            print(f"wrote {write_patch_flow(project, args.process, args.extends, base)}")
+        except SdlcError as e:
+            print(e, file=sys.stderr)
+            return 1
+        return 0
     if args.action == "new":
         found = starters()
         if args.starter not in found:

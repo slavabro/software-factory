@@ -34,7 +34,8 @@ def make_repo(agent_script: str, extra_toml: str = "",
     for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
         git("config", key, value, cwd=repo)
     (repo / ".factory.toml").write_text(
-        f'\n[agent]\n{agent_toml}' if agent_toml else f'\n[agent]\ncommand = ["sh", "-c", {agent_script!r}]\n{extra_toml}'
+        '\n[verify]\ncommands = ["true"]\n' + (  # a flow that verifies needs the project to say how: stated, not assumed
+        f'\n[agent]\n{agent_toml}' if agent_toml else f'\n[agent]\ncommand = ["sh", "-c", {agent_script!r}]\n{extra_toml}')
     )
     (repo / ".factory/processes").mkdir(parents=True)
     (repo / ".factory/processes/qa.json").write_text(json.dumps(QA_FLOW, indent=2))

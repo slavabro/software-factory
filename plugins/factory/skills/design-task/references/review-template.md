@@ -6,6 +6,8 @@ why. It sits next to `design.md` in the task's design folder (the folder `factor
 ## Format rules
 
 - Bullets, not paragraphs. Plain language, as to a smart colleague who has not read the design.
+- Promises that change are bullets, one per ADDED, MODIFIED or REMOVED requirement, in the person's words, with no slugs
+  and no test names: the approver approves promises, not code.
 - No tables, no code blocks, no checklists, no test lists: those live in `design.md`.
 - No bold around code paths (it renders as literal asterisks on some viewers): a path in backticks as a bullet, its
   description indented on the next line.
@@ -43,6 +45,15 @@ One sentence: the capability this adds or the problem it fixes.
   Change function_name() to ... Because...
 
 Totals: N new, M modified
+
+## Promises That Change
+
+> Only for repos with a specs folder (`factory config` shows `[specs] dir`, and the folder exists); leave this
+> section out otherwise, and when no promise changes.
+
+- Added: the new promise in plain words.
+- Changed: the promise as it will read, and what it said before.
+- Removed: the promise that goes, and why.
 
 ## Key Decisions
 

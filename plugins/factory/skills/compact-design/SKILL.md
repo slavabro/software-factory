@@ -53,6 +53,7 @@ line `- [ ] question. Recommended: answer, because reason.`, and go on. Interact
 | Testing Approach table | what tests to write |
 | Implementation Checklist | the ordered work |
 | Acceptance Criteria | the check at the end |
+| Capability changes (only when the design has it) | the promises the build must change in `specs/` |
 | Open Questions: unresolved `- [ ]` only | blockers the build must handle |
 
 **Remove:**

@@ -72,6 +72,18 @@ every point where this skill would ask someone, add the question under `## Open 
 parent overview whose sub-task designs are left to review, and a finding that needs a decision. Interactive runs
 (`FACTORY_RUN` unset) may ask.
 
+## Capability specs (when the repo has them)
+
+Applies only when the project has a specs folder: `factory config` shows `[specs] dir` and that folder exists. When it
+does not, do nothing about specs and do not mention them in your output.
+
+- Every `ADDED` and `MODIFIED` requirement in `## Capability changes` has a proving test in the design's Testing
+  Approach, and the sentence is one SHALL/MUST promise.
+- A `REMOVED` requirement says why, and no test it alone proved is left behind.
+- No spec sentence restates a rule that a `CLAUDE.md` file owns: the spec states behaviour, the rule stays in its
+  owner. The architect lens checks the same in design mode.
+- The `REVIEW.md` "Promises that change" section matches the design's section.
+
 ## 4. Coherence pass (you, in this context)
 
 Re-read the whole design and make it consistent end to end:

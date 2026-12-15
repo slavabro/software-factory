@@ -1242,7 +1242,12 @@ def preview(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[dict[st
 def apply(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[Path, list[Done]]:
     """`preview`'s result, written through sdlc's one writer. (file, what changed)"""
     changed, done = preview(project, pid, ops)
-    path = sdlc.write_process(project, pid, changed)
+    base = project.patched.get(pid) or (f"factory:{pid}" if pid in project.factory_flows else "")
+    try:
+        # a flow that extends another, or one the factory ships, changes by a patch: a fork would freeze it at today's version
+        path = sdlc.write_patch_flow(project, pid, base, changed) if base else sdlc.write_process(project, pid, changed)
+    except sdlc.SdlcError as e:
+        raise FlowError(str(e)) from None
     project.processes[pid] = changed
     return path, done
 

@@ -84,6 +84,15 @@ that live elsewhere: that is how skills drift.
 **Architecture and test docs.** Read the docs the project keeps for them (the guidance names them; otherwise find
 them under `docs/`) for anything the change made untrue.
 
+## Capability specs (when the repo has them)
+
+Applies only when the project has a specs folder: `factory config` shows `[specs] dir` and that folder exists. When it
+does not, do nothing about specs and do not mention them in your output.
+
+- A behaviour sentence that a spec now owns leaves the directory `CLAUDE.md` files, replaced by a link to the spec.
+  Conventions, boundaries and "never do X" rules stay where they are.
+- A spec lists in `owners:` the directories whose `CLAUDE.md` links it: keep the two in step.
+
 ## 3. Apply
 
 For each target: read the current file; make the smallest precise edit; match its style and indentation; add one row to

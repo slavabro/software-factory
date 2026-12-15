@@ -134,9 +134,9 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             wid = await ops.run_flow(self.client, self.settings, str(self.repo), "qa")
             handle = self.client.get_workflow_handle(wid)
             result = await asyncio.wait_for(handle.result(), timeout=60)
-            # the spend switch holds only agent sessions (D-22): this flow is one script step, so it runs (and its
-            # check fails: the fixture's repo has nothing to verify)
-            self.assertEqual(result["state"], "failed", result)
+            # the spend switch holds only agent sessions (D-22): this flow is one script step, so it runs (and passes:
+            # the fixture states `true` as its gate)
+            self.assertEqual(result["state"], "ok", result)
             desc = await handle.describe()
             info = desc.raw_description.workflow_execution_info.versioning_info
             self.assertEqual(info.behavior, VersioningBehavior.PINNED.value)

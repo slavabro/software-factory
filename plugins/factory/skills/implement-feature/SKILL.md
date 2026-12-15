@@ -65,6 +65,16 @@ open questions.
 - Run only what is safe in this worktree: if a command needs a shared resource that parallel worktrees would fight over,
   the repo's CLAUDE.md says so; follow it.
 
+## Capability specs (when the repo has them)
+
+Applies only when the project has a specs folder: `factory config` shows `[specs] dir` and that folder exists. When it
+does not, do nothing about specs and do not mention them in your output.
+
+- Edit the spec files under the specs folder in the same change as the code and the tests, as the design's
+  `## Capability changes` says: add, change or remove the requirement in place.
+- There is no archive step and no delta file: the spec file is the only copy.
+- Run `factory spec check` with the repo's gate, and fix what it reports before you report the build complete.
+
 ## 6. Check the acceptance criteria
 
 Go through each one and verify it by a test or by reading the code. Note any you cannot verify, and why.

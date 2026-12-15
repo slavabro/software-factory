@@ -85,6 +85,16 @@ major is real and worth fixing but can merge; minor is a nit or an improvement.
 A lens that returns no `Looked at:` line, or findings off the contract, is re-asked once; if it still fails, record the
 lens as "returned no usable answer" in the block. A silent lens is not a clean one.
 
+## Capability specs (when the repo has them)
+
+Applies only when the project has a specs folder: `factory config` shows `[specs] dir` and that folder exists. When it
+does not, do nothing about specs and do not mention them in your output.
+
+- Add to the architect lens's prompt: a diff that changes what a test cited by a `Proven by:` list in the specs
+  folder asserts must update that requirement in the same diff, or say why it need not. Otherwise it is a finding.
+- Raise it yourself at gate time too: find the specs that cite a changed test file, and report any that the diff
+  leaves unchanged, as a major finding with the requirement's slug.
+
 ## 6. Consolidate (mechanical, no judgment)
 
 1. Parse every lens's findings. Merge those with the same place and the same problem: keep the highest severity and

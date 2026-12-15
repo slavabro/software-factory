@@ -67,5 +67,9 @@ Use a file and line (`path:line`) for code, a section heading for a design. Word
   where a registry belongs, not a framework where a function does?
 - **Build right, no later refactor.** Flag a shape that will need a rewrite to reach the direction the project's
   docs state (its vision and roadmap). Do not ask for machinery for a scale the project does not have.
+- **Capability specs (when the repo has them:** `factory config` shows `[specs] dir` and the folder exists; otherwise
+  skip this and do not mention specs**).** In a design: no spec sentence in `## Capability changes` restates a rule
+  that a `CLAUDE.md` file owns. In code: a diff that changes what a test cited by `specs/` asserts must update that
+  requirement or say why not; report it otherwise.
 - **In a design:** are the Files table, the technical design and the checklist consistent about where things go?
   In code: does the diff keep the dependency direction the rules set?

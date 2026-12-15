@@ -26,7 +26,13 @@ factory sdlc blocks [--json]             # every block the project can use
 factory sdlc block REF [--json]          # one block's card: what it does, where it runs, what it needs, where used
 factory sdlc show PROCESS [--json]       # a process with each step's settings resolved, and where each came from
 factory sdlc starters                    # the factory's ready-made flows
-factory sdlc new PROCESS --from STARTER  # copy a starter into <dir>/processes/ (validated; never overwrites)
+factory sdlc new PROCESS --from STARTER  # copy a starter into <dir>/processes/ (validated; never overwrites; records copied_from)
+factory sdlc new PROCESS --extends factory:ID   # a flow that patches a shipped one and keeps following it
+factory sdlc detach PROCESS              # turn a patch flow into a copy of what it is today
+factory lenses --changed|--design FILE [--base B] [--json]   # which reviewers a diff or a design calls for, and why
+factory task design-path KEY             # where the task's design lives (tasks.toml `designs`): the file, or the one to write
+factory pr hold|release [N]              # the merge gate's hold label (`[merge] hold_label`) on or off a pull request
+factory skillcheck . --strict            # lint the repo's skills, commands, subagents and CLAUDE.md files
 factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
@@ -142,6 +148,34 @@ extra_models = []                # model aliases beyond the catalog's
 extra_events = []                # event names this repo's sources deliver, beyond the catalog's
 ```
 
+### A project makes a shipped flow its own (docs/designs/delivery-flow.md)
+
+The factory ships flows to every project (`plugins/factory/sdlc/flows/`: the doctor, the delivery flow, ...). A project changes
+one in four ways, from the smallest, and none of them is a fork that stops following the factory:
+
+| To | Write | Where |
+|---|---|---|
+| add its own rules to a stage | a guidance file: `<dir>/guidance/<skill>.md` is appended to the stage's prompt, **read from the default branch** | the repo |
+| change one step, add one, or drop one | a patch flow: `{"extends": "factory:feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["compact"], "insert": [{"after": "docs", "step": {…}}]}}`, made by `factory sdlc new ID --extends factory:ID` and kept by `factory sdlc set` (a change to a shipped flow is always written as a patch). A `null` in `set` removes a setting. A patch that names a step the base lacks fails `check`: step and block ids of shipped flows are a contract, and a rename keeps its old id as an alias for a release | `<dir>/processes/ID.json` |
+| run its own block where the factory's runs | `[sdlc] replace = { "factory:design-task" = "skill:my-design" }`: explicit, same kind, checked, listed on the block's card and by `check`. A skill that only has the same name as a factory skill replaces nothing | `.factory.toml` |
+| a flow of another shape | `factory sdlc new ID --from STARTER`: a copy that records `copied_from: <id>@<hash>`; `check` warns when the factory's has moved on. `factory sdlc detach ID` turns a patch into such a copy | `<dir>/processes/ID.json` |
+
+**A run cannot change what judges it.** The agent's own config (its fence, the lenses, the replacements) is read from the
+default branch, never the branch it works on; and the project's rules (its skills folders, `.factory.toml`, the SDLC folder)
+are not writable by an agent step, in the Edit tool and in the shell, except by a block that declares `edits_rules = true`
+(`sync-docs`, `skills-review`: keeping skills true to the code is their job). The agent check (`factory agent check`)
+proves the settings say so; a change to those paths is never docs-only to the merge gate.
+
+**A run refuses to start for a need the project has not stated**: a block's `needs` (`verify`, `ci.gate`, ...) are checked at
+start, named by step, so a project without `[verify] commands` is told so before the first agent runs and not by a failed
+step an hour in. A fallback the code has is not the project's word: `verify` counts only when the file states it. `check`
+does not fail a project for a flow it never started.
+
+**Which flow a task starts**: the project's `actions.toml` binding for its kind, its `*`, then the **department's** default
+from the catalog (`[actions."task.start"] by_department`: `engineering` runs `feature-delivery`), then the action's `flow`.
+The kinds are the project's words (`tasks.toml [[kinds]] department`), the departments the factory's, so a project whose
+features are Engineering's needs no line of config.
+
 ## The catalog
 
 The vocabularies every other layer uses. Only what an executor runs is here: a key nothing reads is unknown.
@@ -153,6 +187,7 @@ The vocabularies every other layer uses. Only what an executor runs is here: a k
 | `executors` | where a process may run: `session`, `engine` |
 | `human_outcomes` | a human step's exits |
 | `trust_after`, `max_retries`, `chain_depth` | defaults and limits |
+| `unattended` | one standing note the engine adds to every agent step it runs: nobody is there to answer, so a question goes under *Open Questions* with a recommended answer |
 | `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production": `production` only the factory's production blocks may touch), the events the factory delivers |
 | `[defaults.<kind>]` | settings a step takes when neither it nor its block sets them |
 | `[actions.<id>]` | what every face offers, each run as a flow: `name`, `does`, `on` (a target), `flow` (its default), `needs` (a capability of the port: the tracker's, the deploy record's), `inputs` |
@@ -523,6 +558,11 @@ then changes like any flow of its own:
 | `release-notes` | Write the notes (Fill a template `release-notes`, from merged PRs and commits since the last tag) → Check the notes (back once) → Approve the notes (Document review, notes.md in full) → Add to the changelog (`CHANGELOG.md`, at the top) → Open the PR → Publish the release (once merged; the tag is the run's data `tag`) |
 | `architecture-doc` | Write the architecture doc (Fill a template `architecture`, from the repo map, into `docs/architecture.md` and kept) → Check the doc (back once) → Approve the doc → Open the PR |
 | `upgrade` · `efficiency` · `skills-review` | the factory's own capabilities, as flows |
+
+Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `feature-delivery` (start → design →
+design review → compact → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
+held → name the task → **you approve the merge** → release → merge gate → merge → watch; its stage skills, reviewers and
+hold are the factory's, a project adds guidance and `[[lens]]`), `incident`, `review`, `task-apply`, `move-tasks`.
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
 

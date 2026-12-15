@@ -228,6 +228,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             log = "\n".join(self.prompts())  # the agent's argv: the prompt (on lines), then the model
             self.assertIn("/write-plan\n\nStarted by demo.loop: pr 12\n", log)  # what started it
             self.assertIn("/write-plan\n\nStarted by demo.loop\n", log)  # a chained run: no data to give
+            self.assertIn("Nobody is here to answer", log)  # the engine's one standing note to every agent step it runs
 
     async def test_the_spend_switch_off_holds_a_run_at_its_agent_step_until_it_is_on(self):
         self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = false\n')

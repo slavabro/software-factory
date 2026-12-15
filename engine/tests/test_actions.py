@@ -46,6 +46,8 @@ FLOWS = {
                 "triggers": [{"manual": True, "on": "environment"}]},
     "probe": {"name": "Probe", "runs_in": ["engine"], "steps": [{"id": "look", "block": "repo:look"}],
               "triggers": [{"manual": True, "on": "environment"}]},
+    "proven": {"name": "Proven", "runs_in": ["engine"], "steps": [{"id": "gate", "block": "factory:verify"}],
+               "triggers": [{"manual": True}]},
 }
 ACTIONS = {  # environment actions, beside the catalog's own
     "env.restart": {"name": "Restart", "does": "restarts it", "on": "environment", "flow": "restart",
@@ -54,6 +56,7 @@ ACTIONS = {  # environment actions, beside the catalog's own
                    "needs": "request"},
     "env.probe": {"name": "Probe", "does": "looks at it", "on": "environment", "flow": "probe"},
     "proj.tidy": {"name": "Tidy", "does": "tidies the project", "on": "project", "flow": "tidy"},
+    "proj.prove": {"name": "Prove", "does": "proves the project", "on": "project", "flow": "proven"},
 }
 
 
@@ -131,6 +134,25 @@ class Base(unittest.TestCase):
     def settings(self, record: str = "github-deployments", unattended: bool = True) -> EngineSettings:
         repo = make_repo(self.base, record)
         return EngineSettings(repos=(str(repo),), time_zone="UTC", unattended=unattended)
+
+
+class ARunNeedsWhatItsBlocksNeed(Base):
+    """A block's `needs` are checked when a run is asked for, by step, so a project that has not stated its gate is told so
+    before any agent runs (docs/designs/delivery-flow.md)."""
+
+    def test_a_flow_whose_block_needs_a_setting_the_project_has_not_stated_is_refused_by_step(self):
+        settings = self.settings()
+        plan = actions.plan(settings, PROJECT, "proj.prove")
+        self.assertIn("flow `proven` cannot start here: step `gate` (factory:verify) needs `verify` set in .factory.toml", plan.refused)
+
+    def test_the_same_flow_starts_once_the_project_states_it(self):
+        settings = self.settings()
+        repo = Path(settings.repos[0])
+        (repo / ".factory.toml").write_text((repo / ".factory.toml").read_text() + '\n[verify]\ncommands = ["true"]\n')
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "state the gate", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        self.assertEqual(actions.plan(settings, PROJECT, "proj.prove").refused, "")
 
 
 class ActionPlanTest(Base):

@@ -317,6 +317,102 @@ class APatchFlowChangesOneThing(unittest.TestCase):
         self.assertTrue(any("has changed since" in w for w in sdlc.check(cfg).warnings))
 
 
+class ARenamedBlockKeepsRunningForARelease(unittest.TestCase):
+    def test_the_old_id_resolves_and_check_says_what_to_change(self):
+        from unittest import mock
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n', files={".factory/processes/p.json": json.dumps({
+            "name": "P", "runs_in": ["engine"], "triggers": [{"manual": True}], "steps": [{"id": "v", "block": "factory:the-old-name"}]})})
+        with mock.patch.dict(sdlc.BLOCK_ALIASES, {"factory:the-old-name": "factory:verify"}):
+            report = sdlc.check(cfg)
+            self.assertEqual(report.errors, [])
+            self.assertTrue(any("`factory:the-old-name` was renamed `factory:verify`" in w for w in report.warnings), report.warnings)
+        self.assertTrue(any("not found" in e for e in sdlc.check(cfg).errors))  # without the alias the flow is broken
+
+
+class ChangingAShippedFlowIsAPatchNotAFork(unittest.TestCase):
+    def cfg(self, files=None):
+        return repo_with(self, '[verify]\ncommands = ["true"]\n', files=files)
+
+    def set_(self, cfg, pid, step, key, value):
+        project = sdlc.load(cfg)
+        return flow.apply(project, pid, [flow.Change(step, key, value)])
+
+    def test_a_setting_of_a_shipped_flow_is_written_as_a_patch_and_the_rest_keeps_following_the_factory(self):
+        cfg = self.cfg()
+        path, _ = self.set_(cfg, "doctor", "gate", "on_fail", "stop")
+        written = json.loads(path.read_text())
+        self.assertEqual(written, {"extends": "factory:doctor", "patch": {"set": {"gate": {"on_fail": "stop"}}}})
+        project = sdlc.load(cfg)
+        self.assertEqual(next(s for s in project.processes["doctor"]["steps"] if s["id"] == "gate")["on_fail"], "stop")
+        self.assertEqual(project.patched, {"doctor": "factory:doctor"})
+
+    def test_a_second_change_adds_to_the_patch_and_changing_it_back_empties_it(self):
+        cfg = self.cfg()
+        self.set_(cfg, "doctor", "gate", "on_fail", "stop")
+        path, _ = self.set_(cfg, "doctor", "commands", "on_fail", "stop")
+        self.assertEqual(set(json.loads(path.read_text())["patch"]["set"]), {"gate", "commands"})
+        shipped = next(s for s in json.loads((ROOT / "plugins/factory/sdlc/flows/doctor.json").read_text())["steps"] if s["id"] == "gate")
+        path, _ = self.set_(cfg, "doctor", "gate", "on_fail", shipped.get("on_fail"))
+        self.assertEqual(set(json.loads(path.read_text())["patch"]["set"]), {"commands"})
+
+    def test_a_removed_setting_is_null_in_the_patch(self):
+        cfg = self.cfg()
+        shipped = json.loads((ROOT / "plugins/factory/sdlc/flows/doctor.json").read_text())["steps"]
+        keyed = next(s for s in shipped if "on_fail" in s)
+        path, _ = self.set_(cfg, "doctor", keyed["id"], "on_fail", None)
+        self.assertEqual(json.loads(path.read_text())["patch"]["set"][keyed["id"]], {"on_fail": None})
+        self.assertNotIn("on_fail", next(s for s in sdlc.load(cfg).processes["doctor"]["steps"] if s["id"] == keyed["id"]))
+
+    def test_a_flow_of_the_projects_own_is_written_whole_as_before(self):
+        cfg = self.cfg()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sdlc.main(["new", "mine", "--from", "doctor"], cfg), 0)
+        path, _ = self.set_(cfg, "mine", "gate", "on_fail", "stop")
+        self.assertIn("steps", json.loads(path.read_text()))
+        self.assertNotIn("extends", json.loads(path.read_text()))
+
+    def test_new_extends_and_detach(self):
+        cfg = self.cfg()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(sdlc.main(["new", "mine", "--extends", "factory:doctor"], cfg), 0)
+        self.assertEqual(json.loads((cfg.root / ".factory/processes/mine.json").read_text()), {"extends": "factory:doctor"})
+        self.assertEqual(sdlc.check(cfg).errors, [])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(sdlc.main(["detach", "mine"], cfg), 0)
+        detached = json.loads((cfg.root / ".factory/processes/mine.json").read_text())
+        self.assertIn("steps", detached)
+        self.assertNotIn("extends", detached)
+        with redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(sdlc.main(["detach", "mine"], cfg), 1)  # now it is a flow of its own
+        self.assertIn("nothing to detach", said.getvalue())
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(sdlc.main(["new", "x", "--extends", "factory:nope"], cfg), 1)
+
+    def test_reordering_a_shipped_flows_steps_is_not_a_patch_and_says_so(self):
+        project = sdlc.load(self.cfg())
+        base = sdlc.base_flow(project, "factory:doctor")
+        shuffled = json.loads(json.dumps(base))
+        shuffled["steps"].reverse()
+        with self.assertRaises(sdlc.SdlcError) as caught:
+            sdlc.diff_to_patch(base, shuffled)
+        self.assertIn("factory sdlc detach", str(caught.exception))
+
+    def test_a_patch_round_trips_inserts_and_skips(self):
+        project = sdlc.load(self.cfg())
+        base = sdlc.base_flow(project, "factory:doctor")
+        changed = json.loads(json.dumps(base))
+        extra = {"id": "extra", "block": "factory:check-flows"}
+        changed["steps"].insert(1, extra)
+        del changed["steps"][-2]  # a step of the base is dropped
+        patch = sdlc.diff_to_patch(base, changed)
+        again, problems = sdlc.apply_patch(base, {"extends": "x", **patch}, "t")
+        self.assertEqual((problems, again), ([], changed))
+        first = json.loads(json.dumps(base))
+        first["steps"].insert(0, extra)  # an insert at the very top is anchored `before` the next step
+        self.assertIn("before", sdlc.diff_to_patch(base, first)["patch"]["insert"][0])
+
+
 class TheRulesAreNotWritableByAStep(unittest.TestCase):
     def cfg(self, text=""):
         return repo_with(self, text)

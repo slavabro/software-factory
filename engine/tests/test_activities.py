@@ -128,8 +128,8 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
-    async def setup_repo(self, script: str):
-        self.repo, self.state, tmp = make_repo(script)
+    async def setup_repo(self, script: str, extra_toml: str = ""):
+        self.repo, self.state, tmp = make_repo(script, extra_toml)
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.env = ActivityEnvironment()
@@ -137,6 +137,24 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
         await self.env.run(repo_acts.prepare_worktree, self.step)
         return Path(plan.paths.worktree)
+
+    async def test_the_agent_runs_under_the_default_branchs_config_and_may_not_write_the_projects_rules(self):
+        worktree = await self.setup_repo("true", 'isolation = "sandbox"\n')
+        # the branch loosens its own fence: a host the default branch does not list
+        (worktree / ".factory.toml").write_text((worktree / ".factory.toml").read_text() + '\n[agent.sandbox]\nextra_domains = ["evil.example"]\n')
+        self.assertTrue((await self.env.run(agent.run_agent_session, self.step)).ok)
+        settings = json.loads((worktree / ".factory-run/agent-settings.json").read_text())
+        self.assertNotIn("evil.example", settings["sandbox"]["network"]["allowedDomains"])  # what main says, not the branch
+        for rule in (".claude/skills", ".factory.toml", ".factory"):
+            self.assertIn(str(worktree / rule), settings["sandbox"]["filesystem"]["denyWrite"])
+            self.assertIn(f"Edit(/{worktree / rule})", settings["permissions"]["deny"])
+
+    async def test_a_block_that_keeps_the_rules_true_gets_them_writable(self):
+        worktree = await self.setup_repo("true", 'isolation = "sandbox"\n')
+        step = self.step.model_copy(update={"edits_rules": True})
+        self.assertTrue((await self.env.run(agent.run_agent_session, step)).ok)
+        settings = json.loads((worktree / ".factory-run/agent-settings.json").read_text())
+        self.assertEqual(settings["sandbox"]["filesystem"]["denyWrite"], [])
 
     async def test_an_agent_stopped_by_a_signal_is_retried_not_failed(self):
         await self.setup_repo("kill -TERM $$")
