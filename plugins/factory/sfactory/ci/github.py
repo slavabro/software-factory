@@ -199,7 +199,7 @@ class GitHubActions(Provider):
         refused = self._refused_on(recent, target)
         if refused:
             return Health(target.name, False, f"GitHub refused {len(refused)} run{'s' if len(refused) > 1 else ''} on "
-                                              "billing in the last hour (Actions minutes or the spending limit)")
+                                              "billing in the last hour (Actions minutes or the spending limit)", refused=True)
         say = "GitHub reports Actions: operational" if word == "operational" else (
             f"GitHub reports Actions: {word.replace('_', ' ')}" if word else "GitHub's status page could not be read")
         return Health(target.name, True, say)
