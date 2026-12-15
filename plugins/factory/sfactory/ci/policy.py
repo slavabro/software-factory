@@ -1,7 +1,7 @@
 """Where CI should run, and what is stuck: pure decisions over the model, for any CI system.
 
 **The order.** A project lists its targets in order of preference (`[ci] order`, or a live order set from the Desk).
-CI runs on the first target that is healthy. A target in use that goes down keeps CI for `fail_over` seconds (a pool
+CI runs on the first target that is healthy. A target in use that goes down keeps CI for `fail_over` seconds, unless the CI system refuses it (billing): then at once (a pool
 rebuilding its image, a blip on GitHub's side) before CI moves to the next healthy one; when a target earlier in the
 order is healthy again, CI moves back at once. When none is healthy, CI stays where it is: jobs wait in the queue
 rather than run nowhere.
@@ -47,7 +47,9 @@ def choose(order: tuple[str, ...], health: dict[str, Health], current: str, down
     if best and order.index(best) < order.index(current):
         return Decision(best, f"{best} comes first in the order and is healthy; {current} is down ({reason})", True)
     down_for = now - down_since if down_since is not None else 0.0
-    if down_for < fail_over:
+    # the grace is for a blip or a pool rebuilding its image; a target the CI system refuses to start jobs on (billing) is not
+    # coming back by waiting, so CI moves to the next healthy one at once
+    if down_for < fail_over and not (current in health and health[current].refused):
         left = max(1, round((fail_over - down_for) / 60))
         return Decision(current, f"{current} is down ({reason}); CI moves in about {left} min if it stays down", False)
     others = [t for t in healthy if t != current]

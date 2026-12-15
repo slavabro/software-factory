@@ -128,6 +128,16 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual((move.target, move.moved), ("hosted", True))
         self.assertIn("no runner online", move.why)
 
+    def test_a_target_the_ci_system_refuses_loses_ci_at_once_not_after_the_grace(self):
+        order = ("hosted", "pool")
+        h = {"hosted": Health("hosted", False, "GitHub refused 5 runs on billing", refused=True), "pool": up("pool")}
+        move = policy.choose(order, h, "hosted", NOW - 60, NOW, 2400)  # down a minute, a 40-minute grace
+        self.assertEqual((move.target, move.moved), ("pool", True))
+        wait = policy.choose(order, {"hosted": down("hosted", "an outage"), "pool": up("pool")}, "hosted", NOW - 60, NOW, 2400)
+        self.assertEqual((wait.target, wait.moved), ("hosted", False))  # a blip still waits its grace
+        none = policy.choose(order, {"hosted": h["hosted"], "pool": down("pool")}, "hosted", NOW - 60, NOW, 2400)
+        self.assertEqual((none.target, none.moved), ("hosted", False))  # nowhere healthy to go: jobs wait
+
     def test_ci_moves_back_to_an_earlier_target_at_once(self):
         d = policy.choose(self.ORDER, {"pool": up("pool"), "hosted": up("hosted")}, "hosted", None, NOW, 600)
         self.assertEqual((d.target, d.moved), ("pool", True))
@@ -314,6 +324,7 @@ class GitHubTest(unittest.TestCase):
         h = p.health(settings().targets["hosted"], [], refused_at + 600)
         self.assertFalse(h.ok)
         self.assertIn("billing", h.why)
+        self.assertTrue(h.refused)  # not a blip: CI does not wait out its fail-over time for it
         self.assertTrue(p.health(settings().targets["hosted"], [], refused_at + 7200).ok)
 
     def test_routing_writes_the_labels_then_the_name_and_only_what_changed(self):

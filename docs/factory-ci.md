@@ -56,7 +56,9 @@ Every minute (the engine's `ci/control` schedule, which exists while some projec
 project that declares `[ci]`:
 
 1. **Choose.** The first healthy target in the order. A target in use that goes down keeps CI for
-   `fail_over_minutes` (a pool rebuilding its image, a blip at GitHub), then the next healthy one takes over. When an
+   `fail_over_minutes` (a pool rebuilding its image, a blip at GitHub), then the next healthy one takes over; a target the CI
+   system *refuses* to start jobs on (GitHub's billing: Actions minutes or the spending limit) loses CI at once, since waiting
+   does not bring it back. When an
    earlier target is healthy again, CI moves back at once. When none is healthy, CI stays and jobs wait in the
    queue: they never run nowhere.
 2. **Route.** When the choice changed, it is written where the CI system reads it before any runner exists, and the
