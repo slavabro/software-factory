@@ -180,6 +180,8 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
         return ("end", "interrupted")
     if result == "skipped":  # its `when` wasn't set: the run goes on
         return _following(order, last.step) or ("end", "ok")
+    if last.step.startswith(RESCUE):  # approve: the failed step again; reject: the person stopped a run that had failed
+        return entry["exits"]["approved"] if result == "approved" else ("end", "failed")
     if kind == "human":
         target = (entry.get("exits") or {}).get(result, "next" if result == "approved" else "end")
         if target == "end":
@@ -188,14 +190,49 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
     if result == "ok":
         return _following(order, last.step) or ("end", "ok")
     if last.cause == runlog.TRANSIENT:  # the world failed, not the work: the same step again, never back to earlier work
-        return last.step if run.transients(last.step) <= entry.get("transient_retries", 0) else ("end", "failed")
+        return last.step if run.transients(last.step) <= entry.get("transient_retries", 0) else _failed(by, last.step)
     if kind == "script":
         on_fail = entry.get("on_fail", "stop")
         if isinstance(on_fail, dict):
-            return on_fail["back_to"] if run.failures(last.step) <= on_fail.get("retries", 1) else ("end", "failed")
+            return on_fail["back_to"] if run.failures(last.step) <= on_fail.get("retries", 1) else _failed(by, last.step)
         if on_fail == "continue":
             return _following(order, last.step) or ("end", "ok")
-    return ("end", "failed")
+    return _failed(by, last.step)
+
+
+RESCUE = "rescue:"  # the id of the decision a failed step of a run a person started waits at: `rescue:<step>`
+
+
+def _failed(by: dict[str, dict[str, Any]], step: str) -> str | tuple[str, str]:
+    """Where a run goes when `step` failed and nothing in its flow handles it: to the person who started it (its rescue decision:
+    run the step again, or stop), and to the end, failed, when no person did (a schedule's or an event's run reports and ends)."""
+    return RESCUE + step if RESCUE + step in by else ("end", "failed")
+
+
+def rescue_entry(project: sdlc.Project, entry: dict[str, Any], note: str) -> dict[str, Any]:
+    """The decision a failed step waits at, built as any human step is, from the factory's own approval block: Approve runs the
+    step again, Reject stops the run. It is no part of a flow's file or its plan: every flow has it for every step."""
+    said = f": {note.strip().splitlines()[0][:300]}" if note.strip() else ""
+    step = {"id": RESCUE + entry["id"], "block": "factory:approve", "asks": "always", "description": f"{entry['name']} failed",
+            "shows": f"The step failed{said}. Approve to run it again from here; reject to stop the run.",
+            "exits": {"approved": entry["id"], "rejected": "end"}}
+    return _entry(project, step, entry.get("group", ""))
+
+
+def rescues(project: sdlc.Project, run: runlog.Run, by: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The rescue decisions of a run a person started, for each step of it that has failed. A run no person started (a schedule,
+    an event) has none: it ends failed, as it did, and reports."""
+    if not run.person:
+        return {}
+    failed = {r.step: r for r in run.steps if r.result == "failed" and r.step in by and by[r.step]["kind"] != "human"}
+    notes = {o["seq"]: str(o.get("note") or "") for o in runlog.outputs(run.id)} if failed else {}
+    return {RESCUE + step: rescue_entry(project, by[step], notes.get(row.seq, "")) for step, row in failed.items()}
+
+
+def step_entries(project: sdlc.Project, run: runlog.Run) -> list[dict[str, Any]]:
+    """The plan's steps and the rescue decisions this run has: what a step of this run can be looked up in."""
+    entries = plan(project, run.process)
+    return [*entries, *rescues(project, run, {e["id"]: e for e in entries}).values()]
 
 
 def cause(entry: dict[str, Any], results: list[dict[str, Any]]) -> str:
@@ -215,6 +252,7 @@ def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     entries = plan(project, run.process)
     by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
     while True:
+        by = {**by, **rescues(project, run, {k: v for k, v in by.items() if not k.startswith(RESCUE)})}  # a step has failed since
         if run.ended:
             return {"state": "done", "result": run.result, "run": run.id}
         if (open_step := run.open_step) is not None:
@@ -1616,7 +1654,7 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
     open_step = run.open_step
     if run.ended or open_step is None:
         return None
-    entry = next((e for e in plan(project, run.process) if e["id"] == open_step.step), None)
+    entry = next((e for e in step_entries(project, run) if e["id"] == open_step.step), None)
     if entry is None or entry["kind"] != "human":
         return None
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),

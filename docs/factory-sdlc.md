@@ -166,6 +166,13 @@ are not writable by an agent step, in the Edit tool and in the shell, except by 
 (`sync-docs`, `skills-review`: keeping skills true to the code is their job). The agent check (`factory agent check`)
 proves the settings say so; a change to those paths is never docs-only to the merge gate.
 
+**A step that fails waits for the person who started the run.** A run a person started (the Desk's Run ▸, the CLI) does not end when a
+step fails and nothing in its flow handles it: it waits at a decision of its own, `rescue:<step>` ("<step> failed"), in the inbox and on
+the Desk, with what the step said. **Approve** runs the step again from there (a second attempt, as often as asked: the person
+fixes what was wrong in the run's worktree, or the world, first); **reject** stops the run, failed. A run no person started (a
+schedule, an event) has no one to ask: it ends failed, reports and counts toward pausing the schedule, as it always did. The
+decision is every flow's and no flow's file: it is not in the plan, and a rescue approval is no person's yes for production.
+
 **A run refuses to start for a need the project has not stated**: a block's `needs` (`verify`, `ci.gate`, ...) are checked at
 start, named by step, so a project without `[verify] commands` is told so before the first agent runs and not by a failed
 step an hour in. A fallback the code has is not the project's word: `verify` counts only when the file states it. `check`
