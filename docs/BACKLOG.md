@@ -9,6 +9,15 @@ draws the same picture ([map/](map/README.md)). Phases run in
 order, foundation before what stands on it (CLAUDE.md rule 1: no stopgaps, no technical debt); tasks
 inside a phase can run in parallel. "From FamilyOffice" means the working version exists there and moves here as a generic piece, leaving the project-specific part behind.
 
+## Now, first: one place for every AI the factory and its products use (F-41)
+
+**The principal, 2026-12-15:** consolidate all AI parts across all places in one central place, implemented for the factory
+and derived by every project, lifted from the projects that built it first (FamilyOffice's `common/llm` and
+`common/agent_jobs`). The factory's own model facts are in about eight places today; the plan is one registry, one routing
+table, one spend gate and one usage record behind one AI port, LiteLLM underneath for the registry data and the per-call
+backend. **Design: [designs/ai-access.md](designs/ai-access.md); it waits for the principal's read and answers to its nine
+open questions before anything is built.**
+
 ## Now, first: each project's backlog as a board its flows move
 
 **The principal, 2026-12-05:** before M1 goes on, every project's backlog is seen as a whole on the Desk, one board
