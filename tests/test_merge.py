@@ -410,11 +410,11 @@ class CliTests(unittest.TestCase):
         (self.repo / ".factory.toml").write_text(
             '[ci]\ngate = "CI OK"\n[merge]\nwatch_deploy = "echo up"\ndocs_only = ["docs/**", "*.md"]\n')
         code, text = self.run_cli(FakeForge(merged, files=DOCS), "watch", "7")
-        self.assertEqual((code, "docs-only, nothing to ship" in text, "live" in text), (0, True, False))
+        self.assertEqual((code, "docs-only, nothing to ship" in text, "DEPLOY: up" in text), (0, True, False))
         (self.repo / ".factory.toml").write_text(
             '[ci]\ngate = "CI OK"\n[merge]\nwatch_deploy = "echo up"\ndocs_only = ["docs/**", "*.md"]\nrisky = ["README.md"]\n')
         code, text = self.run_cli(FakeForge(merged, files=DOCS), "watch", "7")
-        self.assertEqual((code, "live" in text), (0, True))  # a risky path is watched whatever else changed
+        self.assertEqual((code, "DEPLOY: up" in text, "docs-only" in text), (0, True, False))  # watched whatever else changed
 
     def test_watch_polls_the_projects_command_for_the_merge_commit(self):
         self.assertEqual(self.run_cli(FakeForge(pr(merge_commit=SHA)), "watch", "7")[0], 0)  # CODE files
@@ -593,7 +593,12 @@ class WatchTests(unittest.TestCase):
     def test_exit_0_is_live_1_is_failed_and_the_sha_is_given(self):
         self.assertEqual(self.watch('test "$MERGE_SHA" = ' + SHA + " && echo up")[0], 0)
         code, said = self.watch("echo broke; exit 1")
-        self.assertEqual((code, said), (1, ["DEPLOY: failed (broke)"]))
+        self.assertEqual((code, said), (1, ["DEPLOY: broke"]))
+
+    def test_the_factory_claims_nothing_the_command_did_not_say(self):
+        code, said = self.watch("echo 'DEPLOY: nothing to watch here'")
+        self.assertEqual((code, said), (0, ["DEPLOY: nothing to watch here"]))  # not "live"
+        self.assertEqual(self.watch("true")[1], ["DEPLOY: live"])  # a command that says nothing: exit 0 is all there is
 
     def test_any_other_code_means_not_yet_until_the_deadline(self):
         code, said = self.watch("exit 2", seconds=70)
