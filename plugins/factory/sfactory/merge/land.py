@@ -56,6 +56,12 @@ def note_risky(forge: Forge, g: Gate) -> None:
         pass
 
 
+def _said(line: str, default: str) -> str:
+    """The command's own last line, as the watch's: the factory claims nothing the command did not say (a project
+    with nothing to watch exits 0 with a line that says so, and that line is shown, not "live")."""
+    return line if line.startswith("DEPLOY") else f"DEPLOY: {line or default}"
+
+
 def watch(command: str, sha: str, clock: Clock, seconds: float, say: Say, cwd: str | None = None) -> int:
     """Poll the project's deploy command until the merge is live. The command's exit: 0 live, 1 failed, any other
     code (or a command that takes too long) not yet. The watch's: 0 live; 1 failed, or not live by the deadline (the
@@ -70,10 +76,10 @@ def watch(command: str, sha: str, clock: Clock, seconds: float, say: Say, cwd: s
             code, said = 124, ["the deploy command took longer than 300 s"]
         last = said[-1] if said else ""
         if code == 0:
-            say(f"DEPLOY: live ({last})" if last else "DEPLOY: live")
+            say(_said(last, "live"))
             return 0
         if code == 1:
-            say(f"DEPLOY: failed ({last})" if last else "DEPLOY: failed")
+            say(_said(last, "failed"))
             return 1
         if clock.now() >= deadline:
             say(f"DEPLOY: not live after {seconds / 60:.0f} min" + (f" ({last})" if last else ""))
