@@ -139,6 +139,14 @@ when = ["common/data/**", "storage/**"]   # changed paths (code) or paths the de
 when_text = ["schema", "migration"]       # regexes on the design's words (design mode)
 when_added = ["send_notification"]        # regexes on the diff's added lines (code mode)
 
+[practices]                   # best practice the factory ships, read by builders and reviewers (docs/designs/practice-rules.md)
+addendum_lines = 40           # lines a project's addendum (<sdlc dir>/practices/<name>.md) to a shipped practice may have; an area
+                              # only this project has is a practice of its own: a folder <sdlc dir>/practices/<name>/ with a SKILL.md,
+                              # references/checks.md and practice.toml. A practice applies when its markers are in the repository;
+                              # `[[lens]] name = "<practice>" enabled = true|false` adopts or drops one, and re-scopes its triggers. For a design, a practice's
+                              `when_text` needs two of its patterns to hit (one broad word never loads a practice) unless it has one;
+                              a design that names no path is judged by its words.
+
 [files]                       # how a step's changed files are sorted (D-31): globs tried before the factory's defaults
 code = []                     # claims a path back as code, e.g. ["src/**/*.json"]
 tests = []                    # defaults: tests/**, test/**, **/test_*.*, **/*_test.*, **/*.test.*, **/*.spec.*, …

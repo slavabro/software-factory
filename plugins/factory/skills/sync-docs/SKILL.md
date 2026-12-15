@@ -77,7 +77,7 @@ One line on what the directory holds.
 ```
 
 **Skills.** Find every skill that names something the change renamed, moved or deleted
-(`grep -rn '<old name>' <the skills folders>`) and fix it. Where the change adds an extension point or a rule a reviewer
+(`grep -rn '<old name>' <the skills folders>`) and fix it. A rule that is only this project's on a practice's subject belongs in its addendum (`<sdlc dir>/practices/<name>.md`, short, pointing at the CLAUDE.md that owns the fact), never in a copy of the practice; that folder is the project's rules, which a step cannot write, so name the line in the report for a person to add. Where the change adds an extension point or a rule a reviewer
 should check, add one checklist line and a pointer to the owning file, not a copy of the rule. Never paste code or rules
 that live elsewhere: that is how skills drift.
 

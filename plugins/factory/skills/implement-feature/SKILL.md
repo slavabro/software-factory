@@ -62,6 +62,10 @@ it specifies, build anything differently from the design, or add improvements it
 missing from the design or seems wrong, stop and ask. Put any question or blocker under `## Open Questions` in the
 design; write nothing else into the design except the ticks.
 
+Before writing code, run `factory practices --applicable --changed --digest` once the first files are touched (and
+`--design FILE --digest` for the whole design): the practices of the technologies you are changing, one rule per line.
+Build to them; the reviewers will check the same rules by their ids.
+
 ## 5. Test as you go
 
 - Write the tests the design's testing approach lists, in the repo's own test layout and naming (its CLAUDE.md says

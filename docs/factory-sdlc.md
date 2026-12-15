@@ -30,6 +30,7 @@ factory sdlc new PROCESS --from STARTER  # copy a starter into <dir>/processes/ 
 factory sdlc new PROCESS --extends factory:ID   # a flow that patches a shipped one and keeps following it
 factory sdlc detach PROCESS              # turn a patch flow into a copy of what it is today
 factory lenses --changed|--design FILE [--base B] [--json]   # which reviewers a diff or a design calls for, and why
+factory practices [show NAME | --applicable [--design FILE | --changed] [--digest]]   # best practice per technology and which apply here
 factory task design-path KEY             # where the task's design lives (tasks.toml `designs`): the file, or the one to write
 factory pr hold|release [N]              # the merge gate's hold label (`[merge] hold_label`) on or off a pull request
 factory skillcheck . --strict            # lint the repo's skills, commands, subagents and CLAUDE.md files

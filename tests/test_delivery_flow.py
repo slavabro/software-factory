@@ -17,7 +17,9 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import agentprobe, agentsandbox, config, flow, lenses, rulesguard, sdlc  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from sfactory import agentprobe, agentsandbox, config, flow, lenses, practices, rulesguard, sdlc  # noqa: E402
 from sfactory.merge import decide, land, settings as merge_settings  # noqa: E402
 from test_merge import FakeForge, pr  # noqa: E402
 
@@ -26,6 +28,7 @@ GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign
 
 def repo_with(test: unittest.TestCase, text: str = "", skills: tuple[str, ...] = (), files: dict[str, str] | None = None) -> config.Config:
     root = Path(test.enterContext(tempfile.TemporaryDirectory())).resolve()
+    test.enterContext(mock.patch.object(practices, "shipped", lambda: {}))  # these tests are about lenses; practices have their own (test_practices)
     (root / ".factory.toml").write_text(text)
     for name in skills:
         (root / ".claude/skills" / name).mkdir(parents=True)

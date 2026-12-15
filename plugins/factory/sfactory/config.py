@@ -181,6 +181,11 @@ EFFICIENCY_SOURCES = ("sessions", "runs", "runtime")
 
 
 @dataclass
+class Practices:
+    addendum_lines: int = 40  # lines of text a project's addendum to a shipped practice may have (docs/designs/practice-rules.md)
+
+
+@dataclass
 class Efficiency:
     scope: str = "repo"  # what a run scans: "repo" (this repo, its worktrees and `repos`) or "all" (every project)
     since: str = "7d"  # the window a run looks back over
@@ -249,6 +254,7 @@ class Config:
     files: Files = field(default_factory=Files)
     review: Review = field(default_factory=Review)
     efficiency: Efficiency = field(default_factory=Efficiency)
+    practices: Practices = field(default_factory=Practices)
     cost: costconfig.CostConfig = field(default_factory=costconfig.CostConfig)  # [cost] [departments.*] [[budgets]]
     ci: ci_settings.CiSettings = field(default_factory=ci_settings.CiSettings)  # [ci]: sfactory/ci/settings.py
     deploy: deploy_settings.DeploySettings = field(default_factory=deploy_settings.DeploySettings)  # [deploy]
@@ -277,6 +283,7 @@ SECTIONS = {
     "files": {f.name for f in fields(Files)},
     "review": {f.name for f in fields(Review)},
     "efficiency": {f.name for f in fields(Efficiency)},
+    "practices": {f.name for f in fields(Practices)},
 }
 COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfactory/costconfig.py checks them
 
@@ -296,7 +303,7 @@ def _check(raw: dict, path: Path) -> None:
             if key not in SECTIONS[section]:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
     for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
-                              ("review", Review()), ("efficiency", Efficiency())):
+                              ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices())):
         for key, value in raw.get(section, {}).items():
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
@@ -457,6 +464,7 @@ class Lens:
     when_text: list[str] = field(default_factory=list)  # regexes on a design's words (design mode)
     when_added: list[str] = field(default_factory=list)  # regexes on a diff's added lines (code mode)
     enabled: bool = True
+    practice: str = ""  # set by the factory for a lens derived from a practice (never from `.factory.toml`): the practice it reviews
 
 
 def lens_problems(n: int, body: object, fixed_name: str = "") -> list[str]:
@@ -683,6 +691,8 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.review, key, value)
     for key, value in raw.get("efficiency", {}).items():
         setattr(cfg.efficiency, key, value)
+    for key, value in raw.get("practices", {}).items():
+        setattr(cfg.practices, key, value)
     try:
         cfg.cost = costconfig.parse(raw, path, owner_repo=cfg.project)
     except costconfig.CostConfigError as exc:
