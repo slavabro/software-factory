@@ -1420,6 +1420,23 @@ def reads(project: Project, block: Block | None) -> list[dict[str, Any]]:
     return found
 
 
+def step_rows(project: Project, proc: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows `factory sdlc show` lists: each step's block, its settings and where each came from, the project
+    settings it uses, and what the project changed about it (guidance added to the stage, the block it replaced).
+    An unknown block gives an empty row (`check` reports it); the runnable plan is `flow.plan`."""
+    rows = []
+    for step in _all_steps(proc):
+        ref = step.get("block", "")
+        block = project.blocks.get(ref)
+        values = resolve(step, block, project.catalog) if block else {}
+        rows.append({"id": step.get("id"), "type": block.kind if block else "", "block": step.get("block"),
+                     "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
+                     "reads": reads(project, block),
+                     "guidance": guidance_path(project, block) if block else "",
+                     "replaced_by": project.replaced.get(ref, "")})
+    return rows
+
+
 def card(project: Project, ref: str) -> dict[str, Any]:
     """Everything the Desk and the CLI show about a block: what it is, what it needs, and where it is used."""
     block = project.blocks[ref]
@@ -1622,13 +1639,7 @@ def main(argv: list[str], cfg: Config) -> int:
         if proc is None:
             print(f"no process `{args.process}` in {project.dir / 'processes'}", file=sys.stderr)
             return 1
-        steps = []
-        for step in _all_steps(proc):
-            block = project.blocks.get(step.get("block", ""))
-            values = resolve(step, block, project.catalog) if block else {}
-            steps.append({"id": step.get("id"), "type": block.kind if block else "", "block": step.get("block"),
-                          "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
-                          "reads": reads(project, block)})
+        steps = step_rows(project, proc)
         if args.json:
             print(json.dumps({"process": args.process, "name": proc.get("name"), "steps": steps}, indent=2))
         else:
@@ -1636,6 +1647,10 @@ def main(argv: list[str], cfg: Config) -> int:
             for s in steps:
                 settings = ", ".join(f"{k} {v['value']} ({v['from']})" for k, v in s["settings"].items())
                 print(f"  {s['id']:<16} {s['type']:<8} {s['block'] or '':<26} {settings}")
+                if s["replaced_by"]:
+                    print(f"  {'':<16} replaced by {s['replaced_by']}")
+                if s["guidance"]:
+                    print(f"  {'':<16} guidance {s['guidance']}")
                 for r in s["reads"]:
                     shown = r["value"] if r["set"] else "not set" + ("" if r["required"] else ", the default applies")
                     print(f"  {'':<16} reads {r['name']} = {shown}  ({r['where']})")

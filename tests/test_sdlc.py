@@ -290,5 +290,52 @@ class Cli(Project):
         self.assertFalse((self.root / ".factory/processes/bad.json").exists())
 
 
+class ShowSays(Project):
+    """`show` names, per step, the guidance a project added and the block it put in the factory's place."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("mine", "design-task"):
+            self.write(f".claude/skills/{name}/SKILL.md", f"---\nname: {name}\ndescription: Does {name}.\n---\n")
+
+    def steps(self, text=""):
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n" + text)
+        self.proc("sample", process(runs_in=["session"], steps=[
+            {"id": "design", "block": "skill:design-task"}, {"id": "review", "block": "factory:skills-review"},
+            {"id": "verify", "block": "factory:verify"}]))
+        code, out, _ = self.run_cli("show", "sample", "--json")
+        self.assertEqual(code, 0, out)
+        return {s["id"]: s for s in json.loads(out)["steps"]}
+
+    def test_neither_prints_nothing_new(self):
+        steps = self.steps()
+        self.assertEqual([(s["guidance"], s["replaced_by"]) for s in steps.values()], [("", "")] * 3)
+        text = self.run_cli("show", "sample")[1]
+        self.assertNotIn("guidance", text)
+        self.assertNotIn("replaced by", text)
+
+    def test_guidance_is_named_on_its_step(self):
+        self.write(".factory/guidance/design-task.md", "Keep it short.\n")
+        steps = self.steps()
+        self.assertEqual(steps["design"]["guidance"], ".factory/guidance/design-task.md")
+        self.assertEqual((steps["review"]["guidance"], steps["design"]["replaced_by"]), ("", ""))
+        self.assertIn("guidance .factory/guidance/design-task.md", self.run_cli("show", "sample")[1])
+
+    def test_a_replacement_is_named_on_the_step_that_names_the_factory_block(self):
+        steps = self.steps('[sdlc]\nreplace = { "factory:skills-review" = "skill:mine" }\n')
+        self.assertEqual((steps["review"]["replaced_by"], steps["review"]["guidance"]), ("skill:mine", ""))
+        self.assertEqual(steps["design"]["replaced_by"], "")
+        self.assertIn("replaced by skill:mine", self.run_cli("show", "sample")[1])
+
+    def test_both_name_the_replacements_own_guidance(self):
+        self.write(".factory/guidance/mine.md", "Ours.\n")
+        self.write(".factory/guidance/skills-review.md", "The factory skill's: not what runs.\n")
+        steps = self.steps('[sdlc]\nreplace = { "factory:skills-review" = "skill:mine" }\n')
+        self.assertEqual((steps["review"]["replaced_by"], steps["review"]["guidance"]),
+                         ("skill:mine", ".factory/guidance/mine.md"))
+        text = self.run_cli("show", "sample")[1]
+        self.assertLess(text.index("replaced by skill:mine"), text.index("guidance .factory/guidance/mine.md"))
+
+
 if __name__ == "__main__":
     unittest.main()
