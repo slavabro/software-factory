@@ -151,6 +151,7 @@ class EveryOsTest(unittest.TestCase):
         with mock.patch.object(hostos.shutil, "which", lambda t: None):
             self.assertFalse(hostos.open_target("https://x", Recorded()))  # no desktop: never a terminal browser
 
+    @unittest.skipIf(isolation.IN_A_RUN, "a flow step's box refuses reading the machine's memory size")
     def test_this_machine_reads_its_own_size_and_name(self):
         self.assertTrue(hostos.system())
         self.assertTrue(hostos.hostname())

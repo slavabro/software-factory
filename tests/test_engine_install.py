@@ -342,6 +342,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertIn(f"--setenv=PATH={os.environ['PATH']}", cmd)
         self.assertEqual(cmd[cmd.index("--") + 1:], ["sh", "-c", "true"])
 
+    @unittest.skipIf(isolation.IN_A_RUN, "a flow step's box refuses `ps`: this test reads the process group through it")
     def test_elsewhere_a_deploy_from_the_desk_is_a_session_of_its_own(self):
         log = self.tmp / "d.log"
         with mock.patch.object(hostos, "PLATFORM", "darwin"):
