@@ -410,10 +410,10 @@ def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> 
 
 
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
-                     dirs: tuple[str, ...] = ()) -> tuple[list[str], dict] | None:
+                     dirs: tuple[str, ...] = (), protect: bool = True) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH."""
     run_env = runenv.with_tools(wcfg, worktree, dict(env))
-    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR)
+    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, protect)
     argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 

@@ -42,9 +42,17 @@ def git_dirs(worktree: Path) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _claude(cfg: Any, worktree: Path, folders: list[str]) -> dict[str, Any]:
+def protected(cfg: Any, worktree: Path) -> list[str]:
+    """The project's rules as absolute paths in this worktree: what an agent step may not write (config.protected_paths)."""
+    from .config import protected_paths
+
+    return [str(worktree / rel) for rel in protected_paths(cfg)]
+
+
+def _claude(cfg: Any, worktree: Path, folders: list[str], protect: bool = True) -> dict[str, Any]:
     """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing) and no prompts."""
     box = cfg.agent_sandbox
+    rules = protected(cfg, worktree) if protect else []
     return {
         "sandbox": {
             "enabled": True,
@@ -54,10 +62,12 @@ def _claude(cfg: Any, worktree: Path, folders: list[str]) -> dict[str, Any]:
             "excludedCommands": list(box.excluded),
             "enableWeakerNetworkIsolation": box.tls_service,
             "filesystem": {"allowWrite": [*folders, *git_dirs(worktree), *box.write],
+                           "denyWrite": rules,  # a Bash command cannot rewrite the rules; the Edit tool is refused below
                            "denyRead": [str(Path(p).expanduser()) for p in box.hide]},
             "network": {"allowedDomains": [*box.domains, *box.extra_domains]},
         },
-        "permissions": {"defaultMode": "dontAsk", "denyInsteadOfPrompting": True},
+        "permissions": {"defaultMode": "dontAsk", "denyInsteadOfPrompting": True,
+                        "deny": [rule for path in rules for rule in (f"Edit(/{path})", f"Edit(/{path}/**)")]},  # // = from the root
     }
 
 
@@ -72,10 +82,12 @@ class Boundary:
     allowed: tuple[str, ...]  # the allow rules (a bare `Bash` allows every shell command not denied)
     default_branch: str
     workdir: str = ""  # the folder the agent runs in: always writable, whatever else is listed
+    protected: tuple[str, ...] = ()  # the project's rules (absolute): not writable even inside the workdir
 
 
 # The ways a box can be wrong, as every format must be able to say them in its own document (Format.weaken).
-WEAKENINGS = ("writes_widened", "network_widened", "credentials_readable", "unconfined_fallback", "no_sandbox")
+WEAKENINGS = ("writes_widened", "network_widened", "credentials_readable", "unconfined_fallback", "no_sandbox",
+              "protected_writable")
 
 
 def _verify_claude(document: dict[str, Any], b: Boundary) -> list[str]:
@@ -98,6 +110,11 @@ def _verify_claude(document: dict[str, Any], b: Boundary) -> list[str]:
             problems.append(f"sandbox.{label} lacks {', '.join(missing)}, which the config says")
     if unread := sorted(set(b.hidden) - set(files.get("denyRead", []))):
         problems.append(f"sandbox.filesystem.denyRead lacks {', '.join(unread)}: credentials the box must hide")
+    if unguarded := sorted(set(b.protected) - set(files.get("denyWrite", []))):
+        problems.append(f"sandbox.filesystem.denyWrite lacks {', '.join(unguarded)}: the project's rules a step must not write")
+    edits = set(perms.get("deny", []))
+    if open_ := sorted(p for p in b.protected if f"Edit(/{p})" not in edits or f"Edit(/{p}/**)" not in edits):
+        problems.append(f"permissions.deny does not refuse the Edit tool on {', '.join(open_)}: the project's rules")
     return problems
 
 
@@ -115,13 +132,16 @@ def _weaken_claude(document: dict[str, Any], kind: str) -> dict[str, Any]:
         box["allowUnsandboxedCommands"] = True
     elif kind == "no_sandbox":
         box["enabled"] = False
+    elif kind == "protected_writable":
+        box.setdefault("filesystem", {})["denyWrite"] = []
+        bad.setdefault("permissions", {})["deny"] = [d for d in bad.get("permissions", {}).get("deny", []) if not d.startswith("Edit(")]
     return bad
 
 
 @dataclass(frozen=True)
 class Format:
     name: str
-    render: Callable[[Any, Path, list[str]], dict[str, Any]]  # (config, worktree, the run's folders) -> the client's document
+    render: Callable[[Any, Path, list[str], bool], dict[str, Any]]  # (config, worktree, the run's folders, protect the rules) -> the client's document
     verify: Callable[[dict[str, Any], Boundary], list[str]]  # (document, boundary) -> what is wrong; [] when it holds
     weaken: Callable[[dict[str, Any], str], dict[str, Any]]  # (document, a WEAKENINGS name) -> a document wrong that way
 
@@ -129,16 +149,17 @@ class Format:
 FORMATS: dict[str, Format] = {"claude": Format("claude", _claude, _verify_claude, _weaken_claude)}
 
 
-def build(cfg: Any, worktree: Path, folders: list[str]) -> dict[str, Any] | None:
-    """The settings document for a run, or None when the config keeps the command list as the only fence."""
+def build(cfg: Any, worktree: Path, folders: list[str], protect: bool = True) -> dict[str, Any] | None:
+    """The settings document for a run, or None when the config keeps the command list as the only fence. `protect`: the
+    project's rules are not writable (false only for a block that keeps them true to the code: `edits_rules`)."""
     if cfg.agent_isolation != "sandbox":
         return None
-    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders)
+    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, protect)
 
 
-def write(cfg: Any, worktree: Path, folders: list[str], where: Path) -> Path | None:
+def write(cfg: Any, worktree: Path, folders: list[str], where: Path, protect: bool = True) -> Path | None:
     """Write the run's settings to `where` / SETTINGS_NAME; the path, or None when there is no sandbox."""
-    document = build(cfg, worktree, folders)
+    document = build(cfg, worktree, folders, protect)
     if document is None:
         return None
     where.mkdir(parents=True, exist_ok=True)

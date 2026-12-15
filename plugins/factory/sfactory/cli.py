@@ -16,7 +16,7 @@
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
     factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
-    factory step open-pr [--branch B] [--title T] [--body-file F] [--draft]
+    factory step open-pr [--branch B] [--title T] [--body-file F] [--draft] [--hold]
                                            push the branch and open its PR (or update the open one); the body is the
                                            run's record unless given. A flow's Open the PR step
     factory step publish-release [--tag T] [--notes F] [--wait-minutes M]
@@ -188,7 +188,9 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
                 extra = Path(extra).read_text()
             made = delivery.open_pr(cfg, run, title=args.title or given("title"), body=own, extra=extra,
                                     branch=args.branch or given("branch"),
-                                    draft=args.draft or given("draft").lower() in ("yes", "true", "1"))
+                                    draft=args.draft or given("draft").lower() in ("yes", "true", "1"),
+                                    hold=config_mod.trusted(cfg.root).merge.hold_label
+                                    if args.hold or given("hold").lower() in ("yes", "true", "1") else "")
             summary = f"{'Updated' if made['updated'] else 'Opened'} PR #{made['number']} from {made['branch']}"
             links = [{"label": f"PR #{made['number']}", "url": made["url"]}]
         elif args.action == "publish-release":
@@ -367,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     so.add_argument("--title", default="")
     so.add_argument("--body-file", type=Path)
     so.add_argument("--draft", action="store_true")
+    so.add_argument("--hold", action="store_true", help="open it with the merge gate's hold label (`[merge] hold_label`) on")
     sr = st.add_parser("publish-release")
     sr.add_argument("--tag", default="")
     sr.add_argument("--notes", type=Path)

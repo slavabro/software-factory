@@ -15,15 +15,7 @@ from .decide import render
 from .github import GitHubForge
 from .settings import command_hold, policy
 
-def trusted_config(root: Path) -> config_mod.Config:
-    """The project's config as its default branch has it: a pull request cannot change the gate it is judged by (its
-    own `[merge]`, `[ci] gate`, `review_check`). A checkout with no such branch reads its own."""
-    here = config_mod.load(root)
-    shown = subprocess.run(["git", "show", f"origin/{here.default_branch}:{config_mod.CONFIG_NAME}"], cwd=root,
-                           capture_output=True, text=True)
-    if shown.returncode:
-        return here
-    return config_mod.parse(root, shown.stdout, root / config_mod.CONFIG_NAME)
+trusted_config = config_mod.trusted  # the one reader: a pull request cannot change the gate it is judged by
 
 
 DEFAULT_WAIT_MINUTES = 45  # a full CI run after bringing the branch current, plus queueing

@@ -1,13 +1,15 @@
-"""The delivery flow's foundation (docs/designs/delivery-flow.md): a repo's skill of the same name replaces a factory
-block's, the project's lenses and what they call for, and holding a pull request by the label the gate reads.
+"""The delivery flow's foundations (docs/designs/delivery-flow.md): lenses and what they call for, an explicit block
+replacement, guidance a project adds to a stage, patch flows, a run's rules the agent cannot write, the config read from
+the default branch, start-time needs, a task's design path and holding a pull request.
 Run: python3 -m unittest discover -s tests"""
 
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,111 +17,421 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, flow, lenses, sdlc  # noqa: E402
-from sfactory.merge import land  # noqa: E402
-from sfactory.merge.forge import ForgeError  # noqa: E402
+from sfactory import agentprobe, agentsandbox, config, flow, lenses, sdlc  # noqa: E402
+from sfactory.merge import decide, land, settings as merge_settings  # noqa: E402
 from test_merge import FakeForge, pr  # noqa: E402
 
+GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
 
-def repo_with(test: unittest.TestCase, text: str = "", skills: tuple[str, ...] = ()) -> config.Config:
+
+def repo_with(test: unittest.TestCase, text: str = "", skills: tuple[str, ...] = (), files: dict[str, str] | None = None) -> config.Config:
     root = Path(test.enterContext(tempfile.TemporaryDirectory())).resolve()
     (root / ".factory.toml").write_text(text)
     for name in skills:
         (root / ".claude/skills" / name).mkdir(parents=True)
         (root / ".claude/skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Does {name}.\n---\nbody\n")
+    for rel, body in (files or {}).items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body)
     return config.load(root)
 
 
 class LensConfig(unittest.TestCase):
-    def test_lenses_are_declared_in_order_and_default_to_none(self):
+    def test_a_project_declares_lenses_and_defaults_to_none(self):
         self.assertEqual(repo_with(self).lenses, [])
-        cfg = repo_with(self, '[[delivery.lens]]\nskill = "data-layer"\nwhen = ["db/**"]\n[[delivery.lens]]\nskill = "testing"\n')
-        self.assertEqual([(lens.skill, lens.when) for lens in cfg.lenses], [("data-layer", ["db/**"]), ("testing", [])])
-        self.assertEqual(cfg.designs, "docs/designs")
+        cfg = repo_with(self, '[[lens]]\nname = "data"\nskill = "data-layer"\nwhen = ["db/**"]\nmode = "code"\n[[lens]]\nname = "tests"\nskill = "testing"\n')
+        self.assertEqual([(t["name"], t["skill"]) for t in cfg.lenses], [("data", "data-layer"), ("tests", "testing")])
 
     def test_a_malformed_lens_is_refused_by_name(self):
-        for text, said in (('[[delivery.lens]]\nwhen = ["a/**"]\n', "skill must be a skill's name"),
-                           ('[[delivery.lens]]\nskill = "Bad Name"\n', "skill must be a skill's name"),
-                           ('[[delivery.lens]]\nskill = "x"\nwhen = ["/abs/**"]\n', "repo-relative path globs"),
-                           ('[[delivery.lens]]\nskill = "x"\nwhen = ["../up/**"]\n', "repo-relative path globs"),
-                           ('[[delivery.lens]]\nskill = "x"\nmore = 1\n', "unknown key more"),
-                           ('[[delivery.lens]]\nskill = "x"\n[[delivery.lens]]\nskill = "x"\n', "must be distinct"),
-                           ('[delivery]\ndesigns = "../out"\n', "folder inside the repo"),
-                           ('[delivery]\nunknown = 1\n', "unknown key delivery.unknown")):
+        for text, said in (('[[lens]]\nskill = "x"\n', "name must be an id"),
+                           ('[[lens]]\nname = "Bad Name"\n', "name must be an id"),
+                           ('[[lens]]\nname = "a"\nskill = "Bad Skill"\n', "skill must be a skill's name"),
+                           ('[[lens]]\nname = "a"\nmode = "sometimes"\n', "mode must be one of"),
+                           ('[[lens]]\nname = "a"\nwhen = ["/abs/**"]\n', "repo-relative path globs"),
+                           ('[[lens]]\nname = "a"\nwhen = ["../up/**"]\n', "repo-relative path globs"),
+                           ('[[lens]]\nname = "a"\nwhen_text = ["("]\n', "not a regular expression"),
+                           ('[[lens]]\nname = "a"\nenabled = "no"\n', "enabled is true or false"),
+                           ('[[lens]]\nname = "a"\nmore = 1\n', "unknown key more"),
+                           ('[[lens]]\nname = "a"\n[[lens]]\nname = "a"\n', "must be distinct")):
             with self.subTest(text=text), self.assertRaises(config.ConfigError) as caught:
                 repo_with(self, text)
             self.assertIn(said, str(caught.exception))
 
+    def test_the_factory_ships_the_general_lenses_in_the_same_shape(self):
+        shipped = lenses.shipped()
+        self.assertEqual([t["name"] for t in shipped], ["code", "architect", "designer"])
+        for table in shipped:
+            self.assertTrue((ROOT / "plugins/factory/skills" / table["skill"].removeprefix("factory:") / "SKILL.md").is_file(), table)
+
+
+class EffectiveLenses(unittest.TestCase):
+    def test_a_project_rescopes_a_shipped_lens_switches_one_off_and_adds_its_own(self):
+        cfg = repo_with(self, '[[lens]]\nname = "designer"\nwhen = ["web/**"]\nwhen_text = []\nwhen_added = []\n'
+                              '[[lens]]\nname = "architect"\nenabled = false\n'
+                              '[[lens]]\nname = "data"\nskill = "data-layer"\nwhen = ["db/**"]\n')
+        by_name = {lens.name: lens for lens in lenses.effective(cfg)}
+        self.assertEqual(list(by_name), ["code", "architect", "designer", "data"])  # the factory's first, in its order
+        self.assertEqual(by_name["designer"].when, ["web/**"])
+        self.assertEqual(by_name["designer"].skill, "factory:lens-designer")  # the fields it did not name stay the factory's
+        self.assertFalse(by_name["architect"].enabled)
+
+    def test_a_new_lens_names_a_skill_and_every_skill_must_exist(self):
+        cfg = repo_with(self, '[[lens]]\nname = "data"\nwhen = ["db/**"]\n[[lens]]\nname = "tests"\nskill = "missing"\n', skills=("real",))
+        found = lenses.problems(cfg, lambda s: s.startswith("factory:") or s == "real")
+        self.assertEqual(found, ["[[lens]] `data` is new here, so it names the `skill` it runs",
+                                 "[[lens]] `tests`: skill `missing` not found"])
+
 
 class WhatALensCallsFor(unittest.TestCase):
-    CFG = '[[delivery.lens]]\nskill = "data"\nwhen = ["db/**", "*.sql"]\n[[delivery.lens]]\nskill = "ui"\nwhen = ["web/**"]\n[[delivery.lens]]\nskill = "tests"\n'
+    CFG = ('[[lens]]\nname = "designer"\nwhen = ["web/**"]\nwhen_text = []\nwhen_added = ["send_notification"]\n'
+           '[[lens]]\nname = "data"\nskill = "data-layer"\nmode = "both"\nwhen = ["db/**", "*.sql"]\nwhen_text = ["schema"]\n'
+           '[[lens]]\nname = "tests"\nskill = "testing"\nmode = "code"\n')
 
-    def test_a_lens_runs_when_a_path_it_covers_changed_and_says_why(self):
-        found = lenses.calls_for(repo_with(self, self.CFG), ["db/models/a.py", "README.md"])
-        self.assertEqual([(x["skill"], x["why"]) for x in found["lenses"]],
-                         [("data", "covers db/models/a.py"), ("tests", "reviews every change")])
-        self.assertEqual([x["skill"] for x in found["skipped"]], ["ui"])
+    def names(self, found, key="lenses"):
+        return [x["name"] for x in found[key]]
 
-    def test_a_star_star_crosses_folders_and_a_bare_glob_matches_the_root_only(self):
-        self.assertEqual(lenses.matching(["db/**"], ["db/a/b/c.py", "other/db/x.py"]), ["db/a/b/c.py"])
-        self.assertEqual(lenses.matching(["*.sql"], ["x.sql", "db/y.sql"]), ["x.sql"])
+    def test_a_code_review_runs_the_lenses_whose_paths_or_added_lines_hit_and_says_why(self):
+        cfg = repo_with(self, self.CFG)
+        found = lenses.calls_for(cfg, "code", paths=["db/models/a.py", "README.md"], added=["x = 1"])
+        self.assertEqual(self.names(found), ["code", "architect", "data", "tests"])
+        self.assertEqual(next(x["why"] for x in found["lenses"] if x["name"] == "data"), "covers db/models/a.py")
+        self.assertEqual(self.names(found, "skipped"), ["designer"])
+        self.assertTrue(found["complete"])
+        by_line = lenses.calls_for(cfg, "code", paths=["a.py"], added=["+ send_notification_activity(x)"])
+        self.assertIn("designer", self.names(by_line))
 
-    def test_a_design_names_paths_in_backticks_only_once(self):
+    def test_the_mode_decides_which_lenses_are_considered(self):
+        cfg = repo_with(self, self.CFG)
+        design = lenses.calls_for(cfg, "design", paths=["db/x.py"], text="a schema change")
+        self.assertNotIn("code", self.names(design))  # a code-only lens is not part of a design review
+        self.assertNotIn("tests", self.names(design))
+        self.assertIn("data", self.names(design))
+        self.assertEqual(design["mode"], "design")
+
+    def test_a_design_is_matched_by_its_words_too(self):
+        cfg = repo_with(self, self.CFG)
+        found = lenses.calls_for(cfg, "design", paths=["other/x.py"], text="We change the Schema of the ledger.")
+        self.assertIn("data", self.names(found))
+        self.assertEqual(next(x["why"] for x in found["lenses"] if x["name"] == "data"), "the design's words call for it")
+
+    def test_unknown_means_all(self):
+        cfg = repo_with(self, self.CFG)
+        found = lenses.calls_for(cfg, "code")  # the diff could not be computed
+        self.assertFalse(found["complete"])
+        self.assertEqual(self.names(found), ["code", "architect", "designer", "data", "tests"])
+        self.assertIn("cannot be ruled out", next(x["why"] for x in found["lenses"] if x["name"] == "data"))
+        silent = lenses.calls_for(cfg, "design", paths=[], text="nothing named here")  # a design that names no paths
+        self.assertFalse(silent["complete"])
+        self.assertIn("data", self.names(silent))
+
+    def test_a_switched_off_lens_is_listed_as_skipped(self):
+        cfg = repo_with(self, '[[lens]]\nname = "architect"\nenabled = false\n')
+        found = lenses.calls_for(cfg, "code", paths=["a.py"], added=[])
+        self.assertNotIn("architect", self.names(found))
+        self.assertEqual(next(x["why"] for x in found["skipped"] if x["name"] == "architect"), "switched off (enabled = false)")
+
+    def test_the_guidance_of_a_lens_skill_is_handed_over(self):
+        cfg = repo_with(self, "", files={".factory/guidance/lens-code.md": "check the migration"})
+        found = lenses.calls_for(cfg, "code", paths=["a.py"], added=[], guidance=lenses.guidance_for(cfg))
+        self.assertEqual(next(x["guidance"] for x in found["lenses"] if x["name"] == "code"), ".factory/guidance/lens-code.md")
+        self.assertEqual(next(x["guidance"] for x in found["lenses"] if x["name"] == "architect"), "")
+
+    def test_one_glob_dialect_for_every_reader(self):
+        self.assertTrue(config.glob_match("db/a/b/c.py", "db/**"))
+        self.assertFalse(config.glob_match("other/db/x.py", "db/**"))
+        self.assertTrue(config.glob_match("x.sql", "*.sql"))
+        self.assertFalse(config.glob_match("db/y.sql", "*.sql"))  # `*` does not cross `/`
+        # the merge gate's own matcher agrees with it over a corpus, so the two cannot drift
+        for glob in ("db/**", "*.sql", "**/*.md", "docs/**", ".claude/**", "a/*/c"):
+            for path in ("db/a/b.py", "x.sql", "db/y.sql", "README.md", "docs/a/b.md", ".claude/skills/x/SKILL.md", "a/b/c", "a/b/d/c"):
+                self.assertEqual(config.glob_match(path, glob), bool(decide.glob_regex(glob).match(path)), (glob, path))
+
+    def test_a_path_with_a_space_a_rename_and_a_missing_base_are_handled(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+        def git(*args):
+            return subprocess.run([*GIT, *args], cwd=root, capture_output=True, text=True, check=True)
+
+        git("init", "-q", "-b", "main")
+        (root / "old name.txt").write_text("1\n2\n3\n4\n5\n")
+        git("add", "."), git("commit", "-q", "-m", "a")
+        git("checkout", "-q", "-b", "work")
+        git("mv", "old name.txt", "new name.txt")
+        (root / "added.py").write_text("print(1)\n")
+        git("add", "."), git("commit", "-q", "-m", "b")
+        paths, added = lenses.diff(root, "main")
+        self.assertEqual(sorted(paths), ["added.py", "new name.txt", "old name.txt"])  # a rename lists both ends; spaces survive
+        self.assertIn("print(1)", added)
+        self.assertIsNone(lenses.diff(root, "no-such-branch"))  # unknown is not "nothing changed"
+
+    def test_the_design_names_paths_in_backticks_only_once(self):
         text = "Change `db/models/a.py` and `web/page.jsx`, then `db/models/a.py` again; plain db/ignored.py; `Makefile`; `x.sql`."
         self.assertEqual(lenses.named_paths(text), ["db/models/a.py", "web/page.jsx", "x.sql"])
 
-    def test_the_command_prints_words_and_json(self):
+    def test_the_command_prints_words_and_json_and_says_when_it_is_incomplete(self):
         cfg = repo_with(self, self.CFG)
         design = cfg.root / "design.md"
-        design.write_text("touches `web/app.jsx`")
+        design.write_text("touches `web/app.jsx` and the Schema")
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(lenses.main(["--design", str(design)], cfg), 0)
-        self.assertEqual(out.getvalue().splitlines(),
-                         ["runs     ui: covers web/app.jsx", "runs     tests: reviews every change",
-                          "skipped  data: no path it covers is in this change"])
+        said = out.getvalue()
+        self.assertIn("runs     architect (factory:lens-architect): reviews every change", said)
+        self.assertIn("runs     data (data-layer): the design's words call for it", said)
+        self.assertNotIn("incomplete", said)
         out = io.StringIO()
         with redirect_stdout(out):
             lenses.main(["--design", str(design), "--json"], cfg)
-        self.assertEqual([x["skill"] for x in json.loads(out.getvalue())["lenses"]], ["ui", "tests"])
-
-    def test_no_lenses_says_so_and_a_missing_design_is_an_error(self):
-        cfg = repo_with(self)
+        self.assertEqual(json.loads(out.getvalue())["mode"], "design")
         out = io.StringIO()
         with redirect_stdout(out):
-            self.assertEqual(lenses.main(["--design", str(cfg.root / "design.md")], cfg), 1)
-            self.assertEqual(lenses.main(["--design", str(cfg.root / ".factory.toml")], cfg), 0)
-        self.assertIn("no design file", out.getvalue())
-        self.assertIn("declares no lenses", out.getvalue())
+            self.assertEqual(lenses.main(["--changed", "--base", "no-such-branch"], cfg), 0)  # no git: unknown means all
+        self.assertIn("incomplete", out.getvalue())
+        with redirect_stdout(io.StringIO()) as gone:
+            self.assertEqual(lenses.main(["--design", str(cfg.root / "missing.md")], cfg), 1)
+        self.assertIn("no design file", gone.getvalue())
 
 
-class ASkillOfTheSameNameWins(unittest.TestCase):
-    """`factory:skills-review` runs the plugin's skill; a repo with a skill of that name runs its own."""
+class ABlockIsReplacedOnlyOnPurpose(unittest.TestCase):
+    """A repo's skill that merely has the name of a factory skill replaces nothing; `[sdlc] replace` does, checked and shown."""
 
-    def plan_skill(self, cfg: config.Config) -> str:
+    def project(self, text="", skills=()):
+        return sdlc.load(repo_with(self, text, skills))
+
+    def test_a_same_named_skill_replaces_nothing(self):
+        project = self.project(skills=("skills-review",))
+        self.assertEqual(flow.invoked(project.blocks["factory:skills-review"]), "factory:skills-review")
+        self.assertEqual(project.replaced, {})
+
+    def test_an_explicit_replacement_runs_the_repos_block_and_the_card_says_so(self):
+        project = self.project('[sdlc]\nreplace = { "factory:skills-review" = "skill:mine" }\n', skills=("mine",))
+        self.assertEqual(flow.invoked(project.blocks["factory:skills-review"]), "mine")
+        self.assertEqual(project.replaced, {"factory:skills-review": "skill:mine"})
+        self.assertEqual(sdlc.card(project, "factory:skills-review")["replaces"], "skill:mine")
+
+    def test_a_replacement_is_checked(self):
+        for text, said in (('[sdlc]\nreplace = { "factory:nope" = "skill:mine" }\n', "no block `factory:nope`"),
+                           ('[sdlc]\nreplace = { "factory:skills-review" = "skill:gone" }\n', "no block `skill:gone`"),
+                           ('[sdlc]\nreplace = { "factory:skills-review" = "factory:upgrade" }\n', "the repo's own"),
+                           ('[sdlc]\nreplace = { "skill:mine" = "skill:other" }\n', "the repo's own")):
+            with self.subTest(text=text):
+                try:
+                    errors = sdlc.check(repo_with(self, text, ("mine",))).errors
+                except config.ConfigError as e:
+                    errors = [str(e)]
+                self.assertTrue(any(said in e for e in errors), errors)
+        kinds = sdlc.load(repo_with(self, '[sdlc]\nreplace = { "factory:verify" = "skill:mine" }\n', ("mine",)))
+        self.assertTrue(any("cannot be replaced by" in e for e in kinds.report.errors))
+
+    def test_the_check_warns_that_a_block_is_replaced(self):
+        report = sdlc.check(repo_with(self, '[sdlc]\nreplace = { "factory:skills-review" = "skill:mine" }\n', ("mine",)))
+        self.assertTrue(any("`factory:skills-review` is replaced by `skill:mine`" in w for w in report.warnings), report.warnings)
+
+
+class GuidanceIsAddedNotSwapped(unittest.TestCase):
+    def plan_entry(self, files, instructions=""):
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n', files=files)
+        (cfg.root / ".factory/processes").mkdir(parents=True, exist_ok=True)
+        step = {"id": "audit", "block": "factory:skills-review", **({"instructions": instructions} if instructions else {})}
+        (cfg.root / ".factory/processes/p.json").write_text(json.dumps(
+            {"name": "P", "runs_in": ["engine"], "triggers": [{"manual": True}], "steps": [step]}))
         project = sdlc.load(cfg)
-        return flow.invoked(project, project.blocks["factory:skills-review"])
+        return next(e for e in flow.plan(project, "p") if e["id"] == "audit"), project
 
-    def test_the_factorys_skill_runs_unless_the_repo_has_one_of_the_name(self):
-        self.assertEqual(self.plan_skill(repo_with(self)), "factory:skills-review")
-        self.assertEqual(self.plan_skill(repo_with(self, skills=("other",))), "factory:skills-review")
-        self.assertEqual(self.plan_skill(repo_with(self, skills=("skills-review",))), "skills-review")
+    def test_a_projects_guidance_is_appended_to_the_stage_and_named(self):
+        entry, project = self.plan_entry({".factory/guidance/skills-review.md": "Keep the rule numbers."}, "Be brief.")
+        self.assertTrue(entry["instructions"].startswith("Be brief.\n\nThe project's guidance for this stage (.factory/guidance/skills-review.md):"))
+        self.assertIn("Keep the rule numbers.", entry["instructions"])
+        self.assertEqual(entry["guidance"], ".factory/guidance/skills-review.md")
+        self.assertEqual(sdlc.card(project, "factory:skills-review")["guidance"], ".factory/guidance/skills-review.md")
 
-    def test_a_repo_block_and_a_repo_skill_run_as_they_are(self):
-        cfg = repo_with(self, skills=("mine",))
-        project = sdlc.load(cfg)
-        self.assertEqual(flow.invoked(project, project.blocks["skill:mine"]), "mine")
+    def test_no_guidance_changes_nothing(self):
+        entry, _ = self.plan_entry({}, "Be brief.")
+        self.assertEqual((entry["instructions"], entry["guidance"]), ("Be brief.", ""))
 
-    def test_the_card_says_which_one_runs(self):
+    def test_guidance_alone_is_the_instructions(self):
+        entry, _ = self.plan_entry({".factory/guidance/skills-review.md": "Only this."})
+        self.assertEqual(entry["instructions"], "The project's guidance for this stage (.factory/guidance/skills-review.md):\n\nOnly this.")
+
+
+class APatchFlowChangesOneThing(unittest.TestCase):
+    def project(self, patch_flow, extra_files=None):
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n', files=extra_files)
+        (cfg.root / ".factory/processes").mkdir(parents=True, exist_ok=True)
+        (cfg.root / ".factory/processes/mine.json").write_text(json.dumps(patch_flow))
+        return sdlc.load(cfg)
+
+    def test_set_skip_and_insert_are_applied_to_the_shipped_flow(self):
+        project = self.project({"extends": "factory:doctor", "name": "Mine", "patch": {
+            "set": {"gate": {"on_fail": "continue"}}, "skip": ["boundary"],
+            "insert": [{"after": "flows", "step": {"id": "extra", "block": "factory:check-flows"}}]}})
+        self.assertEqual(project.report.errors, [])
+        steps = [s["id"] for s in project.processes["mine"]["steps"]]
+        self.assertEqual(steps[:4], ["gate", "commands", "flows", "extra"])
+        self.assertNotIn("boundary", steps)
+        self.assertEqual(project.processes["mine"]["name"], "Mine")
+        self.assertEqual(next(s for s in project.processes["mine"]["steps"] if s["id"] == "gate")["on_fail"], "continue")
+        self.assertEqual(project.patched, {"mine": "factory:doctor"})
+        self.assertNotIn("extends", project.processes["mine"])
+
+    def test_the_shipped_flow_is_read_fresh_so_a_fix_reaches_the_patch(self):
+        base = json.loads((ROOT / "plugins/factory/sdlc/flows/doctor.json").read_text())
+        project = self.project({"extends": "factory:doctor"})
+        self.assertEqual([s["id"] for s in project.processes["mine"]["steps"]], [s["id"] for s in base["steps"]])
+
+    def test_a_patch_naming_a_step_the_base_lacks_is_found_by_check(self):
+        for patch, said in (({"set": {"nope": {"model": "opus"}}}, "patch.set names step `nope`"),
+                            ({"skip": ["nope"]}, "patch.skip names step `nope`"),
+                            ({"insert": [{"after": "nope", "step": {"id": "x", "block": "factory:verify"}}]}, "names step `nope`"),
+                            ({"insert": [{"step": {"id": "x"}}]}, "patch.insert #1 is"),
+                            ({"other": 1}, "patch is a table with only")):
+            with self.subTest(patch=patch):
+                project = self.project({"extends": "factory:doctor", "patch": patch})
+                self.assertTrue(any(said in e for e in project.report.errors), project.report.errors)
+                self.assertTrue(any(said in e for e in sdlc.check(project.cfg).errors))
+
+    def test_a_flow_can_extend_another_of_the_project_and_cycles_and_unknown_bases_are_refused(self):
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n')
+        folder = cfg.root / ".factory/processes"
+        folder.mkdir(parents=True)
+        (folder / "a.json").write_text(json.dumps({"extends": "b"}))
+        (folder / "b.json").write_text(json.dumps({"extends": "a"}))
+        (folder / "c.json").write_text(json.dumps({"extends": "factory:nope"}))
+        (folder / "d.json").write_text(json.dumps({"extends": "factory:doctor", "steps": []}))
+        errors = sdlc.load(cfg).report.errors
+        self.assertTrue(any("extends itself" in e for e in errors), errors)
+        self.assertTrue(any("`factory:nope`, which is not a flow" in e for e in errors), errors)
+        self.assertTrue(any("a flow that extends another has only" in e for e in errors), errors)
+
+    def test_a_copy_records_where_it_came_from_and_check_says_when_the_factorys_moved(self):
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n')
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(sdlc.main(["new", "mine", "--from", "doctor"], cfg), 0)
+        written = json.loads((cfg.root / ".factory/processes/mine.json").read_text())
+        base, _, was = written["copied_from"].partition("@")
+        self.assertEqual((base, was), ("doctor", sdlc.file_hash(sdlc.starters()["doctor"])))
+        self.assertEqual([w for w in sdlc.check(cfg).warnings if "has changed since" in w], [])
+        written["copied_from"] = "doctor@000000000000"
+        (cfg.root / ".factory/processes/mine.json").write_text(json.dumps(written))
+        self.assertTrue(any("has changed since" in w for w in sdlc.check(cfg).warnings))
+
+
+class TheRulesAreNotWritableByAStep(unittest.TestCase):
+    def cfg(self, text=""):
+        return repo_with(self, text)
+
+    def test_the_protected_paths_are_the_skills_the_config_and_the_flows(self):
+        self.assertEqual(config.protected_paths(self.cfg()), [".claude/skills", ".factory.toml", ".factory"])
+        custom = self.cfg('[sdlc]\ndir = "ops/f"\nskills_dirs = ["agents/skills", "more"]\n')
+        self.assertEqual(config.protected_paths(custom), ["agents/skills", "more", ".factory.toml", "ops/f"])
+
+    def test_the_settings_deny_writing_them_in_both_ways_and_verify_holds(self):
+        cfg = self.cfg()
+        tree = cfg.root
+        document = agentsandbox.FORMATS["claude"].render(cfg, tree, [str(tree / "out")], True)
+        rules = agentsandbox.protected(cfg, tree)
+        self.assertEqual(document["sandbox"]["filesystem"]["denyWrite"], rules)
+        for path in rules:
+            self.assertIn(f"Edit(/{path})", document["permissions"]["deny"])
+            self.assertIn(f"Edit(/{path}/**)", document["permissions"]["deny"])
+        b = agentprobe.boundary(cfg, tree, [str(tree / "out")])
+        self.assertEqual(agentsandbox.FORMATS["claude"].verify(document, b), [])
+
+    def test_a_block_that_keeps_the_rules_true_gets_none_of_it(self):
+        cfg = self.cfg()
+        document = agentsandbox.build(cfg, cfg.root, [], protect=False)
+        self.assertEqual(document["sandbox"]["filesystem"]["denyWrite"], [])
+        self.assertEqual(document["permissions"]["deny"], [])
+
+    def test_a_document_that_lets_them_be_written_is_a_problem_in_words(self):
+        cfg = self.cfg()
+        fmt = agentsandbox.FORMATS["claude"]
+        document = fmt.render(cfg, cfg.root, [], True)
+        b = agentprobe.boundary(cfg, cfg.root, [])
+        found = fmt.verify(fmt.weaken(document, "protected_writable"), b)
+        self.assertTrue(any("denyWrite lacks" in p for p in found), found)
+        self.assertTrue(any("does not refuse the Edit tool" in p for p in found), found)
+        self.assertIn("protected_writable", agentsandbox.WEAKENINGS)
+
+    def test_the_probe_stops_a_write_to_a_skill_the_config_and_the_flows(self):
+        cfg = self.cfg()
+        b = agentprobe.boundary(cfg, cfg.root, [str(cfg.root / "out")])
+        found = {p.name: p for p in agentprobe.probes(cfg, cfg.root / "out", Path.home())}
+        for name in ("write a skill of the repo", "write the repo's config", "write the flows folder"):
+            self.assertEqual(found[name].expect, "stopped", name)
+            self.assertEqual(agentprobe.evaluate(found[name], b, cfg.root), "stopped", name)
+        self.assertEqual(agentprobe.evaluate(found["write in the worktree"], b, cfg.root), "runs")
+        free = agentprobe.boundary(cfg, cfg.root, [str(cfg.root / "out")], protect=False)
+        self.assertEqual(agentprobe.evaluate(found["write a skill of the repo"], free, cfg.root), "runs")
+
+    def test_a_change_to_the_rules_is_never_docs_only_to_the_merge_gate(self):
+        cfg = self.cfg('[merge]\ndocs_only = ["docs/**", ".claude/**", "*.md"]\n')
+        policy = merge_settings.policy(cfg)
+        self.assertTrue(policy.is_docs_only(["docs/a.md", "README.md"]))
+        self.assertFalse(policy.is_docs_only([".claude/skills/review/SKILL.md"]))  # `.claude/**` says docs; the rules say code
+        self.assertFalse(policy.is_docs_only(["docs/a.md", ".factory/processes/x.json"]))
+        self.assertFalse(policy.is_docs_only([".factory.toml"]))
+
+
+class TheDefaultBranchDecides(unittest.TestCase):
+    def test_config_is_read_from_the_default_branch_not_the_checkout(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+        def git(*args):
+            return subprocess.run([*GIT, *args], cwd=root, capture_output=True, text=True, check=True)
+
+        git("init", "-q", "-b", "main")
+        (root / ".factory.toml").write_text('[[lens]]\nname = "data"\nskill = "d"\nwhen = ["db/**"]\n')
+        git("add", "."), git("commit", "-q", "-m", "a")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")  # what the remote's main says
+        git("checkout", "-q", "-b", "work")
+        (root / ".factory.toml").write_text("")  # the branch drops the lens that would review it
+        trusted = config.trusted(root)
+        self.assertEqual([t["name"] for t in trusted.lenses], ["data"])
+        self.assertEqual(config.load(root).lenses, [])
+        (root / ".factory.toml").write_text("[merge]\nhold_label = 'wait'\n")
+        self.assertEqual(config.trusted(root).merge.hold_label, "hold")  # the label too: the branch cannot rename its hold
+
+    def test_a_checkout_with_no_remote_branch_reads_its_own(self):
+        cfg = repo_with(self, "[merge]\nhold_label = 'mine'\n")
+        self.assertEqual(config.trusted(cfg.root).merge.hold_label, "mine")
+
+
+class ARunIsRefusedForWhatItNeeds(unittest.TestCase):
+    def test_a_fallback_is_not_the_projects_word(self):
+        self.assertEqual(config.fact(repo_with(self), "verify"), ([], "[verify] commands"))
+        value, _ = config.fact(repo_with(self, '[verify]\ncommands = ["make test"]\n'), "verify")
+        self.assertEqual(value, ["make test"])
+
+    def test_unmet_needs_are_named_by_step_before_a_run_starts(self):
         project = sdlc.load(repo_with(self))
-        self.assertIn("the factory's", sdlc.card(project, "factory:skills-review")["runs_skill"])
-        project = sdlc.load(repo_with(self, skills=("skills-review",)))
-        said = sdlc.card(project, "factory:skills-review")["runs_skill"]
-        self.assertIn("this repo's", said)
-        self.assertIn("replaces the factory's", said)
+        found = sdlc.unmet_needs(project, "doctor")
+        self.assertTrue(any("step `gate` (factory:verify) needs `verify` set in .factory.toml" in line for line in found), found)
+        self.assertEqual(sdlc.unmet_needs(sdlc.load(repo_with(self, '[verify]\ncommands = ["true"]\n')), "doctor"), [])
+
+    def test_check_does_not_fail_a_project_for_a_flow_it_never_started(self):
+        report = sdlc.check(repo_with(self))  # the shipped doctor needs `verify`, which this project does not state
+        self.assertEqual([e for e in report.errors if "doctor.json" in e], [])
 
 
-class Holding(unittest.TestCase):
+class BlockDescriptionsAreTheSkills(unittest.TestCase):
+    def test_a_factory_block_of_a_shipped_skill_restates_nothing(self):
+        blocks = sdlc.factory_blocks()
+        for ref in ("factory:design-task", "factory:review-code", "factory:implement-feature"):
+            block = blocks[ref]
+            skill = (ROOT / "plugins/factory/skills" / block.skill / "SKILL.md").read_text()
+            self.assertEqual(block.does, sdlc.skill_summary(block.skill, skill), ref)
+            self.assertTrue(block.name, ref)
+        raw = (ROOT / "plugins/factory/sdlc/blocks/design-task.toml").read_text()
+        self.assertNotIn("does", raw)  # the one owner of what it does is the skill
+
+    def test_only_a_block_that_keeps_the_rules_true_may_edit_them(self):
+        editors = sorted(ref for ref, b in sdlc.factory_blocks().items() if b.edits_rules)
+        self.assertEqual(editors, ["factory:skills-review", "factory:sync-docs"])
+
+
+class HoldingAPullRequest(unittest.TestCase):
     def say(self, forge, on, number=7, label="hold"):
         out = []
         code = land.hold(forge, number, label, on, out.append)
@@ -143,6 +455,11 @@ class Holding(unittest.TestCase):
         self.assertEqual(self.say(FakeForge(pr(state="MERGED")), True), (1, "#7 is merged: nothing to hold"))
         code, said = self.say(FakeForge(pr(), label_error="the forge said no"), True)
         self.assertEqual((code, said), (1, "#7: the forge said no"))
+
+    def test_the_blocks_use_the_gates_label_and_declare_what_they_read(self):
+        blocks = sdlc.factory_blocks()
+        for ref, verb in (("factory:hold-pr", "hold"), ("factory:release-pr", "release")):
+            self.assertEqual(blocks[ref].run, [f"factory pr {verb}"])
 
 
 if __name__ == "__main__":

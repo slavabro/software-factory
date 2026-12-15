@@ -96,9 +96,10 @@ def _open_pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[
 
 
 def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str = "", extra: str = "",
-            branch: str = "", draft: bool = False, gh: str = "gh") -> dict[str, Any]:
+            branch: str = "", draft: bool = False, gh: str = "gh", hold: str = "") -> dict[str, Any]:
     """Push the branch (the checkout's own by default) and open its PR on the default branch, or update the body of
-    the one already open. The body is `body`, else the run's record, followed by `extra`."""
+    the one already open. The body is `body`, else the run's record, followed by `extra`. `hold`: a label the PR carries from
+    the moment it exists (the merge gate's hold label), so no window opens in which it is green and free to merge."""
     root = cfg.root
     branch = _branch(cfg, branch)
     if not body and run is None:
@@ -109,16 +110,18 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
     body_file = outputs.root() / f"pr-body-{branch.replace('/', '-')}.md"
     body_file.parent.mkdir(parents=True, exist_ok=True)
     body_file.write_text(text)
+    if hold:  # a repository with no such label gets it; one that has it refuses, which is the answer wanted
+        _run([gh, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2"], root)
     try:
         if found:
             _must([gh, "pr", "edit", str(found["number"]), "--body-file", str(body_file),
-                   *(["--title", title] if title else [])], root)
+                   *(["--title", title] if title else []), *(["--add-label", hold] if hold else [])], root)
             return {"number": found["number"], "url": found["url"], "branch": branch, "updated": True}
         if not title:
             title = (f"{run.process}: {run.subject}" if run and run.subject
                      else _must(["git", "log", "-1", "--format=%s", branch], root).strip())
         made = _must([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
-                      "--body-file", str(body_file), *(["--draft"] if draft else [])], root)
+                      "--body-file", str(body_file), *(["--draft"] if draft else []), *(["--label", hold] if hold else [])], root)
     finally:
         body_file.unlink(missing_ok=True)
     url = made.strip().splitlines()[-1]

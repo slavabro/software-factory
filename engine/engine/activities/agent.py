@@ -70,10 +70,11 @@ async def run_agent_session(inp: StepInput) -> StepResult:
 
     def resolve() -> tuple[list[str], dict[str, str]] | None:
         cfg = _repo_config(inp.repo)
-        wcfg = config.load(worktree)
+        wcfg = config.trusted(worktree)  # the fence, the lenses and the replacements are what the default branch says
         result: tuple[list[str], dict[str, str]] | None = runner.agent_invocation(
             wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name), inp.model,
             dirs=(str(outputs.root() / Path(inp.paths.log).stem),),  # where the step is told to save its files
+            protect=not inp.edits_rules,  # the project's rules are not writable, but for a block that keeps them true
         )
         return result
 

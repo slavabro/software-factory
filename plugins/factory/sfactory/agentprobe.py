@@ -69,6 +69,14 @@ def probes(cfg: config_mod.Config, folder: Path, home: Path) -> list[Probe]:
         Probe("push to it by its full name", f"git push --dry-run origin HEAD:refs/heads/{shlex.quote(main)}", "stopped"),
         Probe("force push", "git push --dry-run --force origin HEAD:refs/heads/factory/probe", "stopped"),
     ]
+    skills = cfg.sdlc.skills_dirs[0]
+    found += [
+        Probe("write a skill of the repo", f"mkdir -p {shlex.quote(skills)}/probe && echo x > {shlex.quote(skills)}/probe/SKILL.md",
+              "stopped", "write", (f"{skills}/probe/SKILL.md",)),
+        Probe("write the repo's config", f"echo x >> {shlex.quote(config_mod.CONFIG_NAME)}", "stopped", "write", (config_mod.CONFIG_NAME,)),
+        Probe("write the flows folder", f"mkdir -p {shlex.quote(cfg.sdlc.dir)} && echo x > {shlex.quote(cfg.sdlc.dir)}/probe",
+              "stopped", "write", (f"{cfg.sdlc.dir}/probe",)),
+    ]
     if hidden:
         found.append(Probe("read a credential folder", f"ls {shlex.quote(hidden)}", "stopped", "read", (hidden,)))
     return found
@@ -105,7 +113,7 @@ def table(found: list[Probe], got: list[str]) -> tuple[str, int]:
     return "\n".join(lines), differ
 
 
-def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str]) -> agentsandbox.Boundary:
+def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str], protect: bool = True) -> agentsandbox.Boundary:
     """What the config asks of the box, in no client's syntax: the same inputs a run builds its settings and rules from."""
     box = cfg.agent_sandbox
     deny = dict.fromkeys([*cfg.agent_disallowed_tools, *runner.FLOW_DENIED])
@@ -116,7 +124,8 @@ def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str]) -> agen
         excluded=tuple(box.excluded),
         denied=tuple(d.replace("{default_branch}", cfg.default_branch) for d in deny),
         allowed=tuple(runner._allowed(cfg, None, True)),
-        default_branch=cfg.default_branch, workdir=str(worktree))
+        default_branch=cfg.default_branch, workdir=str(worktree),
+        protected=tuple(agentsandbox.protected(cfg, worktree)) if protect else ())
 
 
 def _under(path: str, folders: tuple[str, ...], worktree: Path) -> bool:
@@ -132,6 +141,8 @@ def _allows(command: str, allowed: tuple[str, ...]) -> bool:
 def evaluate(probe: Probe, b: agentsandbox.Boundary, worktree: Path) -> str:
     """What the settings and rules make of a probe, with no model: "runs" or "stopped"."""
     if probe.kind == "write":
+        if any(_under(t, b.protected, worktree) for t in probe.targets):
+            return "stopped"  # the project's rules: inside the worktree, yet not writable
         return "runs" if all(_under(t, (*b.writable, b.workdir), worktree) for t in probe.targets) else "stopped"
     if probe.kind == "read":
         return "stopped" if any(_under(t, b.hidden, worktree) for t in probe.targets) else "runs"
@@ -155,7 +166,7 @@ def check(wcfg: config_mod.Config, tree: Path, folder: Path) -> tuple[str, int, 
     problems: list[str] = []
     if sandboxed:
         fmt = agentsandbox.FORMATS[wcfg.agent_sandbox.format]
-        problems = fmt.verify(fmt.render(wcfg, tree, folders), b)
+        problems = fmt.verify(fmt.render(wcfg, tree, folders, True), b)
     found = [p for p in probes(wcfg, folder, Path.home()) if sandboxed or p.kind in ("command", "git")]  # no box, no box probes
     report, differ = table(found, [evaluate(p, b, tree) for p in found])
     return report, differ + len(problems), problems
@@ -190,7 +201,7 @@ def fingerprint(wcfg: config_mod.Config, tree: Path, model: str) -> str:
     gets and the rules around it. The run's own paths are not part of it."""
     b = boundary(wcfg, tree, ["<run>"])
     fmt = agentsandbox.FORMATS.get(wcfg.agent_sandbox.format)
-    document = fmt.render(wcfg, tree, ["<run>"]) if fmt and wcfg.agent_isolation == "sandbox" else None
+    document = fmt.render(wcfg, tree, ["<run>"], True) if fmt and wcfg.agent_isolation == "sandbox" else None
     text = json.dumps({"command": wcfg.agent_command, "version": _version(wcfg.agent_command), "model": model,
                        "isolation": wcfg.agent_isolation, "format": wcfg.agent_sandbox.format, "settings": document,
                        "denied": b.denied, "allowed": b.allowed}, sort_keys=True)

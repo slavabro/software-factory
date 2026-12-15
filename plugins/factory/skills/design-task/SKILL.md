@@ -1,0 +1,139 @@
+---
+name: design-task
+description: Designs a task by key: researches the repo, settles the questions, writes the design file, a plain-language REVIEW.md and, for UI work, a mockup. Use when asked to design or plan a task, or when a flow's design step runs.
+argument-hint: <task key>
+metadata:
+  department: design
+  needs:
+    - shell
+    - file-edit
+    - fresh-context-review
+---
+
+# Design a task
+
+Turn one task into a design a build agent can follow without asking anything. The task key is: `$ARGUMENTS`.
+
+**Design only.** Research, write the design, the summary and the mockup. Write no implementation code, create no
+source file and change no existing one. The only files you write are in the task's design folder.
+
+Follow the repo's rules: its root `CLAUDE.md`, the `CLAUDE.md` of every folder the task touches and of their
+ancestors, and the project's guidance for this stage if it is given below or in `<sdlc dir>/guidance/design-task.md`
+(the engine appends that file to your prompt). The project's rules win over the habits here.
+
+## Boundaries
+
+Never edit the project's rules: not its skills folders, `.factory.toml` or the SDLC folder (`.factory/`). Never
+change the task's status, labels or milestone: a flow moves a task, and the pull request that finishes it closes it.
+
+## 1. Find the task and its design
+
+1. With no key, run `factory task board`, show it and stop.
+2. `factory task show KEY --json` is the task: the body is the ask (description, technical detail, acceptance
+   criteria); kind, parent, size and links are fields of the task. An unknown key: say so and stop.
+3. `factory task design-path KEY` prints where this task's design file lives. Print it, never build the path yourself.
+   The other files (`REVIEW.md`, `mockup.html`, sibling designs) go in the same folder.
+4. If the design file exists, read it. If it is a draft someone is working on, continue it; reset it only when asked.
+
+## 2. Design for the end state
+
+Design the clean solution as if starting fresh, within the repo's rules:
+
+- No compatibility shims, re-exports of old names or "removed" comments; delete what the new design makes obsolete.
+  Where the repo keeps live data, a change to stored data ships with the migration its own rules require.
+- Run `factory rules engineering` and design to each rule: the generic base and its contract tests before the first
+  implementation, each layer to its duty, every change of state a workflow run. Do not restate them in the design.
+- Read the reviewers that will judge the design, so you design to what they check: `factory lenses --design FILE`
+  lists them (after you have a first draft; before then, assume the architect lens always applies).
+
+## 3. Research
+
+1. Read the root and nearby `CLAUDE.md` files and the docs they point to for the areas the task touches.
+2. Explore in parallel: two or three subagents, each on one aspect (similar features and how they were built; the
+   architecture and abstractions of the area; the current behaviour of what changes). Each returns five to ten key
+   files. Read every file they name before you design.
+
+## 4. Questions
+
+Do not skip this. List every ambiguity the ask leaves: edge cases, errors, integration points, scope limits,
+performance needs, compatibility. Put them to the person who owns the task as one organised list and wait for the
+answers. If they say "whatever you think is best", state your recommendation and get explicit confirmation.
+
+## When nobody can answer
+
+When the environment variable `FACTORY_RUN` is set, the run is unattended: no one answers, approves or gives
+feedback. At every point this skill would ask a question or wait, instead:
+
+- the clarifying questions (section 4), the choice between approaches (section 6) and the split into sub-tasks
+  (section 5): decide on your recommendation, state the reasoning in the design, and record each question under
+  `## Open Questions` as `- [ ] question. Recommended: answer, because reason.`;
+- the feedback at the end (section 8): there is none; finish and report.
+
+Then go on. Interactive runs (`FACTORY_RUN` unset) ask as written.
+
+## 5. Split or single
+
+Split only when the design would touch more than about 15 files, or spans independent capabilities, or would take
+several sessions with nothing usable until all is done, and clear vertical slices exist. Do not split a cohesive task
+or one of about ten files or fewer. Each sub-task is a vertical slice that works and tests on its own, and earlier
+ones do not break when later ones are missing.
+
+If splitting, state the sub-tasks, what each delivers and their order, and get approval (unattended: see above). Then
+create each sub-task, in dependency order, with `factory task new --parent KEY --title "..." --body-file FILE`
+(run `factory task new --help` for the other fields; give it the parent's kind and priority and its own size).
+Each prints its key; its design goes where `factory task design-path SUBKEY` says. A design links to its parent's or a
+sibling's by a relative link. Write the parent design first: the description, a sub-task table (`Key | Design | What
+it delivers | Depends on`), the context shared by all, and the build order, with no Files table or checklist of its
+own. Each sub-task design is complete on its own: a build agent reads only that file.
+
+## 6. Write the design
+
+Choose the template: the factory's design document is `factory sdlc templates` (name `design-doc`); the build agent's
+format below is stricter and is what you write. If the architecture is not obvious, first set out two or three
+approaches in a line or two each (minimal, clean, pragmatic) with the trade-off of each and your recommendation, and
+let the person choose (unattended: take the recommendation and record it).
+
+Write everything into the design file; use no separate plan file. Start from the title line `# #KEY: Task name` and a
+`**Design:** drafting` line, and keep both. A design has no front matter and never repeats the task's fields (status,
+priority, dates, dependencies): the task is their record. A long design may split by layer into
+`design-backend.md` and `design-frontend.md` beside the overview.
+
+Mandatory sections, in this order:
+
+1. **Description.** Two or three sentences: the problem, why it matters, what changes.
+2. **Files to Create/Modify.** A table: `#`, `File`, `Action` (Create, Modify, Delete), `Description`. Every file the
+   build touches is here, and each maps to at least one checklist item.
+3. **Technical Design.** Architecture, data flow, components; a diagram for a complex flow; decisions as a table
+   `Decision | Choice | Rationale`; for a refactor, before and after with exact import paths.
+4. **Code Examples**, inside Technical Design. These are specifications the build agent uses as written: each block
+   starts with its target file path in a comment; code is complete (no `...`, no pseudocode, no "similar to above"),
+   with imports; a new file is shown in full; a change shows the whole function or class with enough around it to
+   locate it.
+5. **Constraints & Verification.** The rules that prevent drift: names for new files and functions, import
+   patterns, each error case and what happens, what not to do, and the gate the build must pass (the project's
+   `[verify]` commands: read them with `factory config`; do not name a tool of your own).
+6. **Testing Approach.** A table: `#`, `Test`, `File`, `Kind or tier` (use the repo's own tiers if its rules name
+   them), `Description`; and the existing fixtures to reuse.
+7. **Implementation Checklist.** Flat and numbered, no phases. Each item starts with a verb, names a file of the
+   Files table, and the order follows dependencies (stored data and its migration, then logic, then API, then UI,
+   then tests). The last item is: run the project's gate and fix what it reports.
+8. **Acceptance Criteria.** Checkboxes; each names the artifact (file, class, endpoint, table), states the
+   constraint and can be verified by a test, a command or reading the code.
+9. **Open Questions.** `- [ ]` unresolved, `- [x]` resolved with the decision noted.
+
+## 7. REVIEW.md and the mockup
+
+- Write `REVIEW.md` next to the design, following [references/review-template.md](references/review-template.md).
+- If the design changes what a person sees, write `mockup.html` next to it, following
+  [references/mockup-spec.md](references/mockup-spec.md). Otherwise skip it.
+
+## 8. Finish
+
+1. Check every design section is in the design file and follows the format; fix what does not.
+2. Change the design line from `**Design:** drafting` to `**Design:** awaiting review`.
+3. Report: the design folder and the path of `REVIEW.md` (and the mockup), the key decisions, the checklist overview,
+   the open questions, and for a split the sub-task table and order.
+4. Recommend the next step: the design review (`/factory:review-design KEY`). Interactively, wait for feedback; apply
+   it to the design and `REVIEW.md`, and ask for approval again.
+
+Do not start implementing: building happens in a later step, after the design is approved.

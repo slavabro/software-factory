@@ -1,113 +1,161 @@
 # The delivery flow: one flow that takes a task to main, for every project
 
-Status: proposed (F-11 Engineering pipeline, #120, and F-71 The reference R&D flow, #123). Found moving FamilyOffice onto
-the merge gate: its `feature-delivery` flow, seven skills, two blocks and a script are its own copy of a process every
-project needs, and the factory, a project like any other, has none. A flow a project has to re-write is a flow the next
-project gets wrong.
+Status: in build (F-11 Engineering pipeline, #120; F-71 The reference R&D flow, #123; the inputs FamilyOffice #344 and #346).
+Revised after three independent reviews (architecture and rules; future-proofing; project side and migration): the
+review log at the end says what each changed.
+
+Found moving FamilyOffice onto the merge gate: its `feature-delivery` flow, seven skills, two blocks and a script are its
+own copy of a process every project needs, and the factory, a project like any other, has none. A flow a project has to
+re-write is a flow the next project gets wrong. The factory ships the flow, the stage skills and the mechanisms by which a
+project makes them its own; a project's own part is configuration and guidance, never a fork.
 
 ## What is generic, what is the project's
 
-| The factory owns (same everywhere) | The project says |
-|---|---|
-| the flow: start, design, review, compact, **you approve the design**, build, docs, verify, complete, review gate, PR, hold, **you approve the merge**, release, merge gate, merge, watch | nothing: a project that wants another order copies it (`factory sdlc new`) and owns the copy |
-| the stage skills: how to design a task, review a design, build it from its checklist, sync the docs, finish, review the code | rules that only this project has, in a skill of the same name (below) |
-| hold and release of a pull request, by the label the merge gate already reads | `[merge] hold_label` |
-| which reviewers run on which change, and how | **lenses**: the project's own reviewer skills and the paths they cover (`[[delivery.lens]]`) |
-| the verdicts and the gate | `[verify]`, `[merge]`, `[ci]` (built) |
-| where the design lives | `[delivery] designs`, default `docs/designs` |
+| The factory owns (same everywhere) | The project says | Where |
+|---|---|---|
+| the flow: start, design, review, compact, **you approve the design**, build, docs, verify, complete, review gate, PR (opened held), name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
+| the stage skills: how to design, review, build, sync docs, finish, review | rules only this project has | guidance files (below) |
+| the reviewers and when each runs | its own reviewers; a different scope for a general one | `[[lens]]` |
+| hold and release of a pull request, by the label the merge gate reads | the label | `[merge] hold_label` |
+| where a task's design lives | the pattern | tasks.toml `designs` (the one owner, built) |
+| the gate, the merge bar, CI | `[verify]`, `[merge]`, `[ci]` (built) | `.factory.toml` |
 
-Nothing in the flow, the blocks or the shipped skills names a project, its folders or its tools.
+Nothing the factory ships names a project, a kind, a folder of the project's or a tool of its own.
 
-## Three pieces
+## Four mechanisms
 
-**1. A project's skill of the same name wins.** A factory block names a skill (`factory:design-task` runs the plugin's
-`design-task`). When the project has a skill of that name in its skills folders, a run invokes that one. This is the rule
-the document templates already follow (a project's `templates/<name>.md` wins by name), and it is the one way a project
-adds what is its own: it writes `design-task` and the flow runs it. The block card says which one runs and why. Nothing
-is copied and nothing is patched; a project that has no skill of that name runs the factory's.
+**1. Guidance: a project adds to a stage; it does not replace it.** `<sdlc dir>/guidance/<skill>.md` (for example
+`.factory/guidance/design-task.md`) is appended to the stage's prompt, read **from the default branch** at the step's
+start. This is where a project's own rules for a stage live: a migration rule for design, the test tiers for build, a
+reviewer's extra bar. A project keeps all of the factory's procedure and every later improvement of it, and its own rules
+stay one small file. `factory sdlc check` and the block card list every guidance file in use.
 
-**2. Lenses are declared, and matching them is code.** FamilyOffice's `review-design` and `review-code` each carry a table
-of reviewer skills and when they apply, in prose an agent re-reads and re-judges on every run. That is project
-configuration, and path matching is not a judgment:
+**2. Block replacement: the explicit escape.** `[sdlc] replace = { "factory:design-task" = "skill:my-design" }` runs the
+project's block in the place of the factory's, for every flow that names it. It is declared (a skill that merely has the
+same name as a factory skill is **not** a replacement: the repo's skills folder is shared with its interactive skills),
+read from the default branch, checked by `factory sdlc check` (the target exists, has the same kind, needs nothing more),
+shown on the block's card and listed by the doctor. A block can be replaced; a flow is patched, not replaced:
+
+**3. A patch flow: a project changes one thing without forking.** A project's flow file may be
+`{"extends": "feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["compact"], "insert":
+[{"after": "docs", "step": {…}}]}}`. The shipped flow is resolved fresh each time and the patch applied to it, so a factory
+fix reaches every project. A patch that names a step id the base lacks fails `factory sdlc check` loudly: **step ids and
+block ids of shipped flows are a public contract**, a rename keeps an alias for a release (`ALIASES`, a doctor warning).
+`factory sdlc set` writes into the patch of such a flow. A full copy (`factory sdlc new --from`) stays for a flow that is
+another flow; it records `copied_from: <id>@<hash>`, and `factory sdlc check` says when the factory's has moved on.
+
+**4. Lenses: reviewers are data.** `[[lens]]` entries; the factory ships the general ones (code, architect, designer) in the
+same format, and a project re-scopes or disables one by its `name` or adds its own:
 
 ```toml
-[[delivery.lens]]
-skill = "data-access-layer"            # a skill of the repo, run as a fresh-context reviewer
-when = ["common/data/**", "storage/**"]  # changed paths (code review) or paths the design touches (design review)
+[[lens]]
+name = "data-access"                    # the id; a project's entry of a shipped lens's name replaces its fields
+skill = "data-access-layer"             # a skill of the repo, or factory:<skill>
+mode = "both"                           # design, code or both (default both)
+when = ["common/data/**", "storage/**"] # changed paths (code) or paths the design names (design)
+when_text = ["schema", "migration"]     # regexes on the design's words (design mode)
+when_added = ["send_notification_activity"]  # regexes on the diff's added lines (code mode)
 ```
 
-A lens with no `when` always runs. `factory lenses --changed [--base BRANCH]` prints the lenses that apply to the branch's
-diff, `--design FILE` the lenses whose paths the design names (words, or `--json` for a skill), each with its reason. The factory ships the
-three general lenses (code, architect, designer) in the review skill; a project's lenses are added to them.
+A lens with no `when*` runs always; with any, when **any** of them hits. Order is config order, shipped first. **Unknown
+means all**: when the diff cannot be computed, or a design names no paths, every lens of the mode runs and the output
+says why (never a silent skip). Matching is code (`factory lenses --changed|--design`), one glob dialect shared with
+`[[verify.tier]]` (`**` crosses folders, `*` does not cross `/`), changed paths from `git diff -z --no-renames`. A lens
+skill's contract: it is a fresh-context reviewer given the mode and the input (a design path, or a base branch); it
+**reports findings** (severity, place, finding, fix) and never edits; the stage's orchestrator applies them. `factory
+sdlc check` fails a lens whose skill does not exist.
 
-**3. Hold and release are the merge module's.** The flow holds a pull request so the merge gate answers ASK until the
-principal approves, then releases it. The label was written twice, in a project's two blocks and in the gate's
-`hold_label`: one fact in two places. The forge port gains `set_label`, `factory pr hold|release` use the configured
-label, and `factory:hold-pr` / `factory:release-pr` are the blocks.
+## Trust: a run cannot change what judges it
 
-## Built for the flows that come next
+Settings are read from the default branch so a pull request cannot loosen the rules it is judged by (D-14). Three places
+did not hold to that, and the delivery flow, whose last agent step reviews the work of the first, closes them:
 
-Every part is a block or a setting, never a property of this one flow, so a bug-fix flow, a hotfix, a docs-only change, a
-spike or a department's own process is made of the same parts in another order:
+- **The engine loads the agent's config from the default branch**, not the worktree (`config.trusted`, shared with the
+  merge gate): the fence an agent runs in, the lenses, guidance and replacements are what main says.
+- **Protected paths are not writable by an agent step**: the repo's skills folders, `.factory.toml` and the SDLC folder.
+  The deny is generated from config into the agent's settings and verified by the sandbox check. A block that must edit
+  them (`sync-docs` keeps skills true to the code) declares `edits_rules = true`; a change to a flow, a skill or the gate
+  is made by its own path (a PR, `factory sdlc set --pr`), not as a side effect of building a feature.
+- **A change to them is never docs-only for the merge gate**: a PR touching a protected path needs the gate whatever
+  `[merge] docs_only` says.
 
-- **Stage blocks are separate and reusable**: `factory:design-task`, `review-design`, `compact-design`, `implement-feature`,
-  `sync-docs`, `complete-feature`, `review-code`, `hold-pr`, `release-pr` each stand alone. A flow lists the ones it needs;
-  a bug-fix flow is `start, implement, docs, verify, complete, gate, open-pr, …` with no design gate. The gates (human
-  steps with `binds: head`, the merge gate) are the same blocks everywhere.
-- **Override by name is the only extension point for skills.** A department's own design skill, a different reviewer
-  for one project, a stricter `complete-feature`: a skill of that name in the repo. No new mechanism per stage.
-- **Lenses serve any step that reviews**: a flow that reviews something else (a release note, an incident report) asks
-  `factory lenses` the same question about its own paths.
-- **The kinds a flow serves are the catalog's binding**, per kind, overridden per project in `.factory/actions.toml`; a new
-  flow takes a kind by one line.
-- **What a project must provide is declared, not discovered by failing**: the blocks' `needs` (`verify`, `merge`, …) are
-  checked by `factory sdlc check` and the doctor before a run, so a project without `[verify] commands` is told so by
-  name, not by a failed build step.
+## Hold and release
+
+The principal's yes is a decision record (`approve-merge`, `binds: head`; `merge` requires it); the `hold` label is its
+mirror, which the merge gate reads (`ASK`). The PR **opens held** (`factory step open-pr` with `hold = true` puts the label on at
+creation), so no window exists in which a green, unlabelled PR could be merged; release runs only after the decision; the
+merge requires the decision, not the label. Hold and release are the merge module's (`factory pr hold|release`, the forge
+port's `set_label`), by `[merge] hold_label`, once.
 
 ## The flow
 
-Steps and gates as FamilyOffice runs them today, with two changes that make it generic:
+Written in full in `plugins/factory/sdlc/flows/feature-delivery.json`; settings that carry behaviour, as FamilyOffice runs
+them today: per-step models, `requires: {approve: approved}` on build with `inputs.design_decision`, `exits` on both
+approvals (`changes` back to design or build, `rejected` to the end), `binds: head` on the merge approval, `on_fail
+back_to build` (2 retries on verify, 1 on the merge gate), `makes: review-gate.md` on the gate and `inputs.body` from it on
+open-pr, `env: production` on merge, `on_fail: continue` on the watch, a `budget_minutes` per agent step.
 
-- **The post-build check is the project's gate**, not a project command. FamilyOffice ran its docs step and then
-  `make skills-check`; here `docs` comes before `verify`, so the one gate (`[verify]`) judges the finished tree, and a
-  failure goes back to build as it does now.
-- **No before-script for "the task exists"**: `task-start` fails on a task that is not on the board (a test pins it).
+Changes from the FamilyOffice flow, each tested:
 
-The flow ships in `plugins/factory/sdlc/flows/feature-delivery.json`, loaded for every project like `doctor`, and is a
-starter too. The catalog binds `task.start` for the kinds `feature` and `bug` to it; a project binds its own per kind in
-`.factory/actions.toml` as now. F-71's longer reference (staging, production approval, preview) are later steps of this
-flow, each a block, not a second flow.
+- **docs before verify.** The one gate judges the finished tree. The cost: a gate failure goes back to build, which re-runs
+  docs. Docs carries a generic after-action, `skillcheck` (the factory's own check, which `[verify]` need not include),
+  so a docs mistake is caught where it is made.
+- **No "task exists" script**: starting a run refuses an unknown task (`targets.check`, pinned by a test added here).
+- **No separate hold step**: the PR opens held.
+- **The no-answerer note is the engine's**, not a step's: every agent step in the engine gets the same standing
+  instruction (record questions under *Open Questions* with a recommended answer, go on), once, from the catalog.
+
+## Binding: through the department, not the kind
+
+Kinds are the project's vocabulary; departments are the factory's. The catalog binds `task.start` per **department**
+(`engineering` → `feature-delivery`); a project's kinds name their department already (`[[kinds]] department`), so every
+project whose features and bugs are Engineering's gets it with no line of config. Order: the project's binding for the
+kind, its `*`, the department's default, the action's default (`review`). `actions.toml` still wins.
 
 ## The skills
 
-Lifted from FamilyOffice's seven, generalised: the procedure stays, what names a project goes. Each carries
-`metadata.department` (cost reports, FamilyOffice #346) and the capability-spec steps of F-34 when they land
-(FamilyOffice #344). A run with nobody to answer (the engine) records its questions under *Open Questions* with a
-recommended answer and goes on; the approval gate is where a person answers.
+Lifted from FamilyOffice's seven, procedure kept, what names a project removed. Each carries `metadata.department`
+(`design`, `engineering`, `quality`; FamilyOffice #346 then needs no mapping of its own) and `metadata.needs` (the agent
+capabilities it uses: `fresh-context-review`, `shell`, `file-edit`), the seam for another agent runtime. A block file per
+skill names its `skill` only; its description is the SKILL.md's, derived, never restated.
 
-| Skill | Does | Reads from the project |
+| Skill | Does | Reads |
 |---|---|---|
-| `design-task` | researches, asks, writes `design.md`, REVIEW.md, a mockup for UI | the task, CLAUDE.md files, `[delivery] designs` |
-| `review-design` | one fresh-context reviewer per lens, then a coherence pass | `factory lenses --design` |
-| `compact-design` | strips the design to what the build needs | the design |
-| `implement-feature` | builds from the checklist, tests as it goes | the design, `[verify]` |
-| `sync-docs` | updates CLAUDE.md files, skills and docs the change made false | the diff |
+| `design-task` | research, questions, the design, REVIEW.md, a mockup for UI | `factory task design-path KEY`, CLAUDE.md files, guidance |
+| `review-design` | one lens per applicable reviewer, findings applied, a coherence pass | `factory lenses --design` |
+| `compact-design` | the design cut to what the build needs | the design |
+| `implement-feature` | builds from the checklist, tests as it goes | the design, `[verify]`, `factory config` for the default branch |
+| `sync-docs` | CLAUDE.md files, skills and docs the change made false | the diff |
 | `complete-feature` | checks the acceptance criteria, commits | the design |
-| `review-code` | the Review gate block: code, architect, designer and the project's lenses | `factory lenses --changed` |
+| `review-code` | the **Review gate** block (the factory's format, which a project's `[merge] review_block` names) | `factory lenses --changed` |
+
+The agent-runtime seam is stated, not solved: the skills assume an agent with fresh-context subagents and the three
+capabilities above; the lens fan-out becomes separate engine steps when the engine's parallel steps land (F-71's "×3").
 
 ## Slices
 
-1. **Foundation (code, tests):** a project's skill wins by name; `[delivery]` and `[[delivery.lens]]` with
-   `factory delivery lenses`; `set_label`, `factory pr hold|release`, the two blocks.
-2. **The flow and the skills:** the seven skills, their blocks, `feature-delivery.json`, the catalog binding, the starter,
-   tests that pin every step to a block and the shipped files to no project name.
-3. **FamilyOffice moves onto it:** its flow file, blocks and script go; its lenses become `[[delivery.lens]]`; a skill it
-   needs of its own stays under the same name. The plan is compared step by step with the flow it replaces.
-4. **The factory runs on it:** its own `.factory.toml` carries what the flow reads; a small factory ticket and
-   FamilyOffice #298 go through it, from the Desk.
+1. **Foundations (code, tests):** block replacement, guidance, patch flows and aliases, lenses (shipped and project,
+   modes, triggers, fail-closed), trusted config, protected paths, department binding, `factory task design-path`,
+   hold/release and open-held, start-time `needs` check, derived block descriptions, one glob owner.
+2. **The flow and the skills**, with the lint that pins every shipped stage skill (department, needs, the findings
+   contract) and every step to a block.
+3. **FamilyOffice moves onto it**: its flow file, blocks, script go; its rules become guidance files, its reviewer table
+   `[[lens]]`; its skills shrink to what is its own or vanish; its sandbox allows `factory task`; the plan is compared
+   with the old one by a script, differences listed.
+4. **The factory runs on it**, then FamilyOffice #298, both from the Desk, watched.
 
-## Open
+## Not in this deliverable (filed, with evidence)
 
-- **The longer reference** (F-71: staging, production approval) waits for the deploy slices; the flow's tail is where it joins.
-- **Parallel design review** (F-71 says ×3): the lens subagents run in one step today; whether they become parallel steps
-  is the engine's, after the first runs say what it costs.
+- **A run's plan snapshot**: the engine replans each step from the default branch, so a flow or skill changed while a run
+  waits for a person takes effect on its next step. Step and block ids are kept stable here (contract above); pinning a
+  run to the plan it began on is an engine change (the engine-gaps task, #106).
+- **Config skew across factory versions** (a key newer than the pin): `.factory.toml` stays strict; a `factory_min` is
+  the engine-gaps task's too.
+
+## Review log
+
+- **Round 1** (three reviewers, 2026-12-15). Changed: by-name skill shadowing → explicit `replace` plus guidance;
+  `[delivery] designs` removed for tasks.toml's; `[delivery]` section → `[[lens]]` (name clash with `delivery.py`); lens model
+  (built-ins as data, modes, text and diff triggers, fail-closed, check that the skill exists); trusted config and
+  protected paths; open held; docs-only never covers protected paths; department binding; patch flows and copy markers;
+  block descriptions derived; claims verified (the missing-task test is added here; skills-check is a docs after-action).

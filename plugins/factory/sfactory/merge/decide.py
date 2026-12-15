@@ -35,6 +35,7 @@ class Policy:
     gate_check: str = ""  # the check the merge waits for; "" means every check must pass and none is singled out
     hold_label: str = "hold"
     docs_only: tuple[re.Pattern[str], ...] = ()
+    protected: tuple[re.Pattern[str], ...] = ()  # the project's rules (skills, config, flows): a change to one is never docs-only
     risky: tuple[re.Pattern[str], ...] = ()
     light_check: str = ""  # a check whose success says "no review block needed" (a change of settings only)
     review: Review | None = None  # None: a pull request needs no review block
@@ -48,6 +49,8 @@ class Policy:
         return not any(fnmatchcase(name, glob) or fnmatchcase(workflow, glob) for glob in self.non_gating)
 
     def is_docs_only(self, paths: tuple[str, ...] | list[str]) -> bool:
+        if any(p.match(path) for p in self.protected for path in paths):
+            return False  # what judges the work is code to the gate, whatever `docs_only` says of its folder
         return bool(paths) and all(any(p.match(path) for p in self.docs_only) for path in paths)
 
 

@@ -47,12 +47,9 @@ class FlowError(ValueError):
 
 # ---- the plan ------------------------------------------------------------------------------------------------------
 
-def invoked(project: sdlc.Project, block: sdlc.Block) -> str:
-    """The skill as a session invokes it: a factory skill under the plugin's name unless the repo has a skill of the same
-    name (it wins, as a project's template does), a repo's own as is."""
-    if block.ref.startswith("factory:") and block.skill:
-        return block.skill if sdlc.repo_skill(project.cfg, block.skill) else f"factory:{block.skill}"
-    return block.skill
+def invoked(block: sdlc.Block) -> str:
+    """The skill as a session invokes it: a factory skill under the plugin's name, a repo's own as is."""
+    return f"factory:{block.skill}" if block.ref.startswith("factory:") and block.skill else block.skill
 
 
 def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str, Any]:
@@ -84,9 +81,10 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         # a model the step or its block names runs it on its own context in a session; without one it runs in
         # the conversation. The engine runs every step on the resolved model (the catalog's when none is named).
         own = values.get("model", (None, ""))[1] in ("step", "block")
-        entry.update(skill=invoked(project, block), runs="subagent" if own else "conversation",
+        entry.update(skill=invoked(block), runs="subagent" if own else "conversation",
                      model=value.get("model", ""),
-                     instructions=value.get("instructions", ""),
+                     instructions=sdlc.with_guidance(project, block, value.get("instructions", "")),
+                     guidance=sdlc.guidance_path(project, block), edits_rules=block.edits_rules,
                      before=value.get("before", []), after=value.get("after", []))
     elif block.kind == "script":
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
@@ -1432,7 +1430,11 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     written = []
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
-        toml.write_text("# Software factory config (reference: docs/factory-toml.md in software-factory).\n")
+        text = "# Software factory config (reference: docs/factory-toml.md in software-factory).\n"
+        if any(step.get("block") == "factory:verify" for step in process["steps"]):
+            # the flow verifies, so the project says how: stated here, never assumed. Change it to what proves a change here.
+            text += '\n[verify]\ncommands = ["make ci"]\n'
+        toml.write_text(text)
         written.append(toml)
     try:
         written.append(sdlc.write_process(sdlc.load(config_mod.load(root)), pid, process))

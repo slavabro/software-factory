@@ -1,0 +1,3 @@
+kind = "agent"
+skill = "implement-feature"
+runs_in = ["engine", "session"]
