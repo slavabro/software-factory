@@ -21,6 +21,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -568,8 +569,22 @@ def _why(results: list[dict[str, Any]]) -> str:
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    last = next((line.strip() for line in reversed(failed["tail"]) if line.strip()), "")
-    return f"`{failed['name']}` failed (exit {failed['code']})" + (f": {last}" if last else "")[:400]
+    said = cause_line(failed["tail"])
+    return f"`{failed['name']}` failed (exit {failed['code']})" + (f": {said}" if said else "")[:400]
+
+
+CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|refused|denied|missing|not permitted", re.I)
+NOT_A_CAUSE = re.compile(r"\b0 (failed|errors?)\b|\b(failed|errors?)[:=] ?0\b", re.I)  # "2 passed; 0 failed" names no problem
+
+
+def cause_line(tail: list[str]) -> str:
+    """The line of a command's output that says why it failed: the first of the last forty that names a problem, with
+    the last line after it when that is another (what the command ended on); else the last line."""
+    text = [line.strip() for line in tail[-40:] if line.strip()]
+    if not text:
+        return ""
+    cause = next((line for line in text if CAUSE.search(line) and not NOT_A_CAUSE.search(line)), text[-1])
+    return cause if cause == text[-1] else f"{cause} | ... | {text[-1]}"
 
 
 def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False) -> dict[str, Any]:
@@ -665,10 +680,14 @@ def changed_paths(root: str, default_branch: str) -> list[str]:
 
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
     """What a script step runs: its commands, and for the project's own gate (`run_from = "verify"`) the tiers the run's
-    change touches (`[[verify.tier]]`): the slow parts of the gate run when they matter, not for every change."""
+    change touches (`[[verify.tier]]`): the slow parts of the gate run when they matter, not for every change (the step's
+    input `tiers: all` runs them all)."""
     commands = list(entry["commands"])
     if entry.get("run_from") == "verify" and project.cfg.verify_tiers:
-        for tier in config_mod.tiers_for(project.cfg, changed_paths(run.root, project.cfg.default_branch)):
+        every = entry.get("inputs", {}).get("tiers") == "all"  # a step may ask for every tier, change or not (a health check)
+        tiers = project.cfg.verify_tiers if every else config_mod.tiers_for(
+            project.cfg, changed_paths(run.root, project.cfg.default_branch))
+        for tier in tiers:
             commands += [c for c in tier.commands if c not in commands]
     return commands
 

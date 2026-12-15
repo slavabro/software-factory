@@ -1,7 +1,9 @@
-"""`factory doctor`: a scratch worktree prepared like a run and checked (sfactory/doctor.py). The point of each case is a
-gap a real ticket once found at the cost of a run: a tool the gate calls by name that a step's environment did not have,
-a flow that reads a variable the factory no longer sets, a setup that fails."""
+"""`factory doctor`: the project's doctor flow, run in a scratch worktree prepared like a run (sfactory/doctor.py,
+sdlc/flows/doctor.json). The point of each case is a gap a real ticket once found at the cost of a run: a tool the gate
+calls by name that a step's environment did not have, a flow that reads a variable the factory no longer sets, a setup
+that fails. The doctor is a flow, so a project adds a check, and the verdict is the run's own result."""
 
+import json
 import os
 import subprocess
 import sys
@@ -13,7 +15,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, doctor  # noqa: E402
+from sfactory import config, doctor, flow, runlog, sdlc  # noqa: E402
 
 TOOL = "#!/bin/sh\necho tool-ran\n"
 
@@ -27,14 +29,9 @@ class DoctorTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
-        # The factory's own flows call `factory`: on a run's PATH on a machine that has it, not on every CI runner.
-        stub = self.base / "stub-bin"
-        stub.mkdir()
-        (stub / "factory").write_text("#!/bin/sh\n")
-        (stub / "factory").chmod(0o755)
-        patch = unittest.mock.patch.dict(os.environ, {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"})
-        patch.start()
-        self.addCleanup(patch.stop)
+        env = unittest.mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def repo(self, toml: str, files: dict[str, str] | None = None) -> config.Config:
         origin, clone = self.base / "origin.git", self.base / "clone"
@@ -61,17 +58,28 @@ class DoctorTest(unittest.TestCase):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["repo-tool"]\n[worktree]\npath = ["bin"]\n')
         code, lines = self.diagnose(cfg)
         self.assertEqual(code, 0, "\n".join(lines))
-        self.assertIn("all 4 pass", lines[-1])
+        self.assertIn("all 3 pass (1 skipped)", lines[-1])  # the sandbox probe is the one skipped without an agent
 
     def test_the_same_gate_fails_by_name_when_the_tool_is_not_on_the_path(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["repo-tool"]\n')
         code, lines = self.diagnose(cfg)
         text = "\n".join(lines)
         self.assertEqual(code, 1, text)
-        self.assertIn("gate: repo-tool", text)
+        self.assertIn("The project's own gate", text)
         self.assertIn("FAILS", text)
         self.assertIn("not found", text)  # the line that says why: the shell's own words
-        self.assertIn("1 of 4 failed", lines[-1])
+        self.assertIn("flow doctor, step gate: `repo-tool`", text)  # and the commands check names the step that calls it
+        self.assertIn("2 of 3 failed", lines[-1])  # one cause, found twice, each by the check made to find it
+
+    def test_every_check_runs_after_one_fails_and_the_report_names_each(self):
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["exit 3"]\n',
+                        {".factory/processes/p.json": self.FLOW % ', "no_such_setting": 1'})
+        code, lines = self.diagnose(cfg)
+        text = "\n".join(lines)
+        self.assertEqual(code, 1, text)
+        for name in ("The project's own gate", "Every flow's commands are found", "The flows are valid"):
+            self.assertIn(name, text)  # one failure did not stop the rest
+        self.assertIn("2 of 3 failed", lines[-1])  # the gate and the flows; the commands check passed
 
     FLOW = '{"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": true, "on": "project"}], "steps": [{"id": "s", "block": "factory:verify"%s}]}'
 
@@ -87,8 +95,21 @@ class DoctorTest(unittest.TestCase):
         code, lines = self.diagnose(cfg)
         text = "\n".join(lines)
         self.assertEqual(code, 1, text)
-        self.assertIn("flows are valid", text)
+        self.assertIn("The flows are valid", text)
         self.assertIn("no_such_setting", text)
+
+    def test_a_flow_that_calls_a_tool_that_is_not_there_fails_the_commands_check_and_names_the_step(self):
+        step = ', "block": "repo:x"'
+        block = 'kind = "script"\nname = "X"\ndoes = "d"\nrun = ["no-such-tool-anywhere --go"]\nruns_in = ["engine"]\n'
+        flow_json = ('{"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": true, "on": "project"}], '
+                     '"steps": [{"id": "s"%s}]}' % step)
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n',
+                        {".factory/processes/p.json": flow_json, ".factory/blocks/x.toml": block})
+        code, lines = self.diagnose(cfg)
+        text = "\n".join(lines)
+        self.assertEqual(code, 1, text)
+        self.assertIn("no-such-tool-anywhere", text)
+        self.assertIn("flow p, step s", text)
 
     def test_a_setup_that_fails_stops_the_checks_that_need_it_and_says_why(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[worktree]\nsetup = ["echo broken >&2; exit 7"]\n')
@@ -97,7 +118,7 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("prepare the worktree", text)
         self.assertIn("FAILS", text)
-        self.assertNotIn("gate:", text)  # nothing else ran on an unprepared tree
+        self.assertNotIn("The project's own gate", text)  # nothing else ran on an unprepared tree
 
     def test_the_scratch_worktree_and_branch_are_removed_unless_kept(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n')
@@ -110,9 +131,13 @@ class DoctorTest(unittest.TestCase):
     def test_the_reason_is_the_line_that_names_the_problem_not_the_end_of_a_trace(self):
         trace = ["Error: Cannot find module 'debug'", "Require stack:", "- /x/eslint.js", "    at Module._load (node:internal)",
                  "    at wrapModuleLoad (node:internal)", "make: *** [lint-fe] Error 2"]
-        self.assertEqual(doctor._tail(trace), "Error: Cannot find module 'debug' | ... | make: *** [lint-fe] Error 2")
-        self.assertEqual(doctor._tail(["only line"]), "only line")
-        self.assertEqual(doctor._tail([]), "")
+        self.assertEqual(flow.cause_line(trace), "Error: Cannot find module 'debug' | ... | make: *** [lint-fe] Error 2")
+        self.assertEqual(flow.cause_line(["only line"]), "only line")
+        self.assertEqual(flow.cause_line([]), "")
+
+    def test_a_count_of_zero_failures_names_no_problem(self):
+        tail = ["test result: ok. 2 passed; 0 failed; 0 ignored", "errors: 0", "make: *** [tasks-check] Error 1"]
+        self.assertEqual(flow.cause_line(tail), "make: *** [tasks-check] Error 1")
 
     def test_a_branch_can_be_checked_before_it_merges(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["test ! -f broken"]\n')
@@ -126,23 +151,73 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(doctor.run(cfg, agent=False, out=lines.append), 0)  # main is fine
         self.assertEqual(doctor.run(cfg, agent=False, out=lines.append, ref="origin/fix"), 1)  # the branch is not
 
-    def test_the_report_names_each_verdict_in_words(self):
-        text = doctor.report([doctor.Check("a", True, 0.5), doctor.Check("b", False, 1.25, "why it broke")])
-        self.assertIn("passes", text)
-        self.assertIn("FAILS", text)
-        self.assertIn("why it broke", text)
-        self.assertIn("1 of 2 failed", text)
+    def test_the_doctor_runs_every_slow_tier_not_only_the_ones_a_change_touches(self):
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n'
+                        '[[verify.tier]]\nname = "slow"\nwhen = ["nothing-here/**"]\ncommands = ["echo slow tier broke >&2; exit 5"]\n')
+        code, lines = self.diagnose(cfg)  # a scratch copy of main has no change at all
+        text = "\n".join(lines)
+        self.assertEqual(code, 1, text)
+        self.assertIn("slow tier broke", text)
 
-    def test_a_check_that_raises_is_a_failed_check_not_a_crash(self):
-        def boom() -> str:
-            raise RuntimeError("no luck")
-        check = doctor._timed("x", boom)
-        self.assertFalse(check.passed)
-        self.assertEqual(check.why, "RuntimeError: no luck")
+    def test_a_project_adds_a_check_by_a_flow_of_its_own(self):
+        own = json.dumps({"name": "Health", "description": "d", "runs_in": ["engine", "session"],
+                          "triggers": [{"manual": True, "on": "project"}], "steps": [
+                              {"id": "gate", "block": "factory:verify", "on_fail": "continue"},
+                              {"id": "db", "block": "repo:db", "description": "The database answers", "on_fail": "continue"},
+                              {"id": "report", "block": "factory:health-report"}]})
+        block = 'kind = "script"\nname = "DB"\ndoes = "d"\nrun = ["echo no route to db >&2; exit 4"]\nruns_in = ["engine", "session"]\n'
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n',
+                        {".factory/processes/doctor.json": own, ".factory/blocks/db.toml": block})
+        code, lines = self.diagnose(cfg)
+        text = "\n".join(lines)
+        self.assertEqual(code, 1, text)
+        self.assertIn("The database answers", text)
+        self.assertIn("no route to db", text)
+        self.assertNotIn("The flows are valid", text)  # the project dropped the factory's other checks
 
+    def test_a_flow_with_a_step_that_is_not_a_script_is_refused_not_half_run(self):
+        own = json.dumps({"name": "Health", "description": "d", "runs_in": ["session"],
+                          "triggers": [{"manual": True, "on": "project"}],
+                          "steps": [{"id": "ask", "block": "factory:approve"}]})
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n', {".factory/processes/doctor.json": own})
+        code, lines = self.diagnose(cfg)
+        self.assertEqual(code, 1)
+        self.assertIn("script steps only", "\n".join(lines))
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_the_doctor_comes_with_every_project_as_a_flow_and_a_desk_action(self):
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n')
+        project = sdlc.load(cfg)
+        self.assertIn("doctor", project.factory_flows)
+        self.assertEqual(project.catalog.actions["project.doctor"]["flow"], "doctor")
+        self.assertIn("doctor", sdlc.starters())  # a project starts a flow of its own from it
+
+    def test_the_verdict_step_ends_failed_when_any_check_failed(self):
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n')
+        project = sdlc.load(cfg)
+        run = runlog.start(cfg.project, str(cfg.root), "doctor", executor="session")
+        for step, result in (("gate", "failed"), ("commands", "ok"), ("sandbox", "skipped")):
+            runlog.begin(run.id, step)
+            runlog.end(run.id, result)
+        lines: list[str] = []
+        self.assertEqual(doctor.report(cfg, run.id, lines.append), 1)
+        text = "\n".join(lines)
+        self.assertIn("1 of 2 failed (1 skipped)", text)
+        runlog.finish(run.id, "failed")
+        ok = runlog.start(cfg.project, str(cfg.root), "doctor", executor="session")
+        runlog.begin(ok.id, "gate")
+        runlog.end(ok.id, "ok")
+        self.assertEqual(doctor.report(cfg, ok.id, [].append), 0)
+
+    def test_the_table_names_each_verdict_in_words(self):
+        text = doctor.table([{"name": "a", "result": "ok", "seconds": 0.5, "why": ""},
+                             {"name": "b", "result": "failed", "seconds": 1.25, "why": "why it broke"},
+                             {"name": "c", "result": "skipped", "seconds": 0.0, "why": ""}])
+        for word in ("passes", "FAILS", "skipped", "why it broke", "1 of 2 failed (1 skipped)"):
+            self.assertIn(word, text)
+
+    def test_no_run_means_no_report(self):
+        lines: list[str] = []
+        self.assertEqual(doctor.report(self.repo('[repo]\ndefault_branch = "main"\n'), "nope", lines.append), 1)
 
 
 class RunEnvTest(unittest.TestCase):

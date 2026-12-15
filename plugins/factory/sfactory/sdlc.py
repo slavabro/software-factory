@@ -398,7 +398,9 @@ def action_flows() -> dict[str, Path]:
 
 def starters() -> dict[str, Path]:
     """The factory's ready-made flows, by id: what `factory sdlc new ID --from STARTER` copies."""
-    return {p.stem: p for p in sorted((FACTORY_DIR / "processes").glob("*.json"))}
+    found = {p.stem: p for p in sorted(ACTION_FLOWS.glob("*.json"))}  # a default flow is one to start a flow of one's own from
+    found.update({p.stem: p for p in sorted((FACTORY_DIR / "processes").glob("*.json"))})
+    return found
 
 
 def _json(path: Path) -> tuple[Any, list[str]]:
@@ -1165,6 +1167,7 @@ def main(argv: list[str], cfg: Config) -> int:
     ap = argparse.ArgumentParser(prog="factory sdlc", description="the project's SDLC: blocks and processes")
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("check", help="validate the project's blocks and processes")
+    sub.add_parser("commands", help="every command every flow runs directly can be found here (a run checks its own flow's)")
     sub.add_parser("blocks", help="every block this project can use").add_argument("--json", action="store_true")
     bp = sub.add_parser("block", help="one block's card")
     bp.add_argument("ref")
@@ -1252,6 +1255,14 @@ def main(argv: list[str], cfg: Config) -> int:
     if args.action in ("plan", "set", "run", "init") or (args.action == "show" and args.spend):
         return _flow_main(args, cfg, project)
 
+    if args.action == "commands":
+        from . import runenv
+
+        problems = runenv.preflight(cfg, cfg.root, dict(os.environ))
+        for line in problems:
+            print(f"error: {line}")
+        print(f"{len(problems)} command(s) cannot be found" if problems else "every command every flow runs can be found")
+        return 1 if problems else 0
     if args.action == "check":
         report = check(cfg)
         for line in report.errors:

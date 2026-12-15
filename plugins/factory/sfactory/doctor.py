@@ -1,148 +1,153 @@
 """Does a run work here? `factory doctor` answers before a ticket spends an hour finding out. Standard library only.
 
-Every gap the first tickets met had one shape: a run's environment is assembled from several places (the base
-environment, the repo's setup, its tool environments, the PATH, the sandbox), and some executor (an agent session, a
-step's command, a before/after action, a check) saw a different world from the one the project's own gate needs. Each was
-found by running a real ticket and waiting for it to fail. The doctor finds them in minutes, without a model:
+The doctor is a flow, like any other (`plugins/factory/sdlc/flows/doctor.json`, the catalog action `project.doctor`): its
+checks are steps made of blocks, so a project adds one, removes one or schedules the whole by a flow of its own
+(`factory sdlc new doctor --from doctor`), and the Desk offers it as a button. Every check goes on after a failure, and
+the last step ends failed when any did, so the run's own result is the project's health:
 
-    prepare   a scratch worktree off the default branch, prepared exactly as a run prepares it (`runner.prepare_worktree`:
-              the repo's setup and its shared environments), with the environment a run starts from (`runenv.start`)
-    gate      the project's own verification (`[verify] commands`, e.g. `make ci`), run through the code path the verify
-              step uses (`flow.run_action` with `flow.step_env`), so a tool it needs is found the way a run finds it
-    commands  every flow's own commands (a step's, a before/after action's) are found on the run's PATH: the check a run
-              also makes when it starts (`runenv.preflight`)
-    flows     `factory sdlc check`: every process, block and hook is valid and reads no variable the factory no longer sets
-    agent     the sandbox probe (`factory agent probe`): what an agent must be able to do runs, what it must not does not
+    gate      the project's own verification (`[verify] commands` and the tiers a change touches), `factory:verify`
+    commands  every flow's own commands are found in the run's environment, `factory:check-commands`
+    flows     every process, block and hook is valid (`factory sdlc check`), `factory:check-flows`
+    sandbox   the agent's safety box does what the config says (`factory agent probe`), `factory:probe-sandbox`
+    report    the verdict, in words, for every check before it, `factory:health-report`
 
-A check is a name, a verdict in words, the seconds it took and, when it fails, the line that says why. The exit code is
-the number of failed checks capped at 1. Run it after changing `.factory.toml`, the pinned factory, a machine, or the
-client's version, and before the first ticket of a new project.
+This module is the session driver: it prepares a scratch worktree off the default branch exactly as a run prepares it
+(`runner.prepare_worktree`: the repo's setup and its shared environments), then runs the project's `doctor` flow in it,
+step by step, with the same functions the engine uses (`flow.advance`, `flow.execute`). Run it after changing
+`.factory.toml`, the pinned factory, a machine, or the client's version, and before the first ticket of a new project;
+`--ref` checks a branch before it merges. A flow of the engine does the same on a schedule.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
-from . import agentprobe, flow, runenv, runlog, runner, sdlc
+from . import flow, runenv, runlog, runner, sdlc
 from . import config as config_mod
 
-GATE_SECONDS = 1800  # the project's own gate may be long (a full local CI)
+PROCESS = "doctor"
+REPORT_BLOCK = "factory:health-report"  # the step that says the verdict: not itself one of the checks
+WORDS = {"ok": "passes", "failed": "FAILS", "skipped": "skipped"}
 
 
-@dataclass
-class Check:
-    name: str
-    passed: bool
-    seconds: float
-    why: str = ""  # the line that says why it failed
+def _seconds(row: runlog.StepRow) -> float:
+    started, ended = runlog.parse_ts(row.begun), runlog.parse_ts(row.ended)
+    return round((ended - started).total_seconds(), 1) if started and ended else 0.0
 
 
-def _timed(name: str, step: Callable[[], str]) -> Check:
-    """Run one check; `step` returns "" when it passes, else the reason. An exception is a failed check, with its text."""
-    started = time.monotonic()
-    try:
-        why = step()
-    except Exception as e:  # noqa: BLE001 - the doctor reports, it never crashes on what it is checking
-        why = f"{type(e).__name__}: {e}"
-    return Check(name, not why, round(time.monotonic() - started, 1), why)
+def line(name: str, word: str, seconds: float, why: str = "", width: int = 44) -> str:
+    return f"{name.ljust(width)}  {word.ljust(8)}  {seconds:>7}" + (f"   {why}" if why else "")
 
 
-def _stub_run(cfg: config_mod.Config, tree: Path) -> runlog.Run:
-    """A run record that exists only to build the environment a flow step's commands get."""
-    return runlog.Run(id="doctor", project=cfg.project, root=str(tree), process="doctor", target="project", subject="",
-                      who="doctor", session="", executor="engine", billing="plan", started="")
+def checks(project: sdlc.Project, run: runlog.Run) -> list[dict[str, Any]]:
+    """Each check of the run, in order, for a person: its name, verdict in words, seconds and the line that says why."""
+    entries = {e["id"]: e for e in flow.plan(project, run.process)}
+    notes = {o["seq"]: o["note"] for o in runlog.outputs(run.id)}
+    found = []
+    for row in run.steps:
+        entry = entries.get(row.step)
+        if entry is None or entry["block"] == REPORT_BLOCK:
+            continue
+        found.append({"step": row.step, "name": entry["name"], "result": row.result or "", "seconds": _seconds(row),
+                      "why": notes.get(row.seq, "") if row.result == "failed" else ""})
+    return found
 
 
-CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|refused|denied|missing|not permitted", re.IGNORECASE)
-
-
-def _tail(lines: list[str]) -> str:
-    """The line that says why: the first of the last forty that names a problem, else the last non-empty line, with the
-    last line after it (what the command ended on)."""
-    text = [line.strip() for line in lines[-40:] if line.strip()]
-    if not text:
-        return ""
-    cause = next((line for line in text if CAUSE.search(line)), text[-1])
-    return (cause if cause == text[-1] else f"{cause} | ... | {text[-1]}")[:300]
-
-
-def report(checks: list[Check]) -> str:
-    """The table, in words: no colour carries a verdict."""
-    width = max((len(c.name) for c in checks), default=5)
+def table(found: list[dict[str, Any]]) -> str:
+    """The checks as a table, in words: no colour carries a verdict."""
+    width = max((len(c["name"]) for c in found), default=5)
     out = [f"{'check'.ljust(width)}  verdict   seconds"]
-    for c in checks:
-        out.append(f"{c.name.ljust(width)}  {('passes' if c.passed else 'FAILS').ljust(8)}  {c.seconds:>7}" + (f"   {c.why}" if c.why else ""))
-    failed = [c for c in checks if not c.passed]
-    out.append(f"{len(failed)} of {len(checks)} failed" if failed else f"all {len(checks)} pass")
+    out += [line(c["name"], WORDS.get(c["result"], "did not finish"), c["seconds"], c["why"], width) for c in found]
+    ran = [c for c in found if c["result"] != "skipped"]
+    failed = [c for c in ran if c["result"] == "failed"]
+    skipped = f" ({len(found) - len(ran)} skipped)" if len(ran) < len(found) else ""
+    out.append((f"{len(failed)} of {len(ran)} failed" if failed else f"all {len(ran)} pass") + skipped)
     return "\n".join(out)
+
+
+def report(cfg: config_mod.Config, run_id: str, out: Callable[[str], None] = print) -> int:
+    """`factory doctor report RUN`: the health verdict step. 1 when any check of the run failed."""
+    project = sdlc.load(cfg)
+    run = runlog.get(run_id)
+    if run is None:
+        out(f"factory doctor: no run `{run_id}`")
+        return 1
+    found = checks(project, run)
+    out(table(found))
+    return 1 if any(c["result"] == "failed" for c in found) else 0
+
+
+def _shim(folder: Path) -> Path:
+    """A `factory` on PATH that is this very code, so every step of the flow runs the version the doctor runs."""
+    folder.mkdir(parents=True, exist_ok=True)
+    shim = folder / "factory"
+    shim.write_text(f'#!/bin/sh\nPYTHONPATH="{Path(__file__).resolve().parents[1]}${{PYTHONPATH:+:$PYTHONPATH}}" '
+                    f'exec "{sys.executable}" -m sfactory "$@"\n')
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return folder
 
 
 def run(cfg: config_mod.Config, agent: bool = True, model: str = "haiku", keep: bool = False,
         out: Callable[[str], None] = print, ref: str = "") -> int:
-    """Prepare a scratch worktree like a run and check it; 0 when every check passes. `ref`: a branch or commit to check
-    instead of the default branch (a change to the config, before it merges)."""
+    """Prepare a scratch worktree like a run and run the project's doctor flow in it; 0 when every check passes.
+    `ref`: a branch or commit to check instead of the default branch (a change to the config, before it merges)."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     tmp = Path(tempfile.mkdtemp(prefix="factory-doctor-"))
     tree, branch = tmp / "tree", f"factory/doctor-{stamp}"
-    log_path = tmp / "prepare.log"
-    checks: list[Check] = []
-    env = runenv.start(cfg, tree, f"doctor-{stamp}", branch)
-    wcfg: config_mod.Config | None = None
-
-    def prepare() -> str:
-        nonlocal wcfg
-        with open(log_path, "w") as log:
-            if ref:
-                subprocess.run(["git", "fetch", "-q", "origin", ref.removeprefix("origin/")], cwd=cfg.root, capture_output=True)
-            code, loaded = runner.prepare_worktree(cfg, tree, branch, env, log, ref=ref)
-        if code or loaded is None:
-            return f"code {code}: " + _tail(log_path.read_text().splitlines())
-        wcfg = loaded
-        return ""
-
+    old_path = os.environ.get("PATH", "")
     try:
-        checks.append(_timed("prepare the worktree and its environments", prepare))
-        out(report(checks[-1:]).splitlines()[1])
-        if wcfg is not None:
-            step_env = flow.step_env(_stub_run(wcfg, tree), "verify", "run", 1)
-            for command in [*wcfg.verify, *(c for tier in wcfg.verify_tiers for c in tier.commands)]:  # the whole gate
-                def gate(command: str = command) -> str:
-                    done = flow.run_action(tree, {"run": command, "timeout_seconds": GATE_SECONDS}, step_env)
-                    return "" if done["code"] == 0 else f"exit {done['code']}: {_tail(done['tail'])}"
-                checks.append(_timed(f"gate: {command}", gate))
-                out(report(checks[-1:]).splitlines()[1])
-
-            def commands() -> str:
-                problems = runenv.preflight(wcfg, tree, env)
-                return f"{len(problems)} unresolved, first: {problems[0]}" if problems else ""
-            checks.append(_timed("every flow's own commands are found on the run's PATH", commands))
-            out(report(checks[-1:]).splitlines()[1])
-
-            def flows() -> str:
-                problems = sdlc.check(wcfg).errors
-                return f"{len(problems)} problems, first: {problems[0]}" if problems else ""
-            checks.append(_timed("flows are valid (sdlc check)", flows))
-            out(report(checks[-1:]).splitlines()[1])
-            if agent:
-                def sandbox() -> str:
-                    folder = tmp / "probe-out"
-                    folder.mkdir()
-                    table, differ, problem = agentprobe.probe_in(wcfg, tree, folder, dict(os.environ), model)
-                    return problem or (f"{differ} probes differ (factory agent probe shows which)" if differ else "")
-                checks.append(_timed(f"agent sandbox probe ({model})", sandbox))
-                out(report(checks[-1:]).splitlines()[1])
+        env = runenv.start(cfg, tree, f"doctor-{stamp}", branch)
+        started = time.monotonic()
+        if ref:
+            subprocess.run(["git", "fetch", "-q", "origin", ref.removeprefix("origin/")], cwd=cfg.root, capture_output=True)
+        with open(tmp / "prepare.log", "w") as log:
+            code, wcfg = runner.prepare_worktree(cfg, tree, branch, env, log, ref=ref)
+        seconds = round(time.monotonic() - started, 1)
+        name = "prepare the worktree and its environments"
+        if code or wcfg is None:
+            why = flow.cause_line((tmp / "prepare.log").read_text().splitlines())
+            out(line(name, "FAILS", seconds, f"code {code}: {why}"))
+            out("")
+            out("1 of 1 failed: nothing else can run in a worktree that does not prepare")
+            return 1
+        out(line(name, "passes", seconds))
+        project = sdlc.load(wcfg)
+        entries = flow.plan(project, PROCESS) if PROCESS in project.processes else []
+        if not entries:
+            out(f"factory doctor: the project has no `{PROCESS}` flow")
+            return 1
+        if loud := [e["id"] for e in entries if e["kind"] != "script"]:
+            out(f"factory doctor: the {PROCESS} flow runs script steps only here ({', '.join(loud)} is not one)")
+            return 1
+        os.environ["PATH"] = f"{_shim(tmp / 'bin')}{os.pathsep}{old_path}"
+        data = {"sandbox": "yes", "model": model} if agent else {}
+        run_ = runlog.start(wcfg.project, str(tree), PROCESS, executor="session", data=data)
+        while True:
+            nxt = flow.advance(project, runlog.get(run_.id))
+            if nxt["state"] == "done":
+                break
+            entry = nxt["step"]
+            if entry["block"] == REPORT_BLOCK:
+                flow.execute(project, run_.id, entry["id"])
+                continue
+            done = flow.execute(project, run_.id, entry["id"])
+            row = runlog.get(run_.id).steps[-1]
+            out(line(entry["name"], WORDS.get(row.result or "", "?"), _seconds(row),
+                     "" if done["ok"] else done["outputs"]["note"]))
+        final = runlog.get(run_.id)
         out("")
-        out(report(checks))
-        return 0 if all(c.passed for c in checks) else 1
+        out(table(checks(project, final)))
+        return 0 if final.result == "ok" else 1
     finally:
+        os.environ["PATH"] = old_path
         if not keep:
             subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cfg.root, capture_output=True)
             subprocess.run(["git", "worktree", "prune"], cwd=cfg.root, capture_output=True)

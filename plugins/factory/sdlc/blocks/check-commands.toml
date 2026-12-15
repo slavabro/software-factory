@@ -1,0 +1,5 @@
+kind = "script"
+name = "Check the flows' commands"
+does = "Checks that every command every flow of the project runs directly (a script step's, a before or after action's, the gate's, each verify tier's) can be found in the environment this step runs in: the same check a run makes of its own flow when it starts, for all of them. Names each command it cannot find and the step that runs it."
+run = ["factory sdlc commands"]
+runs_in = ["session", "engine"]

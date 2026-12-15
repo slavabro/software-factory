@@ -1,0 +1,5 @@
+kind = "script"
+name = "Check the flows"
+does = "Checks that every flow, block and hook of the project is valid, and reads no variable the factory no longer sets (`factory sdlc check`)."
+run = ["factory sdlc check"]
+runs_in = ["session", "engine"]

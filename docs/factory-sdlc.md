@@ -310,6 +310,15 @@ name (`verify`, `ci.gate`, `merge.docs_only`), for a block of any kind, and a na
 `factory sdlc show <process>` lists, per step, its settings and where each came from, and each project setting it uses
 with its value and where it is written (`reads ci.gate = CI OK  ([ci] gate)`; `not set, the default applies`).
 
+**The health check is a flow too (`doctor`).** Does a project run its flows here? The factory ships a `doctor` flow, part
+of every project like any default flow (and a Desk action, "Check health"): `gate` (`factory:verify`: the project's own
+gate and the tiers a change touches), `commands`, `flows`, `sandbox` (when the run is given `sandbox`) and `report`. Each
+check goes on after a failure and the last step ends failed when any did, so the run's own result is the project's health.
+A project adds a check or removes one in a flow of its own (`factory sdlc new doctor --from doctor`, then edit the steps:
+a script block for "the database answers"), and runs it on a schedule by a trigger of its own. `factory doctor` runs the
+project's `doctor` flow in a scratch worktree prepared as a run is (`--ref` checks a branch before it merges,
+`--no-agent` leaves the sandbox probe out): the same steps the engine runs, one at a time, with a table in words at the end.
+
 **A person's decision is the run's record.** When a human step is answered, the engine writes the outcome, who gave it
 and when into the run log, where nothing in the worktree (a file, a checkbox, an agent) can change it. A later agent
 or script step may `require` it: `"requires": {"approve": "approved"}` (an outcome, or a list of them; an earlier human
@@ -377,6 +386,10 @@ its result, so its link shows on the run page.
 | `factory:merge` (Merge the PR) | merges the pull request when the gate says MERGE, pinned to the head it said it for; touches `deploy`, so the step names its `env` and `requires` the decision to merge | |
 | `factory:watch-deploy` (Watch the deploy) | polls `[merge] watch_deploy` until the merge commit is live, has failed or the time is up | input `watch_minutes` (default 15) |
 | `factory:land-pr` (Land the PR) | the three above in one step, for a flow that does not need them apart | |
+| `factory:check-commands` (Check the flows' commands) | every command every flow of the project runs directly can be found in this step's environment, naming the step that runs each one it cannot (`factory sdlc commands`) | |
+| `factory:check-flows` (Check the flows) | every flow, block and hook is valid (`factory sdlc check`) | |
+| `factory:probe-sandbox` (Probe the agent's safety box) | one short agent session that tries what an agent must and must never be able to do, compared with what the config says (`factory agent probe`) | `$FACTORY_DATA_MODEL` (default haiku) |
+| `factory:health-report` (The health verdict) | says each earlier check of the run in words and ends failed when any did | |
 | `factory:publish-release` (Publish the release) | waits for the run's PR to merge (`wait_minutes`, 45 by default), then creates the release on the default branch, or replaces the notes of the one that exists | `notes` (required), `tag` (else the run's data `tag`: `--data tag=v1.4.0` when it starts), `wait_minutes` |
 | `factory:add-to-file` (Add to a file) | puts a kept file into a repo file, at the top (below its title and first paragraph) or the bottom; committed with the step; or into a folder (`into`, with or without its `/`), as `<date>-<the run's subject>.md` in it | `file` (required), `to` or `into`, `at` |
 | `factory:machine` (Set up or leave this machine) | `factory machine setup` or `teardown` on the machine the run is on ([designs/machines.md](designs/machines.md)); runs in a session only, since it can remove the engine; `touches = "deploy"` | `direction` (required: setup or teardown), `parts` (space-separated; teardown: all it hosts when empty) |

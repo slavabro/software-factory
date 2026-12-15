@@ -152,6 +152,15 @@ class TierTests(Cases):
         self.assertFalse(done["ok"])
         self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
 
+    def test_a_step_can_ask_for_every_tier_whatever_changed(self):
+        repo = self.project(process(verify={"inputs": {"tiers": "all"}}), "true", TIER)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            self.to_verify(p, run, "other.txt")  # touches nothing a tier covers
+            done = flow.execute(p, run.id, "verify")
+        self.assertFalse(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
+
     def test_a_change_to_anything_else_runs_only_the_gate(self):
         done = self.verified("other.txt")
         self.assertTrue(done["ok"])
