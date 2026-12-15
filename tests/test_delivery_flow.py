@@ -134,6 +134,15 @@ class WhatALensCallsFor(unittest.TestCase):
         self.assertFalse(silent["complete"])
         self.assertIn("data", self.names(silent))
 
+    def test_a_diff_that_changed_nothing_is_known_and_a_design_naming_no_path_is_not(self):
+        cfg = repo_with(self)
+        empty = lenses.calls_for(cfg, "code", paths=[], added=[])
+        self.assertTrue(empty["complete"])
+        self.assertNotIn("designer", self.names(empty))
+        vague = lenses.calls_for(cfg, "design", paths=[], text="nothing to see")
+        self.assertFalse(vague["complete"])
+        self.assertIn("designer", self.names(vague))
+
     def test_a_switched_off_lens_is_listed_as_skipped(self):
         cfg = repo_with(self, '[[lens]]\nname = "architect"\nenabled = false\n')
         found = lenses.calls_for(cfg, "code", paths=["a.py"], added=[])

@@ -108,7 +108,8 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
                            "guidance": guidance(lens.skill)})
             continue
         if lens.when:
-            if not paths:
+            # a diff that changed nothing is known; a design that names no path tells nothing about what it touches
+            if paths is None or (mode == "design" and not paths):
                 unknown.append("no paths are known to match it against")
             elif found := matching(lens.when, paths):
                 hits.append("covers " + ", ".join(found[:3]) + (f" and {len(found) - 3} more" if len(found) > 3 else ""))
