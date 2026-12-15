@@ -21,6 +21,17 @@ USERS = Path("~/.local/state/software-factory").expanduser()
 
 
 class Isolation(unittest.TestCase):
+    def test_tests_launched_inside_a_flow_step_do_not_inherit_its_run(self):
+        import os
+        import subprocess
+        env = {**os.environ, "FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7"}
+        code = ("import sys, os; sys.path.insert(0, 'tests'); import isolation; "
+                "print(isolation.IN_A_RUN, [k for k in os.environ if k.startswith('FACTORY_') and k in isolation.RUN_VARS "
+                "or k.startswith(('FACTORY_IN_', 'FACTORY_DATA_'))])")
+        out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(out, "True []")  # it knows it was launched from a run, and hands every test a clean environment
+
+
     def test_the_run_log_the_tasks_and_the_engine_state_resolve_outside_the_users_state(self):
         for path in (runlog.db_path(), store.db_path(), engine.state_dir()):
             self.assertFalse(path.resolve().is_relative_to(USERS.resolve()), path)
