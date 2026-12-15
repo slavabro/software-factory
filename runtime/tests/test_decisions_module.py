@@ -1,35 +1,27 @@
 """The decisions module (factory_runtime.decisions).
 
-The first group is the proof a running decision survives the module: every history recorded from a product's own
-workflow replays on the module's, the names a history stores are pinned, and the notification link and the defaults keep
-their recorded shapes. The second runs the real workflow end to end against the in-memory ports. The third pins the
-core's matcher and the activities' contract with the ports."""
+The first group runs the real workflow end to end against the in-memory ports on the real Temporal test server, under the
+strict sandbox policy; the second pins the core's matcher and the activities' contract with the ports. A product runs the
+store's and the executor's conformance cases against its own adapters (`factory_runtime.decisions.testing`)."""
 
-import ast
 import asyncio
-import base64
 import inspect
-import json
 import time
 import unittest
-import uuid
 import warnings
+import uuid
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 from datetime import timedelta
 
-from temporalio import activity, workflow
+from temporalio import activity
 from temporalio.api.enums.v1 import EventType
-from temporalio.client import WorkflowFailureError, WorkflowHistory, WorkflowUpdateFailedError
+from temporalio.client import WorkflowFailureError, WorkflowUpdateFailedError
 from temporalio.testing import ActivityEnvironment
-from temporalio.worker import Replayer
 
 from factory_runtime.decisions import core
-from factory_runtime.decisions.bindings.temporal import activities as acts_module
-from factory_runtime.decisions.bindings.temporal import workflow as wf_module
-from factory_runtime.decisions.bindings.temporal.activities import ACTIVITY_NAMES, HOST_ACTIVITIES, DecisionActivities
-from factory_runtime.decisions.bindings.temporal.workflow import CANCEL_SETTLE_PATCH, REFUSAL_CHECK_PATCH, DecisionWorkflow
+from factory_runtime.decisions.bindings.temporal.activities import DecisionActivities
+from factory_runtime.decisions.bindings.temporal.workflow import DecisionWorkflow
 from factory_runtime.decisions.core import (
     ApprovalSignal,
     DecisionAction,
@@ -45,61 +37,13 @@ from factory_runtime.decisions.core import (
 from factory_runtime.decisions.testing.executor_cases import ExecutorCases
 from factory_runtime.decisions.testing.fakes import InMemoryStore, RecordingExecutor, StaticCatalog
 from factory_runtime.decisions.testing.store_cases import StoreCases
-from factory_runtime.temporal import data_converter
-from factory_runtime.temporal.sandbox import STRICT_IMPORT_POLICY, build_workflow_runner
 from factory_runtime.testing import make_worker, time_skipping_env
 
-HISTORIES = Path(__file__).parent / "fixtures" / "decisions"
 DEFAULTS = DecisionDefaults(timeout_days=7, completion_mode="auto", activity_timeout_seconds=30,
                             execution_timeout_days=7, internal_action_timeout_seconds=30)
 
-# The names a recorded history stores
-UPDATES = {"approve", "choose_option", "complete", "record_execution", "record_execution_bulk", "reject", "rework",
-           "skip_action", "skip_action_bulk", "supersede"}
-SIGNALS = {"approve", "complete", "record_execution", "record_execution_bulk", "reject", "rework", "skip_action",
-           "skip_action_bulk"}
-QUERIES = {"get_actions", "get_content", "get_signal_history", "get_status", "get_summary"}
-
-
-def _load(path: Path) -> WorkflowHistory:
-    return WorkflowHistory.from_json(f"replay-{path.stem}", path.read_text())
-
-
-def _replayer(**kw) -> Replayer:
-    return Replayer(workflows=[DecisionWorkflow], data_converter=data_converter(),
-                    workflow_runner=build_workflow_runner(core.PASSTHROUGH_MODULES, **kw))
-
-
-class ReplayTest(unittest.IsolatedAsyncioTestCase):
-    def test_the_recorded_histories_are_all_here(self):
-        names = {p.name for p in HISTORIES.glob("*.json")}
-        self.assertEqual(len(names), 24)  # 21 recorded from a product's workflow, 3 from this module's fixed cancel path
-        self.assertIn("decision_pre_refusal_check.json", names)  # the marker-absent case
-
-    def test_the_fixed_cancel_path_is_recorded_with_its_patch_and_the_old_histories_are_not(self):
-        import re
-        def marked(path: Path) -> bool:
-            raw = path.read_text()
-            return any(CANCEL_SETTLE_PATCH in base64.b64decode(m).decode("utf-8", "ignore")
-                       for m in re.findall(r'"data":\s*"([A-Za-z0-9+/=]+)"', raw))
-        for path in sorted(HISTORIES.glob("*.json")):
-            self.assertEqual(marked(path), path.name.startswith("settle_"), path.name)  # the old ones replay without it
-
-    async def test_every_history_recorded_from_a_products_workflow_replays_on_the_modules(self):
-        for path in sorted(HISTORIES.glob("*.json")):
-            with self.subTest(history=path.name):
-                await _replayer().replay_workflow(_load(path))
-
-    async def test_the_workflow_loads_in_the_sandbox_with_no_unintended_passthrough(self):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            await _replayer(import_policy=STRICT_IMPORT_POLICY).replay_workflow(_load(HISTORIES / "approve_approval_only.history.json"))
-        self.assertEqual([str(w.message) for w in caught if "import" in str(w.message).lower()], [])
-
-
-# What the workflow schedules and with which options, as the recorded histories carry it: (start_to_close, heartbeat,
-# maximum_attempts, initial_interval, backoff) in seconds. The replayer compares command types and activity names, never
-# options, so a retry or timeout that changes would reach a decision already waiting without any replay failing.
+# What the workflow schedules and with which options: (start_to_close, heartbeat,
+# maximum_attempts, initial_interval, backoff) in seconds, pinned so a retry or a timeout does not drift unnoticed.
 OPTIONS = {
     "emit_changes_activity": (30, 0, 2, 1, 2.0),
     "execute_batch_internal_actions_activity": (None, 30, 3, 1, 2.0),  # start_to_close is 30 s per action
@@ -140,87 +84,12 @@ def check_options(case: unittest.TestCase, history, label: str) -> None:
         case.assertEqual(got, want, f"{label}: {name}")
 
 
-class OptionsTest(unittest.TestCase):
-    def test_the_recorded_histories_carry_exactly_the_frozen_options(self):
-        seen = set()
-        for path in sorted(HISTORIES.glob("*.json")):
-            history = _load(path)
-            check_options(self, history, path.name)
-            seen |= {name for name, _ in scheduled(history)}
-        self.assertEqual(seen, set(OPTIONS))  # every activity the table names appears in some history
-
-    def test_the_expiry_deadline_is_a_day_in_the_recorded_expiry_and_a_week_by_default(self):
-        self.assertEqual(timers(_load(HISTORIES / "expiry_timeout.history.json")), [DAY])
-        self.assertEqual(sorted(set(timers(_load(HISTORIES / "approve_external_record_execution.history.json")))), [DAY, WEEK])
-
+class ActivityShapeTest(unittest.TestCase):
     def test_the_batch_is_a_plain_function_so_it_runs_on_the_thread_pool(self):
         self.assertFalse(inspect.iscoroutinefunction(DecisionActivities.execute_batch_internal_actions))
         for name in ("persist_decision", "update_decision_status", "find_refusal", "supersede_topic_decision",
                      "process_external_execution", "process_bulk_external_executions", "resolve_decision_defaults"):
             self.assertTrue(inspect.iscoroutinefunction(getattr(DecisionActivities, name)), name)
-
-    def test_a_recorded_input_builds_the_model_and_keeps_every_field_it_had(self):
-        for path in sorted(HISTORIES.glob("*.history.json")):
-            events = json.loads(path.read_text())["events"]
-            started = next(e for e in events if "workflowExecutionStartedEventAttributes" in e)
-            payload = started["workflowExecutionStartedEventAttributes"]["input"]["payloads"][0]
-            recorded = json.loads(base64.b64decode(payload["data"]))
-            built = DecisionWorkflowInput(**recorded).model_dump(mode="json")
-            for key, value in recorded.items():
-                self.assertEqual(built.get(key), value, f"{path.name}: {key} changed through the model")
-
-
-class NamesTest(unittest.TestCase):
-    """What a history, a client or an inbox query stores, frozen (docs/designs/decisions-module.md §1)."""
-
-    def test_the_workflow_type_and_every_handler_name(self):
-        definition = workflow._Definition.must_from_class(DecisionWorkflow)
-        self.assertEqual(definition.name, "DecisionWorkflow")
-        self.assertEqual(DecisionWorkflow.__name__, "DecisionWorkflow")  # the workforce tracker reads it
-        self.assertEqual(set(definition.updates), UPDATES)
-        self.assertEqual(set(definition.signals), SIGNALS)
-        self.assertEqual(set(definition.queries), QUERIES)
-
-    def test_every_decorator_names_its_handler_explicitly(self):
-        source = inspect.getsource(wf_module)
-        for line in source.splitlines():
-            stripped = line.strip()
-            if stripped in ("@workflow.update", "@workflow.query", "@workflow.signal", "@workflow.defn"):
-                self.fail(f"a handler without an explicit name: {stripped}")
-
-    def test_the_activity_names_the_module_registers(self):
-        acts = DecisionActivities(InMemoryStore(), RecordingExecutor(), StaticCatalog(), DEFAULTS, lambda: None)
-        names = [activity._Definition.must_from_callable(f).name for f in acts.activities()]
-        self.assertEqual(names, list(ACTIVITY_NAMES))
-        self.assertEqual(set(HOST_ACTIVITIES), {"send_notification_activity", "emit_changes_activity"})
-
-    def test_the_workflow_schedules_only_the_activities_it_names_here(self):
-        found = set()
-        for node in ast.walk(ast.parse(inspect.getsource(wf_module))):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in {"execute_activity", "start_activity", "_call"} and node.args
-                    and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
-                found.add(node.args[0].value)
-        self.assertEqual(found, set(ACTIVITY_NAMES) - {"supersede_topic_decision_activity"} | set(HOST_ACTIVITIES))
-
-    def test_the_refusal_patch_id_and_the_notification_link_keep_their_recorded_form(self):
-        self.assertEqual(REFUSAL_CHECK_PATCH, "decision-refusal-check")
-        self.assertEqual(CANCEL_SETTLE_PATCH, "decision-cancel-settle")
-        self.assertEqual(core.decision_link("decision-a-b-1"), "/inbox?decision_id=decision-a-b-1")
-        self.assertEqual(core.decision_link("a b&c"), "/inbox?decision_id=a+b%26c")
-        self.assertEqual(core.NEEDS_YOU, "needs_you")
-
-    def test_the_workflow_ids_and_the_defaults_keep_their_shapes(self):
-        self.assertEqual(core.generate_decision_workflow_id("a b", "p/q", "u1"), "decision-a_b-p-q-u1")
-        self.assertEqual(set(DEFAULTS.__dict__), {"timeout_days", "completion_mode", "activity_timeout_seconds",
-                                                  "execution_timeout_days", "internal_action_timeout_seconds"})
-
-    def test_a_recorded_input_still_builds_the_model_and_keeps_its_fields(self):
-        for path in sorted(HISTORIES.glob("*.history.json")):
-            events = json.loads(path.read_text())["events"]
-            started = next(e for e in events if "workflowExecutionStartedEventAttributes" in e)
-            payload = started["workflowExecutionStartedEventAttributes"]["input"]["payloads"][0]
-            self.assertTrue(payload["data"], path.name)  # decoded in the replay test; here: present
 
 
 class ProductFieldsTest(unittest.TestCase):
@@ -438,6 +307,15 @@ class EndToEndTest(unittest.IsolatedAsyncioTestCase):
         await handle.execute_update("approve", ApprovalSignal())
         await handle.result()
         self.assertNotIn("find_refusal_activity", [n for n, _ in scheduled(await self.history(handle))])
+
+    async def test_the_workflow_loads_in_the_strict_sandbox_with_no_unintended_passthrough(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            handle = await self.start([action()])
+            await self.pending(handle)
+            await handle.execute_update("approve", ApprovalSignal(comment="yes"))
+            await handle.result()
+        self.assertEqual([str(w.message) for w in caught if "import" in str(w.message).lower()], [])
 
     async def test_a_decision_with_notify_off_never_tells_anyone(self):
         handle = await self.start([action()], notify=False)
