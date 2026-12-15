@@ -449,7 +449,7 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
 
 
 LENS_MODES = ("design", "code", "both")
-LENS_KEYS = ("name", "skill", "mode", "when", "when_text", "when_added", "enabled")
+LENS_KEYS = ("name", "skill", "mode", "when", "when_also", "when_text", "when_added", "enabled")
 
 
 @dataclass
@@ -461,6 +461,7 @@ class Lens:
     skill: str = ""  # a skill of the repo, or factory:<skill>; empty: the shipped lens's own
     mode: str = "both"  # design, code or both
     when: list[str] = field(default_factory=list)  # path globs: changed paths (code) or paths the design names (design)
+    when_also: list[str] = field(default_factory=list)  # more path globs added to the lens's own `when` (a project's paths, on a shipped lens)
     when_text: list[str] = field(default_factory=list)  # regexes on a design's words (design mode)
     when_added: list[str] = field(default_factory=list)  # regexes on a diff's added lines (code mode)
     enabled: bool = True
@@ -485,11 +486,11 @@ def lens_problems(n: int, body: object, fixed_name: str = "") -> list[str]:
         found.append(f"{where} ({name}).mode must be one of {', '.join(LENS_MODES)}")
     if not isinstance(body.get("enabled", True), bool):
         found.append(f"{where} ({name}).enabled is true or false")
-    for key in ("when", "when_text", "when_added"):
+    for key in ("when", "when_also", "when_text", "when_added"):
         value = body.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
             found.append(f"{where} ({name}).{key} must be a list of text")
-        elif key != "when":
+        elif key not in ("when", "when_also"):
             for rx in value:
                 if len(rx) > 300:
                     found.append(f"{where} ({name}).{key}: a pattern is at most 300 characters")
@@ -499,7 +500,7 @@ def lens_problems(n: int, body: object, fixed_name: str = "") -> list[str]:
                 except re.error as e:
                     found.append(f"{where} ({name}).{key}: `{rx}` is not a regular expression ({e})")
         elif not all(not g.startswith("/") and ".." not in g.split("/") for g in value):
-            found.append(f"{where} ({name}).when must be repo-relative path globs")
+            found.append(f"{where} ({name}).{key} must be repo-relative path globs")
     return found
 
 

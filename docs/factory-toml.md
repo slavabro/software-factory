@@ -136,6 +136,8 @@ skill = "data-access-layer"   # a skill of the repo, or factory:<skill>
 mode = "both"                 # design, code or both
 when = ["common/data/**", "storage/**"]   # changed paths (code) or paths the design names (design); the one glob dialect of
                                           # [[verify.tier]]: `**` crosses folders, `*` does not cross `/`
+when_also = ["more/paths/**"]             # path globs ADDED to the lens's own `when` (a shipped lens's or a practice's), so a
+                                          # project adds its places without restating the factory's globs
 when_text = ["schema", "migration"]       # regexes on the design's words (design mode)
 when_added = ["send_notification"]        # regexes on the diff's added lines (code mode)
 

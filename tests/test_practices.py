@@ -175,6 +175,17 @@ class TheDerivedLenses(unittest.TestCase):
         self.assertEqual((lens.skill, lens.when, lens.practice), ("factory:lens-practice", ["only/**"], "widgets"))
         self.assertEqual(lenses.problems(cfg, lambda s: True), [])
 
+    def test_when_also_adds_paths_without_restating_the_practices_own(self):
+        cfg = repo_with(self, '[[lens]]\nname = "widgets"\nwhen_also = ["lib/**", "**/widgets/**"]\n', files={"requirements.txt": "widgetlib\n"})
+        lens = next(l for l in lenses.effective(cfg) if l.name == "widgets")
+        self.assertEqual(lens.when, ["**/widgets/**", "lib/**"])  # the practice's own first, the project's added, no duplicate
+        self.assertEqual(lenses.problems(cfg, lambda s: True), [])
+        # it works on a factory lens too, and a bad glob is refused
+        also = repo_with(self, '[[lens]]\nname = "designer"\nwhen_also = ["web/**"]\n')
+        self.assertIn("web/**", next(l for l in lenses.effective(also) if l.name == "designer").when)
+        with self.assertRaises(config.ConfigError):
+            repo_with(self, '[[lens]]\nname = "designer"\nwhen_also = ["/abs/**"]\n')
+
     def test_a_projects_own_reviewer_of_the_same_name_shadows_the_practice_and_nothing_breaks(self):
         cfg = repo_with(self, '[[lens]]\nname = "widgets"\nskill = "mine"\nwhen = ["only/**"]\n', files={"requirements.txt": "widgetlib\n"})
         [lens] = [l for l in lenses.effective(cfg) if l.name == "widgets"]
