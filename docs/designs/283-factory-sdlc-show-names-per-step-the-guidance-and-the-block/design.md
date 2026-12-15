@@ -154,10 +154,10 @@ Fixtures: `Project` (`write`, `proc`, `run_cli`) and the module's `process()`.
 
 ## Acceptance Criteria
 
-- [ ] `factory sdlc show PROCESS` prints `guidance <repo path>` and `replaced by <block ref>` under each step that has them, and nothing new for a step with neither (`test_neither_prints_nothing_new`, `test_guidance_is_named_on_its_step`, `test_a_replacement_is_named_on_the_step_that_names_the_factory_block`).
-- [ ] `factory sdlc show PROCESS --json` has `guidance` and `replaced_by` (a string, `""` when none) on every step (`ShowSays`).
-- [ ] `sdlc.step_rows` builds `show`'s rows (text and JSON from the same rows); `main` only prints.
-- [ ] `docs/factory-sdlc.md` mentions the two lines, in the command summary and in the `show` paragraph.
+- [x] `factory sdlc show PROCESS` prints `guidance <repo path>` and `replaced by <block ref>` under each step that has them, and nothing new for a step with neither (`test_neither_prints_nothing_new`, `test_guidance_is_named_on_its_step`, `test_a_replacement_is_named_on_the_step_that_names_the_factory_block`).
+- [x] `factory sdlc show PROCESS --json` has `guidance` and `replaced_by` (a string, `""` when none) on every step (`ShowSays`).
+- [x] `sdlc.step_rows` builds `show`'s rows (text and JSON from the same rows); `main` only prints.
+- [x] `docs/factory-sdlc.md` mentions the two lines, in the command summary and in the `show` paragraph.
 
 ## Open Questions
 
