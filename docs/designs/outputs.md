@@ -95,7 +95,9 @@ the step's panel sets it on the Desk:
 - **Starting sets:** Quick look, Document review, Design review, Code review, Everything.
 - **Kept files shown in full:** picked from earlier steps' kept files.
 - **Views**, toggles in three groups, each shown only where it applies:
-  - the change: Summary, Mockup, Architecture, Stored data;
+  - the change: Summary, Documents (every document the run wrote or changed, titled by its first heading and opened
+    from the run's record, never found by file name), Mockup (kept pages and pages written in the repo), Architecture,
+    Stored data;
   - the code: Blast radius, Code diff, Tests and CI;
   - judgement and money: Risks, Choices made, Cost.
 - **How much:** Short or Everything.

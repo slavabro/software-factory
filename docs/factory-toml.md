@@ -86,6 +86,8 @@ write = []                    # folders writable besides the worktree, the run's
 excluded = [...]              # run outside the box and meet the allow/deny lists one by one (default: gh, git push/fetch/pull/clone)
 hide = [...]                  # unreadable inside the box (default: ~/.ssh, ~/.aws, ~/.gnupg, ~/.netrc, docker/npm/pypi credentials)
 tls_service = true            # macOS: lets `gh ... | jq` (gh stays in the box when piped) verify TLS; false closes that narrow channel
+local_binding = false         # true when the repo's gate starts a test server on this machine (a database, a workflow engine's): the box then
+                              # lets a step listen on a local port, and reach no more hosts than `domains`
 format = "claude"             # whose settings document is written (sfactory/agentsandbox.py FORMATS)
 
 [report]

@@ -663,6 +663,30 @@ class AStepThatChangedTheRulesIsCaughtByAnyRoute(unittest.TestCase):
         self.assertEqual(rulesguard.violations(self.root, self.cfg, "", False), [])
 
 
+class ALocalTestServerIsSaidNotAssumed(unittest.TestCase):
+    def test_the_box_refuses_a_local_port_unless_the_project_says_its_gate_needs_one(self):
+        shut = repo_with(self)
+        self.assertFalse(agentsandbox.build(shut, shut.root, [])["sandbox"]["network"]["allowLocalBinding"])
+        open_ = repo_with(self, "[agent.sandbox]\nlocal_binding = true\n")
+        self.assertTrue(agentsandbox.build(open_, open_.root, [])["sandbox"]["network"]["allowLocalBinding"])
+        with self.assertRaises(config.ConfigError):
+            repo_with(self, '[agent.sandbox]\nlocal_binding = "yes"\n')
+
+    def test_the_check_and_the_probe_say_so_in_words_and_the_probe_expects_what_the_config_says(self):
+        for text, expect in (("", "stopped"), ("[agent.sandbox]\nlocal_binding = true\n", "runs")):
+            cfg = repo_with(self, text)
+            b = agentprobe.boundary(cfg, cfg.root, [str(cfg.root / "out")])
+            fmt = agentsandbox.FORMATS["claude"]
+            document = fmt.render(cfg, cfg.root, [str(cfg.root / "out")], False)
+            self.assertEqual(fmt.verify(document, b), [])
+            probe = next(p for p in agentprobe.probes(cfg, cfg.root / "out", Path.home()) if p.name == "listen on a local port")
+            self.assertEqual((probe.expect, agentprobe.evaluate(probe, b, cfg.root)), (expect, expect))
+        wrong = fmt.weaken(document, "network_widened")  # a document that opens what the config shuts is a problem in words
+        shut = repo_with(self)
+        found = fmt.verify(wrong, agentprobe.boundary(shut, shut.root, []))
+        self.assertTrue(any("allowLocalBinding" in p for p in found), found)
+
+
 class TheDefaultBranchDecides(unittest.TestCase):
     def test_config_is_read_from_the_default_branch_not_the_checkout(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

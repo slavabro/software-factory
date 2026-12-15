@@ -20,13 +20,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sfactory import brief, config, flow, runlog, sdlc  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
-FAKE_AGENT = """#!/bin/sh
-printf 'call %s\n' "$(echo "$*" | tr '\n' ' ' | tail -c 60)" >> "$AGENT_LOG"
+BRIEF_TEXTS = {"summary": "Adds export to CSV.", "architecture": "Not applicable", "risks": "- a large table is slow",
+               "choices": "- used the standard csv module",
+               "form": {"Verdict": "Approve.", "What it changes": "Export.", "Must change": "Nothing.",
+                        "Tests": "One test."}}
+# the client's real output format (`claude -p --output-format json`): the reply is the envelope's "result"
+ENVELOPE = {"type": "result", "is_error": False, "permission_denials": [], "total_cost_usd": 0.01,
+            "result": "Here is the brief:\n" + json.dumps(BRIEF_TEXTS)}
+FAKE_AGENT = f"""#!/bin/sh
+printf 'call %s\\n' "$(echo "$*" | tr '\\n' ' ' | tail -c 60)" >> "$AGENT_LOG"
 cat <<'JSON'
-Here is the brief:
-{"summary": "Adds export to CSV.", "architecture": "Not applicable", "risks": "- a large table is slow",
- "choices": "- used the standard csv module",
- "form": {"Verdict": "Approve.", "What it changes": "Export.", "Must change": "Nothing.", "Tests": "One test."}}
+{json.dumps(ENVELOPE)}
 JSON
 """
 PROCESS = {
@@ -53,7 +57,7 @@ class Brief(unittest.TestCase):
                                            "PATH": f"{ROOT / 'home/bin'}:{os.environ['PATH']}"})
         env.start()
         self.addCleanup(env.stop)
-        toml = (f'[verify]\ncommands = ["true"]\n[agent]\ncommand = ["{agent}", "{{prompt}}"]\n'
+        toml = (f'[verify]\ncommands = ["true"]\n[agent]\ncommand = ["{agent}", "{{prompt}}"]\nresult = "claude-json"\n'
                 '[review]\nset = "quick"\n')
         self.repo = make_project(self.base, {"ship": PROCESS}, toml)
 
@@ -83,8 +87,8 @@ class Brief(unittest.TestCase):
 
     def test_the_catalog_lists_the_views_and_starting_sets(self):
         catalog = self.project().catalog
-        self.assertEqual(list(catalog.views), ["summary", "mockup", "architecture", "stored_data", "blast_radius",
-                                               "code_diff", "tests_ci", "risks", "choices", "cost"])
+        self.assertEqual(list(catalog.views), ["summary", "documents", "mockup", "architecture", "stored_data",
+                                               "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"])
         self.assertEqual({v["group"] for v in catalog.views.values()}, set(sdlc.VIEW_GROUPS))
         self.assertEqual([s["name"] for s in catalog.review_sets.values()],
                          ["Quick look", "Document review", "Design review", "Code review", "Everything"])
@@ -115,19 +119,58 @@ class Brief(unittest.TestCase):
                                               {"name": "E", "text": "x"}])
         self.assertEqual(brief.glance(None), [])
 
-    def test_deliverables_name_the_kept_files_and_changed_paths(self):
-        rec = {"outputs": [], "files": [{"path": f"f{i}"} for i in range(10)]}
+    def test_deliverables_title_the_documents_and_count_the_other_changes(self):
+        rec = {"outputs": [], "files": [{"path": f"src/f{i}.py"} for i in range(10)]}
         kept = [{"name": "design.md", "from": "design", "seq": 2, "path": "p"}]
-        with mock.patch.object(brief, "record", return_value=rec), mock.patch.object(brief, "_kept", return_value=kept):
+        docs = [{"path": "docs/d/design.md", "title": "Design", "kind": "text", "bytes": 9}]
+        with mock.patch.object(brief, "record", return_value=rec), mock.patch.object(brief, "_kept", return_value=kept), \
+                mock.patch.object(brief, "written_files", return_value=docs):
             got = brief.deliverables(mock.Mock(id="r1"))
-        self.assertEqual(got["kept"], [{"name": "design.md", "from": "design", "seq": 2}])
-        self.assertEqual((len(got["changed"]), got["more"]), (brief.CHANGED_SHOWN, 2))
+        self.assertEqual(got, {"kept": [{"name": "design.md", "from": "design", "seq": 2}], "documents": docs,
+                               "other": 10})
+
+    def test_documents_are_found_by_kind_titled_and_opened_from_the_record_never_by_name(self):
+        run = self.waiting_run()
+        with flow.at_ref(self.repo, "origin/main") as p:
+            d = self.repo / "docs" / "designs" / "7-x"
+            d.mkdir(parents=True)
+            (d / "design.md").write_text("# The export design\n\nIt adds CSV.\n")
+            (d / "anything-else.md").write_text("no heading here\n")
+            (d / "mockup.html").write_text("<p>screen</p>")
+            git("add", "-A", cwd=self.repo)
+            git("commit", "-qm", "docs", cwd=self.repo)
+            rec = brief.record(run)
+            head = git("rev-parse", "HEAD", cwd=self.repo).strip()
+            rec = {**rec, "head": head, "files": [{"path": f"docs/designs/7-x/{n}", "kind": "docs", "added": 1,
+                                                     "removed": 0} for n in ("design.md", "anything-else.md",
+                                                                             "mockup.html")]}
+            found = {f["path"]: f for f in brief.written_files(run, rec)}
+            self.assertEqual(found["docs/designs/7-x/design.md"]["title"], "The export design")
+            self.assertEqual(found["docs/designs/7-x/anything-else.md"]["title"], "Anything else")
+            self.assertEqual(found["docs/designs/7-x/mockup.html"]["kind"], "page")
+            view = brief._documents(rec, run)
+            self.assertEqual([i["path"] for i in view["items"]],
+                             ["docs/designs/7-x/design.md", "docs/designs/7-x/anything-else.md"])  # text only
+            self.assertIn("The export design (docs/designs/7-x/design.md)", view["text"])
+            mock_up = brief._mockup([], rec, run)  # a mockup written in the repo is a mockup
+            self.assertEqual([i["name"] for i in mock_up["items"]], ["Mockup"])
+            with mock.patch.object(brief, "record", return_value=rec):
+                self.assertIn(b"screen", brief.changed_file(run, "docs/designs/7-x/mockup.html"))
+                self.assertIsNone(brief.changed_file(run, "../../etc/passwd"))  # only what the record lists
+                self.assertIsNone(brief.changed_file(run, "src/export.py"))
+
+    def test_the_written_pass_reads_the_clients_reply_not_its_envelope(self):
+        run = self.waiting_run()
+        with flow.at_ref(self.repo, "origin/main") as p:
+            made = brief.build(p, run, "approve", records=None)
+        summary = {v["id"]: v for v in made["views"]}["summary"]
+        self.assertEqual((summary["text"], summary.get("pending")), ("Adds export to CSV.", None))
 
     def test_what_a_decision_shows_falls_back_from_step_to_project_to_quick_look(self):
         project = self.project()
         entry = {"review": {"set": "design"}}
         self.assertEqual(sdlc.effective_review(project, entry)["views"],
-                         ["summary", "mockup", "architecture", "risks", "choices"])
+                         ["summary", "documents", "mockup", "architecture", "risks", "choices"])
         self.assertEqual(sdlc.effective_review(project, {})["set_name"], "Quick look")  # .factory.toml [review]
         self.assertEqual(sdlc.effective_review(project, {"review": {"views": ["cost", "summary"]}})["views"],
                          ["summary", "cost"])  # in the catalog's order
