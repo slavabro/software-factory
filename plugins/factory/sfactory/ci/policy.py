@@ -20,6 +20,27 @@ from .model import Health, Job, Pipeline, State, Stuck, Target
 MAX_ATTEMPTS = 3  # a run re-run twice and still stuck is left for a person: CI control never loops on it
 
 
+REFUSAL_HOLD = 3 * 3600.0  # a target that refused jobs on billing stays down this long after the last refusal (a person must fix it)
+
+
+def hold_refused(health: dict[str, Health], refused_at: dict[str, float], now: float,
+                 hold: float = REFUSAL_HOLD) -> tuple[dict[str, Health], dict[str, float]]:
+    """Health with a billing refusal remembered. The refusal is read from recent failed runs, and those stop being evidence once CI
+    has moved away and the runs are rescued or age out: the target then looks healthy with nothing having proved it, CI moves
+    back, the next runs are refused, and CI flaps. So a refusal marks the target down for `hold` after the last one seen (one
+    trial per hold instead of one every few minutes). Returns the health and the refusals still remembered."""
+    seen = {name: at for name, at in refused_at.items() if now - at < hold}
+    out = dict(health)
+    for name, h in health.items():
+        if h.refused:
+            seen[name] = now
+        elif name in seen and h.ok:
+            ago, left = round((now - seen[name]) / 60), max(1, round((hold - (now - seen[name])) / 60))
+            out[name] = Health(name, False, f"GitHub refused its runs on billing {ago} min ago (Actions minutes or the spending "
+                                            f"limit); CI tries it again in about {left} min", refused=True)
+    return out, seen
+
+
 @dataclass(frozen=True)
 class Decision:
     target: str

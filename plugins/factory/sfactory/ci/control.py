@@ -142,6 +142,7 @@ class Read:
     runners: list = field(default_factory=list)
     pipelines: list[Pipeline] = field(default_factory=list)
     note: str = ""
+    refused_at: dict[str, float] = field(default_factory=dict)  # targets GitHub refused on billing, and when last seen (kept by tick)
 
 
 def read(proj: Project, provider: Provider, now: float, limit: int = PIPELINES, jobs_for: int = JOBS_FOR) -> Read:
@@ -149,13 +150,15 @@ def read(proj: Project, provider: Provider, now: float, limit: int = PIPELINES, 
     order, source, note = order_in_force(proj.settings, live)
     runners = provider.runners()
     health = {name: provider.health(t, runners, now) for name, t in proj.settings.targets.items()}
+    remembered = {k: float(v) for k, v in read_memory(proj.name).get("refused_at", {}).items() if isinstance(v, (int, float))}
+    health, refused_at = policy.hold_refused(health, remembered, now)
     listed = provider.pipelines(limit)
     pipelines = []
     for i, p in enumerate(listed):
         wanted = not p.state.finished or i < jobs_for or (
             p.state is State.FAILED and p.created is not None and now - p.created < REFUSED_LOOKBACK)
         pipelines.append(_with_jobs(provider, p) if wanted else p)
-    return Read(live, order, source, health, runners, pipelines, note)
+    return Read(live, order, source, health, runners, pipelines, note, refused_at)
 
 
 def _with_jobs(provider: Provider, p: Pipeline) -> Pipeline:
@@ -245,7 +248,7 @@ def tick(root: Path, provider: Provider | None = None, now: float | None = None,
         record_move(proj.name, entry)
         report.append(f"CI now runs on {target.name} (was {current or 'not set'}): {decision.why}")
         current = target.name
-    write_memory(proj.name, {"down_since": down, "checked_at": now, "target": current})
+    write_memory(proj.name, {"down_since": down, "checked_at": now, "target": current, "refused_at": r.refused_at})
     ok, _ = routable(provider, f"origin/{proj.default_branch}")
     if not ok:
         return report  # its jobs don't follow the router: a re-run would land where it already waits

@@ -46,6 +46,28 @@ def pipe(pid="1", state=State.PASSED, jobs=(), workflow="Tests", branch="main", 
 POOL = ("self-hosted", "app-ci")
 
 
+class RefusalHold(unittest.TestCase):
+    """A billing refusal is remembered: the failed runs that showed it age out or are rescued once CI has moved away."""
+
+    def test_a_refused_target_stays_down_after_its_evidence_is_gone_then_is_tried_again(self):
+        from sfactory.ci import policy
+        from sfactory.ci.model import Health
+        refused = {"hosted": Health("hosted", False, "refused", refused=True), "pool": Health("pool", True, "ok")}
+        health, seen = policy.hold_refused(refused, {}, 1000.0)
+        self.assertEqual(seen, {"hosted": 1000.0})
+        looks_fine = {"hosted": Health("hosted", True, "GitHub reports Actions: operational"), "pool": Health("pool", True, "ok")}
+        held, seen = policy.hold_refused(looks_fine, seen, 1000.0 + 20 * 60)
+        self.assertFalse(held["hosted"].ok)
+        self.assertTrue(held["hosted"].refused)
+        self.assertIn("20 min ago", held["hosted"].why)
+        self.assertTrue(held["pool"].ok)
+        after, seen = policy.hold_refused(looks_fine, seen, 1000.0 + policy.REFUSAL_HOLD + 1)
+        self.assertTrue(after["hosted"].ok)  # the hold is over: one trial
+        self.assertEqual(seen, {})
+        again, seen = policy.hold_refused(refused, seen, 99999.0)
+        self.assertEqual(seen, {"hosted": 99999.0})  # refused again: the hold starts over
+
+
 class SettingsTest(unittest.TestCase):
     def test_without_ci_a_project_runs_on_hosted_runners(self):
         s = parse(None, "f.toml", "x")
@@ -399,6 +421,7 @@ class FakeProvider(Provider):
         self._health, self._pipelines, self._problems = dict(health), list(pipelines), list(problems)
         self.state = dict(live or {"order": "", "target": "", "light": "", "heavy": ""})
         self.reran: list[str] = []
+        self.refused: set[str] = set()  # targets the CI system refuses to start jobs on (billing)
 
     def pipelines(self, limit):
         return [replace(p, jobs=None) for p in self._pipelines][:limit]
@@ -410,7 +433,8 @@ class FakeProvider(Provider):
         return []
 
     def health(self, target, runners, now):
-        return Health(target.name, self._health[target.name], "up" if self._health[target.name] else "no runner online")
+        return Health(target.name, self._health[target.name], "up" if self._health[target.name] else "no runner online",
+                      refused=target.name in self.refused and not self._health[target.name])
 
     def live(self):
         return dict(self.state)
@@ -442,6 +466,19 @@ class FakeProvider(Provider):
 
 
 class ControlTest(unittest.TestCase):
+    def test_ci_does_not_flap_back_to_a_target_the_ci_system_refused_until_the_hold_is_over(self):
+        p = FakeProvider(settings(order=["hosted", "pool"]), {"pool": True, "hosted": True})
+        self.proj = control.Project(Path("."), "acme/App", settings(order=["hosted", "pool"]), "main")
+        control.tick(Path("."), p, NOW)
+        self.assertEqual(p.state["target"], "hosted")
+        p._health["hosted"], p.refused = False, {"hosted"}  # GitHub refuses its jobs: billing
+        self.assertIn("CI now runs on pool", control.tick(Path("."), p, NOW + 60)[0])  # at once, no grace
+        p._health["hosted"], p.refused = True, set()  # the failed runs are rescued or gone: hosted looks fine, nothing proved it
+        self.assertEqual(control.tick(Path("."), p, NOW + 20 * 60), [])  # CI stays where it works
+        self.assertEqual(p.state["target"], "pool")
+        control.tick(Path("."), p, NOW + 60 + policy.REFUSAL_HOLD + 120)  # the hold is over: one trial
+        self.assertEqual(p.state["target"], "hosted")
+
     def setUp(self):
         self.state = tempfile.mkdtemp()
         os.environ["FACTORY_ENGINE_STATE"] = self.state
