@@ -339,7 +339,7 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
     (True: read them; None: no Cost)."""
     from . import flow
 
-    plan = flow.step_entries(project, run)
+    plan = flow.plan(project, run.process)
     entry = next((e for e in plan if e["id"] == step), None)
     if entry is None or entry["kind"] != "human":
         raise flow.FlowError(f"`{step}` is not a decision of {run.process}")

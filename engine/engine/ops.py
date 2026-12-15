@@ -1721,7 +1721,7 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
             try:
                 with flow_acts.merged(FlowRef(repo=str(root), project_id=project, process=run.process)) as merged:
                     flow = merged.processes.get(run.process, {}).get("name", run.process)
-                    entry = next((x for x in factory_flow.step_entries(merged, run) if step and x["id"] == step.step),
+                    entry = next((x for x in factory_flow.plan(merged, run.process) if step and x["id"] == step.step),
                                  None)
                     if entry is not None:
                         step_name, human = entry["name"], entry["kind"] == "human"

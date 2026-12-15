@@ -290,46 +290,6 @@ class RunTests(Base):
                 self.assertFalse(done["ok"])
                 self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], result, on_fail)
 
-    def test_a_failed_step_of_a_run_a_person_started_waits_for_that_person_who_runs_it_again_or_stops_the_run(self):
-        run = runlog.start(SHOP, str(self.repo), "feature", who="cli", person=True)
-        with self.merged() as p:
-            flow.begin(p, run.id, "design")
-            flow.end(p, run.id, "design", "failed", "the agent was refused 1 command it needed")
-            nxt = flow.advance(p, runlog.get(run.id))
-            self.assertEqual((nxt["state"], nxt["step"]["id"], nxt["step"]["kind"], nxt["how"]), ("step", "rescue:design", "human", "ask"))
-            self.assertIn("the agent was refused 1 command it needed", nxt["step"]["shows"])  # the inbox says what broke
-            runlog.begin(run.id, "rescue:design")  # what the engine's wait does
-            asked = flow.waiting(p, runlog.get(run.id))
-            self.assertEqual((asked["step"], asked["step_name"]), ("rescue:design", "Design failed"))
-            flow.answer(p, run.id, "rescue:design", "approved", who="cli", person=True)
-            again = flow.advance(p, runlog.get(run.id))
-            self.assertEqual((again["step"]["id"], again["attempt"]), ("design", 2))  # the same step, a second attempt
-            flow.begin(p, run.id, "design")
-            flow.end(p, run.id, "design", "failed", "still refused")
-            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "rescue:design")  # and again, as often as asked
-            runlog.begin(run.id, "rescue:design")
-            flow.answer(p, run.id, "rescue:design", "rejected", who="cli", person=True)
-            done = flow.advance(p, runlog.get(run.id))
-            self.assertEqual((done["state"], done["result"]), ("done", "failed"))  # a person stopped a run that had failed
-
-    def test_a_failed_step_of_a_run_no_person_started_ends_it_failed_as_before(self):
-        run = runlog.start(SHOP, str(self.repo), "feature", who="factory")  # a schedule's or an event's
-        with self.merged() as p:
-            flow.begin(p, run.id, "design")
-            flow.end(p, run.id, "design", "failed")
-            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
-
-    def test_a_rescue_decision_is_no_persons_yes_for_production(self):
-        run = runlog.start(SHOP, str(self.repo), "feature", who="cli", person=True)
-        with self.merged() as p:
-            flow.begin(p, run.id, "design")
-            flow.end(p, run.id, "design", "failed")
-            flow.advance(p, runlog.get(run.id))
-            runlog.begin(run.id, "rescue:design")
-            flow.answer(p, run.id, "rescue:design", "approved", who="cli", person=True)
-            kinds = {e["id"]: e["kind"] for e in flow.plan(p, "feature")}
-            self.assertNotIn("rescue:design", kinds)  # the plan, and what a person may run on production, never list it
-
     def test_a_human_step_that_never_asks_passes_on_its_own(self):
         quiet = json.loads(json.dumps(FEATURE))
         quiet["steps"][1]["asks"] = "never"
