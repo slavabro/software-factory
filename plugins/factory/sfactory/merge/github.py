@@ -75,12 +75,14 @@ class GitHubForge:
 
     def files(self, number: int) -> tuple[str, ...]:
         pages = self._api(f"{REPO}/pulls/{number}/files?per_page=100", "--paginate", "--slurp")
-        return tuple(f["filename"] for page in pages or [] for f in page)
+        # a file moved out of a folder is a change to that folder too: the old name counts beside the new
+        return tuple(dict.fromkeys(n for page in pages or [] for f in page
+                                   for n in (f["filename"], f.get("previous_filename")) if n))
 
     def compare(self, head: str, base: str) -> Compare:
         raw = self._api(f"{REPO}/compare/{head}...{base}") or {}
         files = raw.get("files") or []
-        return Compare(count=raw.get("ahead_by", 0), paths=tuple(f["filename"] for f in files), capped=len(files) >= 300)
+        return Compare(count=raw.get("ahead_by", 0), paths=tuple(dict.fromkeys(n for f in files for n in (f["filename"], f.get("previous_filename")) if n)), capped=len(files) >= 300)
 
     def base_ci(self, base: str) -> BaseCi:
         if not self.gate_check:
@@ -111,6 +113,17 @@ class GitHubForge:
 
     def comment(self, number: int, body: str) -> None:
         self._text("gh", "pr", "comment", str(number), "--body", body)
+
+    def number_for(self, branch: str) -> int | None:
+        raw = self._run("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--limit", "1")
+        return int(raw[0]["number"]) if isinstance(raw, list) and raw else None
+
+    def set_label(self, number: int, label: str, on: bool) -> None:
+        if on:  # a repository with no such label gets it; one that has it refuses, which is the answer wanted
+            self._text("gh", "label", "create", label, "--description", "held until the principal decides", "--color", "BFD4F2")
+        ok, said = self._text("gh", "pr", "edit", str(number), "--add-label" if on else "--remove-label", label)
+        if not ok:
+            raise ForgeError(f"could not {'put' if on else 'take'} the `{label}` label {'on' if on else 'off'} #{number}: {said[:200]}")
 
     def merge(self, number: int, head: str, method: str) -> str:
         done = self._api(f"{REPO}/pulls/{number}/merge", timeout=WRITE, method="PUT",

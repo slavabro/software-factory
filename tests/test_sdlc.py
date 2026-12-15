@@ -33,6 +33,7 @@ class Project(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n")  # a flow that verifies needs the project's own gate
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -84,7 +85,9 @@ class FactoryLayer(unittest.TestCase):
             events = set(project.catalog.events)
             for tid, path in sdlc.starters().items():
                 data = json.loads(path.read_text())
-                self.assertEqual(sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks)), [], tid)
+                found = sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks))
+                # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo
+                self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x], [], tid)
 
     def test_a_broken_catalog_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,7 +247,7 @@ class ProjectLayer(Project):
         self.assertProblem("unknown key `tools`")
 
     def test_sdlc_settings_extend_the_catalog(self):
-        self.write(".factory.toml", '[sdlc]\ndir = "ops/factory"\nextra_models = ["local"]\nextra_events = ["deploy.paged"]\n')
+        self.write(".factory.toml", '[verify]\ncommands = ["true"]\n[sdlc]\ndir = "ops/factory"\nextra_models = ["local"]\nextra_events = ["deploy.paged"]\n')
         self.write("ops/factory/processes/sample.json", json.dumps(process(
             triggers=[{"event": "deploy.paged"}], steps=[{"id": "up", "block": "factory:upgrade", "model": "local"}])))
         self.assertEqual(self.errors(), [])
@@ -270,7 +273,7 @@ class Cli(Project):
     def test_block_card_lists_where_it_is_used(self):
         self.proc("sample", process())
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
-        self.assertEqual(json.loads(out)["used_by"], ["sample:verify", "doctor:gate"])  # and the factory's own doctor flow
+        self.assertEqual(json.loads(out)["used_by"], ["sample:verify", "doctor:gate", "feature-delivery:verify"])  # and the factory's own flows
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):

@@ -127,6 +127,7 @@ class Sdlc:
     skills_dirs: list[str] = field(default_factory=lambda: [".claude/skills"])  # where `repo:` agent skills live
     extra_models: list[str] = field(default_factory=list)  # model aliases beyond the factory catalog's
     extra_events: list[str] = field(default_factory=list)  # event names this repo's sources deliver
+    replace: dict = field(default_factory=dict)  # a factory block -> the repo's own block that runs in its place (explicit, checked)
 
 
 @dataclass
@@ -203,6 +204,8 @@ class Config:
     default_branch: str = "main"
     verify: list[str] = field(default_factory=lambda: ["make ci"])  # proves the code still works
     verify_tiers: list["Tier"] = field(default_factory=list)  # more of it, when a change touches what a tier covers
+    explicit: frozenset = frozenset()  # "section.key" for every setting the file itself gives (a default is not a statement)
+    lenses: list[dict] = field(default_factory=list)  # the project's `[[lens]]` tables: over the factory's own, or new (lenses.effective)
     # Tasks: "factory" = the factory's task system (docs/tasks/, `factory task`); "commands" = new/exists below.
     tasks_system: str = "factory"
     tasks_id_pattern: str = TASK_ID_PATTERNS["factory"]  # a task reference in prose (regex); default per system
@@ -277,10 +280,12 @@ COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfa
 
 def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
+        if section == "lens":
+            continue  # parse() checks it: an array of tables
         if section in COST_SECTIONS or section in ("ci", "deploy", "machine", "os", "branches"):
             continue  # parse() checks them through costconfig, ci.settings, deploy.settings, machine.settings, oscheck, branches.settings
         if section not in SECTIONS:
-            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci", "deploy", "machine", "os", "branches"})
+            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci", "deploy", "machine", "os", "branches", "lens"})
             raise ConfigError(f"{path}: unknown section [{section}] (known: {', '.join(known)})")
         if not isinstance(body, dict):
             raise ConfigError(f"{path}: [{section}] must be a table")
@@ -314,6 +319,11 @@ def _check(raw: dict, path: Path) -> None:
     for key in ("dir",):
         if key in sdlc and not _inside(sdlc[key]):
             raise ConfigError(f"{path}: sdlc.{key} must be a folder inside the repo, e.g. \".factory\"")
+    for old, new in sdlc.get("replace", {}).items() if isinstance(sdlc.get("replace", {}), dict) else []:
+        if not (isinstance(old, str) and re.fullmatch(r"factory:[a-z][a-z0-9-]*", old)
+                and isinstance(new, str) and re.fullmatch(r"(repo|skill):[a-z][a-z0-9-]*", new)):
+            raise ConfigError(f"{path}: sdlc.replace must map a factory block to the repo's own, "
+                              f'e.g. {{ "factory:design-task" = "skill:my-design" }}; got {old!r} = {new!r}')
     for key in ("skills_dirs", "extra_models", "extra_events"):
         if not all(isinstance(v, str) and v.strip() for v in sdlc.get(key, [])):
             raise ConfigError(f"{path}: sdlc.{key} must be a list of non-empty strings")
@@ -362,6 +372,7 @@ ENV_KEYS = {"link", "inputs", "build", "private_for", "inside"}
 
 
 # Where a project setting lives in `.factory.toml`, when its name on `Config` is not the table it is written in.
+DEFAULTED_FACTS = {"verify": "verify.commands"}  # facts whose value has a fallback when the file is silent: unset until stated
 FACT_SOURCES = {"verify": "[verify] commands", "verify_tiers": "[[verify.tier]]", "worktree_setup": "[worktree] setup",
                 "worktree_path": "[worktree] path", "worktree_envs": "[worktree.env.<name>]"}
 
@@ -376,6 +387,8 @@ def fact(cfg: "Config", name: str) -> tuple[Any, str] | None:
         if part.startswith("_") or not hasattr(value, part):
             return None
         value = getattr(value, part)
+    if name in DEFAULTED_FACTS and DEFAULTED_FACTS[name] not in cfg.explicit:
+        return [], FACT_SOURCES.get(name, name)  # the code's fallback is not the project's word: a block that needs it is not met
     where = FACT_SOURCES.get(name) or (f"[{parts[0]}] {'.'.join(parts[1:])}" if len(parts) > 1 else f"[{name}]")
     return value, where
 
@@ -422,11 +435,86 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
     return out
 
 
-def tiers_for(cfg: "Config", changed: list[str]) -> list[Tier]:
-    """The tiers a change to `changed` (repo-relative paths) must also pass: those with a glob some path matches."""
+LENS_MODES = ("design", "code", "both")
+LENS_KEYS = ("name", "skill", "mode", "when", "when_text", "when_added", "enabled")
+
+
+@dataclass
+class Lens:
+    """A reviewer the delivery flow runs on a design or a diff (`[[lens]]`): a skill run as a fresh-context reviewer. The
+    factory ships the general ones in the same shape (sdlc/lenses.toml); an entry of the same `name` replaces those
+    fields, `enabled = false` switches one off. With no `when*` a lens always runs; with any, when any of them hits."""
+    name: str
+    skill: str = ""  # a skill of the repo, or factory:<skill>; empty: the shipped lens's own
+    mode: str = "both"  # design, code or both
+    when: list[str] = field(default_factory=list)  # path globs: changed paths (code) or paths the design names (design)
+    when_text: list[str] = field(default_factory=list)  # regexes on a design's words (design mode)
+    when_added: list[str] = field(default_factory=list)  # regexes on a diff's added lines (code mode)
+    enabled: bool = True
+
+
+def lens_problems(n: int, body: object, fixed_name: str = "") -> list[str]:
+    """What is wrong with one `[[lens]]` table ([] when it is sound); `n` numbers it for the message."""
+    where = f"lens #{n}"
+    if not isinstance(body, dict):
+        return [f"{where} must be a table"]
+    found = []
+    if bad := sorted(set(body) - set(LENS_KEYS)):
+        found.append(f"{where}: unknown key {', '.join(bad)} (known: {', '.join(LENS_KEYS)})")
+    name = body.get("name", fixed_name)
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", name):
+        found.append(f"{where}.name must be an id (lower case, digits, dashes)")
+    skill = body.get("skill", "")
+    if not isinstance(skill, str) or (skill and not re.fullmatch(r"(factory:)?[a-z][a-z0-9-]*", skill)):
+        found.append(f"{where} ({name}).skill must be a skill's name, or factory:<skill>")
+    if body.get("mode", "both") not in LENS_MODES:
+        found.append(f"{where} ({name}).mode must be one of {', '.join(LENS_MODES)}")
+    if not isinstance(body.get("enabled", True), bool):
+        found.append(f"{where} ({name}).enabled is true or false")
+    for key in ("when", "when_text", "when_added"):
+        value = body.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+            found.append(f"{where} ({name}).{key} must be a list of text")
+        elif key != "when":
+            for rx in value:
+                if len(rx) > 300:
+                    found.append(f"{where} ({name}).{key}: a pattern is at most 300 characters")
+                    continue
+                try:
+                    re.compile(rx)
+                except re.error as e:
+                    found.append(f"{where} ({name}).{key}: `{rx}` is not a regular expression ({e})")
+        elif not all(not g.startswith("/") and ".." not in g.split("/") for g in value):
+            found.append(f"{where} ({name}).when must be repo-relative path globs")
+    return found
+
+
+def _lenses(raw: object, path: Path) -> list[dict]:
+    """The `[[lens]]` tables, checked. A name is used once."""
+    if not isinstance(raw, list):
+        raise ConfigError(f"{path}: lens must be an array of tables ([[lens]])")
+    found: list[str] = []
+    for n, body in enumerate(raw, 1):
+        found += lens_problems(n, body)
+    if found:
+        raise ConfigError(f"{path}: {found[0]}")
+    out = [dict(body) for body in raw]
+    if len({lens["name"] for lens in out}) != len(out):
+        raise ConfigError(f"{path}: lens names must be distinct")
+    return out
+
+
+def glob_match(path: str, glob: str) -> bool:
+    """The one path-glob dialect of `.factory.toml` (`[[verify.tier]] when`, `[[lens]] when`, ...): `**` crosses folders, `*` and
+    `?` do not cross `/`, matched against the whole repo-relative path."""
     from pathlib import PurePosixPath
 
-    return [t for t in cfg.verify_tiers if any(PurePosixPath(c).full_match(g) for c in changed for g in t.when)]
+    return PurePosixPath(path.removeprefix("./")).full_match(glob.removeprefix("./"))
+
+
+def tiers_for(cfg: "Config", changed: list[str]) -> list[Tier]:
+    """The tiers a change to `changed` (repo-relative paths) must also pass: those with a glob some path matches."""
+    return [t for t in cfg.verify_tiers if any(glob_match(c, g) for c in changed for g in t.when)]
 
 
 def _envs(raw: object, path: Path) -> list[envcache.Env]:
@@ -540,6 +628,8 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.default_branch = str(repo.get("default_branch", cfg.default_branch))
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
     cfg.verify_tiers = _tiers(raw.get("verify", {}).get("tier", []), path)
+    cfg.lenses = _lenses(raw.get("lens", []), path)
+    cfg.explicit = frozenset(f"{section}.{key}" for section, body in raw.items() if isinstance(body, dict) for key in body)
     tasks = raw.get("tasks", {})
     cfg.tasks_system = str(tasks.get("system", "commands" if {"new", "exists"} & set(tasks) else cfg.tasks_system))
     if cfg.tasks_system not in ("factory", "commands"):
@@ -612,3 +702,50 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     except branches_settings.BranchSettingsError as exc:
         raise ConfigError(str(exc)) from None
     return cfg
+
+
+# What else holds a project's rules besides its skills folders, `.factory.toml` and the SDLC folder: the client's own settings and
+# hooks and the MCP servers it starts are never an agent's to write; its commands and subagents are skills in all but name, so
+# a block that keeps skills true to the code may write those with the skills folders.
+RULE_FILES = (".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".mcp.json")
+SKILL_LIKE = (".claude/agents", ".claude/commands")
+
+
+def protected_paths(cfg: "Config", edits_rules: bool = False) -> list[str]:
+    """The repo-relative paths that hold the project's rules. An agent step may not write them (a run cannot change what
+    judges it), and a change to one is never docs-only to the merge gate. `edits_rules`: a block that keeps skills true to the
+    code may write the skills folders (and the commands and subagents beside them), and nothing else of these."""
+    skills = [*cfg.sdlc.skills_dirs, *SKILL_LIKE]
+    return list(dict.fromkeys([*([] if edits_rules else skills), *RULE_FILES, CONFIG_NAME, cfg.sdlc.dir]))
+
+
+def origin_head(root: Path) -> str:
+    """The remote's default branch as the clone records it (`origin/HEAD`), "" when it records none."""
+    done = subprocess.run(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=root, capture_output=True, text=True)
+    return done.stdout.strip().removeprefix("origin/") if done.returncode == 0 else ""
+
+
+def main_checkout(root: Path) -> Path | None:
+    """The repo's main checkout when `root` is a linked worktree of it (a run's worktree): where the project's own word on its
+    default branch is, out of reach of the branch being worked on. None when `root` is itself the main checkout."""
+    out = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=root, capture_output=True, text=True)
+    first = next((ln.removeprefix("worktree ") for ln in out.stdout.splitlines() if ln.startswith("worktree ")), "")
+    return Path(first) if first and Path(first).resolve() != root.resolve() else None
+
+
+def trusted(root: Path, default_branch: str = "") -> "Config":
+    """The project's config as its default branch has it: a pull request, and an agent step working on a branch, cannot change
+    the gate it is judged by, the fence it runs in or the reviewers that read it. Which branch is the default is never read from
+    the branch's own file: it is given (the engine knows its project's), else the clone's `origin/HEAD`, else the main checkout's
+    (for a run's worktree), else this checkout's own word; a checkout with no such branch on the remote reads its own config."""
+    branch = default_branch or origin_head(root)
+    if not branch and (main := main_checkout(root)) is not None and (main / CONFIG_NAME).is_file():
+        branch = load(main).default_branch  # a run's worktree: the main checkout's file, which the branch cannot write
+    here = None
+    if not branch:  # the last resort: this checkout's own word names the ref (still read from the remote's copy of it)
+        here = load(root)
+        branch = here.default_branch
+    shown = subprocess.run(["git", "show", f"origin/{branch}:{CONFIG_NAME}"], cwd=root, capture_output=True, text=True)
+    if shown.returncode:
+        return here or load(root)
+    return parse(root, shown.stdout, root / CONFIG_NAME)

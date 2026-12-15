@@ -15,15 +15,7 @@ from .decide import render
 from .github import GitHubForge
 from .settings import command_hold, policy
 
-def trusted_config(root: Path) -> config_mod.Config:
-    """The project's config as its default branch has it: a pull request cannot change the gate it is judged by (its
-    own `[merge]`, `[ci] gate`, `review_check`). A checkout with no such branch reads its own."""
-    here = config_mod.load(root)
-    shown = subprocess.run(["git", "show", f"origin/{here.default_branch}:{config_mod.CONFIG_NAME}"], cwd=root,
-                           capture_output=True, text=True)
-    if shown.returncode:
-        return here
-    return config_mod.parse(root, shown.stdout, root / config_mod.CONFIG_NAME)
+trusted_config = config_mod.trusted  # the one reader: a pull request cannot change the gate it is judged by
 
 
 DEFAULT_WAIT_MINUTES = 45  # a full CI run after bringing the branch current, plus queueing
@@ -50,6 +42,11 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     land.add_argument("--wait-minutes", type=float, default=DEFAULT_WAIT_MINUTES)
     land.add_argument("--watch-minutes", type=float, default=DEFAULT_WATCH_MINUTES)
     land.add_argument("--no-watch", action="store_true")
+    for name, text in (("hold", "put the hold label on a pull request: the gate answers ASK until it is released"),
+                       ("release", "take the hold label off: the principal said yes, the gate may merge it")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("number", type=int, nargs="?", help="default: the open pull request of the current branch")
+        p.add_argument("--repo", type=Path, default=repo or Path("."))
     for p in (gate, merge, land):
         p.add_argument("--fixes-base", action="store_true", help="this PR repairs a red default branch")
     for p in (gate, merge, watch, land):
@@ -67,6 +64,19 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             return 0
         return landing.watch(cfg.merge.watch_deploy, sha, clock, minutes * 60, print, str(cfg.root))
 
+    if args.action in ("hold", "release"):
+        number = args.number
+        if number is None:
+            branch = subprocess.run(["git", "branch", "--show-current"], cwd=cfg.root, capture_output=True, text=True).stdout.strip()
+            try:
+                number = forge.number_for(branch) if branch else None
+            except landing.ForgeError as e:
+                print(f"factory pr: {e}")
+                return 1
+            if number is None:
+                print(f"factory pr: no open pull request for the branch `{branch or '(none)'}`: name one")
+                return 1
+        return landing.hold(forge, number, cfg.merge.hold_label, args.action == "hold")
     if args.action == "gate":
         if args.wait_minutes:
             code, g = landing.await_merge(forge, args.number, pol, clock, args.wait_minutes * 60, print, args.fixes_base, hold)

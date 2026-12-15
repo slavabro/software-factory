@@ -80,7 +80,33 @@ def load(cfg: Config, ref: str = "") -> Bindings:
         text = got.stdout if got.returncode == 0 else None
     else:
         text = (cfg.root / rel).read_text() if (cfg.root / rel).is_file() else None
-    return Bindings(path=rel) if text is None else parse(text, rel)
+    return with_departments(cfg, Bindings(path=rel) if text is None else parse(text, rel), ref)
+
+
+def with_departments(cfg: Config, bound: Bindings, ref: str = "") -> Bindings:
+    """The project's bindings, then the factory's default per department for the kinds the project's tasks.toml gives that
+    department (`[actions."task.start"] by_department` in the catalog): a kind the project binds, or every kind (`*`), keeps its
+    own. So the kinds are the project's words and the departments the factory's, and no project writes a line to get its
+    department's flow."""
+    from . import sdlc
+    from .tasks import settings as tasks_settings
+
+    try:
+        kinds = tasks_settings.load(cfg, ref)  # as committed at the same ref the bindings are
+    except tasks_settings.SettingsError:
+        return bound  # `factory task check` says what is wrong with tasks.toml; a binding is not the place to crash on it
+    if kinds is None:
+        return bound
+    by_action = {action: dict(table) for action, table in bound.by_action.items()}
+    for action, spec in sdlc.load_catalog().actions.items():
+        defaults = spec.get("by_department") or {}
+        table = by_action.setdefault(action, {})
+        if ANY in table:
+            continue
+        for kind in kinds.kinds:
+            if kind.id not in table and kind.department in defaults:
+                table[kind.id] = defaults[kind.department]
+    return Bindings(by_action=by_action, path=bound.path)
 
 
 def problems(cfg: Config, project: "Project") -> list[str]:

@@ -1510,7 +1510,7 @@ def skill_text(settings: EngineSettings, project_id: str, process: str, step: st
     if entry is None or not entry.get("skill"):
         raise OpError(f"{process} has no agent step {step} with a skill")
     skill = str(entry["skill"]).removeprefix("factory:")
-    if entry["block"].startswith("factory:"):
+    if str(entry["skill"]).startswith("factory:"):  # the plan says whose skill runs: a replaced block runs the repo's
         path = factory_sdlc.FACTORY_DIR.parent / "skills" / skill / "SKILL.md"
         if not path.is_file():
             raise OpError(f"the factory has no skill {skill}")

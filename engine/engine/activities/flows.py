@@ -117,6 +117,8 @@ class FlowActivities:
                                   ("event",) if inp.trigger == "event" else targets.BY_HAND)
                 except targets.TargetError as e:
                     return FlowStart(ok=False, reason=str(e))
+                if unmet := factory.sdlc.unmet_needs(project, ref.process):  # a schedule's or an event's start too, before any spend
+                    return FlowStart(ok=False, reason=f"{ref.process} cannot start here: " + "; ".join(unmet))
             if spends and inp.trigger in ("schedule", "event") and not settings_mod.load().unattended:
                 # no one is there to turn it on: a run a trigger asks for doesn't start, and says so (D-22). A run a
                 # person started is held at its agent step instead (flow_hold).
@@ -163,13 +165,15 @@ class FlowActivities:
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.subject}".strip()
                 prompt += started_by(run)
+                if project.catalog.unattended:  # the engine's runs have nobody to ask (the catalog's one standing note)
+                    prompt += "\n\n" + project.catalog.unattended
                 if entry.get("instructions"):
                     prompt += "\n\n" + entry["instructions"]
                 prompt += "\n\n" + factory_flow.context(project, entry, run, int(nxt["attempt"]))
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
                 minutes = factory_flow.step_minutes(entry, process)
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
-                            model=model, budget_minutes=minutes, paths=paths)
+                            model=model, edits_rules=bool(entry.get("edits_rules")), budget_minutes=minutes, paths=paths)
 
         return await asyncio.to_thread(go)
 

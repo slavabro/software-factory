@@ -41,5 +41,11 @@ class Forge(Protocol):
     def delete_branch(self, branch: str) -> str:
         """Delete the merged branch; words saying what remains (a local branch a worktree holds stays)."""
 
+    def number_for(self, branch: str) -> int | None:
+        """The open pull request of `branch`, or None."""
+
+    def set_label(self, number: int, label: str, on: bool) -> None:
+        """Put `label` on the pull request, or take it off; making the label when the forge has none. Raises ForgeError."""
+
     def rerun_world_failures(self, head: str) -> bool:
         """Re-run the runs of `head` the world ended (cancelled, timed out); True when the forge took one."""
