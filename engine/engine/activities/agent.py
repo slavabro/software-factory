@@ -94,7 +94,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     started = time.time()
     before = await asyncio.to_thread(outputs.snapshot, worktree)  # what "the step produced something" is judged against
-    base = await asyncio.to_thread(rulesguard.base_of, worktree, main.default_branch)  # the rules as they stood as the step began
+    # the rules as they stand as the step begins: what it changes is measured from here, never from how far the branch lags main
+    rules_before = await asyncio.to_thread(rulesguard.snapshot, worktree, wcfg, inp.edits_rules)
     try:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: attempt {activity.info().attempt}"
@@ -137,7 +138,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(Path(inp.paths.log))}",
                                type="AgentFailed", non_retryable=True)
     changed = await asyncio.to_thread(
-        lambda: rulesguard.violations(worktree, wcfg, base, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch)))
+        lambda: rulesguard.violations(worktree, wcfg, rules_before, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch)))
     if changed:  # by any route: a tool, git plumbing, a ref moved: what judges the work is not the step's to change
         said = "the step changed the project's rules, which no step may: " + ", ".join(changed)
         with open(inp.paths.log, "a") as log:
