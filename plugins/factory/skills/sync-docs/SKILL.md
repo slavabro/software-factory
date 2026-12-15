@@ -4,7 +4,7 @@ description: Syncs the project's CLAUDE.md files, skills and docs with what a ch
 argument-hint: <task key>
 metadata:
   department: engineering
-  needs: [shell, file-edit]
+  needs: shell file-edit
 ---
 
 # Sync documentation with the change

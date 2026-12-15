@@ -163,6 +163,8 @@ class FlowActivities:
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.subject}".strip()
                 prompt += started_by(run)
+                if project.catalog.unattended:  # the engine's runs have nobody to ask (the catalog's one standing note)
+                    prompt += "\n\n" + project.catalog.unattended
                 if entry.get("instructions"):
                     prompt += "\n\n" + entry["instructions"]
                 prompt += "\n\n" + factory_flow.context(project, entry, run, int(nxt["attempt"]))

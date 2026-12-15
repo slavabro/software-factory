@@ -83,7 +83,7 @@ PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "trigg
 PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "runs_in", "triggers", "limits"})
 NEEDS_UNSET = "set in .factory.toml"  # how a block's unmet need reads: a flow the factory ships is not refused for it by `check`
 PATCH_KEYS = frozenset({"set", "skip", "insert"})  # a patch flow: change a step, drop a step, add a step to a shipped flow
-ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs"})
+ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs", "by_department"})
 ACTION_TARGETS = targets.KEYS  # what an action acts on (sfactory/targets.py)
 ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") or not ("")
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
@@ -116,6 +116,7 @@ class Catalog:
     events: dict[str, str]
     defaults: dict[str, dict[str, Any]]
     views: dict[str, dict[str, str]] = field(default_factory=dict)  # id -> group, name, made, does (in order)
+    unattended: str = ""  # said once to every agent step the engine runs: nobody is there to answer a question
     review_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, views, detail
     actions: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, does, on, flow, needs, inputs
 
@@ -188,7 +189,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources")
     tables = ("resources", "events")
     ints = ("trust_after", "max_retries", "chain_depth")
-    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model"}
+    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
     for key in lists:
@@ -225,7 +226,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
         gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], max_retries=raw["max_retries"], chain_depth=raw["chain_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
-        actions=actions,
+        actions=actions, unattended=str(raw.get("unattended", "")).strip(),
     )
     for kind, values in defaults.items():
         problems += [f"[defaults.{kind}] {key}: not a {kind} setting" for key in values if key not in KIND_SETTINGS[kind]]
@@ -242,6 +243,9 @@ def action_problems(action: Any) -> list[str]:
     if not isinstance(action, dict):
         return ["a table: name, does, on, flow, inputs"]
     found = [f"unknown key `{k}`" for k in sorted(set(action) - ACTION_KEYS)]
+    by_department = action.get("by_department", {})
+    if not isinstance(by_department, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in by_department.items()):
+        found.append("`by_department` maps a department's id to the flow it runs")
     for key in ("name", "does", "flow"):
         if not isinstance(action.get(key), str) or not action[key].strip():
             found.append(f"`{key}` is text")

@@ -6,3 +6,6 @@ runs_in = ["session", "engine"]
 needs = ["ci.gate"]
 reads = ["merge.review_block", "merge.review_check", "merge.review_exempt", "merge.light_check", "merge.docs_only", "merge.risky", "merge.hold_label", "ci.plumbing", "merge.method"]
 touches = "deploy"
+
+[defaults]
+env = "production"  # what a merge ships to unless the flow says another (the catalog's one name for it)

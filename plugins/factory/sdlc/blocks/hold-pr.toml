@@ -3,3 +3,4 @@ name = "Hold the PR"
 does = "Puts the `[merge] hold_label` on this branch's PR, so the merge gate (`factory pr gate`) answers ASK and nothing merges it until the principal releases it. Makes the label when the repo has none."
 run = ["factory pr hold"]
 runs_in = ["session", "engine"]
+reads = ["merge.hold_label"]

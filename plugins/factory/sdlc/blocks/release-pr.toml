@@ -3,3 +3,4 @@ name = "Release the PR"
 does = "Takes the `[merge] hold_label` off this branch's PR after the principal's yes, so the merge gate may merge it."
 run = ["factory pr release"]
 runs_in = ["session", "engine"]
+reads = ["merge.hold_label"]

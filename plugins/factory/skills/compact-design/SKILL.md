@@ -4,9 +4,7 @@ description: Cuts a reviewed design file to what the build needs: keeps the file
 argument-hint: <task key or design file path>
 metadata:
   department: design
-  needs:
-    - shell
-    - file-edit
+  needs: shell file-edit
 ---
 
 # Compact a design

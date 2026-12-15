@@ -4,7 +4,7 @@ description: Checks every acceptance criterion of a built task against the code 
 argument-hint: <task key>
 metadata:
   department: engineering
-  needs: [shell, file-edit]
+  needs: shell file-edit
 ---
 
 # Complete a feature

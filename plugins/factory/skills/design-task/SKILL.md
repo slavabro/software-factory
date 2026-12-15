@@ -4,10 +4,7 @@ description: Designs a task by key: researches the repo, settles the questions, 
 argument-hint: <task key>
 metadata:
   department: design
-  needs:
-    - shell
-    - file-edit
-    - fresh-context-review
+  needs: shell file-edit fresh-context-review
 ---
 
 # Design a task

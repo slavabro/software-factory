@@ -4,9 +4,7 @@ description: Reviews a design or a change for placement, layering, extension mec
 argument-hint: "<mode: design|code> <design file path, or base branch>"
 metadata:
   department: design
-  needs:
-    - fresh-context-review
-    - shell
+  needs: fresh-context-review shell
 ---
 
 # Architect lens

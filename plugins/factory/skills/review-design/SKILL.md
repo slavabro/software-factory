@@ -4,10 +4,7 @@ description: Reviews a design file through every applicable reviewer lens, one f
 argument-hint: <task key or design file path>
 metadata:
   department: design
-  needs:
-    - fresh-context-review
-    - shell
-    - file-edit
+  needs: fresh-context-review shell file-edit
 ---
 
 # Review a design

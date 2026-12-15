@@ -462,5 +462,200 @@ class HoldingAPullRequest(unittest.TestCase):
             self.assertEqual(blocks[ref].run, [f"factory pr {verb}"])
 
 
+STAGE_SKILLS = ("design-task", "review-design", "compact-design", "implement-feature", "sync-docs", "complete-feature", "review-code")
+LENS_SKILLS = ("lens-code", "lens-architect", "lens-designer")
+CAPABILITIES = {"fresh-context-review", "shell", "file-edit"}
+
+
+def skill_text(name):
+    return (ROOT / "plugins/factory/skills" / name / "SKILL.md").read_text()
+
+
+class TheShippedStageSkills(unittest.TestCase):
+    """Every stage and lens skill the delivery flow runs keeps the contract of docs/designs/delivery-flow.md."""
+
+    def front(self, name):
+        from skillcheck import frontmatter
+        return frontmatter.parse(skill_text(name)).data
+
+    def test_each_names_its_department_and_the_capabilities_it_needs(self):
+        import tomllib
+        from sfactory import org
+        departments = {d["id"] for d in tomllib.loads((ROOT / "plugins/factory/sfactory/org.toml").read_text())["org"]["departments"]}
+        declared = org.skill_declarations()  # what the cost reports read: the same reader, so a skill it cannot read fails here
+        for name in (*STAGE_SKILLS, *LENS_SKILLS):
+            self.assertIn(declared[f"factory:{name}"][0], departments, name)
+            meta = self.front(name).get("metadata") or {}
+            needs = str(meta.get("needs", "")).split()  # a plain scalar: the factory's frontmatter reader has no nested lists
+            self.assertTrue(needs and set(needs) <= CAPABILITIES, (name, needs))
+
+    def test_each_says_what_to_do_when_nobody_can_answer_and_keeps_to_its_boundaries(self):
+        for name in STAGE_SKILLS:
+            text = skill_text(name)
+            self.assertIn("## When nobody can answer", text, name)
+            self.assertIn("Boundaries", text, name)
+            self.assertIn("FACTORY_RUN", text, name)
+
+    def test_the_lenses_report_findings_in_one_format_and_never_edit(self):
+        for name in LENS_SKILLS:
+            text = skill_text(name)
+            self.assertIn("No findings.", text, name)
+            self.assertIn("Looked at:", text, name)
+            self.assertIn("[blocking|major|minor]", text, name)
+            self.assertRegex(text, r"(?i)never edit|do not edit|does not edit", name)
+
+    def test_they_ask_the_factory_what_it_owns_and_do_not_build_it_themselves(self):
+        self.assertIn("factory task design-path", skill_text("design-task"))
+        self.assertIn("factory lenses --design", skill_text("review-design"))
+        self.assertIn("factory lenses --changed", skill_text("review-code"))
+        for name in STAGE_SKILLS:
+            text = skill_text(name)
+            self.assertNotIn("origin/main", text, name)  # the default branch is the project's: `factory config`
+            self.assertNotRegex(text, r"\bmake (ci|fmt|lint)\b", name)  # the gate is `[verify]`
+
+    def test_only_sync_docs_may_edit_the_projects_skills(self):
+        for name in STAGE_SKILLS:
+            says = "skills folders" in skill_text(name)
+            self.assertTrue(says, name)
+        self.assertIn("edits_rules = true", (ROOT / "plugins/factory/sdlc/blocks/sync-docs.toml").read_text())
+        for name in STAGE_SKILLS:
+            if name != "sync-docs":
+                self.assertNotIn("edits_rules", (ROOT / f"plugins/factory/sdlc/blocks/{name}.toml").read_text(), name)
+
+    def test_every_stage_has_a_block_that_names_only_its_skill(self):
+        for name in STAGE_SKILLS:
+            raw = (ROOT / f"plugins/factory/sdlc/blocks/{name}.toml").read_text()
+            self.assertIn(f'skill = "{name}"', raw)
+            self.assertNotIn("does =", raw, name)
+
+
+class TheShippedFlow(unittest.TestCase):
+    IDS = ["start", "design", "review", "compact", "approve", "build", "docs", "verify", "complete", "gate", "open-pr",
+           "name-in-pr", "approve-merge", "release", "merge-gate", "merge", "watch"]
+
+    def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
+        return sdlc.load(repo_with(self, text, **kw))
+
+    def test_the_step_ids_are_the_public_contract_a_patch_relies_on(self):
+        steps = json.loads((ROOT / "plugins/factory/sdlc/flows/feature-delivery.json").read_text())["steps"]
+        self.assertEqual([s["id"] for s in steps], self.IDS)
+
+    def test_it_is_every_projects_and_valid_without_a_line_of_config(self):
+        project = self.project()
+        self.assertIn("feature-delivery", project.processes)
+        self.assertIn("feature-delivery", project.factory_flows)
+        self.assertEqual(sdlc.check(project.cfg).errors, [])
+        self.assertEqual([e["id"] for e in flow.plan(project, "feature-delivery")], self.IDS)
+
+    def test_a_project_without_a_gate_is_told_what_to_state_by_name_before_a_run(self):
+        project = self.project("")
+        found = sdlc.unmet_needs(project, "feature-delivery")
+        self.assertTrue(any("`verify`" in line for line in found), found)
+        self.assertTrue(any("`ci.gate`" in line for line in found), found)
+
+    def test_every_agent_step_has_a_model_and_a_budget_and_the_human_gates_ask_always(self):
+        project = self.project()
+        for entry in flow.plan(project, "feature-delivery"):
+            if entry["kind"] == "agent":
+                self.assertTrue(entry["model"] and entry["settings"]["budget_minutes"]["value"], entry["id"])
+        steps = {s["id"]: s for s in project.processes["feature-delivery"]["steps"]}
+        for gate in ("approve", "approve-merge"):
+            self.assertEqual(steps[gate]["asks"], "always")
+        self.assertEqual(steps["approve-merge"]["binds"], "head")
+        self.assertEqual(steps["merge"]["requires"], {"approve-merge": "approved"})
+        self.assertEqual(steps["build"]["requires"], {"approve": "approved"})
+
+    def test_the_pr_opens_held_and_nothing_holds_it_afterwards(self):
+        steps = {s["id"]: s for s in self.project().processes["feature-delivery"]["steps"]}
+        self.assertEqual(steps["open-pr"]["inputs"]["hold"], "true")
+        self.assertNotIn("hold", steps)  # no window between opening and holding
+
+    def test_the_merge_ships_to_the_catalogs_production_unless_a_flow_says_another(self):
+        entry = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "merge")
+        self.assertEqual(entry.get("env", "production"), "production")
+
+    def test_docs_come_before_the_gate_so_one_gate_judges_the_finished_tree(self):
+        self.assertLess(self.IDS.index("docs"), self.IDS.index("verify"))
+        docs = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "docs")
+        self.assertEqual([a["run"] for a in docs["after"]], ["factory skillcheck . --strict"])
+
+    def test_a_project_changes_one_step_with_a_patch_and_the_rest_stays_the_factorys(self):
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', files={
+            ".factory/processes/feature-delivery.json": json.dumps({"extends": "factory:feature-delivery", "patch": {
+                "set": {"build": {"model": "sonnet"}}, "skip": ["compact"]}})})
+        project = sdlc.load(cfg)
+        self.assertEqual(sdlc.check(cfg).errors, [])
+        ids = [e["id"] for e in flow.plan(project, "feature-delivery")]
+        self.assertEqual(ids, [i for i in self.IDS if i != "compact"])
+        self.assertEqual(next(e for e in flow.plan(project, "feature-delivery") if e["id"] == "build")["model"], "sonnet")
+        self.assertNotIn("feature-delivery", project.factory_flows)  # the project's patch is its own flow of that id
+
+
+class AProjectsDepartmentChoosesItsFlow(unittest.TestCase):
+    TASKS = ('[tracker]\nkind = "memory"\nboard = "t"\n[buckets]\norder = ["Now"]\n[[kinds]]\nid = "feature"\ndepartment = "engineering"\n'
+             '[[kinds]]\nid = "chore"\ndepartment = "upkeep"\n[[kinds]]\nid = "bug"\ndepartment = "engineering"\n')
+
+    def bound(self, actions="", tasks=None):
+        from sfactory import bindings
+        files = {".factory/tasks.toml": tasks or self.TASKS}
+        if actions:
+            files[".factory/actions.toml"] = actions
+        cfg = repo_with(self, "", files=files)
+        return bindings.load(cfg)
+
+    def test_a_kind_of_the_engineering_department_runs_the_shipped_flow_with_no_line_of_config(self):
+        b = self.bound()
+        self.assertEqual(b.flow("task.start", "feature", "review"), "feature-delivery")
+        self.assertEqual(b.flow("task.start", "bug", "review"), "feature-delivery")
+        self.assertEqual(b.flow("task.start", "chore", "review"), "review")  # a department with no default keeps the catalog's
+
+    def test_the_projects_own_binding_of_a_kind_or_of_every_kind_wins(self):
+        own = self.bound('[task.start]\nfeature = "my-flow"\n')
+        self.assertEqual((own.flow("task.start", "feature", "review"), own.flow("task.start", "bug", "review")),
+                         ("my-flow", "feature-delivery"))
+        every = self.bound('[task.start]\n"*" = "review"\n')
+        self.assertEqual(every.flow("task.start", "feature", "review"), "review")
+
+    def test_a_project_with_no_tasks_settings_gets_the_catalogs_default(self):
+        from sfactory import bindings
+        self.assertEqual(bindings.load(repo_with(self)).flow("task.start", "feature", "review"), "review")
+
+
+class TheDesignPathHasOneOwner(unittest.TestCase):
+    TASKS = ('designs = "docs/designs/{key}-{slug}/design.md"\n[tracker]\nkind = "memory"\nboard = "paths"\n[buckets]\norder = ["Now"]\n'
+             '[[kinds]]\nid = "feature"\ndepartment = "engineering"\n')
+
+    def ask(self, cfg, key):
+        from sfactory.tasks import cli as tasks_cli
+        out, err = [], io.StringIO()
+        with redirect_stderr(err):
+            code = tasks_cli.design_path(cfg, key, out.append)
+        return code, out, err.getvalue()
+
+    def setUp(self):
+        from sfactory.tasks import model
+        from sfactory.tasks.providers import memory
+        memory.BOARDS.clear()
+        memory.board("paths").tasks["7"] = model.Task(key="7", title="Add a Thing, Please!", updated="2026-12-01T00:00:00Z")
+        self.addCleanup(memory.BOARDS.clear)
+
+    def test_the_path_to_write_is_the_settings_pattern_with_the_key_and_a_slug_of_the_title(self):
+        cfg = repo_with(self, "", files={".factory/tasks.toml": self.TASKS})
+        self.assertEqual(self.ask(cfg, "7"), (0, ["docs/designs/7-add-a-thing-please/design.md"], ""))
+
+    def test_a_design_that_exists_is_found_whatever_its_slug(self):
+        cfg = repo_with(self, "", files={".factory/tasks.toml": self.TASKS, "docs/designs/7-an-older-slug/design.md": "x"})
+        self.assertEqual(self.ask(cfg, "7")[1], ["docs/designs/7-an-older-slug/design.md"])
+
+    def test_a_task_not_on_the_board_and_a_project_without_settings_are_refused(self):
+        cfg = repo_with(self, "", files={".factory/tasks.toml": self.TASKS})
+        code, out, err = self.ask(cfg, "999")
+        self.assertEqual((code, out), (1, []))
+        self.assertTrue(err.strip())
+        code, out, err = self.ask(repo_with(self), "7")
+        self.assertEqual((code, out), (1, []))
+        self.assertIn("no .factory/tasks.toml", err)
+
+
 if __name__ == "__main__":
     unittest.main()

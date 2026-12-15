@@ -1424,7 +1424,7 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     one writer. Refuses a flow that exists."""
     cfg = config_mod.load(root)
     project = sdlc.load(cfg)
-    if pid in project.processes:
+    if pid in project.processes and pid not in project.factory_flows:  # one the factory ships may be written over by the project's own
         raise FlowError(f"a flow `{pid}` already exists in {project.dir / 'processes'}")
     process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models)
     written = []

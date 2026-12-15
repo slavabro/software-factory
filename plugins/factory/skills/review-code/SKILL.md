@@ -4,7 +4,7 @@ description: Reviews a branch's diff through the fresh-context lenses that apply
 argument-hint: "[--gate] [git ref, file path or scope]"
 metadata:
   department: quality
-  needs: [fresh-context-review, shell, file-edit]
+  needs: fresh-context-review shell file-edit
 ---
 
 # Review code

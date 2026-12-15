@@ -4,7 +4,7 @@ description: Builds an approved design by its implementation checklist, testing 
 argument-hint: <task key>
 metadata:
   department: engineering
-  needs: [shell, file-edit]
+  needs: shell file-edit
 ---
 
 # Implement a feature

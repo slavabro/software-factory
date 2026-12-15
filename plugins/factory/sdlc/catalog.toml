@@ -11,6 +11,8 @@ max_retries = 5                               # a script's on_fail.retries ceili
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
 chain_depth = 3                               # processes starting each other through events stop at this depth
+# Said once, by the engine, to every agent step it runs: a stage's skill has its own branch for this, and this is the rule.
+unattended = "Nobody is here to answer: this run is unattended. Where you would ask a question, write it under 'Open Questions' in the design (or in your report when there is no design) with the answer you recommend, and go on with it."
 
 # What a step may touch, shown with it ("Touches production").
 [resources]
@@ -187,10 +189,11 @@ inputs = [
 
 [actions."task.start"]
 name = "Start"
-does = "starts work on the task: runs its kind's flow, the factory's Review until its department sets one"
+does = "starts work on the task: runs its kind's flow, its department's, the factory's Review when neither is set"
 on = "task"
 flow = "review"
 needs = "update"
+by_department = { engineering = "feature-delivery" }  # a project's own binding of a kind (actions.toml) wins
 
 [actions."task.drop"]
 name = "Drop"

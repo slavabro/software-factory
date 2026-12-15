@@ -4,9 +4,7 @@ description: Reviews a design or a change for correctness, error handling, secur
 argument-hint: "<mode: design|code> <design file path, or base branch>"
 metadata:
   department: quality
-  needs:
-    - fresh-context-review
-    - shell
+  needs: fresh-context-review shell
 ---
 
 # Code lens

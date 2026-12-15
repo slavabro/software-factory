@@ -288,6 +288,10 @@ def main(argv: list[str] | None = None) -> int:
         from .ci import cli as ci_cli
 
         return ci_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[lead:lead + 1] == ["skillcheck"]:  # the one lint of skills and CLAUDE.md files, through the command every flow already has
+        from skillcheck import cli as skillcheck_cli
+
+        return skillcheck_cli.main(argv[lead + 1:])
     if argv[lead:lead + 1] == ["lenses"]:  # the project's reviewers for a change: its own parser, like pr
         from . import lenses
 
@@ -345,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     agp.add_argument("--if-changed", action="store_true",
                      help="no session when the last one proved this same client, version, settings and rules")
     ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
+    sub.add_parser("skillcheck", help="lint the repo's skills, commands, subagents and CLAUDE.md files: factory skillcheck --help")  # parsed by skillcheck.cli above
     sub.add_parser("lenses", help="which of the project's reviewers a change or a design calls for: factory lenses --help")  # parsed by lenses.main
     dr = sub.add_parser("doctor", help="does a run work here? prepare a scratch worktree like a run and check it")
     dr.add_argument("--no-agent", action="store_true", help="skip the sandbox probe (it runs one short agent session)")
