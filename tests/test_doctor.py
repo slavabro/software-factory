@@ -220,6 +220,29 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(doctor.report(self.repo('[repo]\ndefault_branch = "main"\n'), "nope", lines.append), 1)
 
 
+class ACdBeforeACommandMovesWhereItIsLookedFor(unittest.TestCase):
+    def test_words_carry_the_folder_a_cd_moved_to(self):
+        from sfactory import runenv
+        self.assertEqual(runenv._words("cd runtime && ../.venv/bin/python -m x"), [("../.venv/bin/python", "runtime")])
+        self.assertEqual(runenv._words("cd a && cd ../b && tool"), [("tool", "b")])
+        self.assertEqual(runenv._words("cd a; ls && cd .. && ls"), [("ls", "a"), ("ls", "")])
+        self.assertEqual(runenv._words("cd $DIR && ./tool"), [("./tool", "")])  # not followed, not guessed
+
+    def test_a_relative_tool_is_found_from_the_folder_the_line_moved_to(self):
+        import tempfile
+        from pathlib import Path
+        from sfactory import runenv
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            (tree / "runtime").mkdir()
+            (tree / ".venv/bin").mkdir(parents=True)
+            (tree / ".venv/bin/python").write_text("")
+            line = {"flow p, step verify": ["cd runtime && ../.venv/bin/python -m unittest"]}
+            self.assertEqual(runenv.unresolved(line, tree, {"PATH": ""}), [])  # `../.venv` from `runtime` is the worktree's venv
+            missing = {"flow p, step verify": ["cd runtime && ../.venv/bin/nope -m unittest"]}
+            self.assertEqual(len(runenv.unresolved(missing, tree, {"PATH": ""})), 1)
+
+
 class RunEnvTest(unittest.TestCase):
     """The one owner of a run's environment (sfactory/runenv.py): what it resolves, and what a flow's commands need."""
 
@@ -236,12 +259,13 @@ class RunEnvTest(unittest.TestCase):
 
     def test_the_first_word_of_every_command_in_a_shell_line_is_what_must_be_found(self):
         from sfactory import runenv
-        self.assertEqual(runenv._words("cd web && npm ci | tee log; FOO=1 ruff check ."), ["cd", "npm", "tee", "ruff"])
-        self.assertEqual(runenv._words("if test -f x; then make a; else make b; fi"), ["test", "make", "make"])
-        self.assertEqual(runenv._words("a\nb x\n# note\nc"), ["a", "b", "c"])  # line by line, comments dropped
-        self.assertEqual(runenv._words("tool 2>&1 >/dev/null"), ["tool"])  # redirections are not commands
-        self.assertEqual(runenv._words("echo 'a && b'"), ["echo"])  # a quoted operator is not a split
-        self.assertEqual(runenv._words("make ci  # the gate"), ["make"])
+        words = lambda line: [w for w, _ in runenv._words(line)]  # noqa: E731 - the folder a cd moved to has its own test
+        self.assertEqual(words("cd web && npm ci | tee log; FOO=1 ruff check ."), ["npm", "tee", "ruff"])  # `cd` is the shell's own
+        self.assertEqual(words("if test -f x; then make a; else make b; fi"), ["test", "make", "make"])
+        self.assertEqual(words("a\nb x\n# note\nc"), ["a", "b", "c"])  # line by line, comments dropped
+        self.assertEqual(words("tool 2>&1 >/dev/null"), ["tool"])  # redirections are not commands
+        self.assertEqual(words("echo 'a && b'"), ["echo"])  # a quoted operator is not a split
+        self.assertEqual(words("make ci  # the gate"), ["make"])
 
     def test_a_tool_on_the_run_path_or_a_builtin_or_a_file_in_the_worktree_is_found(self):
         from sfactory import runenv
