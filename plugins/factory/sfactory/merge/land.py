@@ -166,3 +166,22 @@ def land(forge: Forge, number: int, policy: Policy, clock: Clock, wait_seconds: 
     if code or deploy is None or (g.docs_only and not g.risky):
         return code
     return deploy(sha)
+
+
+def hold(forge: Forge, number: int, label: str, on: bool, say: Say = print) -> int:
+    """`factory pr hold|release`: put the hold label on the pull request, or take it off (the decision's side of the gate:
+    a held pull request is ASK until a person releases it). Said in words; 1 when the forge refuses or the PR is not open."""
+    try:
+        pr = forge.pull_request(number)
+        if pr.state != "OPEN":
+            say(f"#{number} is {pr.state.lower()}: nothing to {'hold' if on else 'release'}")
+            return 1
+        if (label in pr.labels) == on:
+            say(f"#{number} is already {'held' if on else 'released'} (`{label}` is {'on' if on else 'off'})")
+            return 0
+        forge.set_label(number, label, on)
+    except ForgeError as e:
+        say(f"#{number}: {e}")
+        return 1
+    say(f"#{number} {'held' if on else 'released'}: `{label}` is {'on' if on else 'off'}")
+    return 0

@@ -112,6 +112,17 @@ class GitHubForge:
     def comment(self, number: int, body: str) -> None:
         self._text("gh", "pr", "comment", str(number), "--body", body)
 
+    def number_for(self, branch: str) -> int | None:
+        raw = self._run("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--limit", "1")
+        return int(raw[0]["number"]) if isinstance(raw, list) and raw else None
+
+    def set_label(self, number: int, label: str, on: bool) -> None:
+        if on:  # a repository with no such label gets it; one that has it refuses, which is the answer wanted
+            self._text("gh", "label", "create", label, "--description", "held until the principal decides", "--color", "BFD4F2")
+        ok, said = self._text("gh", "pr", "edit", str(number), "--add-label" if on else "--remove-label", label)
+        if not ok:
+            raise ForgeError(f"could not {'put' if on else 'take'} the `{label}` label {'on' if on else 'off'} #{number}: {said[:200]}")
+
     def merge(self, number: int, head: str, method: str) -> str:
         done = self._api(f"{REPO}/pulls/{number}/merge", timeout=WRITE, method="PUT",
                          fields={"merge_method": method, "sha": head})

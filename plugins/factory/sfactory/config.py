@@ -203,6 +203,8 @@ class Config:
     default_branch: str = "main"
     verify: list[str] = field(default_factory=lambda: ["make ci"])  # proves the code still works
     verify_tiers: list["Tier"] = field(default_factory=list)  # more of it, when a change touches what a tier covers
+    designs: str = "docs/designs"  # where the delivery flow keeps a task's design: <designs>/<key>-<slug>/design.md
+    lenses: list["Lens"] = field(default_factory=list)  # the project's own reviewers, added to the flow's (`[[delivery.lens]]`)
     # Tasks: "factory" = the factory's task system (docs/tasks/, `factory task`); "commands" = new/exists below.
     tasks_system: str = "factory"
     tasks_id_pattern: str = TASK_ID_PATTERNS["factory"]  # a task reference in prose (regex); default per system
@@ -259,6 +261,7 @@ class ConfigError(ValueError):
 SECTIONS = {
     "repo": {"default_branch"},
     "verify": {"commands", "tier"},
+    "delivery": {"designs", "lens"},
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
@@ -422,6 +425,38 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
     return out
 
 
+@dataclass
+class Lens:
+    """A reviewer a project adds to the delivery flow's own: one of its skills, run as a fresh-context reviewer on a design
+    or a diff (`[[delivery.lens]]`). Without `when` it reviews every change."""
+    skill: str
+    when: list[str]  # path globs: the lens reviews a change that touches one, or a design that names one
+
+
+def _lenses(raw: object, path: Path) -> list[Lens]:
+    """`[[delivery.lens]]` tables, checked: a skill name, the paths it covers (optional)."""
+    if not isinstance(raw, list):
+        raise ConfigError(f"{path}: delivery.lens must be an array of tables ([[delivery.lens]])")
+    out = []
+    for n, body in enumerate(raw, 1):
+        where = f"{path}: delivery.lens #{n}"
+        if not isinstance(body, dict):
+            raise ConfigError(f"{where} must be a table")
+        if bad := sorted(set(body) - {"skill", "when"}):
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: skill, when)")
+        skill = body.get("skill")
+        if not isinstance(skill, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", skill):
+            raise ConfigError(f"{where}.skill must be a skill's name (lower case, digits, dashes)")
+        when = body.get("when", [])
+        if not isinstance(when, list) or not all(isinstance(g, str) and g.strip() and not g.startswith("/")
+                                                  and ".." not in g.split("/") for g in when):
+            raise ConfigError(f"{where} ({skill}).when must be a list of repo-relative path globs")
+        out.append(Lens(skill, list(when)))
+    if len({lens.skill for lens in out}) != len(out):
+        raise ConfigError(f"{path}: delivery.lens skills must be distinct")
+    return out
+
+
 def tiers_for(cfg: "Config", changed: list[str]) -> list[Tier]:
     """The tiers a change to `changed` (repo-relative paths) must also pass: those with a glob some path matches."""
     from pathlib import PurePosixPath
@@ -540,6 +575,11 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.default_branch = str(repo.get("default_branch", cfg.default_branch))
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
     cfg.verify_tiers = _tiers(raw.get("verify", {}).get("tier", []), path)
+    delivery = raw.get("delivery", {})
+    cfg.designs = str(delivery.get("designs", cfg.designs))
+    if not _inside(cfg.designs):
+        raise ConfigError(f"{path}: delivery.designs must be a folder inside the repo")
+    cfg.lenses = _lenses(delivery.get("lens", []), path)
     tasks = raw.get("tasks", {})
     cfg.tasks_system = str(tasks.get("system", "commands" if {"new", "exists"} & set(tasks) else cfg.tasks_system))
     if cfg.tasks_system not in ("factory", "commands"):

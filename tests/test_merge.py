@@ -166,9 +166,11 @@ class WorldTests(unittest.TestCase):
 class FakeForge:
     """A forge that answers from a script: each read takes the next pull request (the last repeats)."""
 
-    def __init__(self, *states, files=CODE, behind=Compare(0, ()), base_ci=BaseCi(False), rerun=True, merge_error=None):
+    def __init__(self, *states, files=CODE, behind=Compare(0, ()), base_ci=BaseCi(False), rerun=True, merge_error=None,
+                 label_error=None):
         self.states, self.files_, self.behind_, self.base_ci_ = list(states), files, behind, base_ci
         self.rerun, self.merge_error, self.calls, self.comments, self.current = rerun, merge_error, [], [], states[0]
+        self.label_error, self.labelled = label_error, []
 
     def pull_request(self, number):
         self.current = self.states.pop(0) if len(self.states) > 1 else self.states[0]
@@ -207,6 +209,14 @@ class FakeForge:
     def delete_branch(self, branch):
         self.calls.append(("delete", branch))
         return "branch deleted"
+
+    def number_for(self, branch):
+        return self.current.number
+
+    def set_label(self, number, label, on):
+        if self.label_error:
+            raise ForgeError(self.label_error)
+        self.labelled.append((number, label, on))
 
     def rerun_world_failures(self, head):
         self.calls.append("rerun")

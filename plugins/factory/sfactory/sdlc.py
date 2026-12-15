@@ -367,6 +367,16 @@ def skill_summary(name: str, text: str) -> str:
     return what or f"Runs the {name} skill."
 
 
+def repo_skill(cfg: Config, name: str) -> Path | None:
+    """The repo's own skill of this name (its SKILL.md), if it has one: a factory block that names the same skill runs the
+    repo's, so a project adds what is its own by writing a skill, not by copying a flow."""
+    for d in cfg.sdlc.skills_dirs:
+        md = cfg.root / d / name / "SKILL.md"
+        if md.is_file():
+            return md
+    return None
+
+
 def skill_blocks(cfg: Config) -> dict[str, Block]:
     """Every skill of the repo as an agent block, `skill:<name>`: a step names a skill directly, and the skill's own
     SKILL.md stays the one owner of what it does (no block file restating it). A repo block (`repo:<id>`) is only
@@ -1110,15 +1120,28 @@ def card(project: Project, ref: str) -> dict[str, Any]:
     return {
         "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
-        "skill": block.skill, "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
+        "skill": block.skill, "runs_skill": _runs_skill(project, block),
+        "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
         "runs_in": block.runs_in, "needs": block.needs, "reads": block.reads, "touches": block.touches, "takes": block.takes,
         "defaults": {**project.catalog.defaults.get(block.kind, {}), **block.defaults}, "used_by": used,
     }
 
 
+def _runs_skill(project: Project, block: Block) -> str:
+    """The skill a run of this block invokes, in words: the factory's, or the repo's that replaces it."""
+    if not block.skill:
+        return ""
+    if block.ref.startswith("factory:"):
+        own = repo_skill(project.cfg, block.skill)
+        if own:
+            return f"{block.skill}: this repo's ({own.relative_to(project.cfg.root)}), which replaces the factory's"
+        return f"{block.skill}: the factory's"
+    return f"{block.skill}: this repo's"
+
+
 def _card_text(c: dict[str, Any]) -> str:
     lines = [f"{c['name']}  ({c['kind']}, {c['ref']})", f"  {c['does']}", ""]
-    for label, key in (("Source", "source"), ("Skill", "skill"), ("Runs", "run"), ("Runs in", "runs_in"),
+    for label, key in (("Source", "source"), ("Skill", "runs_skill"), ("Runs", "run"), ("Runs in", "runs_in"),
                        ("Needs", "needs"), ("Reads", "reads"), ("Touches", "touches"), ("Takes", "takes"), ("Defaults", "defaults"),
                        ("Used by", "used_by")):
         value = c[key]

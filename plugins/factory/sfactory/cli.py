@@ -286,6 +286,10 @@ def main(argv: list[str] | None = None) -> int:
         from .ci import cli as ci_cli
 
         return ci_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[lead:lead + 1] == ["lenses"]:  # the project's reviewers for a change: its own parser, like pr
+        from . import lenses
+
+        return lenses.main(argv[lead + 1:], config_mod.load(_root(Path(argv[1]) if lead else None)))
     if argv[lead:lead + 1] == ["pr"]:  # the merge gate: its own parser, like ci
         from .merge import cli as merge_cli
 
@@ -339,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     agp.add_argument("--if-changed", action="store_true",
                      help="no session when the last one proved this same client, version, settings and rules")
     ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
+    sub.add_parser("lenses", help="which of the project's reviewers a change or a design calls for: factory lenses --help")  # parsed by lenses.main
     dr = sub.add_parser("doctor", help="does a run work here? prepare a scratch worktree like a run and check it")
     dr.add_argument("--no-agent", action="store_true", help="skip the sandbox probe (it runs one short agent session)")
     dr.add_argument("--model", default="", help="the model tier the probe uses (default: the catalog's cheap_model)")
