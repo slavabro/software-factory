@@ -111,7 +111,7 @@ In an unattended run (`FACTORY_RUN` is set) there is no one to ask. At each plac
 - A test plan missing: add the tests the change needs and say so in your answer.
 - A checkpoint: write it, do not wait.
 - A `factory verify` that still fails after your honest fixes: stop, report the failing command and its output. Do
-  not tick the items it covers, and write no `build.md`.
+  not tick the items it covers, and write no `build.md`, unless every failure is the box's (next section).
 
 Interactive runs may ask at each of these.
 
@@ -119,8 +119,17 @@ Interactive runs may ask at each of these.
 
 Your prompt names a folder for kept files ("Save any file worth keeping ... in <folder>"). Write `build.md` there, a
 short report of what was built and what the gate printed, ONLY when the design's checklist is done AND `factory verify`
-passed. The flow needs that file: a step that ends without it fails and the run waits for a person. When you cannot
-proceed (no design, a blocker, a failing gate), write nothing and say why in your answer.
+passed, or every failure of it is the box's doing (below). The flow needs that file: a step that ends without it fails and
+the run waits for a person. When you cannot proceed (no design, a blocker, a failing gate), write nothing and say why in
+your answer.
+
+**Failures that are the box's, not the change's.** Your box refuses things a project's own tests may need (a port, a process
+list, a folder outside the worktree, a cache). The flow's own gate step runs after yours, outside the box, and is the authority:
+it sends the run back here if the change is wrong. So a failure counts as the box's only when you have shown it: run the
+failing test again on the base commit in the same box (a clean copy: `git worktree add` a folder under your run's folder from
+the default branch, which `factory config` names), and it fails the same way there. Put in `build.md`, for each such test: its
+name, the base commit you ran it on, and the one line of how it failed. A test that passes on the base and fails with your change
+is yours: fix it. When you cannot run it on the base, you have not shown it: write no `build.md`.
 
 ## Result
 
