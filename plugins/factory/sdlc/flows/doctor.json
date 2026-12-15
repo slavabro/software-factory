@@ -8,7 +8,8 @@
     {"id": "gate", "block": "factory:verify", "description": "The project's own gate, every slow tier too", "inputs": {"tiers": "all"}, "on_fail": "continue"},
     {"id": "commands", "block": "factory:check-commands", "description": "Every flow's commands are found", "on_fail": "continue"},
     {"id": "flows", "block": "factory:check-flows", "description": "The flows are valid", "on_fail": "continue"},
-    {"id": "sandbox", "block": "factory:probe-sandbox", "description": "The agent's safety box holds", "when": "sandbox", "on_fail": "continue"},
+    {"id": "boundary", "block": "factory:check-sandbox", "description": "The agent's safety box is what the config says", "on_fail": "continue"},
+    {"id": "sandbox", "block": "factory:probe-sandbox", "description": "The client enforces it, when something changed", "when": "sandbox", "on_fail": "continue"},
     {"id": "report", "block": "factory:health-report", "description": "The health verdict"}
   ]
 }

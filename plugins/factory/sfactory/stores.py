@@ -52,6 +52,7 @@ STORES = (
     Store("runs", 5, ".db", "sfactory/runlog.py", "FACTORY_RUNS_DB", "outputs", "SELECT id FROM runs"),
     Store("api", 1, ".db", "engine/tokens.py"),
     Store("production-events", 1, "", "engine/watch.py"),  # what was seen, by project: one JSON file each
+    Store("agent-proof", 1, ".json", "sfactory/agentprobe.py"),  # what the agent probe last proved, by project
 )
 BY_NAME = {s.name: s for s in STORES}
 

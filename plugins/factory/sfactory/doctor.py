@@ -95,7 +95,7 @@ def _shim(folder: Path) -> Path:
     return folder
 
 
-def run(cfg: config_mod.Config, agent: bool = True, model: str = "haiku", keep: bool = False,
+def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool = False,
         out: Callable[[str], None] = print, ref: str = "") -> int:
     """Prepare a scratch worktree like a run and run the project's doctor flow in it; 0 when every check passes.
     `ref`: a branch or commit to check instead of the default branch (a change to the config, before it merges)."""
@@ -128,7 +128,7 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "haiku", keep: 
             out(f"factory doctor: the {PROCESS} flow runs script steps only here ({', '.join(loud)} is not one)")
             return 1
         os.environ["PATH"] = f"{_shim(tmp / 'bin')}{os.pathsep}{old_path}"
-        data = {"sandbox": "yes", "model": model} if agent else {}
+        data = {"sandbox": "yes", **({"model": model} if model else {})} if agent else {}
         run_ = runlog.start(wcfg.project, str(tree), PROCESS, executor="session", data=data)
         while True:
             nxt = flow.advance(project, runlog.get(run_.id))

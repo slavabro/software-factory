@@ -312,7 +312,8 @@ with its value and where it is written (`reads ci.gate = CI OK  ([ci] gate)`; `n
 
 **The health check is a flow too (`doctor`).** Does a project run its flows here? The factory ships a `doctor` flow, part
 of every project like any default flow (and a Desk action, "Check health"): `gate` (`factory:verify`: the project's own
-gate and the tiers a change touches), `commands`, `flows`, `sandbox` (when the run is given `sandbox`) and `report`. Each
+gate and the tiers a change touches), `commands`, `flows`, `boundary` (the agent's safety box is what the config says, no model),
+`sandbox` (the client enforces it: one short agent session, run only when something changed, when the run is given `sandbox`) and `report`. Each
 check goes on after a failure and the last step ends failed when any did, so the run's own result is the project's health.
 A project adds a check or removes one in a flow of its own (`factory sdlc new doctor --from doctor`, then edit the steps:
 a script block for "the database answers"), and runs it on a schedule by a trigger of its own. `factory doctor` runs the
@@ -388,7 +389,8 @@ its result, so its link shows on the run page.
 | `factory:land-pr` (Land the PR) | the three above in one step, for a flow that does not need them apart | |
 | `factory:check-commands` (Check the flows' commands) | every command every flow of the project runs directly can be found in this step's environment, naming the step that runs each one it cannot (`factory sdlc commands`) | |
 | `factory:check-flows` (Check the flows) | every flow, block and hook is valid (`factory sdlc check`) | |
-| `factory:probe-sandbox` (Probe the agent's safety box) | one short agent session that tries what an agent must and must never be able to do, compared with what the config says (`factory agent probe`) | `$FACTORY_DATA_MODEL` (default haiku) |
+| `factory:check-sandbox` (Check the agent's safety box) | evaluates the sandbox probes from the config, no model: the settings the client would get are what the config asks, and the deny and allow rules refuse and permit what they must (`factory agent check`) | |
+| `factory:probe-sandbox` (Probe the agent's safety box) | the agent session that proves the client enforces it, run only when the client, its version, the settings or the rules differ from what a session last proved (`factory agent probe --if-changed`) | `$FACTORY_DATA_MODEL` (default: the catalog's `cheap_model`) |
 | `factory:health-report` (The health verdict) | says each earlier check of the run in words and ends failed when any did | |
 | `factory:publish-release` (Publish the release) | waits for the run's PR to merge (`wait_minutes`, 45 by default), then creates the release on the default branch, or replaces the notes of the one that exists | `notes` (required), `tag` (else the run's data `tag`: `--data tag=v1.4.0` when it starts), `wait_minutes` |
 | `factory:add-to-file` (Add to a file) | puts a kept file into a repo file, at the top (below its title and first paragraph) or the bottom; committed with the step; or into a folder (`into`, with or without its `/`), as `<date>-<the run's subject>.md` in it | `file` (required), `to` or `into`, `at` |
