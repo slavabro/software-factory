@@ -126,8 +126,8 @@ your answer.
 **Failures that are the box's, not the change's.** Your box refuses things a project's own tests may need (a port, a process
 list, a folder outside the worktree, a cache). The flow's own gate step runs after yours, outside the box, and is the authority:
 it sends the run back here if the change is wrong. So a failure counts as the box's only when you have shown it: run the
-failing test again on the base commit in the same box (a clean copy: `git worktree add` a folder under your run's folder from
-the default branch, which `factory config` names), and it fails the same way there. Put in `build.md`, for each such test: its
+failing test again on the base commit in the same box (a clean copy: `git worktree add --detach .factory-run/base origin/<default branch>`,
+the default branch `factory config` names, removed again with `git worktree remove --force .factory-run/base`; `.factory-run` is your run's own scratch folder: git-excluded and never kept as output), and it fails the same way there. Put in `build.md`, for each such test: its
 name, the base commit you ran it on, and the one line of how it failed. A test that passes on the base and fails with your change
 is yours: fix it. When you cannot run it on the base, you have not shown it: write no `build.md`.
 
