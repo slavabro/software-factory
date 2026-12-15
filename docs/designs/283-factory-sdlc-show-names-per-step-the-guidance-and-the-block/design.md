@@ -147,10 +147,10 @@ Fixtures: `Project` (`write`, `proc`, `run_cli`) and the module's `process()`.
 
 ## Implementation Checklist
 
-1. Add `step_rows` to `plugins/factory/sfactory/sdlc.py` and make the `show` branch of `main` use it and print the two lines.
-2. Add the `ShowSays` tests to `tests/test_sdlc.py`.
-3. Update the `show` command summary (line ~27) and its paragraph (line ~345) in `docs/factory-sdlc.md` to name the guidance and the replacement.
-4. Run the project's gate (`factory verify`) and fix what it reports.
+1. [x] Add `step_rows` to `plugins/factory/sfactory/sdlc.py` and make the `show` branch of `main` use it and print the two lines.
+2. [x] Add the `ShowSays` tests to `tests/test_sdlc.py`.
+3. [x] Update the `show` command summary (line ~27) and its paragraph (line ~345) in `docs/factory-sdlc.md` to name the guidance and the replacement.
+4. [x] Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 

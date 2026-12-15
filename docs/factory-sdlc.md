@@ -24,7 +24,7 @@ PR can't loosen the rules that judge it (D-14).
 factory sdlc check                       # validate the project's blocks and processes; exit 1 on a problem
 factory sdlc blocks [--json]             # every block the project can use
 factory sdlc block REF [--json]          # one block's card: what it does, where it runs, what it needs, where used
-factory sdlc show PROCESS [--json]       # a process with each step's settings resolved, and where each came from
+factory sdlc show PROCESS [--json]       # a process with each step's settings resolved and where each came from, its guidance and the block replacing it
 factory sdlc starters                    # the factory's ready-made flows
 factory sdlc new PROCESS --from STARTER  # copy a starter into <dir>/processes/ (validated; never overwrites; records copied_from)
 factory sdlc new PROCESS --extends factory:ID   # a flow that patches a shipped one and keeps following it
@@ -343,7 +343,10 @@ paths) is in `.factory.toml`, and a block names the ones it uses: `needs` must b
 flow whose project lacks one, saying which table to write it in), `reads` are used when set. Both take any setting by its
 name (`verify`, `ci.gate`, `merge.docs_only`), for a block of any kind, and a name that is no setting is an error.
 `factory sdlc show <process>` lists, per step, its settings and where each came from, and each project setting it uses
-with its value and where it is written (`reads ci.gate = CI OK  ([ci] gate)`; `not set, the default applies`).
+with its value and where it is written (`reads ci.gate = CI OK  ([ci] gate)`; `not set, the default applies`),
+and what the project changed about the step: the block its `[sdlc] replace` put in the factory's place
+(`replaced by skill:mine`) and the guidance file its agent is also given (`guidance .factory/guidance/design-task.md`;
+`--json`: `replaced_by` and `guidance`, `""` when none).
 
 **The health check is a flow too (`doctor`).** Does a project run its flows here? The factory ships a `doctor` flow, part
 of every project like any default flow (and a Desk action, "Check health"): `gate` (`factory:verify`: the project's own
