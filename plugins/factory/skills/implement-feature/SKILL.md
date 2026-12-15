@@ -9,7 +9,7 @@ metadata:
 
 # Implement a feature
 
-The design is the plan: follow it exactly. The task key is `$ARGUMENTS` (the `#` is optional).
+The design is the plan: follow it exactly. The task key is the first word of `$ARGUMENTS` (the `#` is optional); the rest of the prompt is context.
 
 The project's guidance, if given below or in `<sdlc dir>/guidance/implement-feature.md`, adds the project's own rules
 for building (its test layout, its conventions). Follow it as you follow the repo's CLAUDE.md files.
@@ -21,6 +21,13 @@ for building (its test layout, its conventions). Follow it as you follow the rep
   its design lives: use what it prints, never build the path yourself. A design split into parts (a backend file, a
   frontend file) sits beside the main file: read them all.
 - No design: say the task has none yet and stop. It needs the design stage first.
+
+## When this step runs again
+
+If your prompt has the paragraph "This step runs again. What sent it back: ...", or the checklist is already fully
+ticked, do not report done on paper. Run `factory verify`, then read what failed or what the person asked for: the
+paragraph, the task's comments (`factory task show KEY`), the pull request's comments (`gh pr view --comments`) and the
+design's `## Open Questions`. Fix that, tick or add nothing the design does not list, and run `factory verify` again.
 
 ## 2. Read the design in full
 
@@ -52,16 +59,16 @@ One item of your task list per checklist item, in order, none skipped ahead. For
 
 You must not: create files the design does not list, add interfaces it does not define, change stored data beyond what
 it specifies, build anything differently from the design, or add improvements it does not ask for. If something is
-missing from the design or seems wrong, stop and ask. Add what you learn to the design's notes and any blocker to its
-open questions.
+missing from the design or seems wrong, stop and ask. Put any question or blocker under `## Open Questions` in the
+design; write nothing else into the design except the ticks.
 
 ## 5. Test as you go
 
 - Write the tests the design's testing approach lists, in the repo's own test layout and naming (its CLAUDE.md says
   how). If the design has no test plan but the change needs tests, ask before adding test files.
-- Run the repo's gate: the commands in `[verify]` of `factory config`. Run them after each logical group of items, not
-  only at the end, and fix what they report. They all pass before you report the build complete. Do not run a wider
-  set than `[verify]` lists, and do not skip a command it lists.
+- Run the gate: `factory verify` (`factory verify --list` prints what it would run). It is the one owner of what
+  proves a change: the project's `[verify]` commands plus the tiers the change touches. Run it after each logical
+  group of items, not only at the end, and fix what it reports. It passes before you report the build complete.
 - Run only what is safe in this worktree: if a command needs a shared resource that parallel worktrees would fight over,
   the repo's CLAUDE.md says so; follow it.
 
@@ -81,7 +88,7 @@ Go through each one and verify it by a test or by reading the code. Note any you
 
 ## 7. Quality pass
 
-When every item is done and `[verify]` passes, and a person is present: commit the work on the branch and run
+When every item is done and `factory verify` passes, and a person is present: commit the work on the branch and run
 `/review-code` (interactive mode, the fresh-context lenses that apply to this diff). Present its blocking findings and ask
 whether to fix now, fix later or go on. In an unattended run skip this: the flow's review gate does it after the
 commit.
@@ -90,7 +97,7 @@ commit.
 
 After a logical group of items (all the data items, all the interface items), say what was done, any deviation from the
 design (there should be none), any question that arose and what comes next, and ask whether to continue. In an
-unattended run do not stop: write the same lines to the design's notes and go on.
+unattended run do not stop: put the same lines in your answer and go on.
 
 ## When nobody can answer
 
@@ -101,17 +108,24 @@ In an unattended run (`FACTORY_RUN` is set) there is no one to ask. At each plac
   filled in the repo's own pattern). If no such answer exists, build every item that does not depend on it, mark the
   rest unticked, and say so in your result.
 - Open questions in a `drafting` design: the flow's approval already covers them; build with the recommended answers.
-- A test plan missing: add the tests the change needs and note it in the design.
+- A test plan missing: add the tests the change needs and say so in your answer.
 - A checkpoint: write it, do not wait.
-- A `[verify]` command that still fails after your honest fixes: stop, report the failing command and its output. Do
-  not tick the items it covers.
+- A `factory verify` that still fails after your honest fixes: stop, report the failing command and its output. Do
+  not tick the items it covers, and write no `build.md`.
 
 Interactive runs may ask at each of these.
+
+## The build report
+
+Your prompt names a folder for kept files ("Save any file worth keeping ... in <folder>"). Write `build.md` there, a
+short report of what was built and what the gate printed, ONLY when the design's checklist is done AND `factory verify`
+passed. The flow needs that file: a step that ends without it fails and the run waits for a person. When you cannot
+proceed (no design, a blocker, a failing gate), write nothing and say why in your answer.
 
 ## Result
 
 Say: task key and name, the design's path, files created and changed, checklist items done out of total, the status of
-each acceptance criterion, the `[verify]` result, and what comes next (docs, then completion).
+each acceptance criterion, the `factory verify` result, and what comes next (docs, then completion).
 
 Boundaries: never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder `.factory/`); a build
 that seems to need one stops and asks, or records it as an open question.

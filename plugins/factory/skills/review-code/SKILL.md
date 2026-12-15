@@ -12,16 +12,19 @@ metadata:
 Review a change the way the project's reviewers would at the pull request. Each reviewer is a **lens**: a skill run
 as a fresh-context subagent that sees the diff, the CLAUDE.md files and its own skill, never this conversation or the
 author's reasoning. This skill chooses the lenses, runs them, consolidates what they return without judgment, and in
-gate mode acts on it. Arguments: `$ARGUMENTS`.
+gate mode acts on it. Arguments: `$ARGUMENTS`; the scope or subject is the first word, and the rest of the prompt may be
+other paragraphs of context.
 
 The project's guidance, if given below or in `<sdlc dir>/guidance/review-code.md`, adds its own bar (for example a
-rule every lens must check). Pass it to every lens.
+rule every lens must check). Pass it to every lens. A lens may also have its own guidance: `factory lenses --changed
+--json` gives each lens a `guidance` path ('' when none).
 
 ## 1. Mode and scope
 
-- `--gate` anywhere in the arguments means **gate mode**: the flow's mode, never asks, writes the block (step 7b).
-  Remove it; the rest is the scope.
-- No `--gate` means **interactive mode**: it may ask and presents the findings (step 7a).
+- **Gate mode** is ON when the environment variable `FACTORY_RUN` is set (an unattended run) or when the first word of
+  the arguments is `--gate`: the flow's mode, never asks, writes the block (step 7b). Remove `--gate`; the rest is the
+  scope.
+- Otherwise the mode is **interactive**: it may ask and presents the findings (step 7a).
 - Scope: empty means the branch against the default branch; a git ref or range means that range; a file path means that
   file's diff (the whole file when it has no diff); a description means find the files, then review their diff.
 - Gate mode takes only the default scope. If `git status --porcelain` is not empty, stop with: "Commit or discard your
@@ -71,10 +74,11 @@ says nothing about why the change was made beyond the commit messages. Fill the 
 > You are a reviewer of a pull request you did not write. Follow the skill `<lens skill>` in mode `code`; the input is
 > the diff against `<base branch>`, saved in `<OUT>/diff.patch`, with the changed files in `<OUT>/files.txt` and the
 > commit messages in `<OUT>/log.txt`. Read the diff in full (a very large one file by file) and any repo file you need.
-> Read these project rules: `<CLAUDE.md list>`<, and the project's guidance: `<guidance text or file>`>.
+> Read these project rules: `<CLAUDE.md list>`<, and the project's guidance: `<guidance text or file>`>. <First read
+> the lens's own guidance file `<lens guidance path>`.>
 > Read only: edit no file and run nothing that changes state.
-> Do not report what the repo's own gate already enforces (its `[verify]` commands: linters, formatters, type checks,
-> tests, invariant checks). Report only problems this diff introduces or makes worse, each with a place.
+> Do not report what the repo's own gate already enforces (what `factory verify --list` runs: linters, formatters,
+> type checks, tests, invariant checks). Report only problems this diff introduces or makes worse, each with a place.
 > Return a markdown list, one finding per item, exactly:
 > `- [blocking|major|minor] <path or section>: <finding>. Fix: <what to do>.`
 > or the single line `No findings.` End with `Looked at: <what you read>`.
@@ -108,7 +112,7 @@ The author must not drop, merge away or downgrade a finding they disagree with. 
 
 Present the findings by severity, each as `[lens] place: finding. Fix: ...`, and the lenses that ran and were skipped
 with reasons. If nothing is blocking, say so in one line. Ask whether to fix now, fix later or go on as is. Apply the
-requested fixes, then run the project's `[verify]` commands (from `factory config`).
+requested fixes, then run `factory verify`.
 
 ## 7b. Gate mode: no questions
 
@@ -121,12 +125,13 @@ For each blocking finding, in order:
 - **Cannot fix** (needs a decision, or a larger change than a fix): record `unresolved: <why>`. State it plainly in the
   block; never hide it.
 
-If you committed any fix, run the `[verify]` commands from `factory config` again; a failure is fixed before you go on.
+If you committed any fix, run `factory verify` again; a failure is fixed before you go on.
 If it cannot be fixed, say so in the block under the finding it came from.
 
-Write the block to `$FACTORY_OUT/review-gate.md` (the step's kept file, which the flow puts in the pull request's body)
-and print it. Outside a flow also write it to `<OUT>/review-gate.md`. The section heading is exactly `## Review gate`: a
-project's `[merge] review_block` names it, and the merge gate refuses a code pull request without it. The block follows
+Save the block as `review-gate.md` in the folder your prompt names for kept files ("Save any file worth keeping ...
+in <folder>"); the flow puts it in the pull request's body. Print it too. Outside a flow also write it to
+`<OUT>/review-gate.md`. The section heading is exactly `## Review gate`: a project's `[merge] review_block` or
+`review_check` may name it, and the project's merge bar may require it. The block follows
 the review template (`plugins/factory/templates/pr-review.md`: verdict, what it changes, must change, should consider,
 tests):
 
@@ -166,10 +171,10 @@ is unresolved.
 
 ### Tests
 
-<What proves the change works, from the lenses' findings and the `[verify]` result after the fixes; what is not
+<What proves the change works, from the lenses' findings and the `factory verify` result after the fixes; what is not
 covered.>
 
-- [x] or [ ] The project's `[verify]` commands pass
+- [x] or [ ] `factory verify` passes
 - [x] or [ ] No blocking finding is unresolved
 ```
 

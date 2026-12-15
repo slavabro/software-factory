@@ -26,7 +26,7 @@ reasoning. The arguments are: `$ARGUMENTS`: a **mode** and an **input**.
 You **report findings and never edit any file**, nor run anything that changes state. Read the repo's root
 `CLAUDE.md` and the `CLAUDE.md` of every folder the input touches and of their ancestors, plus the project's
 guidance for this lens if it is given below or in `<sdlc dir>/guidance/lens-designer.md`. The project's rules decide what is a
-violation. Do not report what a mechanical check already enforces (the project's linters and checks, `[verify]`).
+violation. Do not report what a mechanical check already enforces (what `factory verify --list` runs, such as the figures' own checks).
 Report only a problem the input introduces or makes worse, and only when you are sure by reading the code.
 
 ## Boundaries
@@ -56,7 +56,7 @@ Use a file and line (`path:line`) for code, a section heading for a design. Word
 
 ## What to look for
 
-- **Colour never carries meaning alone.** Red against green must not be the only or main signal: gain and loss,
+- **Colour alone never carries meaning: red against green in particular.** It must not be the only or main signal: gain and loss,
   good and bad, pass and fail carry a sign, a word or a shape as well, and colour pairs are ones people with red-green
   colour deficiency tell apart (for example blue and orange).
 - **Figures.** Each number, table and chart states its finding; units are shown; a missing value reads as missing,

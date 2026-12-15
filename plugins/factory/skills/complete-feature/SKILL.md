@@ -9,7 +9,7 @@ metadata:
 
 # Complete a feature
 
-Check that the task is done, then commit it. The task key is `$ARGUMENTS` (the `#` is optional).
+Check that the task is done, then commit it. The task key is the first word of `$ARGUMENTS` (the `#` is optional); the rest of the prompt is context.
 
 You stop after the commit. The flow's next steps run the review gate, open the pull request and land it: do not
 push, open a pull request, review or merge here.
@@ -26,13 +26,10 @@ exists, say so and stop.
 ## 2. Check it is done
 
 Read the design's acceptance criteria (the task body when it has no design). Check each one against the code and the
-tests on this branch, and tick it in the design. If one is not met, say which and stop: it goes back to the build.
+tests on this branch, and tick it in the design. If one is not met, say which and stop: the step fails and the run waits for a person.
 A criterion you cannot verify is not met: say why.
 
-Nothing here marks the task done: the merge of the pull request does. Work out the task line the pull request will
-carry and put it in your result, so the flow's later steps can use it: "finishes the task", "is one part of the task",
-or "finishes the last open part of the parent" (check the parent's other open sub-tasks with `factory task show` on the
-parent).
+Nothing here marks the task done: the merge of the pull request does.
 
 ## 3. Commit
 
@@ -52,15 +49,21 @@ and commit again; never amend a commit you did not make in this step.
 ## When nobody can answer
 
 In an unattended run (`FACTORY_RUN` is set) there is no one to ask. A criterion that is not met is a stop, not a
-question: end with the unmet criterion and the evidence, and make no commit. If you are unsure whether a changed file
+question: end with the unmet criterion and the evidence, make no commit and write no `complete.md`. If you are unsure whether a changed file
 belongs to the task, record the question under "Open Questions" in the design with your recommendation, leave the file
 out of the commit when the recommendation is "no", and list it in your result. Interactive runs may ask.
+
+## The completion report
+
+Your prompt names a folder for kept files ("Save any file worth keeping ... in <folder>"). Write `complete.md` there
+(each acceptance criterion and the evidence) ONLY when every criterion is verified and the work is committed. The
+flow needs that file: a step that ends without it fails and the run waits for a person. Otherwise write nothing and
+say which criterion is unmet.
 
 ## Result
 
 - Task key, name and the design's path.
 - Each acceptance criterion with how you verified it.
 - The commit's short hash and subject.
-- The task line for the pull request.
 
 Boundaries: never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder `.factory/`).

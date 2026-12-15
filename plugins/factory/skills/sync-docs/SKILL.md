@@ -10,10 +10,10 @@ metadata:
 # Sync documentation with the change
 
 Update what agents read to work in this repo (CLAUDE.md files, skills, architecture docs) so it is true after the
-task's change. The task key is `$ARGUMENTS` (the `#` is optional).
+task's change. The task key is the first word of `$ARGUMENTS` (the `#` is optional); the rest of the prompt is context.
 
 This is the one stage allowed to edit the project's skills folders and its CLAUDE.md files: it keeps them true to the
-code. It never edits `.factory.toml` or the SDLC folder `.factory/`. It runs no check of its own: the flow runs
+code. It never edits `.factory.toml` or the SDLC folder `.factory/`: the sandbox enforces exactly that. It runs no check of its own: the flow runs
 `skillcheck` right after this step and reports what it finds.
 
 The project's guidance, if given below or in `<sdlc dir>/guidance/sync-docs.md`, names the docs the project keeps
@@ -102,7 +102,7 @@ Do not run the project's gate or `skillcheck`: the flow does.
 ## When nobody can answer
 
 In an unattended run (`FACTORY_RUN` is set) there is no one to ask. Where you would ask whether a doc should change,
-or which of two places owns a fact: record the question under "Open Questions" in the design with your recommended
+or which of two places owns a fact: record the question under `## Open Questions` in the design with your recommended
 answer, apply the recommendation if it is a minimal edit, otherwise leave that doc unchanged and list it in your
 result. A missing task key or design is an error to report, not a question. Interactive runs may ask.
 

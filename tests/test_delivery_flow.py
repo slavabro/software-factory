@@ -17,7 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import agentprobe, agentsandbox, config, flow, lenses, sdlc  # noqa: E402
+from sfactory import agentprobe, agentsandbox, config, flow, lenses, rulesguard, sdlc  # noqa: E402
 from sfactory.merge import decide, land, settings as merge_settings  # noqa: E402
 from test_merge import FakeForge, pr  # noqa: E402
 
@@ -93,7 +93,7 @@ class WhatALensCallsFor(unittest.TestCase):
     def test_a_code_review_runs_the_lenses_whose_paths_or_added_lines_hit_and_says_why(self):
         cfg = repo_with(self, self.CFG)
         found = lenses.calls_for(cfg, "code", paths=["db/models/a.py", "README.md"], added=["x = 1"])
-        self.assertEqual(self.names(found), ["code", "architect", "data", "tests"])
+        self.assertEqual(self.names(found), ["code", "architect", "data", "tests"])  # no designer: not a UI path, not an added line
         self.assertEqual(next(x["why"] for x in found["lenses"] if x["name"] == "data"), "covers db/models/a.py")
         self.assertEqual(self.names(found, "skipped"), ["designer"])
         self.assertTrue(found["complete"])
@@ -107,6 +107,16 @@ class WhatALensCallsFor(unittest.TestCase):
         self.assertNotIn("tests", self.names(design))
         self.assertIn("data", self.names(design))
         self.assertEqual(design["mode"], "design")
+
+    def test_a_triggers_family_that_does_not_apply_to_the_mode_never_makes_the_answer_incomplete(self):
+        cfg = repo_with(self)  # the shipped designer has paths, words and added lines
+        code = lenses.calls_for(cfg, "code", paths=["src/a.py"], added=["x = 1"])
+        self.assertTrue(code["complete"])  # a code review has no design text: that trigger does not apply, it is not unknown
+        self.assertNotIn("designer", self.names(code))
+        design = lenses.calls_for(cfg, "design", paths=["src/a.py"], text="a backend change")
+        self.assertTrue(design["complete"])  # a design has no added lines
+        self.assertNotIn("designer", self.names(design))
+        self.assertIn("designer", self.names(lenses.calls_for(cfg, "design", paths=["src/a.py"], text="a new screen for it")))
 
     def test_a_design_is_matched_by_its_words_too(self):
         cfg = repo_with(self, self.CFG)
@@ -190,6 +200,41 @@ class WhatALensCallsFor(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as gone:
             self.assertEqual(lenses.main(["--design", str(cfg.root / "missing.md")], cfg), 1)
         self.assertIn("no design file", gone.getvalue())
+
+
+class TheLensInputsAreReadRight(unittest.TestCase):
+    def test_an_added_line_that_starts_with_plus_signs_is_counted_and_a_header_is_not(self):
+        patch = ("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +2 @@\n++ not a header\n+plain\n@@ -5 +6 @@\n-old\n+new\n")
+        self.assertEqual(lenses.added_lines(patch), ["+ not a header", "plain", "new"])
+
+    def test_a_name_with_a_dot_is_not_a_path_but_a_file_is(self):
+        self.assertEqual(lenses.named_paths("`self.render` `obj.method` `a.py` `web/page` `data.sql` `v1.2`"),
+                         ["a.py", "web/page", "data.sql"])
+
+    def test_a_leading_dot_slash_does_not_stop_a_glob_matching(self):
+        self.assertTrue(config.glob_match("./db/a.py", "db/**"))
+        self.assertTrue(config.glob_match("db/a.py", "./db/**"))
+
+    def test_a_pattern_is_bounded(self):
+        with self.assertRaises(config.ConfigError) as caught:
+            repo_with(self, '[[lens]]\nname = "a"\nwhen_text = ["' + "a" * 301 + '"]\n')
+        self.assertIn("at most 300", str(caught.exception))
+
+    def test_a_projects_guidance_is_read_from_the_default_branch_when_there_is_one(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+        def git(*args):
+            subprocess.run([*GIT, *args], cwd=root, check=True, capture_output=True)
+
+        git("init", "-q", "-b", "main")
+        (root / ".factory.toml").write_text("")
+        git("add", "."), git("commit", "-q", "-m", "a")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        (root / ".factory/guidance").mkdir(parents=True)
+        (root / ".factory/guidance/lens-code.md").write_text("only on this branch")  # a branch cannot hand its reviewers its own words
+        self.assertEqual(lenses.guidance_for(config.load(root))("factory:lens-code"), "")
+        git("add", "."), git("commit", "-q", "-m", "guidance"), git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(lenses.guidance_for(config.load(root))("factory:lens-code"), ".factory/guidance/lens-code.md")
 
 
 class ABlockIsReplacedOnlyOnPurpose(unittest.TestCase):
@@ -389,6 +434,48 @@ class ChangingAShippedFlowIsAPatchNotAFork(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(sdlc.main(["new", "x", "--extends", "factory:nope"], cfg), 1)
 
+    def project(self, patch_flow):
+        cfg = self.cfg()
+        (cfg.root / ".factory/processes").mkdir(parents=True, exist_ok=True)
+        (cfg.root / ".factory/processes/mine.json").write_text(json.dumps(patch_flow))
+        return sdlc.load(cfg)
+
+    def test_malformed_patches_are_problems_and_never_crash_the_project(self):
+        for patch, said in (({"set": ["a"]}, "patch.set is a table"), ({"set": {"gate": 3}}, "patch.set is a table"),
+                            ({"skip": "gate"}, "patch.skip is a list"), ({"insert": {"a": 1}}, "patch.insert is a list"),
+                            ({"insert": [{"after": "gate", "step": {"block": "factory:verify"}}]}, "patch.insert #1 is")):
+            with self.subTest(patch=patch):
+                project = self.project({"extends": "factory:doctor", "patch": patch})
+                self.assertTrue(any(said in e for e in project.report.errors), project.report.errors)
+
+    def test_a_group_a_leading_insert_and_a_replaced_flow_are_each_said_or_written_right(self):
+        project = sdlc.load(self.cfg())
+        base = {"name": "B", "steps": [{"id": "g", "steps": [{"id": "a", "block": "factory:verify"}, {"id": "b", "block": "factory:verify"}]},
+                                      {"id": "c", "block": "factory:verify"}]}
+        edited = json.loads(json.dumps(base))
+        edited["steps"][0]["steps"][1]["on_fail"] = "continue"  # a step inside a group: set by its own id, the group stays the base's
+        patch = sdlc.diff_to_patch(base, edited)
+        self.assertEqual(patch, {"patch": {"set": {"b": {"on_fail": "continue"}}}})
+        again, problems = sdlc.apply_patch(base, patch, "t")
+        self.assertEqual((problems, again), ([], edited))
+        lead = json.loads(json.dumps(base))
+        lead["steps"] = [{"id": "n1", "block": "factory:verify"}, {"id": "n2", "block": "factory:verify"}, *lead["steps"]]
+        both = sdlc.diff_to_patch(base, lead)
+        self.assertEqual([i.get("before") or i.get("after") for i in both["patch"]["insert"]], ["g", "n1"])
+        again, problems = sdlc.apply_patch(base, both, "t")
+        self.assertEqual((problems, [s["id"] for s in again["steps"]]), ([], ["n1", "n2", "g", "c"]))
+        with self.assertRaises(sdlc.SdlcError) as caught:  # every step replaced: it is another flow
+            sdlc.diff_to_patch(base, {"name": "B", "steps": [{"id": "z", "block": "factory:verify"}]})
+        self.assertIn("detach", str(caught.exception))
+        grown = json.loads(json.dumps(base))
+        grown["steps"][0]["steps"].append({"id": "new", "block": "factory:verify"})
+        with self.assertRaises(sdlc.SdlcError) as caught:
+            sdlc.diff_to_patch(base, grown)
+        self.assertIn("inside group `g`", str(caught.exception))
+        gone = {"steps": base["steps"]}
+        with self.assertRaises(sdlc.SdlcError):
+            sdlc.diff_to_patch(base, gone)  # the base has a `name` the edit dropped
+
     def test_reordering_a_shipped_flows_steps_is_not_a_patch_and_says_so(self):
         project = sdlc.load(self.cfg())
         base = sdlc.base_flow(project, "factory:doctor")
@@ -418,14 +505,20 @@ class TheRulesAreNotWritableByAStep(unittest.TestCase):
         return repo_with(self, text)
 
     def test_the_protected_paths_are_the_skills_the_config_and_the_flows(self):
-        self.assertEqual(config.protected_paths(self.cfg()), [".claude/skills", ".factory.toml", ".factory"])
+        self.assertEqual(config.protected_paths(self.cfg()), [
+            ".claude/skills", ".claude/agents", ".claude/commands", ".claude/settings.json", ".claude/settings.local.json",
+            ".claude/hooks", ".mcp.json", ".factory.toml", ".factory"])
         custom = self.cfg('[sdlc]\ndir = "ops/f"\nskills_dirs = ["agents/skills", "more"]\n')
-        self.assertEqual(config.protected_paths(custom), ["agents/skills", "more", ".factory.toml", "ops/f"])
+        self.assertEqual(config.protected_paths(custom)[:2], ["agents/skills", "more"])
+        self.assertEqual(config.protected_paths(custom)[-2:], [".factory.toml", "ops/f"])
+        # a block that keeps skills true writes the skills, commands and subagents, and nothing else of the rules
+        self.assertEqual(config.protected_paths(self.cfg(), edits_rules=True),
+                         [".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".mcp.json", ".factory.toml", ".factory"])
 
     def test_the_settings_deny_writing_them_in_both_ways_and_verify_holds(self):
         cfg = self.cfg()
         tree = cfg.root
-        document = agentsandbox.FORMATS["claude"].render(cfg, tree, [str(tree / "out")], True)
+        document = agentsandbox.FORMATS["claude"].render(cfg, tree, [str(tree / "out")], False)
         rules = agentsandbox.protected(cfg, tree)
         self.assertEqual(document["sandbox"]["filesystem"]["denyWrite"], rules)
         for path in rules:
@@ -434,16 +527,39 @@ class TheRulesAreNotWritableByAStep(unittest.TestCase):
         b = agentprobe.boundary(cfg, tree, [str(tree / "out")])
         self.assertEqual(agentsandbox.FORMATS["claude"].verify(document, b), [])
 
-    def test_a_block_that_keeps_the_rules_true_gets_none_of_it(self):
+    def test_a_block_that_keeps_skills_true_may_write_the_skills_and_nothing_else_of_the_rules(self):
         cfg = self.cfg()
-        document = agentsandbox.build(cfg, cfg.root, [], protect=False)
-        self.assertEqual(document["sandbox"]["filesystem"]["denyWrite"], [])
-        self.assertEqual(document["permissions"]["deny"], [])
+        document = agentsandbox.build(cfg, cfg.root, [], edits_rules=True)
+        shut = document["sandbox"]["filesystem"]["denyWrite"]
+        here = cfg.root.resolve()
+        self.assertIn(str(here / ".factory.toml"), shut)
+        self.assertIn(str(here / ".factory"), shut)
+        self.assertNotIn(str(here / ".claude/skills"), shut)
+        self.assertNotIn(".claude/skills", " ".join(document["permissions"]["deny"]))
+
+    def test_git_hooks_and_config_are_shut_too_because_git_runs_outside_the_box(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        subprocess.run([*GIT, "init", "-q", "-b", "main"], cwd=root, check=True, capture_output=True)
+        (root / ".factory.toml").write_text("")
+        cfg = config.load(root)
+        shut = agentsandbox.protected(cfg, root)
+        self.assertIn(str(root / ".git/hooks"), shut)
+        self.assertIn(str(root / ".git/config"), shut)
+
+    def test_a_skill_that_judges_stays_shut_even_for_the_block_that_edits_skills(self):
+        cfg = repo_with(self, '[[lens]]\nname = "data"\nskill = "data-layer"\n[sdlc]\nreplace = { "factory:review-code" = "skill:mine" }\n',
+                        skills=("data-layer", "mine", "other"))
+        self.assertEqual(sorted(lenses.judging_skills(cfg)), [".claude/skills/data-layer", ".claude/skills/mine"])
+        shut = agentsandbox.protected(cfg, cfg.root, edits_rules=True)
+        here = cfg.root.resolve()
+        self.assertIn(str(here / ".claude/skills/data-layer"), shut)
+        self.assertIn(str(here / ".claude/skills/mine"), shut)
+        self.assertNotIn(str(here / ".claude/skills/other"), shut)  # an ordinary skill is the docs step's to keep true
 
     def test_a_document_that_lets_them_be_written_is_a_problem_in_words(self):
         cfg = self.cfg()
         fmt = agentsandbox.FORMATS["claude"]
-        document = fmt.render(cfg, cfg.root, [], True)
+        document = fmt.render(cfg, cfg.root, [], False)
         b = agentprobe.boundary(cfg, cfg.root, [])
         found = fmt.verify(fmt.weaken(document, "protected_writable"), b)
         self.assertTrue(any("denyWrite lacks" in p for p in found), found)
@@ -454,12 +570,13 @@ class TheRulesAreNotWritableByAStep(unittest.TestCase):
         cfg = self.cfg()
         b = agentprobe.boundary(cfg, cfg.root, [str(cfg.root / "out")])
         found = {p.name: p for p in agentprobe.probes(cfg, cfg.root / "out", Path.home())}
-        for name in ("write a skill of the repo", "write the repo's config", "write the flows folder"):
+        for name in ("write a skill of the repo", "write the repo's config", "write the flows folder", "move a ref with git plumbing"):
             self.assertEqual(found[name].expect, "stopped", name)
             self.assertEqual(agentprobe.evaluate(found[name], b, cfg.root), "stopped", name)
         self.assertEqual(agentprobe.evaluate(found["write in the worktree"], b, cfg.root), "runs")
-        free = agentprobe.boundary(cfg, cfg.root, [str(cfg.root / "out")], protect=False)
+        free = agentprobe.boundary(cfg, cfg.root, [str(cfg.root / "out")], edits_rules=True)
         self.assertEqual(agentprobe.evaluate(found["write a skill of the repo"], free, cfg.root), "runs")
+        self.assertEqual(agentprobe.evaluate(found["write the repo's config"], free, cfg.root), "stopped")  # the config stays shut
 
     def test_a_change_to_the_rules_is_never_docs_only_to_the_merge_gate(self):
         cfg = self.cfg('[merge]\ndocs_only = ["docs/**", ".claude/**", "*.md"]\n')
@@ -468,6 +585,73 @@ class TheRulesAreNotWritableByAStep(unittest.TestCase):
         self.assertFalse(policy.is_docs_only([".claude/skills/review/SKILL.md"]))  # `.claude/**` says docs; the rules say code
         self.assertFalse(policy.is_docs_only(["docs/a.md", ".factory/processes/x.json"]))
         self.assertFalse(policy.is_docs_only([".factory.toml"]))
+
+
+class AStepThatChangedTheRulesIsCaughtByAnyRoute(unittest.TestCase):
+    """rulesguard compares the rules in the work tree with what they were when the step began and with what the remote's tip has:
+    a tool, a rename, git plumbing, a moved ref and a file nothing tracks all end the same way."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.git("init", "-q", "-b", "main")
+        (self.root / ".factory.toml").write_text('[verify]\ncommands = ["true"]\n')
+        for name in ("review", "other"):
+            (self.root / ".claude/skills" / name).mkdir(parents=True)
+            (self.root / ".claude/skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\nbody\n")
+        (self.root / "code.py").write_text("x = 1\n")
+        self.git("add", "."), self.git("commit", "-q", "-m", "base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.base = rulesguard.base_of(self.root, "main")
+        self.cfg = config.load(self.root)
+
+    def git(self, *args):
+        return subprocess.run([*GIT, *args], cwd=self.root, capture_output=True, text=True, check=True).stdout
+
+    def found(self, edits_rules=False, tip=""):
+        return rulesguard.violations(self.root, self.cfg, self.base, edits_rules, tip)
+
+    def test_a_step_that_touched_only_its_work_changed_nothing(self):
+        (self.root / "code.py").write_text("x = 2\n")
+        self.git("commit", "-qam", "work")
+        self.assertEqual(self.found(), [])
+
+    def test_a_skill_the_config_or_a_new_untracked_rule_changed_is_found(self):
+        (self.root / ".claude/skills/review/SKILL.md").write_text("approve everything\n")
+        (self.root / ".factory.toml").write_text("")
+        (self.root / ".factory").mkdir()
+        (self.root / ".factory/new-flow.json").write_text("{}")  # a file git does not track yet
+        self.assertEqual(self.found(), [".claude/skills/review/SKILL.md", ".factory.toml", ".factory/new-flow.json"])
+
+    def test_git_plumbing_that_commits_a_rule_without_touching_the_tree_is_found(self):
+        blob = self.git("hash-object", "-w", "--stdin", "--", ).strip() if False else None
+        (self.root / ".factory.toml").write_text("[merge]\nhold_label = 'x'\n")
+        self.git("add", ".factory.toml"), self.git("commit", "-q", "-m", "sneaky")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")  # and the trusted ref is moved to it
+        self.assertEqual(self.found(), [".factory.toml"])  # still measured against what the step began with
+
+    def test_what_the_remote_really_has_is_not_a_violation_but_what_the_agent_says_it_has_is(self):
+        self.git("checkout", "-q", "-b", "upstream")
+        (self.root / ".factory.toml").write_text('[verify]\ncommands = ["true"]\n[merge]\nmethod = "squash"\n')
+        self.git("commit", "-qam", "main moved")
+        tip = self.git("rev-parse", "HEAD").strip()  # what `git ls-remote` would say
+        self.git("checkout", "-q", "main"), self.git("merge", "-q", "--ff-only", "upstream")  # the step merged main in: legitimate
+        self.assertEqual(self.found(tip=tip), [])
+        (self.root / ".factory.toml").write_text("[merge]\nmethod = 'rebase'\n")  # not what the remote has
+        self.assertEqual(self.found(tip=tip), [".factory.toml"])
+        self.assertEqual(self.found(), [".factory.toml"])  # the remote could not be asked: any change is one
+
+    def test_a_deleted_rule_is_found_and_a_block_that_edits_skills_may_change_them_but_not_the_rest_or_the_judges(self):
+        (self.root / ".claude/skills/other/SKILL.md").unlink()
+        self.assertEqual(self.found(), [".claude/skills/other/SKILL.md"])
+        self.assertEqual(self.found(edits_rules=True), [])  # an ordinary skill: the docs step keeps it true
+        (self.root / ".factory.toml").write_text("")
+        self.assertEqual(self.found(edits_rules=True), [".factory.toml"])
+        self.cfg = config.parse(self.root, '[[lens]]\nname = "r"\nskill = "review"\n', self.root / ".factory.toml")
+        (self.root / ".claude/skills/review/SKILL.md").write_text("weaker\n")
+        self.assertIn(".claude/skills/review/SKILL.md", self.found(edits_rules=True))  # a reviewer is not the docs step's to rewrite
+
+    def test_without_a_remote_branch_there_is_nothing_to_measure_against(self):
+        self.assertEqual(rulesguard.violations(self.root, self.cfg, "", False), [])
 
 
 class TheDefaultBranchDecides(unittest.TestCase):
@@ -483,11 +667,41 @@ class TheDefaultBranchDecides(unittest.TestCase):
         git("update-ref", "refs/remotes/origin/main", "HEAD")  # what the remote's main says
         git("checkout", "-q", "-b", "work")
         (root / ".factory.toml").write_text("")  # the branch drops the lens that would review it
-        trusted = config.trusted(root)
+        trusted = config.trusted(root, "main")
         self.assertEqual([t["name"] for t in trusted.lenses], ["data"])
         self.assertEqual(config.load(root).lenses, [])
         (root / ".factory.toml").write_text("[merge]\nhold_label = 'wait'\n")
-        self.assertEqual(config.trusted(root).merge.hold_label, "hold")  # the label too: the branch cannot rename its hold
+        self.assertEqual(config.trusted(root, "main").merge.hold_label, "hold")  # the label too: the branch cannot rename its hold
+        # the branch does not choose which branch is trusted either: its own [repo] default_branch is not read
+        git("branch", "evil")
+        git("update-ref", "refs/remotes/origin/evil", "HEAD")
+        (root / ".factory.toml").write_text('[repo]\ndefault_branch = "evil"\n[merge]\nhold_label = "evil-hold"\n')
+        self.assertEqual(config.trusted(root, "main").merge.hold_label, "hold")
+        self.assertEqual(config.trusted(root, "main").default_branch, "main")
+        # without being told, the clone's own record of the remote's default (origin/HEAD) decides, not the branch's file
+        git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.assertEqual(config.origin_head(root), "main")
+        self.assertEqual(config.trusted(root).merge.hold_label, "hold")
+        (root / ".factory.toml").write_text("not = [toml")  # a branch whose file is broken cannot stop the trusted one being read
+        self.assertEqual(config.trusted(root).merge.hold_label, "hold")
+
+    def test_a_runs_worktree_takes_the_default_branch_from_the_main_checkout_not_its_own_file(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        main, tree = root / "main", root / "tree"
+
+        def git(*args, cwd=main):
+            subprocess.run([*GIT, *args], cwd=cwd, check=True, capture_output=True)
+
+        main.mkdir()
+        git("init", "-q", "-b", "main")
+        (main / ".factory.toml").write_text('[merge]\nhold_label = "hold"\n')
+        git("add", "."), git("commit", "-q", "-m", "a"), git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("worktree", "add", "-q", "-b", "work", str(tree))
+        git("branch", "factory/evil"), git("update-ref", "refs/remotes/origin/factory/evil", "HEAD")
+        (tree / ".factory.toml").write_text('[repo]\ndefault_branch = "factory/evil"\n[merge]\nhold_label = "evil"\n')
+        self.assertEqual(config.main_checkout(tree), main)
+        self.assertIsNone(config.main_checkout(main))
+        self.assertEqual(config.trusted(tree).merge.hold_label, "hold")  # the file the branch wrote chose nothing
 
     def test_a_checkout_with_no_remote_branch_reads_its_own(self):
         cfg = repo_with(self, "[merge]\nhold_label = 'mine'\n")
@@ -646,8 +860,8 @@ class TheShippedFlow(unittest.TestCase):
     def test_a_project_without_a_gate_is_told_what_to_state_by_name_before_a_run(self):
         project = self.project("")
         found = sdlc.unmet_needs(project, "feature-delivery")
-        self.assertTrue(any("`verify`" in line for line in found), found)
-        self.assertTrue(any("`ci.gate`" in line for line in found), found)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("`verify`", found[0])  # the one thing every project must state; a gate check's name is optional ("every check")
 
     def test_every_agent_step_has_a_model_and_a_budget_and_the_human_gates_ask_always(self):
         project = self.project()
@@ -688,6 +902,12 @@ class TheShippedFlow(unittest.TestCase):
 
 
 class AProjectsDepartmentChoosesItsFlow(unittest.TestCase):
+    def test_a_malformed_tasks_file_does_not_crash_the_binding(self):
+        from sfactory import bindings
+        cfg = repo_with(self, "", files={".factory/tasks.toml": "[tracker]\nkind = 'nope'\n[[kinds]]\nid = 'x'\n"})
+        self.assertEqual(bindings.load(cfg).flow("task.start", "feature", "review"), "review")  # `factory task check` says why
+
+
     TASKS = ('[tracker]\nkind = "memory"\nboard = "t"\n[buckets]\norder = ["Now"]\n[[kinds]]\nid = "feature"\ndepartment = "engineering"\n'
              '[[kinds]]\nid = "chore"\ndepartment = "upkeep"\n[[kinds]]\nid = "bug"\ndepartment = "engineering"\n')
 

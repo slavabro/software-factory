@@ -117,6 +117,8 @@ class FlowActivities:
                                   ("event",) if inp.trigger == "event" else targets.BY_HAND)
                 except targets.TargetError as e:
                     return FlowStart(ok=False, reason=str(e))
+                if unmet := factory.sdlc.unmet_needs(project, ref.process):  # a schedule's or an event's start too, before any spend
+                    return FlowStart(ok=False, reason=f"{ref.process} cannot start here: " + "; ".join(unmet))
             if spends and inp.trigger in ("schedule", "event") and not settings_mod.load().unattended:
                 # no one is there to turn it on: a run a trigger asks for doesn't start, and says so (D-22). A run a
                 # person started is held at its agent step instead (flow_hold).

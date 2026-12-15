@@ -24,7 +24,7 @@ reasoning. The arguments are: `$ARGUMENTS`: a **mode** and an **input**.
 You **report findings and never edit any file**, nor run anything that changes state. Read the repo's root
 `CLAUDE.md` and the `CLAUDE.md` of every folder the input touches and of their ancestors, plus the project's
 guidance for this lens if it is given below or in `<sdlc dir>/guidance/lens-architect.md`. The project's rules decide what is a
-violation. Do not report what a mechanical check already enforces (the project's linters and checks, `[verify]`).
+violation. Do not report what a mechanical check already enforces (what `factory verify --list` runs, such as the design's own rules and checks).
 Report only a problem the input introduces or makes worse, and only when you are sure by reading the code.
 
 ## Boundaries

@@ -475,15 +475,26 @@ def _step_lists(steps: list[Any]) -> list[list[Any]]:
 
 
 def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str) -> tuple[dict[str, Any], list[str]]:
-    """A shipped (or other) flow with a patch applied: `set` changes the named step's settings, `skip` drops steps,
-    `insert` adds a step `after` or `before` another. A patch that names a step the base lacks is a problem, so a factory
-    change that removes or renames a step is found by `factory sdlc check`, never by a run."""
+    """A shipped (or other) flow with a patch applied: `set` changes the named step's settings (a setting's value is replaced as
+    a whole, a `null` removes it), `skip` drops steps, `insert` adds a step `after` or `before` another. A patch that names a step
+    the base lacks is a problem, so a factory change that removes or renames a step is found by `factory sdlc check`, never by a
+    run. Malformed patches are problems too: one bad project file never stops the project from loading."""
     import copy
 
     out, problems = copy.deepcopy(base), []
     patch = top.get("patch", {})
     if not isinstance(patch, dict) or set(patch) - PATCH_KEYS:
         return out, [f"{label}: patch is a table with only {', '.join(sorted(PATCH_KEYS))}"]
+    sets, skips, inserts = patch.get("set") or {}, patch.get("skip") or [], patch.get("insert") or []
+    if not (isinstance(sets, dict) and all(isinstance(k, str) and isinstance(v, dict) for k, v in sets.items())):
+        problems.append(f"{label}: patch.set is a table of step id to its settings")
+        sets = {}
+    if not (isinstance(skips, list) and all(isinstance(i, str) for i in skips)):
+        problems.append(f"{label}: patch.skip is a list of step ids")
+        skips = []
+    if not isinstance(inserts, list):
+        problems.append(f"{label}: patch.insert is a list of {{after|before: STEP, step: {{…}}}}")
+        inserts = []
     for key in ("name", "description", "department", "runs_in", "triggers", "limits"):
         if key in top:
             out[key] = top[key]
@@ -496,29 +507,29 @@ def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str) -> tuple[
                     return group, i
         return None
 
-    for step_id, changes in (patch.get("set") or {}).items():
+    for step_id, changes in sets.items():
         at = find(step_id)
-        if at is None or not isinstance(changes, dict):
-            problems.append(f"{label}: patch.set names step `{step_id}`, which {label.split(' ')[0]}'s base does not have"
-                            if at is None else f"{label}: patch.set.{step_id} is a table of settings")
+        if at is None:
+            problems.append(f"{label}: patch.set names step `{step_id}`, which the base does not have")
             continue
         for key, value in changes.items():  # null removes the key: the block's or the catalog's default applies again
             if value is None:
                 at[0][at[1]].pop(key, None)
             else:
                 at[0][at[1]][key] = value
-    for step_id in patch.get("skip") or []:
+    for step_id in skips:
         at = find(step_id)
         if at is None:
             problems.append(f"{label}: patch.skip names step `{step_id}`, which the base does not have")
         else:
             del at[0][at[1]]
-    for n, ins in enumerate(patch.get("insert") or [], 1):
-        if not (isinstance(ins, dict) and isinstance(ins.get("step"), dict) and ("after" in ins) != ("before" in ins)):
-            problems.append(f"{label}: patch.insert #{n} is {{after|before: STEP, step: {{…}}}}")
+    for n, ins in enumerate(inserts, 1):
+        if not (isinstance(ins, dict) and isinstance(ins.get("step"), dict) and isinstance(ins["step"].get("id"), str)
+                and ("after" in ins) != ("before" in ins)):
+            problems.append(f"{label}: patch.insert #{n} is {{after|before: STEP, step: {{id, block, …}}}}")
             continue
         anchor = ins.get("after", ins.get("before"))
-        at = find(anchor)
+        at = find(anchor) if isinstance(anchor, str) else None
         if at is None:
             problems.append(f"{label}: patch.insert #{n} names step `{anchor}`, which the base does not have")
         else:
@@ -539,22 +550,40 @@ def base_flow(project: "Project", ref: str) -> dict[str, Any] | None:
 PATCH_TOP = ("name", "description", "department", "runs_in", "triggers", "limits")
 
 
+def _flat(steps: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
+    """Every step with its id and the group it is in (""): the group first, then its steps."""
+    out = []
+    for step in steps:
+        out.append((step["id"], step, ""))
+        out += [(s["id"], s, step["id"]) for s in step.get("steps", []) if isinstance(s, dict)]
+    return out
+
+
 def diff_to_patch(base: dict[str, Any], changed: dict[str, Any]) -> dict[str, Any]:
     """The patch flow (its top-level overrides and `patch`) that turns `base` into `changed`: the steps changed, dropped and
-    added. SdlcError when it cannot be said so (steps put in another order): that flow is a copy, `factory sdlc detach`."""
+    added. SdlcError when it cannot be said so (steps in another order, a step added inside a group, every step replaced): that
+    flow is a copy, `factory sdlc detach`."""
     top = {k: changed[k] for k in PATCH_TOP if k in changed and changed[k] != base.get(k)}
-    old, new = base.get("steps", []), changed.get("steps", [])
-    old_ids, new_ids = [s["id"] for s in old], [s["id"] for s in new]
+    gone_top = [k for k in PATCH_TOP if k in base and k not in changed]
+    if gone_top:
+        raise SdlcError(f"`{gone_top[0]}` was removed: a patch overrides a flow's settings, it cannot take one away "
+                        "(`factory sdlc detach` makes the flow a copy)")
+    old, new = _flat(base.get("steps", [])), _flat(changed.get("steps", []))
+    old_ids, new_ids = [i for i, _, _ in old], [i for i, _, _ in new]
     kept = [i for i in new_ids if i in old_ids]
     if kept != [i for i in old_ids if i in new_ids]:
         raise SdlcError("the steps are in another order than the shipped flow's: a flow of its own order is a copy "
                         "(`factory sdlc detach`), not a patch")
-    before, after = {s["id"]: s for s in old}, {s["id"]: s for s in new}
+    before, after = {i: (s, g) for i, s, g in old}, {i: (s, g) for i, s, g in new}
+    own = lambda step: {k: v for k, v in step.items() if k != "steps"}  # noqa: E731 - a group's settings, not its children
     patch: dict[str, Any] = {}
     setting: dict[str, Any] = {}
     for i in kept:
-        diff = {k: v for k, v in after[i].items() if before[i].get(k) != v}
-        diff |= {k: None for k in before[i] if k not in after[i]}
+        if before[i][1] != after[i][1]:
+            raise SdlcError(f"step `{i}` moved between groups: a copy (`factory sdlc detach`), not a patch")
+        was, now = own(before[i][0]), own(after[i][0])
+        diff = {k: v for k, v in now.items() if was.get(k) != v}
+        diff |= {k: None for k in was if k not in now}
         if diff:
             setting[i] = diff
     if setting:
@@ -562,10 +591,21 @@ def diff_to_patch(base: dict[str, Any], changed: dict[str, Any]) -> dict[str, An
     if skip := [i for i in old_ids if i not in new_ids]:
         patch["skip"] = skip
     insert = []
-    for n, step in enumerate(new):
-        if step["id"] not in before:
-            anchor = {"after": new[n - 1]["id"]} if n else {"before": new[n + 1]["id"]}
-            insert.append({**anchor, "step": step})
+    tops = [s for s in changed.get("steps", [])]
+    for n, step in enumerate(tops):
+        if step["id"] in before:
+            continue
+        if n:
+            anchor = {"after": tops[n - 1]["id"]}
+        else:
+            first = next((s["id"] for s in tops[n + 1:] if s["id"] in before), None)
+            if first is None:
+                raise SdlcError("every step of the shipped flow was replaced: a flow of its own is a copy (`factory sdlc detach`)")
+            anchor = {"before": first}
+        insert.append({**anchor, "step": step})
+    for i, s, g in new:
+        if i not in before and g:
+            raise SdlcError(f"step `{i}` was added inside group `{g}`: a copy (`factory sdlc detach`), not a patch")
     if insert:
         patch["insert"] = insert
     return {**top, **({"patch": patch} if patch else {})}

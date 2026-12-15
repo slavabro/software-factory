@@ -194,12 +194,13 @@ def parser() -> argparse.ArgumentParser:
     mg.add_argument("--pace", type=float, default=1.0, help="seconds between writes (the tracker's rate limits)")
     dp = sub.add_parser("design-path", help="where the task's design lives (tasks.toml `designs`): the existing file, or the one to write")
     dp.add_argument("key")
+    dp.add_argument("--exists", action="store_true", help="exit 1 unless the design file is there (a step that must leave one checks)")
     st = sub.add_parser("step", help="what a task block runs inside a flow")
     st.add_argument("name", choices=sorted(steps.STEPS))
     return p
 
 
-def design_path(cfg: Config, key: str, out=print) -> int:
+def design_path(cfg: Config, key: str, out=print, must_exist: bool = False) -> int:
     """`factory task design-path KEY`: the one owner of where a task's design is. The existing file when there is one, else the
     path to write, from tasks.toml's `designs` with the task's key and a slug of its title. 1 for a task not on the board."""
     from .. import taskfiles
@@ -215,6 +216,9 @@ def design_path(cfg: Config, key: str, out=print) -> int:
         print(f"factory task design-path: no {cfg.sdlc.dir}/tasks.toml, so no task `{key}`", file=sys.stderr)
         return 1
     found = board_mod.find_design(cfg.root, pattern, task)
+    if must_exist and not found:
+        print(f"factory task design-path: task {task.key} has no design file ({pattern})", file=sys.stderr)
+        return 1
     out(found or pattern.replace("{key}", task.key).replace("{slug}", taskfiles.slugify(task.title) or "task"))
     return 0
 
@@ -224,7 +228,7 @@ def main(argv: list[str], cfg: Config) -> int:
     if a.cmd == "step":
         return steps.main(a.name)
     if a.cmd == "design-path":
-        return design_path(cfg, a.key.lstrip("#"))
+        return design_path(cfg, a.key.lstrip("#"), must_exist=a.exists)
     if a.cmd == "check":
         project = sdlc.load(cfg)
         problems = settings_mod.problems(cfg, project)

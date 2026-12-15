@@ -10,8 +10,8 @@ metadata:
 # Compact a design
 
 Strip a design to what the build agent needs, so it reads less and nothing it needs is lost. The design carries
-review artifacts, rationale, alternatives and resolved questions by now; the build needs none of them. The input is:
-`$ARGUMENTS`
+review artifacts, rationale, alternatives and resolved questions by now; the build needs none of them. The design's task key is the first word of
+`$ARGUMENTS`; the rest of the prompt is context.
 
 Follow the repo's rules and the project's guidance for this stage if it is given below or in
 `<sdlc dir>/guidance/compact-design.md`.

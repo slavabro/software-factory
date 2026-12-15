@@ -142,19 +142,44 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         worktree = await self.setup_repo("true", 'isolation = "sandbox"\n')
         # the branch loosens its own fence: a host the default branch does not list
         (worktree / ".factory.toml").write_text((worktree / ".factory.toml").read_text() + '\n[agent.sandbox]\nextra_domains = ["evil.example"]\n')
-        self.assertTrue((await self.env.run(agent.run_agent_session, self.step)).ok)
+        result = await self.env.run(agent.run_agent_session, self.step)
+        self.assertFalse(result.ok)  # and the change to the project's rules is itself a failed step
+        self.assertIn(".factory.toml", result.message)
         settings = json.loads((worktree / ".factory-run/agent-settings.json").read_text())
         self.assertNotIn("evil.example", settings["sandbox"]["network"]["allowedDomains"])  # what main says, not the branch
         for rule in (".claude/skills", ".factory.toml", ".factory"):
-            self.assertIn(str(worktree / rule), settings["sandbox"]["filesystem"]["denyWrite"])
-            self.assertIn(f"Edit(/{worktree / rule})", settings["permissions"]["deny"])
+            self.assertIn(str(worktree.resolve() / rule), settings["sandbox"]["filesystem"]["denyWrite"])  # the path the client sees
+            self.assertIn(f"Edit(/{worktree.resolve() / rule})", settings["permissions"]["deny"])
+
+    async def test_a_step_that_changed_the_projects_rules_fails_by_whatever_route(self):
+        await self.setup_repo("echo 'x = 1' >> .factory.toml")
+        result = await self.env.run(agent.run_agent_session, self.step)
+        self.assertFalse(result.ok)
+        self.assertIn("changed the project's rules", result.message)
+        self.assertIn(".factory.toml", result.message)
+
+    async def test_a_step_that_only_did_its_work_passes_the_rules_check(self):
+        await self.setup_repo("echo work > code.txt")
+        self.assertTrue((await self.env.run(agent.run_agent_session, self.step)).ok)
+
+    async def test_a_block_that_keeps_skills_true_may_write_them_but_not_the_config(self):
+        script = "mkdir -p .claude/skills/n && echo x > .claude/skills/n/SKILL.md"
+        await self.setup_repo(script)
+        step = self.step.model_copy(update={"edits_rules": True})
+        self.assertTrue((await self.env.run(agent.run_agent_session, step)).ok)
+        await self.setup_repo("echo 'x = 1' >> .factory.toml")  # a new run, a new repo
+        again = await self.env.run(agent.run_agent_session, self.step.model_copy(update={"edits_rules": True}))
+        self.assertFalse(again.ok)
+        self.assertIn(".factory.toml", again.message)
 
     async def test_a_block_that_keeps_the_rules_true_gets_them_writable(self):
         worktree = await self.setup_repo("true", 'isolation = "sandbox"\n')
         step = self.step.model_copy(update={"edits_rules": True})
         self.assertTrue((await self.env.run(agent.run_agent_session, step)).ok)
         settings = json.loads((worktree / ".factory-run/agent-settings.json").read_text())
-        self.assertEqual(settings["sandbox"]["filesystem"]["denyWrite"], [])
+        shut = settings["sandbox"]["filesystem"]["denyWrite"]
+        self.assertIn(str(worktree.resolve() / ".factory.toml"), shut)  # the skills are open to it, the config is not
+        self.assertNotIn(str(worktree.resolve() / ".claude/skills"), shut)
 
     async def test_an_agent_stopped_by_a_signal_is_retried_not_failed(self):
         await self.setup_repo("kill -TERM $$")

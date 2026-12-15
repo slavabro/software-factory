@@ -42,17 +42,22 @@ def git_dirs(worktree: Path) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def protected(cfg: Any, worktree: Path) -> list[str]:
+def protected(cfg: Any, worktree: Path, edits_rules: bool = False) -> list[str]:
     """The project's rules as absolute paths in this worktree: what an agent step may not write (config.protected_paths)."""
+    from . import lenses
     from .config import protected_paths
 
-    return [str(worktree / rel) for rel in protected_paths(cfg)]
+    here = worktree.resolve()  # the rule and the path git and the client see must be the same string (/var is /private/var)
+    rules = [*protected_paths(cfg, edits_rules), *(lenses.judging_skills(cfg) if edits_rules else [])]
+    # git itself runs outside the box and trusts its hooks and its config: they are the project's rules too
+    git = [f"{d}/{name}" for d in git_dirs(worktree) for name in ("hooks", "config")]
+    return list(dict.fromkeys([*(str(here / rel) for rel in rules), *git]))
 
 
-def _claude(cfg: Any, worktree: Path, folders: list[str], protect: bool = True) -> dict[str, Any]:
+def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False) -> dict[str, Any]:
     """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing) and no prompts."""
     box = cfg.agent_sandbox
-    rules = protected(cfg, worktree) if protect else []
+    rules = protected(cfg, worktree, edits_rules)
     return {
         "sandbox": {
             "enabled": True,
@@ -141,7 +146,7 @@ def _weaken_claude(document: dict[str, Any], kind: str) -> dict[str, Any]:
 @dataclass(frozen=True)
 class Format:
     name: str
-    render: Callable[[Any, Path, list[str], bool], dict[str, Any]]  # (config, worktree, the run's folders, protect the rules) -> the client's document
+    render: Callable[[Any, Path, list[str], bool], dict[str, Any]]  # (config, worktree, the run's folders, edits_rules) -> the client's document
     verify: Callable[[dict[str, Any], Boundary], list[str]]  # (document, boundary) -> what is wrong; [] when it holds
     weaken: Callable[[dict[str, Any], str], dict[str, Any]]  # (document, a WEAKENINGS name) -> a document wrong that way
 
@@ -149,17 +154,17 @@ class Format:
 FORMATS: dict[str, Format] = {"claude": Format("claude", _claude, _verify_claude, _weaken_claude)}
 
 
-def build(cfg: Any, worktree: Path, folders: list[str], protect: bool = True) -> dict[str, Any] | None:
-    """The settings document for a run, or None when the config keeps the command list as the only fence. `protect`: the
-    project's rules are not writable (false only for a block that keeps them true to the code: `edits_rules`)."""
+def build(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False) -> dict[str, Any] | None:
+    """The settings document for a run, or None when the config keeps the command list as the only fence. The project's rules
+    are not writable; `edits_rules` (a block that keeps skills true to the code) opens the skills folders and nothing else."""
     if cfg.agent_isolation != "sandbox":
         return None
-    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, protect)
+    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, edits_rules)
 
 
-def write(cfg: Any, worktree: Path, folders: list[str], where: Path, protect: bool = True) -> Path | None:
+def write(cfg: Any, worktree: Path, folders: list[str], where: Path, edits_rules: bool = False) -> Path | None:
     """Write the run's settings to `where` / SETTINGS_NAME; the path, or None when there is no sandbox."""
-    document = build(cfg, worktree, folders, protect)
+    document = build(cfg, worktree, folders, edits_rules)
     if document is None:
         return None
     where.mkdir(parents=True, exist_ok=True)

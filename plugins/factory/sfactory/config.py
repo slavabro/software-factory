@@ -477,6 +477,9 @@ def lens_problems(n: int, body: object, fixed_name: str = "") -> list[str]:
             found.append(f"{where} ({name}).{key} must be a list of text")
         elif key != "when":
             for rx in value:
+                if len(rx) > 300:
+                    found.append(f"{where} ({name}).{key}: a pattern is at most 300 characters")
+                    continue
                 try:
                     re.compile(rx)
                 except re.error as e:
@@ -506,7 +509,7 @@ def glob_match(path: str, glob: str) -> bool:
     `?` do not cross `/`, matched against the whole repo-relative path."""
     from pathlib import PurePosixPath
 
-    return PurePosixPath(path).full_match(glob)
+    return PurePosixPath(path.removeprefix("./")).full_match(glob.removeprefix("./"))
 
 
 def tiers_for(cfg: "Config", changed: list[str]) -> list[Tier]:
@@ -701,18 +704,48 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     return cfg
 
 
-def protected_paths(cfg: "Config") -> list[str]:
-    """The repo-relative paths that hold the project's rules: its skills folders, `.factory.toml` and the SDLC folder. An agent
-    step may not write them (a run cannot change what judges it), and a change to one is never docs-only to the merge gate."""
-    return list(dict.fromkeys([*cfg.sdlc.skills_dirs, CONFIG_NAME, cfg.sdlc.dir]))
+# What else holds a project's rules besides its skills folders, `.factory.toml` and the SDLC folder: the client's own settings and
+# hooks and the MCP servers it starts are never an agent's to write; its commands and subagents are skills in all but name, so
+# a block that keeps skills true to the code may write those with the skills folders.
+RULE_FILES = (".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".mcp.json")
+SKILL_LIKE = (".claude/agents", ".claude/commands")
 
 
-def trusted(root: Path) -> "Config":
+def protected_paths(cfg: "Config", edits_rules: bool = False) -> list[str]:
+    """The repo-relative paths that hold the project's rules. An agent step may not write them (a run cannot change what
+    judges it), and a change to one is never docs-only to the merge gate. `edits_rules`: a block that keeps skills true to the
+    code may write the skills folders (and the commands and subagents beside them), and nothing else of these."""
+    skills = [*cfg.sdlc.skills_dirs, *SKILL_LIKE]
+    return list(dict.fromkeys([*([] if edits_rules else skills), *RULE_FILES, CONFIG_NAME, cfg.sdlc.dir]))
+
+
+def origin_head(root: Path) -> str:
+    """The remote's default branch as the clone records it (`origin/HEAD`), "" when it records none."""
+    done = subprocess.run(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=root, capture_output=True, text=True)
+    return done.stdout.strip().removeprefix("origin/") if done.returncode == 0 else ""
+
+
+def main_checkout(root: Path) -> Path | None:
+    """The repo's main checkout when `root` is a linked worktree of it (a run's worktree): where the project's own word on its
+    default branch is, out of reach of the branch being worked on. None when `root` is itself the main checkout."""
+    out = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=root, capture_output=True, text=True)
+    first = next((ln.removeprefix("worktree ") for ln in out.stdout.splitlines() if ln.startswith("worktree ")), "")
+    return Path(first) if first and Path(first).resolve() != root.resolve() else None
+
+
+def trusted(root: Path, default_branch: str = "") -> "Config":
     """The project's config as its default branch has it: a pull request, and an agent step working on a branch, cannot change
-    the gate it is judged by, the fence it runs in or the reviewers that read it. A checkout with no such branch reads its own."""
-    here = load(root)
-    shown = subprocess.run(["git", "show", f"origin/{here.default_branch}:{CONFIG_NAME}"], cwd=root,
-                           capture_output=True, text=True)
+    the gate it is judged by, the fence it runs in or the reviewers that read it. Which branch is the default is never read from
+    the branch's own file: it is given (the engine knows its project's), else the clone's `origin/HEAD`, else the main checkout's
+    (for a run's worktree), else this checkout's own word; a checkout with no such branch on the remote reads its own config."""
+    branch = default_branch or origin_head(root)
+    if not branch and (main := main_checkout(root)) is not None and (main / CONFIG_NAME).is_file():
+        branch = load(main).default_branch  # a run's worktree: the main checkout's file, which the branch cannot write
+    here = None
+    if not branch:  # the last resort: this checkout's own word names the ref (still read from the remote's copy of it)
+        here = load(root)
+        branch = here.default_branch
+    shown = subprocess.run(["git", "show", f"origin/{branch}:{CONFIG_NAME}"], cwd=root, capture_output=True, text=True)
     if shown.returncode:
-        return here
+        return here or load(root)
     return parse(root, shown.stdout, root / CONFIG_NAME)

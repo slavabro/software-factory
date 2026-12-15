@@ -105,8 +105,11 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
     if not body and run is None:
         raise DeliveryError("give the PR's body (--body-file): there is no run to describe")
     text = (body or record_body(run)).rstrip() + ("\n\n" + extra.strip() if extra.strip() else "") + "\n"
-    _must(["git", "push", "--quiet", "-u", "origin", f"{branch}:{branch}"], root)
     found = _open_pr_for(root, branch, gh)
+    if hold and found:  # a PR already open is held before anything new reaches it
+        _run([gh, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2"], root)
+        _must([gh, "pr", "edit", str(found["number"]), "--add-label", hold], root)
+    _must(["git", "push", "--quiet", "-u", "origin", f"{branch}:{branch}"], root)
     body_file = outputs.root() / f"pr-body-{branch.replace('/', '-')}.md"
     body_file.parent.mkdir(parents=True, exist_ok=True)
     body_file.write_text(text)
@@ -115,7 +118,7 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
     try:
         if found:
             _must([gh, "pr", "edit", str(found["number"]), "--body-file", str(body_file),
-                   *(["--title", title] if title else []), *(["--add-label", hold] if hold else [])], root)
+                   *(["--title", title] if title else [])], root)
             return {"number": found["number"], "url": found["url"], "branch": branch, "updated": True}
         if not title:
             title = (f"{run.process}: {run.subject}" if run and run.subject

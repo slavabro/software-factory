@@ -75,12 +75,14 @@ class GitHubForge:
 
     def files(self, number: int) -> tuple[str, ...]:
         pages = self._api(f"{REPO}/pulls/{number}/files?per_page=100", "--paginate", "--slurp")
-        return tuple(f["filename"] for page in pages or [] for f in page)
+        # a file moved out of a folder is a change to that folder too: the old name counts beside the new
+        return tuple(dict.fromkeys(n for page in pages or [] for f in page
+                                   for n in (f["filename"], f.get("previous_filename")) if n))
 
     def compare(self, head: str, base: str) -> Compare:
         raw = self._api(f"{REPO}/compare/{head}...{base}") or {}
         files = raw.get("files") or []
-        return Compare(count=raw.get("ahead_by", 0), paths=tuple(f["filename"] for f in files), capped=len(files) >= 300)
+        return Compare(count=raw.get("ahead_by", 0), paths=tuple(dict.fromkeys(n for f in files for n in (f["filename"], f.get("previous_filename")) if n)), capped=len(files) >= 300)
 
     def base_ci(self, base: str) -> BaseCi:
         if not self.gate_check:

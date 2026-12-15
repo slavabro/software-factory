@@ -11,7 +11,7 @@ metadata:
 
 Run every applicable reviewer on a design file, one after another. Each reviewer is a **lens**: a fresh-context
 subagent that reads the design and **reports findings; it never edits**. You orchestrate: you apply each lens's
-findings to the design yourself, then make the whole coherent. The input is: `$ARGUMENTS`
+findings to the design yourself, then make the whole coherent. The task key is the first word of `$ARGUMENTS`; the rest of the prompt is context.
 
 **Review only.** Write no implementation code and create no source file. You write the design file, `REVIEW.md` and
 `mockup.html` in the design folder, nothing else.
@@ -53,8 +53,13 @@ it.
    mode and the input, and nothing else about why the design is as it is:
 
    > Run the skill `<lens skill>` in mode `design` on the design file `<path>`. You are a fresh reviewer: do not edit
-   > any file. Read the repo's CLAUDE.md files for the folders the design touches. Earlier lenses (`<names>`) already
+   > any file. Read the repo's CLAUDE.md files for the folders the design touches<, and first the lens's guidance file
+   > `<guidance path>`>. Earlier lenses (`<names>`) already
    > changed the file: judge what is there now. Return your findings in the skill's output format.
+
+   `factory lenses --design FILE --json` gives each lens a `guidance` path ('' when none). When it is not empty, put
+   the bracketed part in the prompt: a project's own lens skill does not read guidance itself. The stage's own
+   guidance (`review-design.md`) is yours to apply, not the lens's.
 
 2. Read the findings. Apply each to the design yourself, in the lens's own domain. Keep the title and `**Design:**`
    line untouched; keep every row of the Files table and every checklist item unless a finding says to remove it, and
@@ -90,7 +95,7 @@ Re-read the whole design and make it consistent end to end:
 
 - Every file in the code examples, the checklist and the testing table is in the Files table, and the reverse.
 - The checklist is flat, starts each item with a verb, follows dependency order, and ends with running the project's
-  gate (`factory config` shows the `[verify]` commands; name no tool of your own).
+  gate (`factory verify --list` shows what it runs; name no tool of your own).
 - Names, signatures and keys agree across sections.
 - No two lenses left conflicting instructions; each acceptance criterion is verifiable.
 - It meets the factory's engineering rules (`factory rules engineering`): the generic base and its contract tests

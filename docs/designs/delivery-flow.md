@@ -1,8 +1,9 @@
 # The delivery flow: one flow that takes a task to main, for every project
 
-Status: in build (F-11 Engineering pipeline, #120; F-71 The reference R&D flow, #123; the inputs FamilyOffice #344 and #346).
-Revised after three independent reviews (architecture and rules; future-proofing; project side and migration): the
-review log at the end says what each changed.
+Status: built (F-11 Engineering pipeline, #120; F-71 The reference R&D flow, #123; the inputs FamilyOffice #344 and #346). A project's
+move onto it is its own change (FamilyOffice first, then the factory runs its own tasks on it).
+Revised after two rounds of independent reviews (design: architecture and rules, future-proofing, project side; then the code:
+correctness and security, the skills and the flow end to end): the review log at the end says what each changed.
 
 Found moving FamilyOffice onto the merge gate: its `feature-delivery` flow, seven skills, two blocks and a script are its
 own copy of a process every project needs, and the factory, a project like any other, has none. A flow a project has to
@@ -76,8 +77,19 @@ did not hold to that, and the delivery flow, whose last agent step reviews the w
   The deny is generated from config into the agent's settings and verified by the sandbox check. A block that must edit
   them (`sync-docs` keeps skills true to the code) declares `edits_rules = true`; a change to a flow, a skill or the gate
   is made by its own path (a PR, `factory sdlc set --pr`), not as a side effect of building a feature.
-- **A change to them is never docs-only for the merge gate**: a PR touching a protected path needs the gate whatever
-  `[merge] docs_only` says.
+- **A change to them is never docs-only for the merge gate**: a PR touching a protected path, **or moving a file out of one**,
+  needs the gate whatever `[merge] docs_only` says.
+- **Which branch is trusted is not the branch's word**: `config.trusted` takes the default branch from the engine's project, else
+  `origin/HEAD`, else the main checkout's file (a run's worktree is a linked one), and only then this checkout's own; a branch
+  that names `factory/x` as its default reads nothing of its own.
+- **The check that does not depend on knowing every route**: after each engine agent step `rulesguard` compares the rules in the
+  work tree with what they were when the step began and with what the remote's tip really has (a merge of main is legitimate);
+  anything else fails the step, whatever made it: a tool, git plumbing, a moved ref. The fence also shuts git's own hooks and
+  config (git runs outside the box and trusts them), the client's settings and hooks, `.mcp.json`, and denies ref plumbing and
+  releasing a held PR. A step that keeps skills true (`edits_rules`: `sync-docs`, `skills-review`) may write the skills,
+  commands and subagents, never the config, the flows, nor a skill that is one of the project's reviewers.
+- Verified against the real client: `factory agent probe` (19 probes, a real session) and the Edit and Write tools refused on a
+  protected skill and the config.
 
 ## Hold and release
 
@@ -132,6 +144,21 @@ skill names its `skill` only; its description is the SKILL.md's, derived, never 
 The agent-runtime seam is stated, not solved: the skills assume an agent with fresh-context subagents and the three
 capabilities above; the lens fan-out becomes separate engine steps when the engine's parallel steps land (F-71's "×3").
 
+## What an agent is told, and what owns it
+
+- **Where a task's design lives**: `factory task design-path KEY` (tasks.toml `designs`, default `docs/designs/{key}-{slug}/design.md`:
+  a folder per task, its REVIEW.md and mockup beside it); `--exists` for a step that must leave one. `[delivery] designs` of the
+  first draft is gone: one owner.
+- **What proves a change**: `factory verify` runs `[verify]` and the `[[verify.tier]]` the change touches (every tier when git cannot
+  tell): the flow's verify step and the agent that builds call the one function.
+- **Why a step runs again**: the engine adds to a re-run step what sent it back (a failed step's note, or that the person asked
+  for changes and where to read what) and reminds that a ticked checklist is not a proof; the stage skills have a re-entry section.
+- **That a step really finished**: `build` and `complete` declare `makes` (`build.md`, `complete.md`), written only when the
+  checklist is done and the gate passed, or every criterion is verified; without it the step fails and the run waits for a person.
+  `design` checks that the task is on the board before and that the design exists after.
+- **Unattended**: the catalog's one `unattended` note is added by the engine to every agent step; an unattended design never splits
+  a task (the split is a person's), it is recorded under Open Questions.
+
 ## Slices
 
 1. **Foundations (code, tests):** block replacement, guidance, patch flows and aliases, lenses (shipped and project,
@@ -159,3 +186,11 @@ capabilities above; the lens fan-out becomes separate engine steps when the engi
   (built-ins as data, modes, text and diff triggers, fail-closed, check that the skill exists); trusted config and
   protected paths; open held; docs-only never covers protected paths; department binding; patch flows and copy markers;
   block descriptions derived; claims verified (the missing-task test is added here; skills-check is a docs after-action).
+- **Round 2: the code** (two reviewers, 2026-12-15). Security: git plumbing could move the trusted ref or commit a rule without
+  touching the tree; git hooks and config were writable; `trusted()` read the default branch from the branch's own file;
+  `edits_rules` lifted the whole fence; a rename out of a protected folder looked docs-only; start-time needs were not checked on a
+  schedule's or an event's start; a held PR could be released by its own agent. Behaviour: `factory config` crashed, `$FACTORY_OUT`
+  is not set for agents, the designer lens could never be ruled out, `build` and `complete` had no way to stop the flow, a re-run
+  step was told nothing, REVIEW.md collided across tasks under the flat default, and an unattended design could split tasks
+  unapproved. Each is fixed and pinned by a test that does the thing (a real git repo, a real session, the engine's activity),
+  not by a test that restates the settings.

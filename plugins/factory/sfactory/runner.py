@@ -98,6 +98,10 @@ FLOW_DENIED = (
     "Bash(factory engine flow answer*)", "Bash(factory sdlc run answer*)", "Bash(factory engine do answer*)",
     "Bash(factory engine do production-*)", "Bash(factory engine do flow-*)", "Bash(env *)", "Bash(env)",
     "Bash(printenv*)", "Bash(unset *)", "Bash(export *)", "Bash(*FACTORY_FLOW_RUN*)",
+    # a held pull request is the person's to release, and the refs and objects are the factory's to move: git plumbing that
+    # rewrites either would let a step change what judges it without touching a file
+    "Bash(factory pr release*)", "Bash(gh pr edit*remove-label*)", "Bash(git update-ref*)", "Bash(git commit-tree*)",
+    "Bash(git symbolic-ref*)", "Bash(git update-index*)",
 )
 
 
@@ -410,10 +414,10 @@ def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> 
 
 
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
-                     dirs: tuple[str, ...] = (), protect: bool = True) -> tuple[list[str], dict] | None:
+                     dirs: tuple[str, ...] = (), edits_rules: bool = False) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH."""
     run_env = runenv.with_tools(wcfg, worktree, dict(env))
-    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, protect)
+    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules)
     argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 

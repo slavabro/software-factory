@@ -689,6 +689,11 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(forge.files(7), ("a", "b"))
         self.assertEqual(forge.compare(HEAD, "main"), Compare(2, ("c",)))
 
+    def test_a_file_moved_out_of_a_folder_counts_in_that_folder_too(self):
+        forge, _ = self.forge({("gh", "api", "-X", "GET", "--paginate", "--slurp"): (0, [[
+            {"filename": "docs/x.md", "previous_filename": ".claude/skills/x/SKILL.md", "status": "renamed"}, {"filename": "b"}]])})
+        self.assertEqual(forge.files(7), ("docs/x.md", ".claude/skills/x/SKILL.md", "b"))
+
     def test_the_bases_state_is_its_latest_finished_run_of_the_gate_check(self):
         forge, _ = self.forge({
             ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits?sha=main"): (0, [{"sha": "c1"}, {"sha": "c2"}]),

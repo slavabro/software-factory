@@ -9,7 +9,7 @@ metadata:
 
 # Design a task
 
-Turn one task into a design a build agent can follow without asking anything. The task key is: `$ARGUMENTS`.
+Turn one task into a design a build agent can follow without asking anything. The task key is the first word of `$ARGUMENTS`; the rest of the prompt is context.
 
 **Design only.** Research, write the design, the summary and the mockup. Write no implementation code, create no
 source file and change no existing one. The only files you write are in the task's design folder.
@@ -31,6 +31,11 @@ change the task's status, labels or milestone: a flow moves a task, and the pull
 3. `factory task design-path KEY` prints where this task's design file lives. Print it, never build the path yourself.
    The other files (`REVIEW.md`, `mockup.html`, sibling designs) go in the same folder.
 4. If the design file exists, read it. If it is a draft someone is working on, continue it; reset it only when asked.
+5. **A design that is already reviewed and was sent back.** If its status is past drafting and the task was returned
+   with "changes" (the prompt says "This step runs again", or the run's note says the person asked for changes), do
+   not reply "nothing to do". Read the requests in the task's comments (`factory task show KEY`), the pull request's
+   comments (`gh pr view --comments`) and the design's `## Open Questions`. Revise the design for each request, answer
+   the open questions you can, and set the status line back to `**Design:** drafting` before you go on to Finish.
 
 ## 2. Design for the end state
 
@@ -61,9 +66,10 @@ answers. If they say "whatever you think is best", state your recommendation and
 When the environment variable `FACTORY_RUN` is set, the run is unattended: no one answers, approves or gives
 feedback. At every point this skill would ask a question or wait, instead:
 
-- the clarifying questions (section 4), the choice between approaches (section 6) and the split into sub-tasks
-  (section 5): decide on your recommendation, state the reasoning in the design, and record each question under
+- the clarifying questions (section 4) and the choice between approaches (section 6): decide on your recommendation, state the reasoning in the design, and record each question under
   `## Open Questions` as `- [ ] question. Recommended: answer, because reason.`;
+- the split into sub-tasks (section 5): never run `factory task new` in an unattended run. Design the whole task, and
+  record the proposed split under `## Open Questions` with your recommendation;
 - the feedback at the end (section 8): there is none; finish and report.
 
 Then go on. Interactive runs (`FACTORY_RUN` unset) ask as written.
@@ -75,7 +81,8 @@ several sessions with nothing usable until all is done, and clear vertical slice
 or one of about ten files or fewer. Each sub-task is a vertical slice that works and tests on its own, and earlier
 ones do not break when later ones are missing.
 
-If splitting, state the sub-tasks, what each delivers and their order, and get approval (unattended: see above). Then
+If splitting, state the sub-tasks, what each delivers and their order, and get the person's agreement. Only an
+interactive run may split: an unattended run designs the whole task and records the split (see above). Then
 create each sub-task, in dependency order, with `factory task new --parent KEY --title "..." --body-file FILE`
 (run `factory task new --help` for the other fields; give it the parent's kind and priority and its own size).
 Each prints its key; its design goes where `factory task design-path SUBKEY` says. A design links to its parent's or a
@@ -108,7 +115,7 @@ Mandatory sections, in this order:
    locate it.
 5. **Constraints & Verification.** The rules that prevent drift: names for new files and functions, import
    patterns, each error case and what happens, what not to do, and the gate the build must pass (the project's
-   `[verify]` commands: read them with `factory config`; do not name a tool of your own).
+   gate is `factory verify`; `factory verify --list` shows what it runs: do not name a tool of your own).
 6. **Testing Approach.** A table: `#`, `Test`, `File`, `Kind or tier` (use the repo's own tiers if its rules name
    them), `Description`; and the existing fixtures to reuse.
 7. **Implementation Checklist.** Flat and numbered, no phases. Each item starts with a verb, names a file of the

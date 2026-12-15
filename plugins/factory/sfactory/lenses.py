@@ -26,8 +26,11 @@ from . import config as config_mod
 from .config import Lens, glob_match
 
 SHIPPED = Path(__file__).resolve().parents[1] / "sdlc" / "lenses.toml"
-# A path a design names: in backticks, with a folder or an extension (`common/data/x.py`, `*.sql`); `Makefile` has neither
-NAMED = re.compile(r"`([\w.*\-]+(?:/[\w.*\-]+)+|[\w.\-]+\.[A-Za-z0-9]{1,8})`")
+# A path a design names: in backticks, with a folder (`common/data/x`) or a file's extension (`x.py`, `*.sql`); `Makefile` has
+# neither, and `self.render` is a name, not a path: its "extension" is no file's
+FILE_EXTENSIONS = frozenset("py js jsx ts tsx mjs cjs json toml yaml yml md txt sql sh bash zsh html css scss vue svelte go rs java kt "
+                            "swift rb php c h cc cpp hpp cs xml ini cfg lock env ipynb".split())
+NAMED = re.compile(r"`([\w.*\-]+(?:/[\w.*\-]+)+|[\w.*\-]+\.([A-Za-z0-9]{1,8}))`")
 
 
 def matching(globs: list[str], paths: list[str]) -> list[str]:
@@ -37,7 +40,7 @@ def matching(globs: list[str], paths: list[str]) -> list[str]:
 
 def named_paths(text: str) -> list[str]:
     """The paths a design names, each once, in order."""
-    return list(dict.fromkeys(m.group(1) for m in NAMED.finditer(text)))
+    return list(dict.fromkeys(m.group(1) for m in NAMED.finditer(text) if "/" in m.group(1) or m.group(2).lower() in FILE_EXTENSIONS))
 
 
 def shipped() -> list[dict[str, Any]]:
@@ -97,17 +100,24 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
             continue
         hits: list[str] = []
         unknown: list[str] = []
+        # a design is read for paths and words, a diff for paths and added lines: the other mode's trigger is not "unknown", it
+        # does not apply (a lens with only that trigger runs in this mode only for the triggers it has)
+        words, lines = mode == "design", mode == "code"
+        if not (lens.when or (lens.when_text and words) or (lens.when_added and lines)):
+            called.append({"name": lens.name, "skill": lens.skill, "mode": lens.mode, "why": "reviews every change",
+                           "guidance": guidance(lens.skill)})
+            continue
         if lens.when:
             if not paths:
                 unknown.append("no paths are known to match it against")
             elif found := matching(lens.when, paths):
                 hits.append("covers " + ", ".join(found[:3]) + (f" and {len(found) - 3} more" if len(found) > 3 else ""))
-        if lens.when_text:
+        if lens.when_text and words:
             if text is None:
                 unknown.append("the design's words are not known")
             elif any(re.search(rx, text, re.I) for rx in lens.when_text):
                 hits.append("the design's words call for it")
-        if lens.when_added:
+        if lens.when_added and lines:
             if added is None:
                 unknown.append("the diff's added lines are not known")
             elif any(re.search(rx, line) for rx in lens.when_added for line in added):
@@ -129,6 +139,20 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+def added_lines(patch: str) -> list[str]:
+    """The lines a `git diff -U0` adds. Only a hunk's own lines count: the `+++ b/path` header above the first `@@` is not one, and
+    an added line that itself starts with `++` is."""
+    lines, inside = [], False
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            inside = False
+        elif line.startswith("@@"):
+            inside = True
+        elif inside and line.startswith("+"):
+            lines.append(line[1:])
+    return lines
+
+
 def diff(root: Path, base: str) -> tuple[list[str], list[str]] | None:
     """(changed paths, added lines) of the branch against `base` (the remote's copy first), or None when git cannot tell.
     Paths are NUL-separated and renames are listed as a delete and an add, so a path with a space or a moved file is not lost."""
@@ -136,16 +160,30 @@ def diff(root: Path, base: str) -> tuple[list[str], list[str]] | None:
         names = _git(root, "diff", "--name-only", "-z", "--no-renames", f"{ref}...HEAD")
         patch = _git(root, "diff", "-U0", "--no-renames", f"{ref}...HEAD")
         if names is not None and patch is not None:
-            added = [ln[1:] for ln in patch.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
-            return [p for p in names.split("\0") if p], added
+            return [p for p in names.split("\0") if p], added_lines(patch)
     return None
+
+
+def judging_skills(cfg: config_mod.Config) -> list[str]:
+    """The repo-relative folders of the skills that judge a change in this project: its own lenses and the blocks it has put in
+    place of the factory's. A step that keeps skills true to the code (`edits_rules`) may not rewrite the reviewer that reads it."""
+    names = [lens.skill for lens in effective(cfg) if lens.enabled and lens.skill and not lens.skill.startswith("factory:")]
+    names += [v.partition(":")[2] for v in cfg.sdlc.replace.values() if v.startswith("skill:")]
+    found = []
+    for name in dict.fromkeys(names):
+        homes = [d for d in cfg.sdlc.skills_dirs if (cfg.root / d / name).exists()] or cfg.sdlc.skills_dirs[:1]
+        found += [f"{d}/{name}" for d in homes]
+    return found
 
 
 def guidance_for(cfg: config_mod.Config) -> Callable[[str], str]:
     """A lens skill's guidance file (`<sdlc dir>/guidance/<skill>.md`), when the project has one: the orchestrator hands it to
-    the reviewer, which a subagent would not otherwise be given."""
+    the reviewer, which a subagent would not otherwise be given. Read as the default branch has it, never the branch's own."""
     def of(skill: str) -> str:
         rel = f"{cfg.sdlc.dir}/guidance/{skill.removeprefix('factory:')}.md"
+        ref = f"origin/{cfg.default_branch}"
+        if _git(cfg.root, "rev-parse", "--verify", "-q", ref) is not None:
+            return rel if _git(cfg.root, "cat-file", "-e", f"{ref}:{rel}") is not None else ""
         return rel if (cfg.root / rel).is_file() else ""
     return of
 

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from ..sdlc import Project
 
 FILE = "tasks.toml"
-DEFAULT_DESIGNS = "docs/designs/{key}-{slug}.md"
+DEFAULT_DESIGNS = "docs/designs/{key}-{slug}/design.md"  # a folder per task: its REVIEW.md and mockup sit beside the design
 TOP_KEYS = frozenset({"designs", "tracker", "buckets", "kinds"})
 
 
