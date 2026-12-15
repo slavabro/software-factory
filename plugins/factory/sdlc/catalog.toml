@@ -2,6 +2,7 @@
 # .factory.toml [sdlc]; nothing here names a project. Reference: docs/factory-sdlc.md.
 
 models = ["opus", "sonnet", "haiku"]          # model tier aliases an agent step may name (F-41 maps them)
+cheap_model = "haiku"                         # the small tier the factory's own checks use (the agent probe): one place
 asks = ["always", "until-trusted", "never"]   # how a human step asks
 executors = ["session", "engine"]             # where a process may run
 human_outcomes = ["approved", "changes", "rejected", "timeout"]   # a human step's exits

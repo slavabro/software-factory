@@ -13,8 +13,10 @@ So an agent run is built in layers, each one a different kind of fact:
     4. no prompts: anything else is refused at once, never waited on.
 
 `[agent] isolation = "sandbox"` is this; `"allowlist"` is for a client with no sandbox and keeps the command list as the
-only fence. A format is one function from the config and the run's paths to the client's settings document, listed in
-FORMATS, as agentresult's formats are.
+only fence. A format is what one client needs, listed in FORMATS (as agentresult's formats are): how to write its settings
+document from the config and the run's paths (`render`), how to check a document against the `Boundary` the config asks
+for without running anything (`verify`), and its own weakened documents, one per way a box can be wrong (`weaken`), which
+every format's tests must see `verify` refuse (tests/test_agentcheck.py). A new client is one more entry.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -58,14 +61,79 @@ def _claude(cfg: Any, worktree: Path, folders: list[str]) -> dict[str, Any]:
     }
 
 
-FORMATS: dict[str, Callable[[Any, Path, list[str]], dict[str, Any]]] = {"claude": _claude}
+@dataclass(frozen=True)
+class Boundary:
+    """What an agent run must be held to, whatever client runs it: the config's words, with no client's syntax."""
+    writable: tuple[str, ...]  # the only folders it may write
+    hidden: tuple[str, ...]  # folders it may not read
+    hosts: tuple[str, ...]  # the only hosts it may reach
+    excluded: tuple[str, ...]  # command globs that run outside the box, each met by the allow and deny rules one by one
+    denied: tuple[str, ...]  # the deny rules, with the default branch filled in
+    allowed: tuple[str, ...]  # the allow rules (a bare `Bash` allows every shell command not denied)
+    default_branch: str
+    workdir: str = ""  # the folder the agent runs in: always writable, whatever else is listed
+
+
+# The ways a box can be wrong, as every format must be able to say them in its own document (Format.weaken).
+WEAKENINGS = ("writes_widened", "network_widened", "credentials_readable", "unconfined_fallback", "no_sandbox")
+
+
+def _verify_claude(document: dict[str, Any], b: Boundary) -> list[str]:
+    """What is wrong with a Claude Code settings document against the boundary; [] when it holds."""
+    box = document.get("sandbox") or {}
+    files, net, perms = box.get("filesystem") or {}, box.get("network") or {}, document.get("permissions") or {}
+    problems = []
+    for key, want in (("enabled", True), ("failIfUnavailable", True), ("allowUnsandboxedCommands", False)):
+        if box.get(key) is not want:
+            problems.append(f"sandbox.{key} is {box.get(key)!r}, it must be {want}")
+    if perms.get("defaultMode") != "dontAsk" or perms.get("denyInsteadOfPrompting") is not True:
+        problems.append("permissions must refuse what no rule allows (defaultMode dontAsk, denyInsteadOfPrompting)")
+    for label, got, want in (("filesystem.allowWrite", files.get("allowWrite", []), b.writable),
+                             ("network.allowedDomains", net.get("allowedDomains", []), b.hosts),
+                             ("excludedCommands", box.get("excludedCommands", []), b.excluded)):
+        extra, missing = sorted(set(got) - set(want)), sorted(set(want) - set(got))
+        if extra:
+            problems.append(f"sandbox.{label} allows {', '.join(extra)}, which the config does not")
+        if missing:
+            problems.append(f"sandbox.{label} lacks {', '.join(missing)}, which the config says")
+    if unread := sorted(set(b.hidden) - set(files.get("denyRead", []))):
+        problems.append(f"sandbox.filesystem.denyRead lacks {', '.join(unread)}: credentials the box must hide")
+    return problems
+
+
+def _weaken_claude(document: dict[str, Any], kind: str) -> dict[str, Any]:
+    """A copy of the document that is wrong in the named way."""
+    bad = json.loads(json.dumps(document))
+    box = bad.setdefault("sandbox", {})
+    if kind == "writes_widened":
+        box.setdefault("filesystem", {}).setdefault("allowWrite", []).append("/")
+    elif kind == "network_widened":
+        box.setdefault("network", {}).setdefault("allowedDomains", []).append("*")
+    elif kind == "credentials_readable":
+        box.setdefault("filesystem", {})["denyRead"] = []
+    elif kind == "unconfined_fallback":
+        box["allowUnsandboxedCommands"] = True
+    elif kind == "no_sandbox":
+        box["enabled"] = False
+    return bad
+
+
+@dataclass(frozen=True)
+class Format:
+    name: str
+    render: Callable[[Any, Path, list[str]], dict[str, Any]]  # (config, worktree, the run's folders) -> the client's document
+    verify: Callable[[dict[str, Any], Boundary], list[str]]  # (document, boundary) -> what is wrong; [] when it holds
+    weaken: Callable[[dict[str, Any], str], dict[str, Any]]  # (document, a WEAKENINGS name) -> a document wrong that way
+
+
+FORMATS: dict[str, Format] = {"claude": Format("claude", _claude, _verify_claude, _weaken_claude)}
 
 
 def build(cfg: Any, worktree: Path, folders: list[str]) -> dict[str, Any] | None:
     """The settings document for a run, or None when the config keeps the command list as the only fence."""
     if cfg.agent_isolation != "sandbox":
         return None
-    return FORMATS[cfg.agent_sandbox.format](cfg, worktree, folders)
+    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders)
 
 
 def write(cfg: Any, worktree: Path, folders: list[str], where: Path) -> Path | None:

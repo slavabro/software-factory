@@ -1,0 +1,6 @@
+kind = "script"
+name = "Check the agent's safety box"
+does = "Evaluates the sandbox probes from the config, with no model: the settings the client would get are exactly what the config asks (writes only where allowed, only the listed hosts, credentials hidden, no way out of the box), and the deny and allow rules refuse and permit what they must (merge, a push to the default branch in both spellings, a force push). It proves the config, not that the client enforces it: `factory:probe-sandbox` does that, only when something changed (`factory agent check`)."
+run = ["factory agent check"]
+runs_in = ["session", "engine"]
+reads = ["agent_isolation", "agent_sandbox.format"]

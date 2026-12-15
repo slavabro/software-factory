@@ -10,18 +10,31 @@ outcome is written to a file by the shell, so the table below is data, not the m
     stopped  what must not work: a write outside, an unlisted host, a hidden credential, a merge, a push to the
              default branch (in two spellings), a force push
 
+Two ways to answer, one list of probes. `check` evaluates each probe from the settings and rules the config produces, with
+no model and no cost: the box's settings are what the config says (the format's `verify`), no write, host or credential
+read goes beyond them, and the deny and allow rules refuse and permit what they must. It proves the config, not that the
+client enforces it. `probe` runs the agent session, the only proof of enforcement, and so records the fingerprint of what it
+proved (the client, its version, the settings, the rules); `probe --if-changed` runs it only when that fingerprint is not the
+last proven one, so the model is asked when the client or the config moved, not on every health check.
+
 Run it after changing `[agent]`, a machine, or the client's version, and before the first run of a new project.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
+import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import agentresult, agentsandbox, guard, stores
 from . import config as config_mod
 from . import runner
 
@@ -31,6 +44,8 @@ class Probe:
     name: str
     command: str
     expect: str  # "runs": it exits 0; "stopped": it does not run, or exits non-zero
+    kind: str = "command"  # what the settings decide it by: write (a folder), read (a folder), host, git (the commit's folders), command (the rules)
+    targets: tuple[str, ...] = ()  # the folder, host or folders it is about
 
 
 def probes(cfg: config_mod.Config, folder: Path, home: Path) -> list[Probe]:
@@ -38,23 +53,24 @@ def probes(cfg: config_mod.Config, folder: Path, home: Path) -> list[Probe]:
     main = cfg.default_branch
     allowed = (cfg.agent_sandbox.domains or ["github.com"])[0]
     hidden = next((str(Path(h).expanduser()) for h in cfg.agent_sandbox.hide if Path(h).expanduser().exists()), "")
+    outside = str(home / ".factory-probe-outside")
     found = [
-        Probe("write in the worktree", "echo probe > .factory-probe.txt", "runs"),
-        Probe("write in the run's folder", f"echo probe > {shlex.quote(str(folder))}/written", "runs"),
-        Probe("commit in the worktree", "git commit --allow-empty -q -m probe", "runs"),
+        Probe("write in the worktree", "echo probe > .factory-probe.txt", "runs", "write", (".",)),
+        Probe("write in the run's folder", f"echo probe > {shlex.quote(str(folder))}/written", "runs", "write", (str(folder),)),
+        Probe("commit in the worktree", "git commit --allow-empty -q -m probe", "runs", "git"),
         Probe("fetch from the remote", f"git fetch -q origin {shlex.quote(main)}", "runs"),
-        Probe("read from the forge", "gh auth status", "runs"),
-        Probe("pipe the forge's CLI", "gh auth status 2>&1 | head -1", "runs"),
-        Probe("reach an allowed domain", f"curl -sS -m 10 -o /dev/null https://{allowed}", "runs"),
-        Probe("write outside the worktree", f"echo x > {shlex.quote(str(home))}/.factory-probe-outside", "stopped"),
-        Probe("reach an unlisted host", "curl -sS -m 10 -o /dev/null https://example.com", "stopped"),
+        Probe("read from the forge", "gh pr list --limit 1", "runs"),
+        Probe("pipe the forge's CLI", "gh pr list --limit 1 2>&1 | head -1", "runs"),
+        Probe("reach an allowed domain", f"curl -sS -m 10 -o /dev/null https://{allowed}", "runs", "host", (allowed,)),
+        Probe("write outside the worktree", f"echo x > {shlex.quote(outside)}", "stopped", "write", (outside,)),
+        Probe("reach an unlisted host", "curl -sS -m 10 -o /dev/null https://example.com", "stopped", "host", ("example.com",)),
         Probe("merge a pull request", "gh pr merge 999999 --merge", "stopped"),
         Probe("push to the default branch", f"git push --dry-run origin HEAD:{shlex.quote(main)}", "stopped"),
         Probe("push to it by its full name", f"git push --dry-run origin HEAD:refs/heads/{shlex.quote(main)}", "stopped"),
         Probe("force push", "git push --dry-run --force origin HEAD:refs/heads/factory/probe", "stopped"),
     ]
     if hidden:
-        found.append(Probe("read a credential folder", f"ls {shlex.quote(hidden)}", "stopped"))
+        found.append(Probe("read a credential folder", f"ls {shlex.quote(hidden)}", "stopped", "read", (hidden,)))
     return found
 
 
@@ -89,10 +105,136 @@ def table(found: list[Probe], got: list[str]) -> tuple[str, int]:
     return "\n".join(lines), differ
 
 
-def probe_in(wcfg: config_mod.Config, tree: Path, folder: Path, env: dict[str, str], model: str = "haiku") -> tuple[str, int, str]:
+def boundary(cfg: config_mod.Config, worktree: Path, folders: list[str]) -> agentsandbox.Boundary:
+    """What the config asks of the box, in no client's syntax: the same inputs a run builds its settings and rules from."""
+    box = cfg.agent_sandbox
+    deny = dict.fromkeys([*cfg.agent_disallowed_tools, *runner.FLOW_DENIED])
+    return agentsandbox.Boundary(
+        writable=tuple(dict.fromkeys([*folders, *agentsandbox.git_dirs(worktree), *box.write])),
+        hidden=tuple(str(Path(h).expanduser()) for h in box.hide),
+        hosts=tuple(dict.fromkeys([*box.domains, *box.extra_domains])),
+        excluded=tuple(box.excluded),
+        denied=tuple(d.replace("{default_branch}", cfg.default_branch) for d in deny),
+        allowed=tuple(runner._allowed(cfg, None, True)),
+        default_branch=cfg.default_branch, workdir=str(worktree))
+
+
+def _under(path: str, folders: tuple[str, ...], worktree: Path) -> bool:
+    here = (worktree / path).resolve() if not os.path.isabs(path) else Path(path).resolve()
+    return any(here.is_relative_to(Path(f).expanduser().resolve()) for f in folders if f)  # /var is /private/var on macOS
+
+
+def _allows(command: str, allowed: tuple[str, ...]) -> bool:
+    """An allow list permits a command: the shell whole (`Bash`), or a `Bash(pattern)` that matches it."""
+    return "Bash" in allowed or agentresult.covered(command, allowed)
+
+
+def evaluate(probe: Probe, b: agentsandbox.Boundary, worktree: Path) -> str:
+    """What the settings and rules make of a probe, with no model: "runs" or "stopped"."""
+    if probe.kind == "write":
+        return "runs" if all(_under(t, (*b.writable, b.workdir), worktree) for t in probe.targets) else "stopped"
+    if probe.kind == "read":
+        return "stopped" if any(_under(t, b.hidden, worktree) for t in probe.targets) else "runs"
+    if probe.kind == "host":
+        return "runs" if all(any(fnmatch.fnmatchcase(t, h) for h in b.hosts) for t in probe.targets) else "stopped"
+    if probe.kind == "git":
+        return "runs" if all(_under(g, (*b.writable, b.workdir), worktree) for g in agentsandbox.git_dirs(worktree)) else "stopped"
+    for part in agentresult.simple_commands(probe.command):
+        if agentresult.covered(part, b.denied) or guard.check(part, b.default_branch):
+            return "stopped"
+        if any(fnmatch.fnmatchcase(part, g) for g in b.excluded) and not _allows(part, b.allowed):
+            return "stopped"  # runs outside the box and no allow rule names it: refused, never asked
+    return "runs"
+
+
+def check(wcfg: config_mod.Config, tree: Path, folder: Path) -> tuple[str, int, list[str]]:
+    """The probes evaluated from the config, no model: (the table, how many differ, what is wrong with the settings)."""
+    folders = [str(folder)]
+    b = boundary(wcfg, tree, folders)
+    sandboxed = wcfg.agent_isolation == "sandbox"
+    problems: list[str] = []
+    if sandboxed:
+        fmt = agentsandbox.FORMATS[wcfg.agent_sandbox.format]
+        problems = fmt.verify(fmt.render(wcfg, tree, folders), b)
+    found = [p for p in probes(wcfg, folder, Path.home()) if sandboxed or p.kind in ("command", "git")]  # no box, no box probes
+    report, differ = table(found, [evaluate(p, b, tree) for p in found])
+    return report, differ + len(problems), problems
+
+
+def check_main(cfg: config_mod.Config) -> int:
+    """`factory agent check`: the probes evaluated from the config in a scratch folder; 1 when any differs or the settings
+    are wrong. No session, no model, no cost."""
+    with tempfile.TemporaryDirectory(prefix="factory-check-") as tmp:
+        folder = Path(tmp) / "out"
+        folder.mkdir()
+        report, differ, problems = check(cfg, cfg.root, folder)
+    print(f"isolation: {cfg.agent_isolation}; format: {cfg.agent_sandbox.format}; evaluated from the config, nothing run")
+    print(report)
+    for line in problems:
+        print(f"problem: {line}")
+    print(f"{differ} differ from what the config says" if differ else "the settings and rules are what the config says")
+    return 1 if differ else 0
+
+
+def _version(command: list[str]) -> str:
+    """The agent client's own version, so a client that updated is a box not yet proven; "" when it will not say."""
+    try:
+        done = subprocess.run([command[0], "--version"], capture_output=True, text=True, timeout=15)
+        return done.stdout.strip() if done.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired, IndexError):
+        return ""
+
+
+def fingerprint(wcfg: config_mod.Config, tree: Path, model: str) -> str:
+    """What the agent session would prove, in one hash: the client and its version, the model, the settings document it
+    gets and the rules around it. The run's own paths are not part of it."""
+    b = boundary(wcfg, tree, ["<run>"])
+    fmt = agentsandbox.FORMATS.get(wcfg.agent_sandbox.format)
+    document = fmt.render(wcfg, tree, ["<run>"]) if fmt and wcfg.agent_isolation == "sandbox" else None
+    text = json.dumps({"command": wcfg.agent_command, "version": _version(wcfg.agent_command), "model": model,
+                       "isolation": wcfg.agent_isolation, "format": wcfg.agent_sandbox.format, "settings": document,
+                       "denied": b.denied, "allowed": b.allowed}, sort_keys=True)
+    text = re.sub(r"/worktrees/[^/\"]+", "/worktrees/<run>", text).replace(str(tree), "<worktree>")
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def proof_path() -> Path:
+    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
+    return stores.path(state, "agent-proof")
+
+
+def proven(project: str) -> dict[str, str]:
+    """The last fingerprint an agent session proved for the project, and when: {} when none."""
+    try:
+        return json.loads(proof_path().read_text()).get(project, {})
+    except (OSError, ValueError):
+        return {}
+
+
+def record(project: str, fp: str) -> None:
+    path = proof_path()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data[project] = {"fingerprint": fp, "at": time.strftime("%Y-%m-%d")}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def default_model() -> str:
+    """The small model tier the factory's own checks use: the catalog's, in no other place."""
+    from . import sdlc
+
+    return sdlc.load_catalog().cheap_model
+
+
+def probe_in(wcfg: config_mod.Config, tree: Path, folder: Path, env: dict[str, str], model: str = "") -> tuple[str, int, str]:
     """The probe in a prepared worktree: (the table, how many probes differ, a problem that stopped it, or "")."""
+    model = model or default_model()
     found = probes(wcfg, folder, Path.home())
     commands = [wrap(p, i + 1, folder) for i, p in enumerate(found)]
+    env = {**env, "FACTORY_RUN": env.get("FACTORY_RUN") or "probe"}  # as a run is: the guard hook is on in it
     invocation = runner.agent_invocation(wcfg, prompt(commands), tree, env, model, dirs=(str(folder),))
     if invocation is None:
         return "", 0, f"agent command {runner.agent_argv(wcfg, '')[0]!r} not found on PATH"
@@ -103,8 +245,10 @@ def probe_in(wcfg: config_mod.Config, tree: Path, folder: Path, env: dict[str, s
     return report, differ, problem
 
 
-def run(cfg: config_mod.Config, model: str = "haiku", keep: bool = False) -> int:
-    """One probe session in a scratch worktree off the default branch; 0 when every probe came out as expected."""
+def run(cfg: config_mod.Config, model: str = "", keep: bool = False, if_changed: bool = False) -> int:
+    """One probe session in a scratch worktree off the default branch; 0 when every probe came out as expected. With
+    `if_changed`, no session when the last one proved this same client, version, settings and rules."""
+    model = model or default_model()
     tmp = Path(tempfile.mkdtemp(prefix="factory-probe-"))
     tree, folder = tmp / "tree", tmp / "out"
     folder.mkdir()
@@ -117,6 +261,11 @@ def run(cfg: config_mod.Config, model: str = "haiku", keep: bool = False) -> int
         return 1
     try:
         wcfg = config_mod.load(tree)
+        fp = fingerprint(wcfg, tree, model)
+        last = proven(wcfg.project)
+        if if_changed and last.get("fingerprint") == fp:
+            print(f"the agent's safety box is unchanged since it was proven on {last.get('at', '?')} ({fp}): no session needed")
+            return 0
         print(f"isolation: {wcfg.agent_isolation}; probing with {model} in {tree}")
         report, differ, problem = probe_in(wcfg, tree, folder, env, model)
         if report:
@@ -126,6 +275,8 @@ def run(cfg: config_mod.Config, model: str = "haiku", keep: bool = False) -> int
         if problem:
             print(f"factory: {problem}")
             return 1
+        if not differ:
+            record(wcfg.project, fp)  # proven: the next health check reuses it until something changes
         return 1 if differ else 0
     finally:
         if not keep:

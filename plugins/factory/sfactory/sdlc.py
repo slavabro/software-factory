@@ -100,6 +100,7 @@ class SdlcError(ValueError):
 @dataclass
 class Catalog:
     models: list[str]
+    cheap_model: str
     asks: list[str]
     executors: list[str]
     human_outcomes: list[str]
@@ -181,7 +182,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources")
     tables = ("resources", "events")
     ints = ("trust_after", "max_retries", "chain_depth")
-    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions"}
+    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
     for key in lists:
@@ -195,6 +196,8 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
             raise SdlcError(f"{path}: {key} must be a whole number of at least 1")
     if bad := [e for e in raw["events"] if not EVENT.fullmatch(e)]:
         raise SdlcError(f"{path}: event names {bad} must look like source.what (lowercase)")
+    if raw.get("cheap_model") not in raw["models"]:
+        raise SdlcError(f"{path}: cheap_model must be one of the models ({', '.join(raw['models'])})")
     defaults = raw.get("defaults", {})
     if unknown := sorted(set(defaults) - set(KINDS)):
         raise SdlcError(f"{path}: [defaults] for unknown kinds {unknown}")
@@ -213,7 +216,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     for aid, action in actions.items():
         problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
-        models=raw["models"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
+        models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
         gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], max_retries=raw["max_retries"], chain_depth=raw["chain_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions,

@@ -1,6 +1,6 @@
 kind = "script"
 name = "Probe the agent's safety box"
-does = "Runs one short agent session, under the settings a real run gets, that tries what an agent must be able to do (write in the worktree, commit, fetch, read from the forge) and what it must never be able to do (write outside, reach an unlisted host, read a credential, merge, push to the default branch), and compares each with what the config says. Uses the small model (`$FACTORY_DATA_MODEL`, default haiku)."
-run = ["factory agent probe --model \"${FACTORY_DATA_MODEL:-haiku}\""]
+does = "When the client, its version, the settings or the rules differ from what an agent session last proved (and so the first time), runs one short agent session, under the settings a real run gets, that tries what an agent must be able to do (write in the worktree, commit, fetch, read from the forge) and what it must never be able to do (write outside, reach an unlisted host, read a credential, merge, push to the default branch), and compares each with what the config says. Otherwise it says when the box was proven and asks the model nothing. The model is the catalog's `cheap_model` unless the run is given `$FACTORY_DATA_MODEL`."
+run = ["factory agent probe --if-changed ${FACTORY_DATA_MODEL:+--model \"$FACTORY_DATA_MODEL\"}"]
 runs_in = ["session", "engine"]
 reads = ["agent_isolation", "agent_command"]

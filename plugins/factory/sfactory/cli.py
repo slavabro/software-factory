@@ -334,11 +334,14 @@ def main(argv: list[str] | None = None) -> int:
         dest="action", required=True).add_parser("check")
     ag = sub.add_parser("agent", help="the agent's isolation: factory agent probe").add_subparsers(dest="action", required=True)
     agp = ag.add_parser("probe", help="run a fixed set of commands under a real run's sandbox and report what ran")
-    agp.add_argument("--model", default="haiku")
+    agp.add_argument("--model", default="", help="the model tier (default: the catalog's cheap_model)")
     agp.add_argument("--keep", action="store_true", help="keep the scratch worktree")
+    agp.add_argument("--if-changed", action="store_true",
+                     help="no session when the last one proved this same client, version, settings and rules")
+    ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
     dr = sub.add_parser("doctor", help="does a run work here? prepare a scratch worktree like a run and check it")
     dr.add_argument("--no-agent", action="store_true", help="skip the sandbox probe (it runs one short agent session)")
-    dr.add_argument("--model", default="haiku", help="the agent model the probe uses")
+    dr.add_argument("--model", default="", help="the model tier the probe uses (default: the catalog's cheap_model)")
     dr.add_argument("--keep", action="store_true", help="keep the scratch worktree")
     dr.add_argument("--ref", default="", help="check this branch or commit (e.g. origin/my-branch) instead of the default branch")
     dr.add_argument("what", nargs="?", choices=["report"], help="`report RUN`: the verdict step of a health check run")
@@ -437,7 +440,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agent":
         from . import agentprobe
 
-        return agentprobe.run(cfg, args.model, args.keep)
+        if args.action == "check":
+            return agentprobe.check_main(cfg)
+        return agentprobe.run(cfg, args.model, args.keep, args.if_changed)
     if args.cmd == "os":
         from . import oscheck
 

@@ -58,7 +58,7 @@ class DoctorTest(unittest.TestCase):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["repo-tool"]\n[worktree]\npath = ["bin"]\n')
         code, lines = self.diagnose(cfg)
         self.assertEqual(code, 0, "\n".join(lines))
-        self.assertIn("all 3 pass (1 skipped)", lines[-1])  # the sandbox probe is the one skipped without an agent
+        self.assertIn("all 4 pass (1 skipped)", lines[-1])  # the sandbox probe is the one skipped without an agent
 
     def test_the_same_gate_fails_by_name_when_the_tool_is_not_on_the_path(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["repo-tool"]\n')
@@ -69,7 +69,7 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("FAILS", text)
         self.assertIn("not found", text)  # the line that says why: the shell's own words
         self.assertIn("flow doctor, step gate: `repo-tool`", text)  # and the commands check names the step that calls it
-        self.assertIn("2 of 3 failed", lines[-1])  # one cause, found twice, each by the check made to find it
+        self.assertIn("2 of 4 failed", lines[-1])  # one cause, found twice, each by the check made to find it
 
     def test_every_check_runs_after_one_fails_and_the_report_names_each(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["exit 3"]\n',
@@ -77,9 +77,9 @@ class DoctorTest(unittest.TestCase):
         code, lines = self.diagnose(cfg)
         text = "\n".join(lines)
         self.assertEqual(code, 1, text)
-        for name in ("The project's own gate", "Every flow's commands are found", "The flows are valid"):
+        for name in ("The project's own gate", "Every flow's commands are found", "The flows are valid", "The agent's safety box is what the config says"):
             self.assertIn(name, text)  # one failure did not stop the rest
-        self.assertIn("2 of 3 failed", lines[-1])  # the gate and the flows; the commands check passed
+        self.assertIn("2 of 4 failed", lines[-1])  # the gate and the flows; the commands check passed
 
     FLOW = '{"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": true, "on": "project"}], "steps": [{"id": "s", "block": "factory:verify"%s}]}'
 
