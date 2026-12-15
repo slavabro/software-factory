@@ -23,13 +23,15 @@
 - `tests/test_sdlc.py`
   Four cases: guidance, replacement, both, neither.
 - `docs/factory-sdlc.md`
-  Says what `show` lists.
+  Says what `show` lists, in the command summary and in its paragraph.
 
 ## Risks
 
+- The new `step_rows` function only builds what `show` prints; the Desk keeps reading `flow.plan`, so there is still one source per reader.
 - None for stored data; output of `show` gains lines only for steps a project changed.
 
 ## Open Questions
 
 - The task could not be read through `factory task` in this run; the ask came from the GitHub issue.
-- Whether the Desk's Flow page should show the same: recommended as a separate task.
+- Whether the Desk's Flow page should show the same: recommended as a separate task, adding `replaced_by` to the plan the Desk already reads (`flow.plan`), not reading `show`'s rows.
+- The block card says `Replaces: skill:mine` for the same pair `show` prints as `replaced by skill:mine`, so it reads backwards: recommended as a follow-up that relabels the card.

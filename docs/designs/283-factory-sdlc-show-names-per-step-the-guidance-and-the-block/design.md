@@ -1,6 +1,6 @@
 # #283: factory sdlc show names, per step, the guidance and the block replacement in force
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -16,7 +16,7 @@ see it on the flow. `show` will print, under each step that has them, `guidance 
 |---|------|--------|-------------|
 | 1 | `plugins/factory/sfactory/sdlc.py` | Modify | Extract the step rows of `show` into `step_rows(project, proc)`; add `guidance` and `replaced_by`; print the two lines |
 | 2 | `tests/test_sdlc.py` | Modify | Test class `ShowSays`: guidance, replacement, both, neither, text and JSON |
-| 3 | `docs/factory-sdlc.md` | Modify | Say what `show` lists now (line ~345) |
+| 3 | `docs/factory-sdlc.md` | Modify | Say what `show` lists now: the command summary (line ~27) and the paragraph (line ~345) |
 
 ## Technical Design
 
@@ -30,7 +30,7 @@ Decisions:
 
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
-| Where the row is built | A module function `step_rows(project, proc)` in `sdlc.py`, `main` only prints | The row dict is the JSON contract and was inline in the CLI branch; a function is testable without argv and is what a later Desk page reads |
+| Where the row is built | A module function `step_rows(project, proc)` in `sdlc.py`, `main` only prints | The row dict is `show`'s JSON contract and was inline in the CLI branch; a function is testable without argv. It is `show`'s listing only: it tolerates an unknown block, which `flow.plan` refuses. The Desk reads `flow.plan` (`flow._entry` already carries `guidance`), never `step_rows`, so a step has one row builder per reader and no second owner |
 | Guidance of a replaced step | The replacement's skill's guidance | It is what the run appends (`with_guidance` gets the resolved block) |
 | JSON for none | `""`, never absent or null | The acceptance criteria say "path or \"\"" |
 | Text for none | No line | "a step with neither prints nothing new" |
@@ -41,8 +41,9 @@ Decisions:
 ```python
 # plugins/factory/sfactory/sdlc.py — new function, placed after `reads()` (before `card()`)
 def step_rows(project: Project, proc: dict[str, Any]) -> list[dict[str, Any]]:
-    """Each step of a process as a person reads it: its block, its settings and where each came from, the project
-    settings it uses, and what the project changed about it (guidance added to the stage, the block it replaced)."""
+    """The rows `factory sdlc show` lists: each step's block, its settings and where each came from, the project
+    settings it uses, and what the project changed about it (guidance added to the stage, the block it replaced).
+    An unknown block gives an empty row (`check` reports it); the runnable plan is `flow.plan`."""
     rows = []
     for step in _all_steps(proc):
         ref = step.get("block", "")
@@ -135,7 +136,7 @@ class ShowSays(Project):
 - One owner: `show` calls `guidance_path` and `project.replaced`; it never rebuilds either path or lookup.
 - Non-agent steps (script, human) have `guidance` `""` (`guidance_path` returns "" for them).
 - A step whose block is unknown prints no new lines (`guidance` and `replaced_by` are `""`); `check` already reports it.
-- Do not change `card()`, the `--spend` path (`_flow_main`) or the Desk; the existing `show --json` keys stay as they are.
+- Do not change `card()`, the `--spend` path (`_flow_main`) or the Desk; the existing `show --json` keys stay as they are. The card's `Replaces:` line and `replaces` key (on the factory block's card, naming the repo block) read the other way from `show`'s `replaced by`; `show` keeps `replaced by`, and the card's wording is a follow-up (Open Questions).
 - Doc: `docs/factory-sdlc.md` states what `show` lists and does not restate the guidance or replace rules (they are in the table at line 158).
 - Gate: `factory verify` (it runs the unit tests, skillcheck and `os check`).
 
@@ -154,17 +155,18 @@ Fixtures: `Project` (`write`, `proc`, `run_cli`) and the module's `process()`.
 
 1. Add `step_rows` to `plugins/factory/sfactory/sdlc.py` and make the `show` branch of `main` use it and print the two lines.
 2. Add the `ShowSays` tests to `tests/test_sdlc.py`.
-3. Update the `show` description in `docs/factory-sdlc.md`.
+3. Update the `show` command summary (line ~27) and its paragraph (line ~345) in `docs/factory-sdlc.md` to name the guidance and the replacement.
 4. Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
 - [ ] `factory sdlc show PROCESS` prints `guidance <repo path>` and `replaced by <block ref>` under each step that has them, and nothing new for a step with neither (`test_neither_prints_nothing_new`, `test_guidance_is_named_on_its_step`, `test_a_replacement_is_named_on_the_step_that_names_the_factory_block`).
 - [ ] `factory sdlc show PROCESS --json` has `guidance` and `replaced_by` (a string, `""` when none) on every step (`ShowSays`).
-- [ ] `sdlc.step_rows` is the only builder of the step rows; `main` only prints.
-- [ ] `docs/factory-sdlc.md` mentions the two lines.
+- [ ] `sdlc.step_rows` builds `show`'s rows (text and JSON from the same rows); `main` only prints.
+- [ ] `docs/factory-sdlc.md` mentions the two lines, in the command summary and in the `show` paragraph.
 
 ## Open Questions
 
 - [ ] `factory task show 283` failed in this run (the task store could not be opened), so the ask was read from GitHub issue #283 (`gh issue view`). Recommended: confirm nothing in the task differs from the issue body, because the design follows that body.
-- [ ] Should the Desk's Flow page show the same two facts? Recommended: no, in a separate task, because #283 names only `show`; `step_rows` is the shared source it would read.
+- [ ] Should the Desk's Flow page show the same two facts? Recommended: no, in a separate task, because #283 names only `show`. The Flow page reads `flow.plan`, which already has `guidance`; that task adds `replaced_by` to `flow._entry` from `project.replaced`, not a read of `step_rows`.
+- [ ] The block card (`factory sdlc block factory:skills-review`) says `Replaces: skill:mine` (JSON `replaces`) for the same pair `show` prints as `replaced by skill:mine`: the card reads backwards. Recommended: a follow-up task relabels the card to `Replaced by` / `replaced_by` (keeping `replaces` one release for JSON readers), because #283 is scoped to `show` and changing the card's JSON key is a contract change of its own.
