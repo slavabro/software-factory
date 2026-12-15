@@ -61,6 +61,10 @@ ON_MERGE = {
     "name": "On merge", "runs_in": ["engine"], "triggers": [{"event": "pr.merged"}],
     "steps": [{"id": "note", "block": "factory:verify"}],
 }
+CHECKED = {  # a check that fails until something is done about it: a run a person started waits at it, a schedule's ends
+    "name": "Checked", "runs_in": ["engine"], "triggers": [{"manual": True}],
+    "steps": [{"id": "check", "block": "factory:verify"}, {"id": "after", "block": "factory:emit", "announce": "demo.checked"}],
+}
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 print(json.dumps(json.load(open(os.environ["FAKE_GH_STATE"])).get(" ".join(sys.argv[1:3]), [])))
@@ -87,6 +91,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory/processes/after.json").write_text(json.dumps(AFTER, indent=2))
     (repo / ".factory/processes/on-merge.json").write_text(json.dumps(ON_MERGE, indent=2))
     (repo / ".factory/processes/loop.json").write_text(json.dumps(LOOP, indent=2))
+    (repo / ".factory/processes/checked.json").write_text(json.dumps(CHECKED, indent=2))
     (repo / ".gitignore").write_text("built\n")
     git("add", "-A", cwd=repo)
     git("commit", "-q", "-m", "init", cwd=repo)
@@ -198,6 +203,35 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             after = await self.result(started[0].id)
             self.assertEqual(after["state"], "failed")  # its own worktree has no `built`: a failed check, recorded
             self.assertEqual(runlog.get(after["run_id"]).steps[0].result, "failed")
+
+    async def test_a_failed_step_of_a_run_a_person_started_waits_in_the_inbox_and_runs_again_when_the_person_says_so(self):
+        async with self.worker:
+            await self.current()
+            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "checked"))
+            self.assertEqual(first["state"], "waiting")  # not failed: the person who started it is asked
+            run_id = first["run_id"]
+            [item] = ops.inbox(self.settings)
+            self.assertEqual((item["run"], item["step"], item["step_name"]), (run_id, "rescue:check", "Check failed"))
+            self.assertIn("The step failed", item["shows"])
+            self.assertIn("run it again", item["shows"])
+            self.assertEqual([f.step for f in ops.open_flow_runs(self.settings, "local/demo") if f.waits_for_you], ["Check failed"])
+            (Path(runlog.get(run_id).root) / "built").write_text("fixed\n")  # the person fixed what was wrong, in the run's worktree
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "rescue:check", "approved"))
+            self.assertEqual((done["state"], done["run_id"]), ("ok", run_id))
+            self.assertEqual([(s.step, s.attempt, s.result) for s in runlog.get(run_id).steps],
+                             [("check", 1, "failed"), ("rescue:check", 1, "approved"), ("check", 2, "ok"), ("after", 1, "ok")])
+            self.assertEqual(ops.inbox(self.settings), [])
+
+    async def test_the_person_may_stop_a_failed_run_and_a_run_no_person_started_ends_failed_as_before(self):
+        async with self.worker:
+            await self.current()
+            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "checked"))
+            stopped = await self.result(await ops.answer_flow(self.client, self.settings, first["run_id"], "rescue:check", "rejected"))
+            self.assertEqual(stopped["state"], "failed")
+            self.assertEqual(runlog.get(first["run_id"]).result, "failed")
+            by_event = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "checked", who="factory", person=False))
+            self.assertEqual(by_event["state"], "failed")  # no one is there to ask: it reports and ends
+            self.assertEqual(ops.inbox(self.settings), [])
 
     async def test_a_human_rejection_ends_the_run_and_events_reach_listeners_by_hand(self):
         async with self.worker:
@@ -374,7 +408,8 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         async with self.worker:
             await self.current()
             for n in range(3):  # `after` fails in its own worktree (no `built`): a failed check each time
-                res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "after"))
+                # a schedule's run (no person started it): nobody is there to ask, so it fails, reports and counts
+                res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "after", who="factory", person=False))
                 self.assertEqual(res["state"], "failed")
                 state = (await handle.describe()).schedule.state
                 self.assertEqual(state.paused, n == 2, n)
