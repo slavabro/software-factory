@@ -70,10 +70,12 @@ def effective(cfg: config_mod.Config) -> list[Lens]:
         else:
             if own["name"] not in known or own.get("skill"):  # a project's own reviewer, also when it shadows a practice
                 tables.append(dict(own))
+    for table in tables:  # `when_also` adds to what the lens already covers, so a project never restates the factory's globs
+        table["when"] = [*table.get("when", []), *(g for g in table.pop("when_also", []) if g not in table.get("when", []))]
     return [Lens(**table) for table in tables]
 
 
-PRACTICE_KEYS = ("name", "mode", "when", "when_text", "when_added", "enabled")
+PRACTICE_KEYS = ("name", "mode", "when", "when_also", "when_text", "when_added", "enabled")
 
 
 def problems(cfg: config_mod.Config, skill_exists: Callable[[str], bool]) -> list[str]:
