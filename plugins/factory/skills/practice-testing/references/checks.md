@@ -20,6 +20,7 @@ Each sign is a lead, not a verdict: read the test and report only when the rule 
 - A retry wrapper or flag on a test (`@flaky`, `reruns=`, `retries:`, `--reruns`): testing.no-flaky.
 - A test with no assertion (no `assert`, `expect(`, `Equal(`, `raises`), or one whose only check is "did not raise" or `is not None` / `toBeTruthy()`: testing.behaviour.
 - A real gateway, provider or network call in a CI-selected test (an HTTP client to a public host, a model gateway or payment SDK constructed with a real key, a key read from the environment): testing.no-live-calls.
+- A UI assertion on exact rendered text built by joining parts (`textContent` `toBe('Inbox2')`) or on markup order, where the fact is a value being present: testing.behaviour.
 - An assertion on a snapshot or golden file of current output, or an expected literal copied from a first run, for something extensible or generated (`toMatchSnapshot`, `assert_snapshot`, a full response dict): testing.behaviour, testing.no-inventory. A declared contract or schema test with exact keys is allowed.
 - An exact `len(...) ==` or set equality on an extensible registry, enum, route list or seed data: testing.no-inventory.
 - A mock or patch of the function, class or module the test is named after, or an assertion that only checks the mock was called: testing.real-subject.
