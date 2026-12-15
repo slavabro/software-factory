@@ -1,10 +1,16 @@
 # Design: the decisions module (the lift, then the factory)
 
-Status: revised after five independent reviews (Temporal replay, module layering, migration safety, the factory's own
-consumers, authority and security; the log is at the end). Builds [decisions.md](decisions.md) (what and why) on the module
+Status: built, and moved as a direct cut-over (2026-12-15). Builds [decisions.md](decisions.md) (what and why) on the module
 contract ([modules.md](modules.md)). The source is FamilyOffice's decision subsystem (`common/models/decision_models.py`,
-`common/data/decision_data.py`, `workflows/decisions/`, the YAML `decision` step): about 3,400 lines and 70 tests, in
-production.
+`common/data/decision_data.py`, `workflows/decisions/`, the YAML `decision` step): about 3,400 lines and 70 tests.
+
+**The route changed once the facts did.** The first plan (five reviews, kept in the log at the end) assumed decisions
+waiting for weeks in a running product: it froze every name, replayed recorded histories, moved the product in staged PRs
+behind a shim and soaked each stage. FamilyOffice is on hold, with nothing running and no decision that must survive, so
+that machinery protected nothing and cost most of the work. The module is simplified (no replay guards, no frozen-name
+tests, no recorded histories) and the product moves in one cut-over. When a product runs real decisions again, the rule
+for any Temporal workflow applies to later changes (`patched`, and `factory_runtime.temporal.replay_check` on the live
+namespace, [safe-deploys.md](safe-deploys.md)).
 
 ## 0. The shape of the work
 
@@ -19,43 +25,36 @@ named in this document as an example only.
 
 Two things are being done and they must not be mixed in one change:
 
-1. **The lift** (§1 to §6): move FamilyOffice's decision workflow into `factory_runtime.decisions`, **byte-compatible and
-   behaviour-neutral**. No new field, no new command, no changed command order. FamilyOffice behaves exactly as before.
+1. **The lift** (§1 to §6): move FamilyOffice's decision workflow into `factory_runtime.decisions`, **behaviour-neutral**:
+   no new field, no new command, the same behaviour, proved by the product's own tests and the module's store
+   conformance cases run against the product's adapter.
 2. **The extensions** (§7 to §9): the additions the factory needs (outcomes per decision, version binding, identity,
-   session runs, the engine's store), each a separate additive change on top of a module that has already soaked.
+   session runs, the engine's store), each a separate additive change on top of the moved module.
 
-A running decision can wait weeks. Anything that changes what a recorded history means can strand it. So the lift is
-proved against recorded histories before it moves, and the extensions come after.
+## 1. What the module guarantees
 
-## 1. What must never change
+The module's public surface is its core models, its three ports and `DecisionDefaults`, the workflow type
+`DecisionWorkflow` and its handlers (`approve`, `reject`, `rework`, `complete`, `choose_option`, `supersede`,
+`record_execution[_bulk]`, `skip_action[_bulk]`, `get_status`, `get_actions`, `get_content`, `get_summary`,
+`get_signal_history`), the activities it registers (`resolve_decision_defaults_activity`, `persist_decision_activity`,
+`update_decision_status_activity`, `find_refusal_activity`, `supersede_topic_decision_activity`,
+`execute_batch_internal_actions_activity`, `process_external_execution_activity`,
+`process_bulk_external_executions_activity`), and the host activities the workflow calls by name and the product keeps
+(`send_notification_activity`, `emit_changes_activity`, and a product's own such as a supersede or an internal action).
+Every handler and activity carries an explicit `name=`, so a rename is a decision, never an accident. Nothing is frozen
+for old histories: there are none. The workflow's behaviour on a cancel (the activity in flight finishes, then CANCELLED is
+written last) and its refusal check before the first write are the behaviour, not guarded changes.
 
-| Frozen | How it is held |
-|---|---|
-| the workflow type `DecisionWorkflow` | `@workflow.defn(name="DecisionWorkflow")`, explicit |
-| all 13 handler names (update, signal and query forms: `approve`, `reject`, `rework`, `complete`, `choose_option`, `supersede`, `record_execution[_bulk]`, `skip_action[_bulk]`, `get_status`, `get_actions`, `get_content`, `get_summary`, `get_signal_history`) | every decorator carries `name=`; a test reads them with `WorkerDefinition.handlers` (replay_check cannot see queries) |
-| the activities the **module registers** (`resolve_decision_defaults_activity`, `persist_decision_activity`, `update_decision_status_activity`, `find_refusal_activity`, `supersede_topic_decision_activity`, `execute_batch_internal_actions_activity`, `process_external_execution_activity`, `process_bulk_external_executions_activity`) | `@activity.defn(name=…)` on methods of one class; names, argument and result shapes frozen |
-| the **host activities** the workflow calls by name and the product keeps (`send_notification_activity`, `emit_changes_activity`; FamilyOffice-only: `supersede_matter_decisions_activity`, `execute_internal_action_activity`) | listed as external activity names for `replay_check`; the module never registers them |
-| `REFUSAL_CHECK_PATCH = "decision-refusal-check"` and `CANCEL_SETTLE_PATCH = "decision-cancel-settle"`, their exact guard expressions and positions | kept until `patch_report` says `can_remove` |
-| the command order of `run()`: defaults, refusal check, persist, notify, wait, persist, actions, drain | the run loop is copied verbatim (§3) |
-| the `DecisionWorkflowInput` / `Result` JSON: field names, the string forms of enum values, every default | a new field is optional with a neutral default; an old field is read forever; `run` and `__init__` keep `Dict[str, Any]` |
-| workflow-id formats (`decision-{origin}-{process}-{uid}`, the meeting and matter forms), the visibility query `WorkflowType = 'DecisionWorkflow'` | tests; `DecisionWorkflow.__name__` stays |
-| the table `human_decisions`, its constraint names, its seven inbound foreign keys, its migrations | the product owns the schema; **the module ships no DDL** |
-| the task queue rule: a child runs on its parent's queue | one registration helper, tested for every queue a product runs processes on |
+The product owns its table and its migrations: **the module ships no DDL**. A child runs on its parent's task queue.
 
-## 2. What the evidence is, and what is missing (corrected)
+## 2. What proves it
 
-The first draft said FamilyOffice's six golden decision runs replay the workflow. They do not: they are histories of the
-three *process* workflows with `DecisionWorkflow` stubbed as a child (`GoldenDecisionWorkflow`); they guard the YAML
-`decision` step. The only recorded `DecisionWorkflow` history is `decision_pre_refusal_check.json` (one reject, no
-patch marker). The other 70 tests run live and replay nothing.
-
-So **step 0 is to build the missing proof, before any code moves**: record real `DecisionWorkflow` histories from
-FamilyOffice's own Temporal test environment, one per path (approve; approve with an internal batch and `emit_changes`;
-approve with an external action, `record_execution`, skip, and both bulk forms; flexible and wait-all completion; reject
-with and without a kept refusal; rework; choose_option; supersede by topic and by matter; withheld; expiry; cancel; the
-no-action path; an update delivered in the first task), with the refusal patch marker both present and absent; plus two or
-three redacted histories from the production namespace. They replay through `factory_runtime.temporal.replay_check` in the
-module's CI and in FamilyOffice's, and the six process goldens stay where they are as the guard for the step.
+Not recorded histories: the module's tests run the real workflow, the real activities and the in-memory ports on the real
+Temporal test server under the strict sandbox policy, for each path (approve, reject with and without a kept refusal,
+rework, choose an option, supersede, withhold, expire, cancel at every moment of the start, notify off, the completion
+modes, an external action, a failing write in flight). The store and the executor each ship conformance cases
+(`factory_runtime.decisions.testing`) that a product runs against its own adapter, so "the adapter does what the module
+expects" is a test in the product's CI, against its real database.
 
 ## 3. Core, ports, and what stays
 
@@ -66,11 +65,10 @@ table, `CompletionMode`, `ExecutionMode`, `DecisionAction`, `DecisionContent`, t
 which status), `apply_verdict`, the completion predicates, and the **refusal matcher** (generic text canonicalisation;
 only the lookup of an action's description is a port).
 
-**Deliberately not core:** the run loop. The 1,000-line `run()` with its patch gate, fixed deadline, `_needs_persist`,
-handler lock, shielded persist on cancel and `all_handlers_finished` drain is exactly what replay pins, and
-`modules.md`'s "next actions" interpreter would rewrite it. It is copied verbatim into `bindings/temporal`, and refactored
-later, if ever, under the recorded histories and a differential test that replays old and new code over each history
-and compares command sequences. A recorded deviation from `modules.md` §3.
+**Deliberately not core:** the run loop. The 1,000-line `run()` with its fixed deadline, `_needs_persist`, handler lock,
+shielded persist on cancel and `all_handlers_finished` drain is the product's proven behaviour, and `modules.md`'s "next
+actions" interpreter would rewrite it. It lives as it is in `bindings/temporal`, and is refactored later, if ever, under
+the module's tests. A recorded deviation from `modules.md` §3.
 
 **Ports**, all plain synchronous `Protocol`s (the activities call them with `to_thread`; the batch activity stays a sync
 `def` on the executor thread pool so heartbeats keep flowing):
@@ -88,11 +86,11 @@ payload), `Linker` (a pure core function), `OriginCodec` (the views' business, d
 
 **Stays in the product** (the first adopter's list, as the example): the record a decision follows (its `matter_id` and the
 code that moves a matter when a decision is written, in the store adapter's transaction), the document a decision presents
-(`memo`), its operations and the context they are handed, its origin vocabulary and views, its API routes (until §6, step
-3e), its dashboard, its table and migrations. Its typed fields are subclasses of the module's models: an action with
+(`memo`), its operations and the context they are handed, its origin vocabulary and views, its API routes (until the module ships a router),
+its dashboard, its table and migrations. Its typed fields are subclasses of the module's models: an action with
 `lot_selection`, a content with `memo`, an input with `matter_id`; the module's open `extra="allow"` carries them through
-the workflow, the persist activity (which hands every field the module does not know to the store, as extras) and a
-recorded history unchanged.
+the workflow and the persist activity (which hands every field the module does not know to the store, as extras)
+unchanged.
 
 **Package:**
 
@@ -102,59 +100,36 @@ factory_runtime/decisions/
 ├── core/                  no framework; PASSTHROUGH_MODULES = ("factory_runtime.decisions.core",)
 ├── ports.py               the three Protocols
 ├── bindings/temporal/     workflow.py (imports core and temporalio only), activities.py (class DecisionActivities), step.py
-└── testing/               fakes, the store conformance cases, the recorded histories (neutral action types)
+└── testing/               fakes, the store and executor conformance cases (neutral action types)
 ```
 
 No `fastapi/` and no store binding in slice 1: a product keeps its table; the engine's own store lives in the engine
 (§9). The module's extras are `factory-runtime[decisions]` (pydantic) and `[temporal]`.
 
-## 4. Proof gates (what "unchanged" means)
+## 4. Proof gates
 
-- **CI of the module:** every recorded history replays; a differential test over each history; the frozen-names test;
-  a load of the workflow under `build_workflow_runner` with `STRICT_IMPORT_POLICY` that fails on any warning; the store
-  conformance cases against a fake; a test that `import factory_runtime.decisions.core` works with no `temporalio`,
-  `sqlalchemy` or `common` importable; mypy.
+- **CI of the module:** the end-to-end tests above; a load of the workflow under `STRICT_IMPORT_POLICY` that fails on any
+  warning; the store and executor conformance cases against the fakes; a test that `import factory_runtime.decisions.core`
+  works with no `temporalio`, `sqlalchemy` or product package importable; mypy strict.
 - **Contract check (F-43, minimal):** one stdlib test, `runtime/tests/test_module_contract.py`, walking `ast`: `core`,
   `ports.py` and `events.py` import only the standard library, pydantic and their own core; bindings import core, never
   the reverse; no module imports another except `factory_runtime.temporal` and the process module's public step-type API
   (the exception `modules.md` §3 needs and does not state); no read of `os.environ` or a product's settings in core. It
   applies to packages that have a `core/`; the older `process`, `temporal` and `testing` are listed as exempt, visibly.
-- **FamilyOffice (step 3):** its tests run **byte-identical** (`git diff --stat -- tests` is empty in the switch PR);
-  the whole standalone, temporal and database tiers; `make drift-check`; the six process goldens; an in-flight test
-  (start decisions on the old code, swap the worker, send updates, finish them); a snapshot of `GET /decisions` JSON before
-  and after; a test that the shim exports a superset of every name FamilyOffice imports today (generated from
-  `git grep` over its 138 importing files); a contract test of the module's column and constraint expectations against
-  the real schema in the database tier; the unchanged workforce files.
-- **Operational:** `factory_runtime.temporal.replay_check` against the live namespace's open runs, before the deploy
-  and before any rollback, with FamilyOffice's `replay_check` set to `enforce` for the release.
+- **The product:** the conformance cases run against its real adapter in its database tier; its own decision tests, updated
+  only for imports and names, on the real Temporal test server; a start, answer, expire and cancel through its API with
+  the authentication in place; its usual gates.
 
 ## 5. The order of the moves
 
-0. **Record the histories** (§2), in FamilyOffice, tests only.
-1. **Contract tooling**, in the factory (§4). Independent of the rest.
-2. **Add the module**, copy not move; FamilyOffice untouched, no pin change. Its own CI green, including the replays.
-3. **Switch FamilyOffice**, branch by abstraction, each its own PR, each revertable alone, all behaviour-neutral:
-   - 3a: seams inside FamilyOffice around the existing code (an adapter over `decision_data`, over the registry); no
-     workflow change; replayed against the histories.
-   - 3b: the models: the product's `decision_models.py` re-exports the module's and **subclasses** `DecisionAction`,
-     `ActionsDecisionContent`, `DecisionWorkflowInput` and `HumanDecision*` to add its typed fields (so its JSON is
-     byte-identical to what it records today, `matter_id: null` and `memo: null` included), and its `MemoRef` is the
-     one class its subclass uses; the status spec's flag `awaiting_principal` is `awaiting_person` in the module, renamed
-     at the product's call sites; the pin bumped in its own preparatory PR so tool drift is isolated.
-   - 3c: the workflow and activities, registered by the same worker, with the module's passthrough in
-     `WORKFLOW_PASSTHROUGH_MODULES`; `workflows/decisions/` keeps its import paths (lazy exports) and
-     `workforce_tracker.py`, `definition.py` and the router stay untouched.
-   - 3d: the YAML step: `decision_step` re-exported (the same object), shape and check imported from core,
-     `PROCESS_STEP_SHAPES` unchanged in identity.
-   - 3e: the API router moves later, in its own PR, with the authentication hook (§8).
-4. **Delete the copies** only after step 3 has soaked longer than the longest open decision (computed from the namespace,
-   not "one deploy"), with the git tag `pre-decisions-module` and a rollback replay (new code reads old histories, old
-   code reads new-module histories). Until then a test compares the two copies' public surface and FamilyOffice's copy is
-   frozen.
-
-Two worker versions share a queue only if a product deploys that way; FamilyOffice recreates one container, so forward
-replay is what matters, but the freeze list keeps both directions safe. Step 3 is expected to take two or more
-factory-fix-merge-repin cycles; each bumps the runtime version.
+1. **Contract tooling**, in the factory (§4). Done.
+2. **The module**, in the factory, tested as above. Done.
+3. **Cut the product over**, in one PR: delete its decision workflow, activities and models; import the module's; write its
+   small product side (the store adapter over its table, the action catalog, the executor, and the host activities only it
+   has); update its importers mechanically, with no compatibility layer; rename `awaiting_principal` to `awaiting_person`;
+   add the authentication to its decision routes, in the product (the module ships no router yet). Its table is untouched,
+   so there is no migration.
+4. **The extensions** (§6 and on), each its own change.
 
 ## 6. After the lift: one record serves everyone (slices 2 and on)
 
@@ -192,7 +167,7 @@ into the record at ask time, and "an approving verdict needs every required box 
   the version); chat and any LLM tool route are **never** answerers (a chat reply is read by the agent itself) or go through
   a human confirm page.
 - FamilyOffice's `/decisions/*` has **no authentication today** (CORS only; the network is the boundary). The router
-  factory takes a required `Authenticator` and fails at start without one; FamilyOffice supplies a real one in step 3e,
+  factory takes a required `Authenticator` and fails at start without one; FamilyOffice supplies a real one in the cut-over,
   and reads are authenticated and scoped by project too.
 
 **6.3 Version binding.** The asker (a gate, a flow) computes the subject's version: a merge is (repo, PR, head SHA, base
@@ -239,10 +214,10 @@ merge, release and design decisions; teardown of a project deletes no decision r
 
 ## 8. Slices, in order
 
-0 record histories · 1 contract tooling · 2 add the module · 3 switch FamilyOffice (3a to 3e) · 4 delete the copies ·
-5 outcomes per decision, identity and proof, version binding, audit (§6) · 6 the local binding and the engine's store,
-the human-step handoff, the inbox from the store (§7) · 7 the gate and the rollout · 8 windows and mirrors ·
-9 agents ask.
+1 contract tooling · 2 the module · 3 cut FamilyOffice over, in one PR ·
+4 outcomes per decision, identity and proof, version binding, audit (§6) · 5 the local binding and the engine's store,
+the human-step handoff, the inbox from the store (§7) · 6 the gate and the rollout · 7 windows and mirrors ·
+8 agents ask.
 
 ## 9. Open questions (for the principal)
 
@@ -266,13 +241,10 @@ that awaited it never saw the result), and writes `CANCELLED` last. So no write 
 server is never asked to cancel an activity it has already resolved. All nine activity calls go through one helper
 (`_call`), so a future activity gets the behaviour without anyone remembering it.
 
-**Why it replays.** The new path is behind `workflow.patched("decision-cancel-settle")`, decided at the first call. A
-history recorded before it has no marker, `patched` answers False, and the old calls run exactly as recorded: the 21
-recorded histories (including a cancel) still replay unchanged. A history recorded after it carries the marker; three
-are recorded (`settle_*`): a normal approval, a cancel while the approval is written, a cancel 10 ms after start. A run
-that is **already wedged is not released** by this change: it has no marker, so it takes the old path that wedged, and the
-Replayer cannot see the server's refusal. It needs a terminate or a reset. The patch id stays until `patch_report` says
-`can_remove`.
+**It is the behaviour, not a guarded change.** The workflow has no marker and no old path: with no decision waiting
+anywhere, there was no history to keep replaying (a first version of this fix sat behind `workflow.patched` for that
+reason and was simplified away on 2026-12-15). The tests cover a cancel at every moment of the start, while the approval
+is written, after an approval, and a write in flight that fails after the cancel.
 
 **What changes for a cancelled decision, said plainly.**
 - *Latency.* A cancel no longer interrupts an activity in flight, so it takes effect when that activity ends: bounded by
@@ -284,9 +256,6 @@ Replayer cannot see the server's refusal. It needs a terminate or a reset. The p
 - *Order.* CANCELLED is the last write the workflow makes: the cancel path waits for what is in flight, then writes. It
   rests on the order the SDK runs callbacks in, which the tests exercise; the types do not enforce it. As before this change,
   `all_handlers_finished` is not awaited on the cancel path.
-- *Rollback.* A history recorded with the new marker cannot replay on code without it (`TMPRL1100`: a non-deprecated
-  patch marker with no matching change). Runs that started on a worker with the patch stay on workers that have it: the
-  rule for any `patched` change.
 
 ## Review log
 
@@ -305,3 +274,5 @@ Five reviewers, each a different lens. What changed because of them:
 - **Authority:** identity at the authenticated edge plus a signed proof the workflow verifies (§6.2); agent tokens;
   server-set origin and `asked_by`; version binding by the asker with two checks; no default-approve expiry; refusals
   person-only and visible; mirrors never trusted; append-only hash-chained audit; FamilyOffice's unauthenticated API.
+- **2026-12-15, the route simplified:** FamilyOffice is on hold with nothing running, so the replay guards, the frozen names, the
+  recorded histories, the staged PRs and the soak were removed; the product moves in one cut-over (see the status).
