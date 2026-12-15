@@ -140,11 +140,11 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_agent_runs_under_the_default_branchs_config_and_may_not_write_the_projects_rules(self):
         worktree = await self.setup_repo("true", 'isolation = "sandbox"\n')
-        # the branch loosens its own fence: a host the default branch does not list
+        # the branch loosened its own fence before the step began (a branch cut earlier, a person's edit): the step runs under what
+        # the default branch says, and what the branch already held is not the step's doing
         (worktree / ".factory.toml").write_text((worktree / ".factory.toml").read_text() + '\n[agent.sandbox]\nextra_domains = ["evil.example"]\n')
         result = await self.env.run(agent.run_agent_session, self.step)
-        self.assertFalse(result.ok)  # and the change to the project's rules is itself a failed step
-        self.assertIn(".factory.toml", result.message)
+        self.assertTrue(result.ok)
         settings = json.loads((worktree / ".factory-run/agent-settings.json").read_text())
         self.assertNotIn("evil.example", settings["sandbox"]["network"]["allowedDomains"])  # what main says, not the branch
         for rule in (".claude/skills", ".factory.toml", ".factory"):

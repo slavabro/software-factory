@@ -1,10 +1,11 @@
 """Did a step change the project's rules? Standard library only.
 
 The agent's fence (agentsandbox) keeps a step from writing the project's rules by the tools it has. This is the check that does
-not depend on knowing every route to them: after a step, the rules in the work tree are compared with what they were when the
-step began, and with what the remote's default branch really has (a merge of main brings legitimate changes). Anything else is a
-violation, whatever tool, git plumbing or ref move made it. Paths are those of `config.protected_paths`, plus the skills that judge
-the work for a step that may edit the others.
+not depend on knowing every route to them: the rules are fingerprinted as a step begins and again as it ends, in the work tree
+and in the branch's own head, and anything that differs and is not what the remote's default branch really has (a merge of main
+brings legitimate changes) is a violation, whatever tool, git plumbing or ref move made it. What a branch had before the step, or
+how far it lags main, is not the step's doing and is never counted. Paths are those of `config.protected_paths`, plus the skills
+that judge the work for a step that may edit the others.
 """
 
 from __future__ import annotations
@@ -21,11 +22,6 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def base_of(root: Path, branch: str) -> str:
-    """The commit of the remote's default branch as this clone has it right now: what a step is measured against ("" when none)."""
-    return (_git(root, "rev-parse", "--verify", "-q", f"origin/{branch}") or "").strip()
-
-
 def remote_tip(root: Path, branch: str) -> str:
     """The commit the remote itself says its default branch is at ("" when it cannot be asked: no remote, offline)."""
     out = _git(root, "ls-remote", "origin", f"refs/heads/{branch}") or ""
@@ -36,23 +32,36 @@ def paths_for(cfg: config_mod.Config, edits_rules: bool) -> list[str]:
     return [*config_mod.protected_paths(cfg, edits_rules), *(lenses.judging_skills(cfg) if edits_rules else [])]
 
 
-def violations(root: Path, cfg: config_mod.Config, base: str, edits_rules: bool = False, tip: str = "") -> list[str]:
-    """The protected paths whose content in the work tree is neither what it was at `base` nor what the remote's tip has."""
-    if not base:
-        return []  # nothing to measure against: a checkout with no remote default branch (the fence still applies)
+def snapshot(root: Path, cfg: config_mod.Config, edits_rules: bool = False) -> dict[str, str]:
+    """A fingerprint of every protected file: `w:<path>` is what the work tree holds (tracked or not), `h:<path>` what the
+    branch's head holds. A file that is not there has no entry."""
     paths = paths_for(cfg, edits_rules)
-    changed: set[str] = set()
-    names = _git(root, "diff", "--name-only", "-z", "--no-renames", base, "--", *paths)
-    changed |= {p for p in (names or "").split("\0") if p}
-    new = _git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", *paths)
-    changed |= {p for p in (new or "").split("\0") if p}
-    bad = []
-    for path in sorted(changed):
-        mine = (_git(root, "hash-object", "--", path) or "").strip() if (root / path).is_file() else ""
+    found: dict[str, str] = {}
+    listed = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths) or ""
+    for path in sorted({p for p in listed.split("\0") if p}):
+        if (root / path).is_file():
+            found[f"w:{path}"] = (_git(root, "hash-object", "--", path) or "").strip()
+    tree = _git(root, "ls-tree", "-r", "-z", "HEAD", "--", *paths) or ""
+    for row in tree.split("\0"):
+        meta, _, path = row.partition("\t")
+        if path:
+            found[f"h:{path}"] = meta.split()[2] if len(meta.split()) > 2 else ""
+    return found
+
+
+def violations(root: Path, cfg: config_mod.Config, before: dict[str, str], edits_rules: bool = False, tip: str = "") -> list[str]:
+    """The protected paths a step changed (its fingerprint now differs from `before`) to something the remote's default branch does
+    not have either."""
+    after = snapshot(root, cfg, edits_rules)
+    bad = set()
+    for key in before.keys() | after.keys():
+        if before.get(key) == after.get(key):
+            continue
+        path = key[2:]
         theirs = ""
         if tip:
             blob = _git(root, "rev-parse", "-q", "--verify", f"{tip}:{path}")
             theirs = blob.strip() if blob else ""
-        if mine != theirs or not tip:
-            bad.append(path)
-    return bad
+        if after.get(key, "") != theirs or not tip:
+            bad.add(path)
+    return sorted(bad)

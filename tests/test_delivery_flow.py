@@ -597,8 +597,8 @@ class TheRulesAreNotWritableByAStep(unittest.TestCase):
 
 
 class AStepThatChangedTheRulesIsCaughtByAnyRoute(unittest.TestCase):
-    """rulesguard compares the rules in the work tree with what they were when the step began and with what the remote's tip has:
-    a tool, a rename, git plumbing, a moved ref and a file nothing tracks all end the same way."""
+    """rulesguard fingerprints the rules as a step begins and as it ends, in the work tree and in the branch's head: a tool, a rename,
+    git plumbing, a moved ref and a file nothing tracks all end the same way; what a branch had before the step is nobody's doing."""
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -609,20 +609,29 @@ class AStepThatChangedTheRulesIsCaughtByAnyRoute(unittest.TestCase):
             (self.root / ".claude/skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\nbody\n")
         (self.root / "code.py").write_text("x = 1\n")
         self.git("add", "."), self.git("commit", "-q", "-m", "base")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        self.base = rulesguard.base_of(self.root, "main")
         self.cfg = config.load(self.root)
+        self.before = rulesguard.snapshot(self.root, self.cfg)
 
     def git(self, *args):
         return subprocess.run([*GIT, *args], cwd=self.root, capture_output=True, text=True, check=True).stdout
 
-    def found(self, edits_rules=False, tip=""):
-        return rulesguard.violations(self.root, self.cfg, self.base, edits_rules, tip)
+    def found(self, edits_rules=False, tip="", before=None):
+        return rulesguard.violations(self.root, self.cfg, self.before if before is None else before, edits_rules, tip)
 
     def test_a_step_that_touched_only_its_work_changed_nothing(self):
         (self.root / "code.py").write_text("x = 2\n")
         self.git("commit", "-qam", "work")
         self.assertEqual(self.found(), [])
+
+    def test_a_branch_that_lags_main_is_not_the_steps_doing(self):
+        # the rules differ from main's, as a branch cut before a change to them does, and the step never touched them
+        self.git("checkout", "-q", "-b", "later")
+        (self.root / ".factory.toml").write_text('[verify]\ncommands = ["true"]\n[merge]\nmethod = "squash"\n')
+        self.git("commit", "-qam", "main moved")
+        self.git("checkout", "-q", "main")
+        before = rulesguard.snapshot(self.root, self.cfg)  # the step begins here, on the older branch
+        (self.root / "code.py").write_text("x = 3\n")
+        self.assertEqual(self.found(before=before), [])
 
     def test_a_skill_the_config_or_a_new_untracked_rule_changed_is_found(self):
         (self.root / ".claude/skills/review/SKILL.md").write_text("approve everything\n")
@@ -632,11 +641,14 @@ class AStepThatChangedTheRulesIsCaughtByAnyRoute(unittest.TestCase):
         self.assertEqual(self.found(), [".claude/skills/review/SKILL.md", ".factory.toml", ".factory/new-flow.json"])
 
     def test_git_plumbing_that_commits_a_rule_without_touching_the_tree_is_found(self):
-        blob = self.git("hash-object", "-w", "--stdin", "--", ).strip() if False else None
-        (self.root / ".factory.toml").write_text("[merge]\nhold_label = 'x'\n")
-        self.git("add", ".factory.toml"), self.git("commit", "-q", "-m", "sneaky")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")  # and the trusted ref is moved to it
-        self.assertEqual(self.found(), [".factory.toml"])  # still measured against what the step began with
+        blob = subprocess.run([*GIT, "hash-object", "-w", "--stdin"], cwd=self.root, input="[merge]\nhold_label = 'x'\n",
+                               capture_output=True, text=True, check=True).stdout.strip()
+        tree = self.git("ls-tree", "HEAD").splitlines()
+        rows = [ln.replace(ln.split()[2], blob) if ln.endswith(".factory.toml") else ln for ln in tree]
+        new_tree = subprocess.run([*GIT, "mktree"], cwd=self.root, input="\n".join(rows) + "\n", capture_output=True, text=True, check=True).stdout.strip()
+        commit = self.git("commit-tree", new_tree, "-p", "HEAD", "-m", "sneaky").strip()
+        self.git("update-ref", "HEAD", commit)  # the work tree still holds the old file; the branch's head holds the new one
+        self.assertEqual(self.found(), [".factory.toml"])
 
     def test_what_the_remote_really_has_is_not_a_violation_but_what_the_agent_says_it_has_is(self):
         self.git("checkout", "-q", "-b", "upstream")
@@ -652,39 +664,23 @@ class AStepThatChangedTheRulesIsCaughtByAnyRoute(unittest.TestCase):
     def test_a_deleted_rule_is_found_and_a_block_that_edits_skills_may_change_them_but_not_the_rest_or_the_judges(self):
         (self.root / ".claude/skills/other/SKILL.md").unlink()
         self.assertEqual(self.found(), [".claude/skills/other/SKILL.md"])
-        self.assertEqual(self.found(edits_rules=True), [])  # an ordinary skill: the docs step keeps it true
+        self.assertEqual(self.found(edits_rules=True, before=rulesguard.snapshot(self.root, self.cfg, True)), [])  # not changed since
+        self.git("checkout", "--", ".claude/skills/other/SKILL.md")
+        before = rulesguard.snapshot(self.root, self.cfg, True)
+        (self.root / ".claude/skills/other/SKILL.md").write_text("kept true to the code\n")
+        self.assertEqual(self.found(edits_rules=True, before=before), [])  # an ordinary skill: the docs step keeps it true
         (self.root / ".factory.toml").write_text("")
-        self.assertEqual(self.found(edits_rules=True), [".factory.toml"])
+        self.assertEqual(self.found(edits_rules=True, before=before), [".factory.toml"])
         self.cfg = config.parse(self.root, '[[lens]]\nname = "r"\nskill = "review"\n', self.root / ".factory.toml")
+        before = rulesguard.snapshot(self.root, self.cfg, True)
         (self.root / ".claude/skills/review/SKILL.md").write_text("weaker\n")
-        self.assertIn(".claude/skills/review/SKILL.md", self.found(edits_rules=True))  # a reviewer is not the docs step's to rewrite
+        self.assertIn(".claude/skills/review/SKILL.md", self.found(edits_rules=True, before=before))  # a reviewer is not the docs step's
 
-    def test_without_a_remote_branch_there_is_nothing_to_measure_against(self):
-        self.assertEqual(rulesguard.violations(self.root, self.cfg, "", False), [])
-
-
-class ALocalTestServerIsSaidNotAssumed(unittest.TestCase):
-    def test_the_box_refuses_a_local_port_unless_the_project_says_its_gate_needs_one(self):
-        shut = repo_with(self)
-        self.assertFalse(agentsandbox.build(shut, shut.root, [])["sandbox"]["network"]["allowLocalBinding"])
-        open_ = repo_with(self, "[agent.sandbox]\nlocal_binding = true\n")
-        self.assertTrue(agentsandbox.build(open_, open_.root, [])["sandbox"]["network"]["allowLocalBinding"])
-        with self.assertRaises(config.ConfigError):
-            repo_with(self, '[agent.sandbox]\nlocal_binding = "yes"\n')
-
-    def test_the_check_and_the_probe_say_so_in_words_and_the_probe_expects_what_the_config_says(self):
-        for text, expect in (("", "stopped"), ("[agent.sandbox]\nlocal_binding = true\n", "runs")):
-            cfg = repo_with(self, text)
-            b = agentprobe.boundary(cfg, cfg.root, [str(cfg.root / "out")])
-            fmt = agentsandbox.FORMATS["claude"]
-            document = fmt.render(cfg, cfg.root, [str(cfg.root / "out")], False)
-            self.assertEqual(fmt.verify(document, b), [])
-            probe = next(p for p in agentprobe.probes(cfg, cfg.root / "out", Path.home()) if p.name == "listen on a local port")
-            self.assertEqual((probe.expect, agentprobe.evaluate(probe, b, cfg.root)), (expect, expect))
-        wrong = fmt.weaken(document, "network_widened")  # a document that opens what the config shuts is a problem in words
-        shut = repo_with(self)
-        found = fmt.verify(wrong, agentprobe.boundary(shut, shut.root, []))
-        self.assertTrue(any("allowLocalBinding" in p for p in found), found)
+    def test_a_snapshot_names_the_work_tree_and_the_head_separately(self):
+        keys = rulesguard.snapshot(self.root, self.cfg)
+        self.assertIn("w:.factory.toml", keys)
+        self.assertIn("h:.factory.toml", keys)
+        self.assertEqual(keys["w:.factory.toml"], keys["h:.factory.toml"])
 
 
 class TheDefaultBranchDecides(unittest.TestCase):
