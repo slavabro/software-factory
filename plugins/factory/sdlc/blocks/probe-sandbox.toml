@@ -1,0 +1,6 @@
+kind = "script"
+name = "Probe the agent's safety box"
+does = "Runs one short agent session, under the settings a real run gets, that tries what an agent must be able to do (write in the worktree, commit, fetch, read from the forge) and what it must never be able to do (write outside, reach an unlisted host, read a credential, merge, push to the default branch), and compares each with what the config says. Uses the small model (`$FACTORY_DATA_MODEL`, default haiku)."
+run = ["factory agent probe --model \"${FACTORY_DATA_MODEL:-haiku}\""]
+runs_in = ["session", "engine"]
+reads = ["agent_isolation", "agent_command"]

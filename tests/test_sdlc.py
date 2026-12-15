@@ -270,7 +270,7 @@ class Cli(Project):
     def test_block_card_lists_where_it_is_used(self):
         self.proc("sample", process())
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
-        self.assertEqual(json.loads(out)["used_by"], ["sample:verify"])
+        self.assertEqual(json.loads(out)["used_by"], ["sample:verify", "doctor:gate"])  # and the factory's own doctor flow
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):

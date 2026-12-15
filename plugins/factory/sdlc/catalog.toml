@@ -224,3 +224,10 @@ name = "Start a flow"
 does = "starts a flow on the environment"
 on = "environment"
 flow = "incident"
+
+[actions."project.doctor"]
+name = "Check health"
+does = "proves the project can run its flows here: its own gate, every flow's commands, the flows themselves and the agent's safety box; every check runs and the last step says which failed"
+on = "project"
+flow = "doctor"
+inputs = [{ name = "sandbox", label = "Probe the agent's safety box", type = "flag", help = "one short session of the small model" }]

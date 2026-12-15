@@ -17,7 +17,8 @@ commands = ["make ci"]        # proves the code still works; every upgrade PR mu
 # The slow parts of the gate run when a change touches what they cover, not for every change (a tier CI runs that the
 # gate above skips is otherwise found only after the pull request is approved). `when` globs match the whole repo-relative
 # path of what the run changed against the default branch (`common/**`, `**/*.sql`); the tier's commands run after the
-# gate's, in the same step, and `factory doctor` runs every tier.
+# gate's, in the same step. A step may ask for every tier whatever changed (the input `tiers: all`: the health
+# check's gate does).
 [[verify.tier]]
 name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]
