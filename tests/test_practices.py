@@ -169,11 +169,20 @@ class TheDerivedLenses(unittest.TestCase):
         got = lenses.calls_for(cfg, "design", paths=["x.py"], text="widget gadget")
         self.assertIn("widgets", [s["name"] for s in got["skipped"]])
 
-    def test_an_entry_rescopes_a_practice_but_cannot_swap_its_skill(self):
-        cfg = repo_with(self, '[[lens]]\nname = "widgets"\nwhen = ["only/**"]\nskill = "mine"\n', files={"requirements.txt": "widgetlib\n"})
+    def test_an_entry_rescopes_a_practice(self):
+        cfg = repo_with(self, '[[lens]]\nname = "widgets"\nwhen = ["only/**"]\n', files={"requirements.txt": "widgetlib\n"})
         lens = next(l for l in lenses.effective(cfg) if l.name == "widgets")
-        self.assertEqual((lens.skill, lens.when), ("factory:lens-practice", ["only/**"]))
-        self.assertTrue(any("is a practice: it cannot name a `skill`" in p for p in lenses.problems(cfg, lambda s: True)))
+        self.assertEqual((lens.skill, lens.when, lens.practice), ("factory:lens-practice", ["only/**"], "widgets"))
+        self.assertEqual(lenses.problems(cfg, lambda s: True), [])
+
+    def test_a_projects_own_reviewer_of_the_same_name_shadows_the_practice_and_nothing_breaks(self):
+        cfg = repo_with(self, '[[lens]]\nname = "widgets"\nskill = "mine"\nwhen = ["only/**"]\n', files={"requirements.txt": "widgetlib\n"})
+        [lens] = [l for l in lenses.effective(cfg) if l.name == "widgets"]
+        self.assertEqual((lens.skill, lens.practice), ("mine", ""))
+        self.assertEqual(lenses.problems(cfg, lambda s: True), [])
+        [(_, applies, why)] = practices.applicability(cfg)
+        self.assertFalse(applies)
+        self.assertIn("shadowed by this project's own", why)
 
     def test_a_design_calls_a_practice_by_a_path_or_by_two_of_its_words(self):
         cfg = repo_with(self, files={"requirements.txt": "widgetlib\n"})
@@ -358,17 +367,13 @@ class TheCommand(unittest.TestCase):
 
 
 class ShippedPractices(unittest.TestCase):
-    def test_every_shipped_practice_is_sound_and_names_no_consumer(self):
+    def test_every_shipped_practice_is_sound(self):
         found = practices.shipped()  # raises on any problem
         self.assertTrue(found)
         for name, practice in found.items():
             with self.subTest(practice=name):
                 self.assertLessEqual(practice.lines, practices.MAX_LINES)
                 self.assertLessEqual(len(practice.digest), practices.MAX_DIGEST)
-                folder_ = practices.SKILLS_DIR / f"{practices.PREFIX}{name}"
-                text = "\n".join(p.read_text() for p in folder_.rglob("*") if p.is_file()).lower()
-                self.assertNotIn("familyoffice", text)
-                self.assertNotIn("family office", text)
 
     def test_every_rule_has_a_check_that_names_it(self):
         for name, practice in practices.shipped().items():

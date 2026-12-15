@@ -57,7 +57,8 @@ def effective(cfg: config_mod.Config) -> list[Lens]:
     """The lenses that apply to the project: the factory's in order, then one per applicable practice (docs/designs/practice-rules.md),
     each updated by the project's table of its name, then the project's own; disabled ones are kept (a card shows them) and skipped
     by `calls_for`. An entry naming a practice sets only its `enabled`, `mode` and triggers; one naming a practice that does not
-    apply here is inert."""
+    apply here is inert; one that also names a `skill` is the project's own reviewer and shadows the practice, so a practice the
+    factory adds later never breaks a project that already has a reviewer of that name."""
     tables = shipped()
     known, derived = practices_mod.lens_tables(cfg)
     tables += derived
@@ -67,7 +68,7 @@ def effective(cfg: config_mod.Config) -> list[Lens]:
                 table.update({k: v for k, v in own.items() if not table.get("practice") or k in PRACTICE_KEYS})
                 break
         else:
-            if own["name"] not in known:
+            if own["name"] not in known or own.get("skill"):  # a project's own reviewer, also when it shadows a practice
                 tables.append(dict(own))
     return [Lens(**table) for table in tables]
 
@@ -80,13 +81,9 @@ def problems(cfg: config_mod.Config, skill_exists: Callable[[str], bool]) -> lis
     names a practice does not change its skill."""
     found = []
     known = {t["name"] for t in shipped()} | practices_mod.all_practices(cfg)[0].keys()
-    practice_names = practices_mod.all_practices(cfg)[0].keys()
     for own in cfg.lenses:
         if own["name"] not in known and not own.get("skill"):
             found.append(f"[[lens]] `{own['name']}` is new here, so it names the `skill` it runs")
-        if own["name"] in practice_names and own.get("skill"):
-            found.append(f"[[lens]] `{own['name']}` is a practice: it cannot name a `skill` (it is reviewed by `factory:lens-practice`); "
-                         "to write your own, disable it and use another name")
     for lens in effective(cfg):
         if lens.enabled and lens.skill and not skill_exists(lens.skill):
             found.append(f"[[lens]] `{lens.name}`: skill `{lens.skill}` not found")

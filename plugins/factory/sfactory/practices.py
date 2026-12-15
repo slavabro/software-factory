@@ -532,7 +532,10 @@ def applicability(cfg: config_mod.Config, practices: dict[str, Practice] | None 
     out = []
     for practice in found.values():
         own = entries.get(practice.name, {})
-        if own.get("enabled") is False:
+        if own.get("skill"):  # the project's own reviewer of that name: a new factory practice never breaks a project that has one
+            out.append((practice, False, f"shadowed by this project's own `[[lens]] {practice.name}` (skill `{own['skill']}`); "
+                                         "drop its `skill` to use the factory's practice"))
+        elif own.get("enabled") is False:
             out.append((practice, False, "disabled here (`enabled = false`): improvements to it do not reach this project"))
         elif own.get("enabled") is True:
             out.append((practice, True, "adopted here (`enabled = true`)"))
