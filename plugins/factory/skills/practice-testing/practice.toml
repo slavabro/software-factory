@@ -1,0 +1,8 @@
+markers = []
+mode = "both"
+when = ["**/tests/**", "**/test_*.py", "**/*.test.*", "**/*.spec.*", "**/__tests__/**"]
+when_text = ['\bacceptance criteri(a|on)\b', '\b(unit|integration|end-to-end|e2e) tests?\b', '\btest(ing)? plan\b', '\bregression test\b', '\bflaky\b']
+when_added = ['@pytest\.mark\.skip', 'time\.sleep\(', 'describe\.skip', '\.only\(', '\bxit\(', 'it\.skip\(']
+version = "1.0"
+reviewed = "2026-12-15"
+fixed = []

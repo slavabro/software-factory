@@ -1,0 +1,404 @@
+"""Practices (docs/designs/practice-rules.md): the folder format and its limits, markers read from the repository, the
+addendum and its waivers, the lenses derived from them, and the command. The machinery is tested on fixture practices, so it does
+not depend on what the factory ships; `ShippedPractices` checks what it ships.
+Run: python3 -m unittest discover -s tests"""
+
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from sfactory import config, lenses, practices  # noqa: E402
+
+DIGEST = ("- widgets.bounded: every widget call has a timeout.\n"
+          "- widgets.named: a widget is created by name, never by id.\n")
+
+
+def folder(name="widgets", digest=DIGEST, toml=None, description="Widget rules. Use when changing widgets.", extra=""):
+    """A practice's files as `read(relative path)` finds them."""
+    toml = toml if toml is not None else ('markers = ["dep:pip:widgetlib"]\nmode = "both"\nwhen = ["**/widgets/**"]\n'
+                                          'when_text = ["widget", "gadget"]\nversion = "1.0"\nreviewed = "2026-12-15"\nfixed = ["widgets.bounded"]\n')
+    files = {"SKILL.md": f"---\nname: practice-{name}\ndescription: {description}\n---\n# Widgets\n\n## Digest\n{digest}\n## Why and how\nBecause.\n{extra}",
+             "references/checks.md": "## Design checks\n- a design names the timeout\n\n## Signs in a diff\n- `create(id=`\n",
+             "practice.toml": toml}
+    return files.get
+
+
+def shipped_widgets(**kw):
+    practice, problems = practices.load_dir(folder(**kw), "practice-widgets", "factory", "skills/practice-widgets")
+    assert practice, problems
+    return {"widgets": practice}, problems
+
+
+def repo_with(test, text="", files=None, shipped=True):
+    root = Path(test.enterContext(tempfile.TemporaryDirectory())).resolve()
+    (root / ".factory.toml").write_text(text)
+    for rel, body in (files or {}).items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body)
+    if shipped:
+        test.enterContext(mock.patch.object(practices, "shipped", lambda: shipped_widgets()[0]))
+    return config.load(root)
+
+
+class ThePracticeFormat(unittest.TestCase):
+    def check(self, **kw):
+        return practices.load_dir(folder(**kw), "practice-widgets", "factory", "w")[1]
+
+    def test_a_sound_practice_loads_with_its_digest_and_sections(self):
+        practice, problems = practices.load_dir(folder(), "practice-widgets", "factory", "w")
+        self.assertEqual(problems, [])
+        self.assertEqual([r for r, _ in practice.digest], ["widgets.bounded", "widgets.named"])
+        self.assertEqual(practice.fixed, ["widgets.bounded"])
+        self.assertIn("Signs in a diff", practice.sections)
+
+    def test_what_is_wrong_is_said(self):
+        self.assertTrue(any("`description`" in p for p in self.check(description='""')))
+        self.assertTrue(any("`description`" in p for p in self.check(description="x" * 1100)))
+        self.assertTrue(any("should start with `widgets.`" in p for p in self.check(digest="- other.rule: x.\n")))
+        self.assertTrue(any("used twice" in p for p in self.check(digest="- widgets.a: x.\n- widgets.a: y.\n")))
+        self.assertTrue(any("over the 15" in p for p in self.check(digest="".join(f"- widgets.r{i}: x.\n" for i in range(16)))))
+        self.assertTrue(any("unknown key `colour`" in p for p in self.check(toml='colour = "red"\nversion = "1"\nreviewed = "x"\n')))
+        self.assertTrue(any("`fixed` names `widgets.nope`" in p for p in self.check(
+            toml='version = "1"\nreviewed = "x"\nfixed = ["widgets.nope"]\n')))
+        self.assertTrue(any("marker" in p for p in self.check(toml='markers = ["dep:rust:x"]\nversion = "1"\nreviewed = "x"\n')))
+        self.assertTrue(any("over the 160" in p for p in self.check(extra="line\n" * 170)))
+
+    def test_a_folder_without_its_files_is_refused(self):
+        self.assertIsNone(practices.load_dir(lambda rel: None, "practice-widgets", "factory", "w")[0])
+        files = dict(folder().__self__)
+        files.pop("practice.toml")
+        self.assertTrue(any("no practice.toml" in p for p in practices.load_dir(files.get, "practice-widgets", "factory", "w")[1]))
+
+    def test_a_skill_named_otherwise_than_its_folder_is_refused(self):
+        files = dict(folder().__self__)
+        files["SKILL.md"] = files["SKILL.md"].replace("practice-widgets", "widgets")
+        self.assertTrue(any("`name` is `widgets`" in p for p in practices.load_dir(files.get, "practice-widgets", "factory", "w")[1]))
+
+
+class Markers(unittest.TestCase):
+    def applies(self, files, markers):
+        cfg = repo_with(self, files=files, shipped=False)
+        repo = practices.Repo(cfg)
+        return [practices.marker_hit(repo, m) for m in markers]
+
+    def test_each_ecosystem_reads_its_manifest(self):
+        cases = [
+            ({"requirements.txt": "WidgetLib[extra]>=1 ; python_version>'3'\n# c\n-r other.txt\n"}, "dep:pip:widgetlib"),
+            ({"sub/requirements-dev.txt": "widget_lib==2\n"}, "dep:pip:widget-lib"),
+            ({"pyproject.toml": '[project]\ndependencies = ["widgetlib>=1"]\n'}, "dep:pip:widgetlib"),
+            ({"pyproject.toml": '[project.optional-dependencies]\nx = ["widgetlib"]\n'}, "dep:pip:widgetlib"),
+            ({"pyproject.toml": '[dependency-groups]\ndev = ["widgetlib"]\n'}, "dep:pip:widgetlib"),
+            ({"pyproject.toml": '[tool.poetry.dependencies]\nwidgetlib = "^1"\n'}, "dep:pip:widgetlib"),
+            ({"web/package.json": '{"devDependencies": {"@scope/widget": "1"}}'}, "dep:npm:@scope/widget"),
+            ({"go.mod": "module x\nrequire (\n\texample.com/widget/v2 v2.1.0\n)\n"}, "dep:go:example.com/widget"),
+            ({"go.mod": "module x\nrequire example.com/widget v1.0.0\n"}, "dep:go:example.com/widget"),
+            ({"Cargo.toml": '[dependencies]\nwidget = "1"\n'}, "dep:cargo:widget"),
+            ({"Gemfile": "gem 'widget', '~> 1'\n"}, "dep:gem:widget"),
+            ({"a/b.conf": "use widget here"}, "content:**/*.conf:use widget"),
+            ({"docker/compose.yml": "x"}, "file:docker/*.yml"),
+        ]
+        for files, marker in cases:
+            with self.subTest(marker=marker, files=list(files)):
+                self.assertEqual(self.applies(files, [marker]), [True])
+
+    def test_a_marker_that_is_not_in_the_repository_misses(self):
+        self.assertEqual(self.applies({"requirements.txt": "other\n"}, ["dep:pip:widgetlib", "file:nope", "content:**/*.py:zzz"]),
+                         [False, False, False])
+
+    def test_a_marker_is_checked_for_its_shape(self):
+        for bad in ("dep:pip", "dep:rust:x", "what:x", "content:*.py:(", "content:*.py", "file:"):
+            with self.subTest(bad=bad):
+                self.assertTrue(practices.marker_problem(bad), bad)
+        for good in ("dep:npm:react", "file:Makefile", "content:**/*.py:^import x"):
+            self.assertEqual(practices.marker_problem(good), "")
+
+
+class WhichApply(unittest.TestCase):
+    def test_a_marker_hit_applies_a_miss_does_not_and_the_reason_is_said(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n"})
+        [(practice, applies, why)] = practices.applicability(cfg)
+        self.assertTrue(applies)
+        self.assertIn("dep:pip:widgetlib", why)
+        cfg = repo_with(self, files={"requirements.txt": "other\n"})
+        [(_, applies, why)] = practices.applicability(cfg)
+        self.assertFalse(applies)
+        self.assertIn("none of its markers", why)
+
+    def test_a_project_adopts_or_drops_one_by_a_lens_entry(self):
+        adopted = repo_with(self, '[[lens]]\nname = "widgets"\nenabled = true\n', files={"requirements.txt": "other\n"})
+        self.assertTrue(practices.applicability(adopted)[0][1])
+        dropped = repo_with(self, '[[lens]]\nname = "widgets"\nenabled = false\n', files={"requirements.txt": "widgetlib\n"})
+        [(_, applies, why)] = practices.applicability(dropped)
+        self.assertFalse(applies)
+        self.assertIn("do not reach this project", why)
+
+    def test_a_practice_without_markers_applies_everywhere(self):
+        cfg = repo_with(self, shipped=False)
+        files = dict(folder(toml='version = "1"\nreviewed = "x"\n').__self__)
+        practice, _ = practices.load_dir(files.get, "practice-widgets", "factory", "w")
+        self.assertEqual(practices.applicability(cfg, {"widgets": practice})[0][1:], (True, "applies to every project"))
+
+
+class TheDerivedLenses(unittest.TestCase):
+    def names(self, cfg):
+        return [(l.name, l.skill, l.practice, l.enabled) for l in lenses.effective(cfg)]
+
+    def test_an_applicable_practice_is_a_lens_after_the_factorys_and_before_the_projects(self):
+        cfg = repo_with(self, '[[lens]]\nname = "own"\nskill = "own-skill"\n', files={"requirements.txt": "widgetlib\n"})
+        got = self.names(cfg)
+        self.assertEqual([n for n, *_ in got][-2:], ["widgets", "own"])
+        self.assertIn(("widgets", "factory:lens-practice", "widgets", True), got)
+
+    def test_one_that_does_not_apply_is_absent_and_its_entry_is_inert(self):
+        cfg = repo_with(self, '[[lens]]\nname = "widgets"\nwhen = ["x/**"]\n', files={"requirements.txt": "other\n"})
+        self.assertNotIn("widgets", [n for n, *_ in self.names(cfg)])
+        self.assertEqual(lenses.problems(cfg, lambda s: True), [])
+
+    def test_one_the_project_switched_off_is_still_listed_as_skipped(self):
+        cfg = repo_with(self, '[[lens]]\nname = "widgets"\nenabled = false\n', files={"requirements.txt": "widgetlib\n"})
+        self.assertIn(("widgets", "factory:lens-practice", "widgets", False), self.names(cfg))
+        got = lenses.calls_for(cfg, "design", paths=["x.py"], text="widget gadget")
+        self.assertIn("widgets", [s["name"] for s in got["skipped"]])
+
+    def test_an_entry_rescopes_a_practice_but_cannot_swap_its_skill(self):
+        cfg = repo_with(self, '[[lens]]\nname = "widgets"\nwhen = ["only/**"]\nskill = "mine"\n', files={"requirements.txt": "widgetlib\n"})
+        lens = next(l for l in lenses.effective(cfg) if l.name == "widgets")
+        self.assertEqual((lens.skill, lens.when), ("factory:lens-practice", ["only/**"]))
+        self.assertTrue(any("is a practice: it cannot name a `skill`" in p for p in lenses.problems(cfg, lambda s: True)))
+
+    def test_a_design_calls_a_practice_by_a_path_or_by_two_of_its_words(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n"})
+        def called(text, paths):
+            got = lenses.calls_for(cfg, "design", paths=paths, text=text)
+            return [l.get("practice") for l in got["lenses"] if l.get("practice")]
+        self.assertEqual(called("nothing here", ["x.py"]), [])
+        self.assertEqual(called("one widget only", ["x.py"]), [])
+        self.assertEqual(called("a widget and a gadget", ["x.py"]), ["widgets"])
+        self.assertEqual(called("nothing", ["src/widgets/a.py"]), ["widgets"])
+
+
+class TheAddendum(unittest.TestCase):
+    def cfg(self, addendum, **kw):
+        return repo_with(self, files={"requirements.txt": "widgetlib\n", ".factory/practices/widgets.md": addendum, **kw})
+
+    def test_an_addendum_is_shown_under_the_practice_with_its_waivers(self):
+        cfg = self.cfg("Rule owners: `widgets/CLAUDE.md`.\n\nwaive: widgets.named — ids are all we have here\n")
+        found, problems = practices.all_practices(cfg)
+        self.assertEqual(problems, [])
+        text = practices.text_of(found["widgets"])
+        self.assertIn("## In this project", text)
+        self.assertIn("Rule owners", text)
+        self.assertEqual([(w.rule, w.reason) for w in found["widgets"].waivers], [("widgets.named", "ids are all we have here")])
+
+    def test_what_an_addendum_may_not_do(self):
+        cases = {
+            "waive: widgets.gone — x\n": "no longer has",
+            "waive: widgets.bounded — we like it slow\n": "does not let a project waive",
+            "waive: widgets.named\n": "gives no reason",
+            "```py\ncode\n```\n": "no ``` fence",
+            "\n".join(f"line {i}" for i in range(50)): "over the 40",
+            "every widget call has a timeout set on it and a named widget is created by name never by id for sure.\n": "",
+        }
+        for text, said in cases.items():
+            with self.subTest(said=said):
+                problems = practices.all_practices(self.cfg(text))[1]
+                self.assertTrue(any(said in p for p in problems) if said else problems == [], problems)
+
+    def test_a_paragraph_copied_from_the_practice_is_called_out(self):
+        copied = "Because. " * 0 + "Because."
+        extra = "This long paragraph restates the shipped rule about every widget call having a timeout set on it for sure."
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n", ".factory/practices/widgets.md": extra + "\n"})
+        with mock.patch.object(practices, "shipped", lambda: shipped_widgets(extra="\n" + extra + "\n")[0]):
+            cfg = config.load(cfg.root)
+            self.assertTrue(any("word for word" in p for p in practices.all_practices(cfg)[1]))
+        self.assertEqual(copied, "Because.")
+
+    def test_an_addendum_to_nothing_is_a_problem(self):
+        cfg = repo_with(self, files={".factory/practices/ghost.md": "x\n"})
+        self.assertTrue(any("is no practice" in p for p in practices.all_practices(cfg)[1]))
+
+    def test_the_default_branch_is_what_gates_read(self):
+        import subprocess
+        cfg = self.cfg("Rule owners: `a`.\n")
+        git = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], cwd=cfg.root, check=True)
+        subprocess.run([*git, "add", "-A"], cwd=cfg.root, check=True)
+        subprocess.run([*git, "commit", "-qm", "base"], cwd=cfg.root, check=True)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=cfg.root, check=True)
+        (cfg.root / ".factory/practices/widgets.md").write_text("waive: widgets.named — a branch weakened it\n")
+        found, _ = practices.all_practices(config.load(cfg.root))
+        self.assertEqual(found["widgets"].waivers, [])
+
+
+class WhatTheReviewerIsTold(unittest.TestCase):
+    def shown(self, addendum):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n", ".factory/practices/widgets.md": addendum})
+        return practices.text_of(practices.all_practices(cfg)[0]["widgets"])
+
+    def test_only_a_valid_waiver_is_a_standing_waiver(self):
+        text = self.shown("waive: widgets.named \u2014 ids are all we have\nwaive: widgets.bounded \u2014 slow is fine\nwaive: widgets.gone \u2014 x\n")
+        self.assertIn("- widgets.named: waived, because ids are all we have", text)
+        self.assertNotIn("widgets.bounded: waived", text)  # fixed: cannot be waived
+        self.assertNotIn("widgets.gone: waived", text)
+        self.assertNotIn("slow is fine", text)  # the raw line is not shown either
+
+    def test_a_waiver_that_does_not_parse_is_a_problem_not_silence(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n", ".factory/practices/widgets.md": "waive: widgets.named, widgets.bounded \u2014 x\n"})
+        self.assertTrue(any("is not a waiver" in p for p in practices.all_practices(cfg)[1]))
+        cfg = repo_with(self, files={".factory/practices/widgets.md": "- waive: widgets.named \u2014 a bullet is fine\n"})
+        self.assertEqual(practices.all_practices(cfg)[0]["widgets"].waivers[0].rule, "widgets.named")
+
+    def test_a_copied_line_of_the_digest_is_called_out(self):
+        cfg = repo_with(self, files={".factory/practices/widgets.md": "- widgets.named: a widget is created by name, never by id.\n"})
+        self.assertTrue(any("word for word" in p for p in practices.all_practices(cfg)[1]))
+
+
+class HostileManifests(unittest.TestCase):
+    def test_a_broken_manifest_gives_nothing_and_never_raises(self):
+        files = {"package.json": "[]", "a/package.json": "null", "Cargo.toml": "dependencies = 1\n",
+                 "pyproject.toml": '[project]\ndependencies = "x"\n', "Pipfile": "[[[", "go.mod": "\x00\xff", "Gemfile": "gem",
+                 "requirements.txt": "httpx\nhttpcore>=1\n"}
+        cfg = repo_with(self, files=files, shipped=False)
+        deps = practices.Repo(cfg).deps()
+        self.assertEqual(deps["npm"], set())
+        self.assertIn("httpx", deps["pip"])
+        self.assertNotIn("x", deps["pip"])
+
+    def test_more_manifests_are_read(self):
+        for files, marker in (({"requirements/base.txt": "widgetlib\n"}, "dep:pip:widgetlib"),
+                              ({"requirements.in": "widgetlib\n"}, "dep:pip:widgetlib"),
+                              ({"Pipfile": "[packages]\nwidgetlib = \"*\"\n"}, "dep:pip:widgetlib"),
+                              ({"pyproject.toml": "[tool.poetry.dev-dependencies]\nwidgetlib = \"1\"\n"}, "dep:pip:widgetlib"),
+                              ({"Cargo.toml": "[target.'cfg(unix)'.dependencies]\nwidget = \"1\"\n"}, "dep:cargo:widget")):
+            with self.subTest(marker=marker, files=list(files)):
+                cfg = repo_with(self, files=files, shipped=False)
+                self.assertTrue(practices.marker_hit(practices.Repo(cfg), marker))
+
+    def test_a_content_marker_reads_the_files_it_names_not_the_first_five_thousand(self):
+        files = {f"a{i:05d}.txt": "x" for i in range(40)}
+        files["z/target.conf"] = "use widget"
+        cfg = repo_with(self, files=files, shipped=False)
+        self.assertTrue(practices.marker_hit(practices.Repo(cfg), "content:**/*.conf:use widget"))
+
+
+class TheWorkInHand(unittest.TestCase):
+    def test_changed_sees_what_is_not_committed_yet(self):
+        import subprocess
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n", "README": "x\n"})
+        git = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], cwd=cfg.root, check=True)
+        subprocess.run([*git, "add", "-A"], cwd=cfg.root, check=True)
+        subprocess.run([*git, "commit", "-qm", "base"], cwd=cfg.root, check=True)
+        (cfg.root / "src/widgets").mkdir(parents=True)
+        (cfg.root / "src/widgets/new.py").write_text("create(id=1)\n")
+        paths, added = lenses.diff(cfg.root, "main", work_tree=True)
+        self.assertIn("src/widgets/new.py", paths)
+        self.assertIn("create(id=1)", added)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            practices.main(["--applicable", "--changed", "--base", "main", "--digest"], cfg)
+        self.assertIn("widgets.bounded", out.getvalue())
+
+
+class TheProjectsOwnPractice(unittest.TestCase):
+    def test_a_folder_is_a_practice_of_its_own(self):
+        files = {rel: body for rel, body in dict(folder("wealth", digest="- wealth.sum: totals add up.\n", toml='version = "1"\nreviewed = "x"\n').__self__).items()}
+        files["SKILL.md"] = files["SKILL.md"].replace("practice-wealth", "wealth")
+        cfg = repo_with(self, files={f".factory/practices/wealth/{rel}": body for rel, body in files.items()})
+        found, problems = practices.all_practices(cfg)
+        self.assertEqual(problems, [])
+        self.assertEqual(found["wealth"].source, "project")
+        self.assertIn("wealth", [l.name for l in lenses.effective(cfg)])
+
+    def test_a_folder_named_like_a_factory_practice_is_refused(self):
+        files = dict(folder().__self__)
+        files["SKILL.md"] = files["SKILL.md"].replace("practice-widgets", "widgets")
+        cfg = repo_with(self, files={f".factory/practices/widgets/{rel}": body for rel, body in files.items()})
+        self.assertTrue(any("is a factory practice" in p for p in practices.all_practices(cfg)[1]))
+
+
+class TheCommand(unittest.TestCase):
+    def run_cmd(self, cfg, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = practices.main(list(argv), cfg)
+        return code, out.getvalue()
+
+    def test_list_show_digest_and_applicable(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n"})
+        code, text = self.run_cmd(cfg)
+        self.assertEqual(code, 0)
+        self.assertIn("applies   widgets v1.0 (factory)", text)
+        self.assertIn("## Design checks", self.run_cmd(cfg, "show", "widgets")[1])
+        digest = self.run_cmd(cfg, "show", "widgets", "--digest")[1]
+        self.assertIn("- widgets.bounded: every widget call has a timeout.", digest)
+        self.assertNotIn("Design checks", digest)
+        self.assertIn("widgets.named", self.run_cmd(cfg, "--applicable", "--digest")[1])
+        self.assertEqual(self.run_cmd(cfg, "show", "nope")[0], 1)
+        self.assertEqual(self.run_cmd(cfg, "show", "--digest", "widgets")[0], 0)  # options may come anywhere
+        self.assertEqual(self.run_cmd(cfg, "foo")[0], 1)
+        self.assertEqual(self.run_cmd(cfg, "--applicable", "--design", "/no/such.md")[0], 1)
+
+    def test_applicable_to_a_design_follows_the_lens_triggers(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n"})
+        design = cfg.root / "d.md"
+        design.write_text("nothing relevant, in `x.py`\n")
+        self.assertIn("no practice applies", self.run_cmd(cfg, "--applicable", "--design", str(design))[1])
+        design.write_text("a widget and a gadget, in `x.py`\n")
+        self.assertIn("widgets.bounded", self.run_cmd(cfg, "--applicable", "--design", str(design), "--digest")[1])
+
+
+class ShippedPractices(unittest.TestCase):
+    def test_every_shipped_practice_is_sound_and_names_no_consumer(self):
+        found = practices.shipped()  # raises on any problem
+        self.assertTrue(found)
+        for name, practice in found.items():
+            with self.subTest(practice=name):
+                self.assertLessEqual(practice.lines, practices.MAX_LINES)
+                self.assertLessEqual(len(practice.digest), practices.MAX_DIGEST)
+                folder_ = practices.SKILLS_DIR / f"{practices.PREFIX}{name}"
+                text = "\n".join(p.read_text() for p in folder_.rglob("*") if p.is_file()).lower()
+                self.assertNotIn("familyoffice", text)
+                self.assertNotIn("family office", text)
+
+    def test_every_rule_has_a_check_that_names_it(self):
+        for name, practice in practices.shipped().items():
+            checks = (practices.SKILLS_DIR / f"{practices.PREFIX}{name}" / "references" / "checks.md").read_text()
+            for rule, _ in practice.digest:
+                with self.subTest(rule=rule):
+                    short = rule.split(".", 1)[1]
+                    self.assertTrue(rule in checks or f"`{short}`" in checks or f"`{short}" in checks or f"{name}.{short}" in checks,
+                                    f"{rule} has no design check or sign in a diff that names it")
+
+    def test_a_listed_description_says_when_and_is_third_person_and_short(self):
+        for name, practice in practices.shipped().items():
+            with self.subTest(practice=name):
+                self.assertLessEqual(len(practice.description), practices.MAX_LISTED)
+                self.assertIn("Use ", practice.description)
+
+    def test_the_description_rules_are_enforced(self):
+        for desc, said in (("Rules for widgets.", "Use when"), ("You should use widgets. Use when changing them.", "third person"),
+                           ("Use when " + "x" * 300, "at most 300")):
+            problems = practices.load_dir(folder(description=desc), "practice-widgets", "factory", "w")[1]
+            self.assertTrue(any(said in p for p in problems), (desc[:30], problems))
+
+    def test_every_fixture_names_a_rule_the_practice_has(self):
+        for name, practice in practices.shipped().items():
+            with self.subTest(practice=name):
+                fixture = practices.SKILLS_DIR / f"{practices.PREFIX}{name}" / "references" / "fixture.md"
+                self.assertTrue(fixture.is_file(), f"{name} has no references/fixture.md")
+                ids = {r for r, _ in practice.digest}
+                self.assertTrue(any(i in fixture.read_text() for i in ids), f"{fixture} names none of the practice's rule ids")
+
+
+if __name__ == "__main__":
+    unittest.main()

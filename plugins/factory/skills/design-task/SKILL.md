@@ -45,6 +45,11 @@ Design the clean solution as if starting fresh, within the repo's rules:
   Where the repo keeps live data, a change to stored data ships with the migration its own rules require.
 - Run `factory rules engineering` and design to each rule: the generic base and its contract tests before the first
   implementation, each layer to its duty, every change of state a workflow run. Do not restate them in the design.
+- Run `factory practices --applicable --digest`: the best practice for each technology this repo uses (workflows, data layer,
+  an LLM path, a UI, tests), one rule per line with its id, plus the project's own rules under "In this project". Design to
+  them; read `factory practices show NAME` for the rule you are acting on. Do not restate them in the design; cite a rule
+  by its id where the design depends on it. After a first draft, `factory practices --applicable --design FILE --digest`
+  names those the design touches.
 - Read the reviewers that will judge the design, so you design to what they check: `factory lenses --design FILE`
   lists them (after you have a first draft; before then, assume the architect lens always applies).
 

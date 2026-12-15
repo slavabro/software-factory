@@ -1,0 +1,8 @@
+markers = ["dep:npm:react", "dep:npm:next", "dep:npm:vue", "dep:npm:svelte", "dep:npm:@angular/core", "dep:npm:solid-js"]
+mode = "both"
+when = ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/components/**", "**/pages/**"]
+when_text = ['\bcomponent', '\b(?:responsive|breakpoint|phone|mobile)\b', '\b(?:formatter|design tokens?|design system)\b', '\buse[A-Z]\w+ hook\b|\bdata hook']
+when_added = ['#[0-9a-fA-F]{6}', 'toFixed\(', 'Intl\.NumberFormat']
+version = "1.0"
+reviewed = "2026-12-15"
+fixed = []

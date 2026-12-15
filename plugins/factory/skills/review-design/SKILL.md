@@ -57,6 +57,8 @@ it.
    > `<guidance path>`>. Earlier lenses (`<names>`) already
    > changed the file: judge what is there now. Return your findings in the skill's output format.
 
+   A lens entry with a `practice` is a practice lens: say "for the practice `<practice>`" after the skill's name.
+
    `factory lenses --design FILE --json` gives each lens a `guidance` path ('' when none). When it is not empty, put
    the bracketed part in the prompt: a project's own lens skill does not read guidance itself. The stage's own
    guidance (`review-design.md`) is yours to apply, not the lens's.

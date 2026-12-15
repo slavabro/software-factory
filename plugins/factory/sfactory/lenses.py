@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
+from . import practices as practices_mod
 from .config import Lens, glob_match
 
 SHIPPED = Path(__file__).resolve().parents[1] / "sdlc" / "lenses.toml"
@@ -53,30 +54,43 @@ def shipped() -> list[dict[str, Any]]:
 
 
 def effective(cfg: config_mod.Config) -> list[Lens]:
-    """The lenses that apply to the project: the factory's in order, each updated by the project's table of its name, then
-    the project's own; disabled ones are kept (a card shows them) and skipped by `calls_for`."""
+    """The lenses that apply to the project: the factory's in order, then one per applicable practice (docs/designs/practice-rules.md),
+    each updated by the project's table of its name, then the project's own; disabled ones are kept (a card shows them) and skipped
+    by `calls_for`. An entry naming a practice sets only its `enabled`, `mode` and triggers; one naming a practice that does not
+    apply here is inert."""
     tables = shipped()
+    known, derived = practices_mod.lens_tables(cfg)
+    tables += derived
     for own in cfg.lenses:
         for table in tables:
             if table["name"] == own["name"]:
-                table.update(own)
+                table.update({k: v for k, v in own.items() if not table.get("practice") or k in PRACTICE_KEYS})
                 break
         else:
-            tables.append(dict(own))
+            if own["name"] not in known:
+                tables.append(dict(own))
     return [Lens(**table) for table in tables]
 
 
+PRACTICE_KEYS = ("name", "mode", "when", "when_text", "when_added", "enabled")
+
+
 def problems(cfg: config_mod.Config, skill_exists: Callable[[str], bool]) -> list[str]:
-    """What `factory sdlc check` reports about the project's lenses: a new one names a skill, and every skill exists."""
+    """What `factory sdlc check` reports about the project's lenses: a new one names a skill, and every skill exists; an entry that
+    names a practice does not change its skill."""
     found = []
-    shipped_names = {t["name"] for t in shipped()}
+    known = {t["name"] for t in shipped()} | practices_mod.all_practices(cfg)[0].keys()
+    practice_names = practices_mod.all_practices(cfg)[0].keys()
     for own in cfg.lenses:
-        if own["name"] not in shipped_names and not own.get("skill"):
+        if own["name"] not in known and not own.get("skill"):
             found.append(f"[[lens]] `{own['name']}` is new here, so it names the `skill` it runs")
+        if own["name"] in practice_names and own.get("skill"):
+            found.append(f"[[lens]] `{own['name']}` is a practice: it cannot name a `skill` (it is reviewed by `factory:lens-practice`); "
+                         "to write your own, disable it and use another name")
     for lens in effective(cfg):
         if lens.enabled and lens.skill and not skill_exists(lens.skill):
             found.append(f"[[lens]] `{lens.name}`: skill `{lens.skill}` not found")
-    return found
+    return found + practices_mod.problems(cfg)
 
 
 def _says(lens: Lens, hits: list[str]) -> str:
@@ -96,7 +110,7 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
             continue  # another mode's lens: not a skip, not this review's concern
         if not (lens.when or lens.when_text or lens.when_added):
             called.append({"name": lens.name, "skill": lens.skill, "mode": lens.mode, "why": "reviews every change",
-                           "guidance": guidance(lens.skill)})
+                           "guidance": guidance(lens.skill), **({"practice": lens.practice} if lens.practice else {})})
             continue
         hits: list[str] = []
         unknown: list[str] = []
@@ -105,18 +119,18 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
         words, lines = mode == "design", mode == "code"
         if not (lens.when or (lens.when_text and words) or (lens.when_added and lines)):
             called.append({"name": lens.name, "skill": lens.skill, "mode": lens.mode, "why": "reviews every change",
-                           "guidance": guidance(lens.skill)})
+                           "guidance": guidance(lens.skill), **({"practice": lens.practice} if lens.practice else {})})
             continue
         if lens.when:
             # a diff that changed nothing is known; a design that names no path tells nothing about what it touches
-            if paths is None or (mode == "design" and not paths):
+            if paths is None or (mode == "design" and not paths and not (lens.practice and lens.when_text)):
                 unknown.append("no paths are known to match it against")
             elif found := matching(lens.when, paths):
                 hits.append("covers " + ", ".join(found[:3]) + (f" and {len(found) - 3} more" if len(found) > 3 else ""))
         if lens.when_text and words:
             if text is None:
                 unknown.append("the design's words are not known")
-            elif any(re.search(rx, text, re.I) for rx in lens.when_text):
+            elif sum(bool(re.search(rx, text, re.I)) for rx in lens.when_text) >= (2 if lens.practice and len(lens.when_text) > 1 else 1):
                 hits.append("the design's words call for it")
         if lens.when_added and lines:
             if added is None:
@@ -125,11 +139,11 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
                 hits.append("an added line calls for it")
         if hits:
             called.append({"name": lens.name, "skill": lens.skill, "mode": lens.mode, "why": _says(lens, hits),
-                           "guidance": guidance(lens.skill)})
+                           "guidance": guidance(lens.skill), **({"practice": lens.practice} if lens.practice else {})})
         elif unknown:
             complete = False
             called.append({"name": lens.name, "skill": lens.skill, "mode": lens.mode,
-                           "why": "runs because it cannot be ruled out: " + "; ".join(unknown), "guidance": guidance(lens.skill)})
+                           "why": "runs because it cannot be ruled out: " + "; ".join(unknown), "guidance": guidance(lens.skill), **({"practice": lens.practice} if lens.practice else {})})
         else:
             skipped.append({"name": lens.name, "skill": lens.skill, "why": "nothing it covers is in this change"})
     return {"mode": mode, "complete": complete, "lenses": called, "skipped": skipped}
@@ -154,10 +168,30 @@ def added_lines(patch: str) -> list[str]:
     return lines
 
 
-def diff(root: Path, base: str) -> tuple[list[str], list[str]] | None:
+def diff(root: Path, base: str, work_tree: bool = False) -> tuple[list[str], list[str]] | None:
     """(changed paths, added lines) of the branch against `base` (the remote's copy first), or None when git cannot tell.
-    Paths are NUL-separated and renames are listed as a delete and an add, so a path with a space or a moved file is not lost."""
+    Paths are NUL-separated and renames are listed as a delete and an add, so a path with a space or a moved file is not lost.
+    `work_tree`: also what is not committed yet (edits and new files), for a builder asking what applies to the work in hand."""
     for ref in (f"origin/{base}", base):
+        if work_tree:
+            start = _git(root, "merge-base", ref, "HEAD")
+            if start is None:
+                continue
+            start = start.strip()
+            names = _git(root, "diff", "--name-only", "-z", "--no-renames", start)
+            patch = _git(root, "diff", "-U0", "--no-renames", start)
+            fresh = _git(root, "ls-files", "-z", "--others", "--exclude-standard")
+            if names is None or patch is None or fresh is None:
+                continue
+            paths = [p for p in names.split("\0") if p]
+            added = added_lines(patch)
+            for rel in (p for p in fresh.split("\0") if p):
+                paths.append(rel)
+                try:
+                    added += (root / rel).read_text(errors="replace").splitlines()[:5000]
+                except OSError:
+                    pass
+            return paths, added
         names = _git(root, "diff", "--name-only", "-z", "--no-renames", f"{ref}...HEAD")
         patch = _git(root, "diff", "-U0", "--no-renames", f"{ref}...HEAD")
         if names is not None and patch is not None:

@@ -1,0 +1,16 @@
+markers = [
+  "dep:pip:sqlalchemy", "dep:pip:django", "dep:pip:sqlmodel",
+  "dep:npm:prisma", "dep:npm:@prisma/client", "dep:npm:typeorm",
+  "dep:gem:activerecord", "dep:gem:rails",
+  "dep:go:gorm.io/gorm",
+  "dep:cargo:diesel", "dep:cargo:sqlx", "dep:cargo:sea-orm",
+  "dep:pip:alembic", "dep:pip:peewee", "dep:npm:drizzle-orm", "dep:npm:knex", "dep:npm:sequelize",
+  "dep:go:github.com/jackc/pgx",
+]
+mode = "both"
+when = ["**/migrations/**", "**/models/**", "**/repositories/**", "**/db/**", "**/database/**", "**/store/**"]
+when_text = ['(?i)\b(ORM|SQLAlchemy|foreign key|N\+1|database migrations?|schema migrations?|db transactions?|database transactions?)\b', '(?i)\b(database (table|schema|column)|DB session|repository layer|data access)\b']
+when_added = ["session\\.(delete|execute|commit)", "ALTER TABLE", "DROP (TABLE|COLUMN)", "\\b(SELECT|INSERT INTO|UPDATE|DELETE FROM)\\b.*\\b(FROM|SET|VALUES|WHERE)\\b"]
+version = "1.0"
+reviewed = "2026-12-15"
+fixed = ["data-layer.migration-no-data-loss"]

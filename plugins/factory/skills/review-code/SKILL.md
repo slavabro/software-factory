@@ -69,9 +69,9 @@ ancestor of one. A lens reads its own skill for the rest.
 
 Launch the chosen lenses in the listed order with the subagent tool, each a general-purpose subagent. **Never a fork**:
 a fork inherits this conversation. Independent lenses may be launched in one message. Each prompt is self-contained and
-says nothing about why the change was made beyond the commit messages. Fill the `<...>` values:
+says nothing about why the change was made beyond the commit messages. Fill the `<...>` values (`<practice>` only for a lens whose entry has a `practice`):
 
-> You are a reviewer of a pull request you did not write. Follow the skill `<lens skill>` in mode `code`; the input is
+> You are a reviewer of a pull request you did not write. Follow the skill `<lens skill>`<, for the practice `<practice>`,> in mode `code`; the input is
 > the diff against `<base branch>`, saved in `<OUT>/diff.patch`, with the changed files in `<OUT>/files.txt` and the
 > commit messages in `<OUT>/log.txt`. Read the diff in full (a very large one file by file) and any repo file you need.
 > Read these project rules: `<CLAUDE.md list>`<, and the project's guidance: `<guidance text or file>`>. <First read
