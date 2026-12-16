@@ -83,8 +83,8 @@ class FactoryLayer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = sdlc.load(config.load(Path(tmp)))
             events = set(project.catalog.events)
-            for tid, path in sdlc.starters().items():
-                data = json.loads(path.read_text())
+            for tid in sdlc.starters():
+                data = sdlc.shipped(tid)  # a variant of the main flow is a patch: judged whole
                 found = sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks))
                 # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo
                 self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x], [], tid)
@@ -95,6 +95,46 @@ class FactoryLayer(unittest.TestCase):
             (Path(tmp) / "catalog.toml").write_text(text)
             with self.assertRaisesRegex(sdlc.SdlcError, "autonomy: not a script setting"):
                 sdlc.load_catalog(Path(tmp))
+
+
+class StagesUnderAPatch(unittest.TestCase):
+    BASE = {"steps": [{"id": "a", "block": "x", "stage": "Design"}, {"id": "b", "block": "x"},
+                      {"id": "c", "block": "x", "stage": "Build"}, {"id": "d", "block": "x", "stage": "Land"},
+                      {"id": "e", "block": "x"}]}
+
+    def stages(self, **patch) -> list:
+        got, problems = sdlc.apply_patch(self.BASE, {"patch": patch}, "p")
+        self.assertEqual(problems, [])
+        return sdlc.stages(got["steps"])
+
+    def test_skipping_the_step_that_starts_a_stage_keeps_the_stage(self):
+        self.assertEqual(self.stages(skip=["d"]), [("Design", ["a", "b"]), ("Build", ["c"]), ("Land", ["e"])])
+        self.assertEqual(self.stages(skip=["c"]), [("Design", ["a", "b"]), ("Land", ["d", "e"])])
+
+    def test_a_new_stage_inside_one_takes_the_rest_of_it(self):
+        got = self.stages(insert=[{"after": "d", "step": {"id": "q", "block": "x", "stage": "QA"}}])
+        self.assertEqual(got, [("Design", ["a", "b"]), ("Build", ["c"]), ("Land", ["d"]), ("QA", ["q", "e"])])
+
+    def test_a_renamed_stage_is_renamed_for_what_follows_even_past_a_skip(self):
+        self.assertEqual(self.stages(set={"d": {"stage": "Ship"}}, skip=["d"])[-1], ("Land", ["e"]))  # gone with it
+        self.assertEqual(self.stages(set={"d": {"stage": "Ship"}})[-1], ("Ship", ["d", "e"]))
+
+    def test_every_edit_of_the_stages_round_trips_as_a_patch(self):
+        def flow(*pairs):
+            return {"steps": [{"id": i, "block": "x", **({"stage": s} if s else {})} for i, s in pairs]}
+
+        for name, changed in {
+            "merge": flow(("a", "Design"), ("b", ""), ("c", ""), ("d", "Land"), ("e", "")),
+            "split": flow(("a", "Design"), ("b", "Plan"), ("c", "Build"), ("d", "Land"), ("e", "")),
+            "rename": flow(("a", "Think"), ("b", ""), ("c", "Build"), ("d", "Land"), ("e", "")),
+            "remove a start": flow(("a", "Design"), ("b", ""), ("d", "Land"), ("e", "")),
+            "merge then remove": flow(("a", "Design"), ("b", ""), ("d", "Land"), ("e", "")),
+            "remove, staying in the stage before": flow(("a", "Design"), ("b", ""), ("c", "Build"), ("e", "")),
+        }.items():
+            with self.subTest(name):
+                made = sdlc.diff_to_patch(self.BASE, changed)
+                again, problems = sdlc.apply_patch(self.BASE, made, "p")
+                self.assertEqual((again, problems), (changed, []))
 
 
 class Cron(unittest.TestCase):

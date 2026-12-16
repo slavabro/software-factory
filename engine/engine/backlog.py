@@ -82,7 +82,7 @@ def _board_of(project: Any, project_id: str, filters: Any) -> BoardView:
         can = frozenset()
     return BoardView(board=built, settings=task_settings, bindings=bindings,
                      actions=dict(project.catalog.actions),
-                     default_flow=str(project.catalog.actions.get("task.start", {}).get("flow", "review")), can=can)
+                     default_flow=str(project.catalog.actions.get("task.start", {}).get("flow", "")), can=can)
 
 
 def runnable(view: BoardView, card: Any) -> list[tuple[Any, bool]]:
@@ -133,7 +133,7 @@ def settings_view(settings: EngineSettings, project_id: str) -> SettingsView:
     with flow_acts.merged(ref) as project:
         cfg = project.cfg
         path = f"{cfg.sdlc.dir}/{tasks_settings.FILE}"
-        start = str(project.catalog.actions.get("task.start", {}).get("flow", "review"))
+        start = str(project.catalog.actions.get("task.start", {}).get("flow", ""))
         try:
             ts = tasks_settings.load(cfg)
             bindings = factory_bindings.load(cfg)

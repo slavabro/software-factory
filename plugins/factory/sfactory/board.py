@@ -124,8 +124,7 @@ class RunMark:
 class Column:
     id: str
     name: str
-    group: str = ""  # the flow a stage column belongs to
-    flow: str = ""
+    stage: bool = False  # a stage of the flows: a card gets there by a run only
     count: int = 0  # cards shown
     total: int = 0  # cards before the done window (Done and Dropped)
 
@@ -206,12 +205,34 @@ def flow_info(pid: str, process: Mapping[str, Any], blocks: Mapping[str, Any], f
 def runnable(settings: TaskSettings, bindings: Bindings, flows: Mapping[str, FlowInfo], kind: str,
              default: str) -> list[tuple[FlowInfo, bool]]:
     """The flows a task of this kind can run (Run ▸): its kind's `task.start` flow first (True), then every other
-    flow that takes such a task, by department then name."""
-    bound = bindings.flow("task.start", kind, default)
+    flow that takes such a task, by department then name. With none bound, none is marked: Start offers no other in
+    its place."""
+    bound, _ = bindings_mod.resolve(bindings, "task.start", kind, {"flow": default})
     out = [(flows[bound], True)] if bound in flows else []
     others = sorted((f for f in flows.values() if f.id != bound and targets.takes(f.process, targets.TASK.key, kind)),
                     key=lambda f: (f.department or "~", f.name.lower()))
     return out + [(f, False) for f in others]
+
+
+def merged_stages(sequences: Iterable[Iterable[str]]) -> list[str]:
+    """Every stage name once, keeping the first sequence's order: a later one's new stage goes after the stage that
+    precedes it there, else before the next one already placed, else at the end."""
+    out: list[str] = []
+    for names in sequences:
+        order = list(names)
+        for i, name in enumerate(order):
+            if name in out:
+                continue
+            before = next((n for n in reversed(order[:i]) if n in out), None)
+            after = next((n for n in order[i + 1:] if n in out), None)
+            at = out.index(before) + 1 if before is not None else out.index(after) if after is not None else len(out)
+            out.insert(at, name)
+    return out
+
+
+def stage_column(name: str) -> str:
+    """The board's column of a stage, whichever flow the card is in."""
+    return f"stage:{name}"
 
 
 def _ts(value: str) -> dt.datetime | None:
@@ -254,7 +275,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
     kinds = {k.id: k for k in settings.kinds}
 
     # the flows a task can be started in, each with its stages, in the kinds' order; then any a run is in
-    started_in: list[str] = []
+    started_in: list[str] = [default_flow] if default_flow in flows else []
     for kind in [*settings.kind_ids, ""]:
         flow = bindings.flow("task.start", kind, default_flow)
         if flow in flows and flow not in started_in:
@@ -279,9 +300,8 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                        result=run.result or "", started=run.started, ended=run.ended or "")
 
     columns = [Column("open", "Open"), Column("progress", "In progress, no flow")]
-    for pid in started_in:
-        info = flows[pid]
-        columns += [Column(f"flow:{pid}:{i}", name, group=info.name, flow=pid) for i, (name, _) in enumerate(info.stages)]
+    columns += [Column(stage_column(name), name, stage=True)
+                for name in merged_stages([name for name, _ in flows[pid].stages] for pid in started_in)]
     columns += [Column("done", "Done"), Column("dropped", "Dropped"), Column("unmapped", "Unmapped")]
     where = {c.id: c for c in columns}
 
@@ -290,7 +310,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
             return "unmapped"
         if run is not None and run.flow in started_in:
             info = flows[run.flow]
-            return f"flow:{run.flow}:{info.stage_of(run.step)}"
+            return stage_column(info.stages[info.stage_of(run.step)][0])
         return {"open": "open", "in_progress": "progress", "done": "done", "dropped": "dropped"}[task.status]
 
     order = bucket_order(settings, buckets, tasks)
@@ -401,7 +421,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
         "bucket": [(b or "-", b or NO_BUCKET) for b in order],
         "priority": [(p, p) for p in PRIORITIES],
         "size": [(s, s) for s in SIZES],
-        "column": [(c.id, f"{c.group} · {c.name}" if c.group else c.name) for c in columns],
+        "column": [(c.id, c.name) for c in columns],
         "lanes": [(lane, lane.capitalize() if lane != "none" else "None") for lane in LANES],
     }
     problems = []
@@ -478,7 +498,7 @@ def board_json(b: Board) -> dict[str, Any]:
         "project": b.project, "source": b.source, "link": b.link, "total": b.total, "counts": b.counts,
         "read_at": feed.read_at if feed else "", "read_error": feed.error if feed else "",
         "filters": b.filters.query(), "problems": b.problems,
-        "columns": [{"id": c.id, "name": c.name, "flow": c.flow, "group": c.group, "count": c.count,
+        "columns": [{"id": c.id, "name": c.name, "stage": c.stage, "count": c.count,
                      "total": c.total} for c in b.columns],
         "lanes": [{"id": lane.id, "name": lane.name, "note": lane.note, "count": lane.count,
                    "cards": {col: [c.task.key for c in cs] for col, cs in lane.cards.items() if cs}} for lane in b.lanes],

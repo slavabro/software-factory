@@ -4,7 +4,7 @@ every one not named. An action, or a value, not named runs the catalog's default
 
     [task.start]
     feature = "feature-delivery"
-    "*" = "decide"
+    "*" = "quality-fix"
 
     [env.restart]                   # an action on an environment: by its name
     production = "careful-restart"
@@ -63,17 +63,20 @@ def resolve(bindings: Bindings, action: str, value: str, spec: Mapping[str, Any]
 
 def department_table_problems(actions: Mapping[str, Mapping[str, Any]], processes: Mapping[str, Mapping[str, Any]],
                               departments: Iterable[str]) -> list[str]:
-    """What is wrong with the catalog's department tables (`by_department`, `unbound_departments`): the contract that
-    makes a new department or flow impossible to forget. Every org department is bound in or declared unbound for each
-    action that has a table; every bound key is a department; every bound flow is the factory's, runs in the engine,
-    takes the action's target and names that department."""
+    """What is wrong with the catalog's department tables (`by_department`): the contract that keeps one main flow per
+    action. A table has a default `flow` for every department it does not name; every key is a department; every flow
+    in it is the factory's, a variant of the default (`extends`), runs in the engine and takes the action's target.
+    `processes`: the factory's flows as their files are."""
     found = []
     known = set(departments)
     for action, spec in actions.items():
-        table, unbound = spec.get("by_department"), spec.get("unbound_departments", {})
+        table = spec.get("by_department")
         if table is None:
             continue
         where = f"[actions.\"{action}\"]"
+        main = str(spec.get("flow", ""))
+        if main not in processes:
+            found.append(f"{where}: a table needs a default `flow` that is one of the factory's")
         for dept, flow in table.items():
             if dept not in known:
                 found.append(f"{where} by_department: `{dept}` is not a department of the org")
@@ -81,24 +84,14 @@ def department_table_problems(actions: Mapping[str, Mapping[str, Any]], processe
             if process is None:
                 found.append(f"{where} by_department: {dept} runs `{flow}`, which is not one of the factory's flows")
                 continue
-            if "engine" not in process.get("runs_in", []):
+            if str(process.get("extends", "")).removeprefix("factory:") != main:
+                found.append(f"{where} by_department: flow `{flow}` is not a variant of `{main}` (it `extends` it)")
+            whole = {**processes.get(main, {}), **process}  # a patch says only what differs from its base
+            if "engine" not in whole.get("runs_in", []):
                 found.append(f"{where} by_department: flow `{flow}` doesn't run in the engine (runs_in)")
-            if not targets.takes(process, spec.get("on", ""), ""):
+            if not targets.takes(whole, spec.get("on", ""), ""):
                 found.append(f"{where} by_department: flow `{flow}` doesn't take a {spec.get('on', '')}")
-            if process.get("department") != dept:
-                found.append(f"{where} by_department: flow `{flow}` is the {process.get('department') or 'no'} "
-                             f"department's, not {dept}'s")
-        for dept in unbound:
-            if dept not in known:
-                found.append(f"{where} unbound_departments: `{dept}` is not a department of the org")
-            if dept in table:
-                found.append(f"{where}: `{dept}` is both bound and declared unbound")
-        found += [f"{where}: department `{d}` has no flow and is not declared in unbound_departments"
-                  for d in sorted(known - set(table) - set(unbound) - NO_FLOW_DEPARTMENTS)]
     return found
-
-
-NO_FLOW_DEPARTMENTS = frozenset({"direct"})  # the principal's own sessions: nothing to start
 
 
 def parse(text: str, where: str) -> Bindings:
@@ -184,8 +177,7 @@ def problems(cfg: Config, project: "Project") -> list[str]:
                 found.append(f"{where}: `{value}` is not one of its {target.filter} ({', '.join(values) or 'none'})")
             process = project.processes.get(flow)
             if process is None:
-                now = f" (the factory's is now `{RENAMED[flow]}`)" if flow in RENAMED else ""
-                found.append(f"{where}: {value} runs flow `{flow}`, which isn't one of the project's{now}")
+                found.append(f"{where}: {value} runs flow `{flow}`, which isn't one of the project's")
                 continue
             if "engine" not in process.get("runs_in", []):
                 found.append(f"{where}: flow `{flow}` doesn't run in the engine (runs_in)")
@@ -194,31 +186,4 @@ def problems(cfg: Config, project: "Project") -> list[str]:
                 found.append(f"{where}: flow `{flow}` doesn't take "
                              f"{target.label if value == ANY else f'{value} ({target.label})'} "
                              f'(a manual trigger: {{"manual": true{on}}})')
-    found += _unbound_kinds(cfg, bindings, actions)
-    return found
-
-
-RENAMED = {"review": "decide"}  # a factory flow's old id, for the error a project's binding of it gets
-
-
-def _unbound_kinds(cfg: Config, bindings: Bindings, actions: Mapping[str, Mapping[str, Any]]) -> list[str]:
-    """A task kind whose department the catalog neither binds nor declares unbound, and the project does not bind: it
-    would resolve to no flow with no word said about it. A department declared unbound is a known gap (its follow-up
-    task is named); Start says so when it is tried."""
-    from .tasks import settings as tasks_settings
-
-    try:
-        kinds = tasks_settings.load(cfg)
-    except tasks_settings.SettingsError:
-        return []
-    found = []
-    for action, spec in actions.items():
-        table = spec.get("by_department")
-        if table is None or kinds is None or spec.get("flow"):
-            continue
-        for kind in kinds.kinds:
-            known = kind.department in table or kind.department in spec.get("unbound_departments", {})
-            if not known and not resolve(bindings, action, kind.id, spec)[0]:
-                found.append(f"{bindings.path or FILE}: [{action}] kind `{kind.id}` (department {kind.department}) "
-                             "has no flow and its department is neither bound nor declared unbound in the catalog")
     return found

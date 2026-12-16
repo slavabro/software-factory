@@ -27,7 +27,7 @@ set of columns derived from the flows.
 | 12 | `.factory/actions.toml` | Create | This repo: `decision` runs `design-to-main` |
 | 13 | `tests/test_bindings.py`, `tests/test_backlog.py`, `tests/test_sdlc.py` | Modify | Below |
 | 14 | `engine/tests/test_backlog_engine.py` | Modify | Below |
-| 15 | `docs/factory-sdlc.md`, `docs/designs/backlog.md`, `docs/BACKLOG.md` | Modify | The rule, the board, decision D-50 (replaces D-45) |
+| 15 | `docs/factory-sdlc.md`, `docs/designs/backlog.md`, `docs/BACKLOG.md` | Modify | The rule, the board, decision D-51 (replaces D-45) |
 
 ## Technical Design
 

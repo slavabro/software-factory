@@ -58,11 +58,11 @@ Swimlanes: Bucket ▾                                              [ + New task 
 
 **The board (kanban), the default view:**
 
-- **Columns:** Open; In progress, no flow (only when a task is in progress by hand); the stages of the flow the
-  task's kind starts in (Review alone, while a kind runs the factory's `review` flow); Done; Dropped. Each column is
-  headed with its count. Done and Dropped show the last 14 days and "3 of 38"; the window is a filter.
+- **Columns:** Open; In progress, no flow (only when a task is in progress by hand); one column per stage name of
+  the flows the project's kinds start (the main flow's order; a flow with a new stage adds it after its neighbour, and
+  a flow run by hand adds its own while it runs); Done; Dropped. Each column is headed with its count. Done and Dropped show the last 14 days and "3 of 38"; the window is a filter.
 - **Swimlanes** group cards across all columns: by bucket (the default, in plan order), department, kind, priority,
-  or none. When a project's kinds start in different flows, the lanes are the flows, each with its own stage columns.
+  or none.
   A lane folds to its header and counts.
 - **A card:** key, title, kind and department, size, priority, and what is true of it now: **blocked** (⊘, naming the
   dependency and where it sits); **in a flow** (▶, the step it is on); **waits for you** (◆, a human step, answered in
@@ -368,13 +368,13 @@ settings. A flow with no agent step spends nothing, so the spend switch never ho
 run with one starts, and waits at it while the switch is off).
 
 **The task blocks** (factory blocks, `checkout = false`): **Apply** (`task.create`, `task.update`, `task.drop` from
-the run's data), **Start the task** (in progress), **Settle** (moves the task by the outcome of the run's human step),
+the run's data), **Start the task** (in progress),
 **Name the task in the PR** (the closing reference). A flow places them where its department wants them, so even a
 status change is a visible step of a flow.
 
 **How a card climbs the stages:** Start runs the bound flow; **Start the task** puts it in progress; as the run goes,
 the card sits in its stage; at a human step it waits for you and the question is in the inbox; the answer resumes the
-run; the flow's PR names the task and the merge makes it Done (or **Settle** does, in a flow with no PR). A failed run
+run; the flow's PR names the task and the merge makes it Done: nothing else does. A failed run
 puts the card back in Open marked stopped, with the run's link.
 
 **Drag and drop** on the board is Start (Open → the first stage) and Drop (→ Dropped, asking for a reason), both the
@@ -388,7 +388,7 @@ same actions as the buttons. Dragging between stages is refused with why: only a
 | A tracker with no adapter yet | the `commands` adapter: each operation a project command that prints JSON |
 | A department wants triage on every new task | it binds `task.create` to a flow with an agent and a Review step |
 | A project adds a QA stage | a step with `stage: "QA"` in its flow; the board grows the column |
-| Bugs go through a shorter flow | `bug = "bug-fix"` under `[task.start]`; its lane shows that flow's stages |
+| Bugs go through a shorter flow | a patch of the main flow, `bug = "bug-fix"` under `[task.start]`; its cards move through the same stage columns |
 | A new action (release a version, run an incident) | a catalog entry with its default flow; every face offers it, because they read the catalog |
 | Sprints, releases with dates | buckets are the tracker's milestones or sprints, with their dates; a Timeline view reads them |
 | A second person (D-26) | the tracker's assignee in `extra`, then mapped; a filter, not a new view |

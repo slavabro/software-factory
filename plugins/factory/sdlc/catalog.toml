@@ -195,15 +195,14 @@ inputs = [
 
 [actions."task.start"]
 name = "Start"
-does = "starts work on the task: runs its kind's flow, else its department's; when neither is bound it says so and starts nothing"
+does = "starts work on the task: runs its kind's flow, else its department's, else the main flow"
 on = "task"
 needs = "update"
-# No default `flow`: a placeholder that can close work is worse than a refusal. The table is the one owner of
-# department -> flow; `factory sdlc check` and tests/test_sdlc.py require every org department to be here or in
-# `unbound_departments` (with the task that will give it a flow), and each flow to name its department.
-by_department = { engineering = "feature-delivery", quality = "quality-fix", design = "design-to-main", cos = "decide" }
-unbound_departments = { product = "#302", release = "#303", upkeep = "#304" }
-# a project's own binding of a kind (.factory/actions.toml) wins
+# The main flow, which every task runs. It ends in a merge you approve, so no task is closed with nothing done.
+flow = "feature-delivery"
+# The departments whose tasks run a variant: a patch of the main flow that skips or changes steps (`factory sdlc check`
+# holds that). A project's own binding of a kind (.factory/actions.toml) wins.
+by_department = { quality = "quality-fix", upkeep = "quality-fix", design = "design-to-main" }
 
 [actions."task.drop"]
 name = "Drop"

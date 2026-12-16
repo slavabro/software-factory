@@ -173,24 +173,24 @@ start, named by step, so a project without `[verify] commands` is told so before
 step an hour in. A fallback the code has is not the project's word: `verify` counts only when the file states it. `check`
 does not fail a project for a flow it never started.
 
-**Which flow a task starts**: the project's `actions.toml` binding for its kind, its `*`, then the **department's** default
-from the catalog (`[actions."task.start"] by_department`), then the action's `flow` if the catalog gives one. `task.start`
-gives none: a kind whose department has no flow is **refused** with the way to bind one, never run in a placeholder that
-closes the task (#300). The kinds are the project's words (`tasks.toml [[kinds]] department`), the departments the
-factory's, so a project whose features are Engineering's needs no line of config.
+**Which flow a task starts**: the project's `actions.toml` binding for its kind, its `*`, then the **department's**
+variant from the catalog (`[actions."task.start"] by_department`), else the action's `flow`: the **main flow**,
+`feature-delivery`. The kinds are the project's words (`tasks.toml [[kinds]] department`), the departments the
+factory's.
 
-| Department | Kinds (this repo) | Flow | Does |
-|---|---|---|---|
-| engineering | feature | `feature-delivery` | design, review, build, gate, PR, merge, deploy watch |
-| quality | quality | `quality-fix` | a short plan you approve, build, gate, PR, merge; the merged PR closes it |
-| design | design | `design-to-main` | design, review, compact, you approve, PR, merge; nothing is built |
-| cos | decision, operations | `decide` | you decide; approved is done, changes is open, rejected is dropped |
-| product, release, upkeep | product, release, upkeep | none yet | declared in `unbound_departments` with the task that will give each one |
+| Department | Flow | What it changes in the main flow |
+|---|---|---|
+| any other | `feature-delivery` | the main flow: design, review, compact, you approve, build, gate, PR, merge, deploy watch |
+| quality, upkeep | `quality-fix` | a short plan for the design; no design review, compact or deploy watch |
+| design | `design-to-main` | nothing is built: the design, or a written decision, is what the PR lands |
 
-A new department or flow is a row in `by_department` and one flow file; a department with no flow yet is a row in
-`unbound_departments` naming its task. `factory sdlc check` and `tests/test_bindings.py` fail when an org department is in
-neither, when a bound flow is not the factory's, does not run in the engine, does not take a task, or names another
-department. Tasks settings on the Desk lists each action, what it runs per kind and which kinds have no flow yet.
+One flow, and only a merge you approve closes a task: an approval moves it to the next step, and Drop is the explicit
+way out. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
+is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
+flow lacks a step it changes, or a step refers to one it leaves out) runs the main flow, with a warning from
+`factory sdlc check`. Skipping the step that starts a stage keeps the stage, and a stage a patch adds takes the rest of
+the one it splits. A new variant is one patch file and a row in `by_department` (or a
+project's binding); `factory sdlc check` holds that a row is a variant of the main flow.
 
 ## The catalog
 
@@ -603,7 +603,7 @@ then changes like any flow of its own:
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `feature-delivery` (start → design →
 design review → compact → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
 held → name the task → **you approve the merge** → release → merge gate → merge → watch; its stage skills, reviewers and
-hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `decide` (a decision's flow, formerly `review`), `incident`, `task-apply`, `move-tasks`.
+hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`.
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
 

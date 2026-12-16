@@ -145,26 +145,56 @@ class Board(unittest.TestCase):
     def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
              bindings: bindings_mod.Bindings | None = None) -> board.Board:
         return board.build("o/r", SETTINGS, tasks, [Bucket("M1", due="2027-01-31")], None, list(runs), self.flows(),
-                           bindings or bindings_mod.Bindings(), "decide", filters or board.Filters(),
+                           bindings or bindings_mod.Bindings(), "feature-delivery", filters or board.Filters(),
                            {"engineering": "Engineering", "quality": "Quality"}, now=self.NOW)
 
-    def test_columns_are_open_the_bound_flows_stages_done_and_dropped(self):
+    def test_stages_merge_keeping_the_first_order_and_placing_a_new_one_after_its_neighbour(self):
+        self.assertEqual(board.merged_stages([]), [])
+        self.assertEqual(board.merged_stages([["Design", "Build", "Land"], ["Design", "Land"]]), ["Design", "Build", "Land"])
+        self.assertEqual(board.merged_stages([["Design", "Land"], ["Design", "QA", "Land"]]), ["Design", "QA", "Land"])
+        self.assertEqual(board.merged_stages([["A", "B"], ["B", "A", "C"]]), ["A", "C", "B"])
+        self.assertEqual(board.merged_stages([["Design"], ["QA", "Design"]]), ["QA", "Design"])
+        self.assertEqual(board.merged_stages([["Design", "Land"], ["Own"]]), ["Design", "Land", "Own"])
+
+    def test_columns_are_one_set_of_stages_however_many_flows_run(self):
         b = self.make([task("1"), task("2", status="done", closed="2026-12-04T00:00:00Z")])
-        self.assertEqual([(c.id, c.name, c.group) for c in b.columns],
-                         [("open", "Open", ""), ("flow:decide:0", "Decide", "Decide"), ("done", "Done", ""),
-                          ("dropped", "Dropped", "")])
+        self.assertEqual([c.id for c in b.columns],
+                         ["open", "stage:Design", "stage:Build", "stage:Land", "done", "dropped"])
         self.assertEqual(b.card("2").column, "done")
 
     def test_a_run_in_flight_puts_its_card_in_its_stage_and_a_human_step_waits(self):
         with runs_db():
-            r = runlog.start("o/r", "/x", "decide", target="task", subject="1", executor="engine")
-            runlog.begin(r.id, "start")
-            runlog.end(r.id, "ok")
-            runlog.begin(r.id, "decide")
-            b = self.make([task("1", status="in_progress")], [runlog.get(r.id)])
-        c = b.card("1")
-        self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:decide:0", True, "Decide"))
-        self.assertEqual(b.counts["in_flow"], 1)
+            runs = []
+            for key, pid in (("1", "feature-delivery"), ("2", "quality-fix")):
+                r = runlog.start("o/r", "/x", pid, target="task", subject=key, executor="engine")
+                runlog.begin(r.id, "start")
+                runlog.end(r.id, "ok")
+                runlog.begin(r.id, "approve")
+                runs.append(runlog.get(r.id))
+            b = self.make([task("1", status="in_progress"), task("2", kind="bug", status="in_progress")], runs)
+        self.assertEqual([(c.column, c.waits) for c in b.cards], [("stage:Design", True)] * 2)
+        self.assertEqual(b.column("stage:Design").count, 2)
+        self.assertEqual(b.counts["in_flow"], 2)
+
+    def test_a_flow_outside_the_kinds_adds_its_columns_only_while_it_runs(self):
+        flows = self.flows()
+        flows["own"] = board.flow_info("own", {"name": "Own", "steps": [
+            {"id": "check", "block": "factory:approve", "stage": "Sign-off"}]}, {})
+        flows["plain"] = board.flow_info("plain", {"name": "Plain", "steps": [{"id": "s", "block": "x"}]}, {})
+
+        def names(runs: list) -> list[str]:
+            b = board.build("o/r", SETTINGS, [task("1", status="in_progress")], [], None, runs, flows,
+                            bindings_mod.Bindings(), "feature-delivery", board.Filters(), {}, now=self.NOW)
+            return [c.name for c in b.columns]
+
+        stages = ["Open", "Design", "Build", "Land", "Done", "Dropped"]
+        self.assertEqual([n for n in names([]) if n != "In progress, no flow"], stages)
+        for pid, step, column in (("own", "check", "Sign-off"), ("plain", "s", "Plain"), ("quality-fix", "start", None)):
+            with self.subTest(pid), runs_db():
+                r = runlog.start("o/r", "/x", pid, target="task", subject="1", executor="engine")
+                runlog.begin(r.id, step)
+                got = names([runlog.get(r.id)])
+                self.assertEqual(got, stages[:4] + ([column] if column else []) + stages[4:])
 
     def test_in_progress_by_hand_gets_its_own_column_only_when_there_is_one(self):
         b = self.make([task("1", status="in_progress")])
@@ -173,7 +203,7 @@ class Board(unittest.TestCase):
 
     def test_a_failed_run_marks_an_open_task_stopped(self):
         with runs_db():
-            r = runlog.start("o/r", "/x", "decide", target="task", subject="1", executor="engine")
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
             runlog.finish(r.id, "failed")
             b = self.make([task("1")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("open", "failed"))
@@ -211,8 +241,15 @@ class Board(unittest.TestCase):
 
     def test_run_menu_lists_the_kinds_flow_first(self):
         flows = self.flows()
-        out = board.runnable(SETTINGS, bindings_mod.Bindings(), flows, "feature", "decide")
-        self.assertEqual((out[0][0].id, out[0][1]), ("decide", True))
+        out = board.runnable(SETTINGS, bindings_mod.Bindings(), flows, "feature", "feature-delivery")
+        self.assertEqual((out[0][0].id, out[0][1]), ("feature-delivery", True))
+        self.assertEqual([bound for _, bound in out[1:]], [False] * (len(out) - 1))
+
+    def test_a_kind_bound_to_a_flow_that_is_not_there_gets_no_other_in_its_place(self):
+        gone = bindings_mod.parse('[task.start]\nfeature = "decide"\n', "actions.toml")
+        out = board.runnable(SETTINGS, gone, self.flows(), "feature", "feature-delivery")
+        self.assertTrue(out)
+        self.assertEqual([bound for _, bound in out], [False] * len(out))
 
     def test_as_json_it_carries_every_field_and_where_each_card_sits(self):
         data = board.board_json(self.make([task("1", extra={"assignees": ["a"]})]))
@@ -273,15 +310,22 @@ class Steps(unittest.TestCase):
         self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"],
                          [{"event": "task.created", "data": {"task": key}}])
 
-    def test_start_then_settle_by_the_decision(self):
+    def test_start_puts_the_task_in_progress_and_no_step_closes_it(self):
         key = self.tracker.create(Draft(title="Review me", kind="bug")).key
-        run = runlog.start(self.project, str(self.repo), "decide", target="task", subject=key)
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
         steps.start(self.env(run), self.repo)
         self.assertEqual(self.tracker.get(key).status, "in_progress")
-        runlog.begin(run.id, "decide")
-        runlog.end(run.id, "rejected")
-        steps.settle(self.env(run), self.repo)
-        self.assertEqual(self.tracker.get(key).status, "dropped")
+        # whatever was decided in the run, no task step ends the task (`apply` runs a record action a person asked for)
+        for decided in ("approved", "rejected"):
+            runlog.begin(run.id, "approve")
+            runlog.end(run.id, decided)
+            for name, step in steps.STEPS.items():
+                if name in ("apply", "move", "move-check"):
+                    continue
+                with contextlib.suppress(steps.StepError):
+                    step(self.env(run), self.repo)
+                with self.subTest(step=name, decided=decided):
+                    self.assertEqual(self.tracker.get(key).status, "in_progress")
 
     def test_change_leaves_blank_fields_and_clears_a_dash(self):
         key = self.tracker.create(Draft(title="x", bucket="Now", priority="P2")).key
@@ -370,12 +414,12 @@ class SdlcParts(unittest.TestCase):
         project = sdlc.load(config.load(ROOT))
         self.assertEqual(sorted(project.catalog.actions), ["environment.incident", "environment.run", "project.doctor", "task.create",
                                                            "task.drop", "task.move", "task.start", "task.update"])
-        self.assertLessEqual({"decide", "task-apply", "move-tasks", "incident"}, project.factory_flows)
+        self.assertLessEqual({"feature-delivery", "quality-fix", "design-to-main", "task-apply", "move-tasks", "incident"}, project.factory_flows)
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_task_flows_are_light_and_spend_nothing(self):
         project = sdlc.load(config.load(ROOT))
-        for pid in ("decide", "task-apply", "move-tasks"):
+        for pid in ("task-apply", "move-tasks"):
             self.assertFalse(flow.needs_checkout(project, pid), pid)
             self.assertFalse(flow.has_agents(project, pid), pid)
 
@@ -383,7 +427,7 @@ class SdlcParts(unittest.TestCase):
         self.assertTrue(sdlc.action_problems({"name": "x", "does": "y", "on": "nowhere", "flow": "f",
                                               "inputs": [{"name": "k", "label": "K", "type": "choice"}]}))
         project = sdlc.load(config.load(ROOT))
-        found = sdlc.process_problems({**project.processes["decide"], "department": "nope"}, project,
+        found = sdlc.process_problems({**project.processes["task-apply"], "department": "nope"}, project,
                                       set(project.catalog.events))
         self.assertTrue(any("department" in p for p in found))
 
