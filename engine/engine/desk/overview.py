@@ -618,6 +618,10 @@ def quick_actions(r: Reads, settings: EngineSettings, form: str) -> str:
         rows.append(("Engine code", mark("running", "Deploying")))
     else:
         rows.append(("Engine code", mark("done", "Up to date")))
+    auto = install.auto_deploy_on()
+    rows.append(("Engine updates itself", (mark("active", "On") if auto else mark("paused", "Off")) + " "
+                 + post_form("auto-deploy-off" if auto else "auto-deploy-on", {}, "Turn off" if auto else "Turn on",
+                             form, css="quiet")))
     if r.waiting:
         rows.append(("Decisions", link(pages.INBOX, f"Answer {plural(len(r.waiting), 'decision')} in the Inbox")))
     why = info("Each opens what it changes first: a run and a deploy have a confirm page, a task its form, the "

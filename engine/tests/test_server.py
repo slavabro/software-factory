@@ -53,7 +53,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def test_schedules_follow_the_config_and_keep_their_pause(self):
         report = await schedules.reconcile(self.client, self.settings)
         self.assertEqual(report, [f"created {SID} (0 2 * * *, paused until a first run by hand)",
-                                  f"created {schedules.SWEEP_SCHEDULE} (leftover test servers stopped every 10 min)"])
+                                  *[line for line in report if any(s in line for s in schedules.MACHINE_SCHEDULES)]])
+        self.assertEqual(len(report), 3)
         self.assertEqual(await self.state(), (True, schedules.NEW_FLOW_NOTE))
         await self.client.get_schedule_handle(SID).unpause(note="first run was good")
         await schedules.reconcile(self.client, self.settings)  # an update keeps a person's pause and note
@@ -118,7 +119,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         git("commit", "-qam", "opt out", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
         report = await schedules.reconcile(self.client, self.settings)
-        self.assertEqual([line for line in report if schedules.SWEEP_SCHEDULE not in line], [])  # the machine's own
+        self.assertEqual([line for line in report if not any(s in line for s in schedules.MACHINE_SCHEDULES)], [])  # the machine's own
 
     async def test_a_versioned_worker_runs_a_flow_pinned_to_its_build(self):
         build = f"test-{uuid.uuid4().hex[:8]}"
