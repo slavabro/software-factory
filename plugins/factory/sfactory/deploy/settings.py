@@ -40,6 +40,14 @@ from typing import Any
 from . import policy
 
 
+def record_gives_address(record: str) -> bool:
+    """Whether the record names each instance's address itself (capability `address`): the engine's does, so a health
+    path needs no `url` for it. The registry is the one owner of what a record can do."""
+    from .records import RECORDS  # as known_records: read when asked, never at import
+
+    return "address" in RECORDS[record].can
+
+
 def known_records() -> tuple[str, ...]:
     """The records a product may name: the registry's own keys (records.RECORDS), the one owner of what exists."""
     from .records import RECORDS  # records builds on this module's types: read when asked, never at import
@@ -262,7 +270,7 @@ def parse(raw: object, path: Path | str) -> DeploySettings:
         raise _err(path, "order", f"must name each environment once: {', '.join(order) or 'none'} vs tables "
                                   f"{', '.join(tables) or 'none'}")
     return DeploySettings(True, record, release, services,
-                          tuple(_environment(name, tables[name], path) for name in order))
+                          tuple(_environment(name, tables[name], path, record_gives_address(record)) for name in order))
 
 
 def selector(sel: str) -> bool:
@@ -270,7 +278,8 @@ def selector(sel: str) -> bool:
             and 0 < int(sel[:-1]) <= 100) or sel.startswith("label:") and bool(NAME.match(sel[6:])) or bool(NAME.match(sel)))
 
 
-def _environment(name: str, raw: object, path: Path | str) -> Environment:
+def _environment(name: str, raw: object, path: Path | str, addressed: bool = False) -> Environment:
+    """`addressed`: its record gives each instance its address, so the environment needs no `url`."""
     where = f"environments.{name}"
     if not NAME.match(name) or not isinstance(raw, dict):
         raise _err(path, where, "an environment is a table under a lowercase name")
@@ -308,7 +317,7 @@ def _environment(name: str, raw: object, path: Path | str) -> Environment:
         if not isinstance(h, dict):
             raise _err(path, f"{where}.health", "a table: { path = \"/health\", expect = 200 }")
         _known(h, HEALTH_KEYS, path, f"{where}.health")
-        if not url:
+        if not url and not addressed:
             raise _err(path, f"{where}.health", "is a path on each instance's address: give the environment a url")
         if not str(h.get("path", "")).startswith("/"):
             raise _err(path, f"{where}.health.path", "a path on the instance's address, starting with /")

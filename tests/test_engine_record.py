@@ -68,8 +68,29 @@ class EngineRecordTest(unittest.TestCase):
         from sfactory.deploy import settings as deploy_settings
         self.assertEqual(deploy_settings.known_records(), tuple(records.RECORDS))  # one owner of what exists
 
+    def test_the_engine_instance_is_at_the_desks_own_address_so_the_generic_health_probe_can_reach_it(self):
+        from sfactory.deploy import settings as deploy_settings
+        toml = self.tmp / "engine.toml"
+        with mock.patch.object(engine, "SETTINGS", toml):
+            self.assertEqual(RECORD.entries(ROOT, "production")[0].url, "http://localhost:8245")  # the default listen
+            toml.write_text('listen = "127.0.0.1:9001"\n')
+            [entry] = RECORD.entries(ROOT, "production")
+            self.assertEqual(entry.url, "http://localhost:9001")
+            toml.write_text('public_url = "https://desk.example.ts.net/"\n')
+            [entry] = RECORD.entries(ROOT, "production")
+        probe = deploy_settings.HealthRule("/api/v1/health", parts="services").at(entry.url)
+        assert probe is not None
+        self.assertEqual((probe.url, probe.parts), ("https://desk.example.ts.net/api/v1/health", "services"))
+
+    def test_the_factory_declares_its_engines_health_and_a_soak_in_its_own_deploy_config(self):
+        from sfactory import config
+        env = config.load(Path(__file__).resolve().parents[1]).deploy.environment("production")
+        assert env is not None and env.health is not None
+        self.assertEqual((env.health.path, env.health.parts), ("/api/v1/health", "services"))  # engine/health.py's answer
+        self.assertGreater(env.soak_minutes, 0)  # else nothing waits to see the new build healthy
+
     def test_it_takes_requests_but_has_no_pause_and_names_one_instance_on_this_machine(self):
-        self.assertEqual(RECORD.can, frozenset({"request"}))
+        self.assertEqual(RECORD.can, frozenset({"request", "address"}))
         self.assertIsNone(RECORD.paused(ROOT, "production/engine"))
         with self.assertRaises(NotImplementedError):
             RECORD.set_paused(ROOT, "production/engine", "why")

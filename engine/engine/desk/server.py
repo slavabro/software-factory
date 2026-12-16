@@ -50,6 +50,7 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
 from engine import actions, api, backlog, hooks, ops, production, registry, reports, schedules, tokens
+from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, backlog_pages, ci_pages, overview, pages, repos
@@ -981,6 +982,9 @@ class Desk:
             return answer(e.status, api.error_json(e))
 
         parts = urlsplit(req.target)
+        if req.method == "GET" and parts.path.rstrip("/") == f"{API_ROOT}/health":  # what a probe reads: no token
+            doc = engine_health.document(engine_health.vitals(self.live(settings)))  # facts about the engine, never data
+            return answer(200, json.dumps(doc))
         if req.method == "POST" and parts.path.startswith(f"{API_ROOT}/hooks/"):  # the signature is its proof
             try:
                 got = self.on_engine(settings, lambda client: hooks.receive(

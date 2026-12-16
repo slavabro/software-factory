@@ -159,14 +159,9 @@ class Source(Protocol):
     def head(self) -> str | None:
         """The commit the branch is at, as last refreshed; None when git can't tell."""
 
-    def unfit(self) -> str:
-        """Why it must not be deployed unasked ("" when it may)."""
-
     def place(self, commit: str) -> Path:
         """A tree at exactly `commit`, ready to run its `home/bin/factory engine upgrade`; SourceError when it can't."""
 
-    def follow(self) -> None:
-        """Leave the tree at the branch's newest commit, so what reads the tree as "newer code" sees it."""
 
 
 @dataclass
@@ -226,13 +221,10 @@ class OriginClone:
             raise SourceError(f"fetching {self.url} failed: {e}") from e
         if done.returncode:
             raise SourceError(f"fetching {self.url} failed: {done.stderr.strip()[:300]}")
-        self.follow()
+        self._follow()
 
     def head(self) -> str | None:
         return _out(self.root, "rev-parse", "--verify", f"origin/{self.branch()}^{{commit}}") if self.root.is_dir() else None
-
-    def unfit(self) -> str:
-        return ""  # only fetched code is ever here
 
     def place(self, commit: str) -> Path:
         self._prepare()
@@ -244,15 +236,17 @@ class OriginClone:
                 raise SourceError(f"the deploy clone can't be put at {commit[:12]}: {done.stderr.strip()[:300]}")
         return self.root
 
-    def follow(self) -> None:
+    def _follow(self) -> None:
+        """Leave the tree at the branch's newest commit, so a read of the tree as newer code sees what was fetched."""
         if head := self.head():
             self.place(head)
 
 
 @dataclass
 class Checkout:
-    """The checkout the engine was installed from, as it is: today's way. Its HEAD ships, and only while it is the
-    default branch's merged code (an edit or a branch in it must not go live unasked)."""
+    """The checkout the engine was installed from, as it is. It can only deploy the commit it is at: a release asked for
+    that it is not at is refused, so a branch or an edit in it never goes live (what is built is the commit, never the
+    working tree)."""
 
     root: Path
 
@@ -269,24 +263,10 @@ class Checkout:
     def head(self) -> str | None:
         return _out(self.root, "rev-parse", "--verify", "HEAD^{commit}")
 
-    def unfit(self) -> str:
-        try:
-            default, now = self.branch(), _out(self.root, "symbolic-ref", "--short", "-q", "HEAD") or ""
-            if now != default:
-                return f"the source checkout is on {now or 'a detached HEAD'}, not {default}"
-            if git(self.root, "merge-base", "--is-ancestor", "HEAD", f"origin/{default}", timeout=10).returncode:
-                return f"the source checkout has commits origin/{default} does not"
-        except (OSError, subprocess.TimeoutExpired):
-            return "git can't read the source checkout"
-        return ""
-
     def place(self, commit: str) -> Path:
         if self.head() != commit:
             raise SourceError(f"the source checkout is not at {commit[:12]} (it moved since it was read)")
         return self.root
-
-    def follow(self) -> None:
-        return None
 
 
 SOURCES: dict[str, type[OriginClone] | type[Checkout]] = {"origin": OriginClone, "checkout": Checkout}  # one per FROM

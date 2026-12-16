@@ -207,7 +207,17 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   the deploy's own id, `deployed` only while its commit is the build that runs, `superseded` once another replaced it
   (so a person's rollback reads as one and nothing redeploys what was rolled back until the next merge), `failed` when
   its upgrade failed or never said how it ended (and delivery then holds that release: never retried by itself). A merge
-  that changes no file a worker runs is a no-op upgrade (same Build ID). A rollout is pinned to the build it started on,
+  that changes no file a worker runs is a no-op upgrade (same Build ID). **Its health is the same mechanism every
+  product's is** (sfactory/deploy/health.py): the factory's `[deploy]` declares `health = { path =
+  "/api/v1/health", parts = "services" }` and a soak, the record gives the instance its address (the Desk's own:
+  capability `address`, so no machine-specific `url` is written into the repo), and `GET /api/v1/health`
+  (`engine/health.py`, no token, still Host-checked, facts and never data) answers in the format the probe reads: the
+  engine's own vitals, the Temporal server answering (`temporal`), the build that runs being the one the server
+  routes to (`build`), and a worker of it polling (`worker`). The Desk's header says the same words, from the same
+  function. So the Production page shows the engine's health, a rollout of the engine ends only once its health has
+  held for the soak (a build that does not come up healthy stops the rollout, and that release is held: never
+  retried by itself), and a change in it is sent as an event for flows that listen (`production.down`, so the
+  incident flow). There is no automatic rollback: asking for the older release (the Production page) is it. A rollout is pinned to the build it started on,
   so the old build is retired by the first upgrade after the rollout ends. A product's `[ci] gate` decides which merges
   count as releases, so no engine setting says it.
 - **The deploy source** (`sfactory/enginesource.py`; `factory engine deploy-source`; the API action
@@ -219,11 +229,11 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
 
   | Key | Options | What it decides |
   |---|---|---|
-  | `from` | `origin` (default) · `checkout` | `origin`: a clone of `url` (default: the `origin` of the checkout the engine was installed from) at `path` (default `<share>/deploy-clone`), fetched before each deploy; `checkout`: the checkout at `path` (default: the one the engine was last deployed from) exactly as it is, and only while it is the default branch's merged code |
+  | `from` | `origin` (default) · `checkout` | `origin`: a clone of `url` (default: the `origin` of the checkout the engine was installed from) at `path` (default `<share>/deploy-clone`), fetched before each deploy; `checkout`: the checkout at `path` (default: the one the engine was last deployed from) exactly as it is: it can only deploy the commit it is at, never its working tree |
   | `url`, `path` | text | what to clone, and the folder |
 
   A new way to get the code is one class in `enginesource.SOURCES` keeping the contract in `tests/test_enginesource.py`
-  (`Source`: `refresh`, `branch`, `head`, `unfit`, `place`, `follow`); a new key or option is one entry in the file's
+  (`Source`: `refresh`, `branch`, `head`, `place`); a new key or option is one entry in the file's
   registry (`SETTINGS`), so the CLI, the API action and the Desk's form all say it. What keeps it safe:
 
   - **Only merged code.** The clone's tree is always a detached checkout of a commit of `origin/<default>`; `place`

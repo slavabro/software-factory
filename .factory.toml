@@ -81,6 +81,8 @@ record = "factory-engine"
 order = ["production"]
 
 [deploy.environments.production]   # one instance: the engine, on the machine it is installed on (computed)
+health = { path = "/api/v1/health", parts = "services" }   # the engine's own vitals (engine/health.py), as any product's
+soak_minutes = 2                   # a rollout of the engine ends once its health has held this long: else it stops, the release is held
 
 # What differs between operating systems lives in one place (sfactory/hostos.py); `factory os check` fails CI on any
 # other file that names an OS, its service or package manager, or one of its desktop tools (docs/factory-toml.md#os).

@@ -4,8 +4,6 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
 
     apply        the run's action (FACTORY_DATA_ACTION) on the tracker: task.create, task.update or task.drop
     start        the run's task in progress
-    settle       the run's task moved by the run's last decision (approved → done, changes → open,
-                 rejected → dropped, no answer → open)
     name-in-pr   the tracker's closing reference for the task added to the run's open PR
     intake-context, intake-check, intake-create
                  a task from the person's words (FACTORY_DATA_ASK; tasks/intake.py): what the drafting agent reads,
