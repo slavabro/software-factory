@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 import uuid
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -106,7 +109,9 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             "FACTORY_TASKS_DB": str(self.base / "tasks.db")})
         env.start()
         self.addCleanup(env.stop)
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True)
+        host, port = self.client.service_client.config.target_host.rsplit(":", 1)  # the Desk starts runs here too
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True, server_host=host,
+                                       server_port=int(port))
         self.build = f"test-{uuid.uuid4().hex[:8]}"
         self.worker = make_worker(self.client, self.settings, build=self.build)
 
@@ -218,7 +223,11 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, _, page = self.get(f"/confirm?action=act&project={PROJECT}&act=task.create&in.title=x")
             self.assertEqual(status, 200, page)
             self.assertIn("It runs <strong>Apply a task change</strong>, the factory&rsquo;s default", page)
-            self.assertEqual(self.get(f"/backlog/new?project={PROJECT}")[0], 200)
+            status, _, page = self.get(f"/backlog/new?project={PROJECT}")
+            self.assertEqual(status, 200, page)
+            # it spends nothing: one press creates it, no second page
+            self.assertIn('<form method="post" action="/act/act" class="settings new-task">', page)
+            self.assertIn(">Create task</button>", page)
             status, _, page = self.get(f"/backlog/settings?project={PROJECT}")
             self.assertEqual(status, 200, page)
             self.assertIn("Stand-in", page)
@@ -257,6 +266,26 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             after = report_model.read(report_model.path_of(PROJECT, "task", task.key))  # and the answer moved it on
             self.assertEqual(after["states"][0]["word"], "done")
             self.assertEqual(after["runs"], stored["runs"])  # the same runs: refreshing again never adds one
+
+    async def test_the_desk_creates_a_task_on_one_submit_and_opens_its_card(self):
+        async with self.worker:
+            await self.current()
+            self.serve(self, self.settings)
+            self.sign_in()
+            page = self.get(f"/backlog/new?project={PROJECT}")[2]
+            fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page))
+            status, headers, page = await asyncio.to_thread(
+                partial(self.post, "act", **{k: html.unescape(v) for k, v in fields.items() if k != "form"},
+                        **{"in.title": "One press"}))
+            self.assertEqual(status, 303, page)
+            [task] = tasks_store.TaskStore().tasks(PROJECT)  # made before the redirect, not after it
+            where = headers["location"]
+            self.assertIn(f"task={task.key}", where)
+            status, _, page = self.get(where)
+            self.assertEqual(status, 200, page)
+            self.assertIn('class="drawer is-open', page)
+            self.assertIn("One press", page)
+            self.assertIn("finished.", page)
 
     async def test_the_feed_reads_a_change_made_in_the_tracker_itself(self):
         script, db = self.base / "tracker.py", self.base / "tracker.json"

@@ -362,6 +362,10 @@ another (docs/factory-sdlc.md, "Targets"). The Desk, `factory task …`, `factor
 `POST /api/v1/projects/<owner>/<repo>/act` are its faces. A run on a subject runs under the id
 `flow/<project>/<process>/<target>-<subject>`, and one run per subject is open at a time.
 
+**The Desk's new-task form** says what its flow does, so when that flow spends nothing and touches no production, one
+press starts it; otherwise the confirm page comes first. The Desk waits briefly for a light run, so the page it shows
+next holds the change (a new task opens in its drawer), and a failed run is said as an error.
+
 **Light flows.** A flow none of whose steps needs a checkout (no agent step, and only blocks marked
 `checkout = false`, like the task blocks) starts at once: no worktree, no fetch of the repo's code beyond its
 settings. A flow with no agent step spends nothing, so the spend switch never holds it (D-22 holds agent steps: a

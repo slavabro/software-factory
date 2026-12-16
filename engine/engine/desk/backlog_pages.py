@@ -524,6 +524,8 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
 def done_notice(args: Mapping[str, str], project_id: str) -> str:
     if args.get("done") == "act":
         flow, what = args.get("flow_name", ""), args.get("what", "")
+        if args.get("finished"):
+            return notice("active", "Done", f"{what}: {flow} finished.")
         return notice("running", "Started", f"{what}: {flow} runs now. The board shows it as it moves.")
     if args.get("done") == "task-sync":
         return notice("running", "Reading", "the tracker is being read now; reload in a moment.")
@@ -682,14 +684,25 @@ def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
 # ---- the new task form (an action's confirm page is act_pages.py's) ---------------------------------------------
 
 def new_task_page(settings: EngineSettings, p: Plan, form: str) -> str:
-    """A new task: the catalog action's inputs as a form (whatever the catalog asks for), then its confirm page."""
+    """A new task: the catalog action's inputs as a form (whatever the catalog asks for). A flow that spends nothing
+    and touches no production runs on submit, with what it does said on the form; any other goes to its confirm
+    page first."""
     inputs = "".join(input_html(i, p.given.get(i.name, "")) for i in p.inputs)
     back = backlog_url(p.project)
+    direct = p.light and not p.spends and not p.production
+    send = {"project": p.project, "act": "task.create"}
+    if direct:
+        opening = '<form method="post" action="/act/act" class="settings new-task">'
+        send |= {"flow": p.flow, "back": back, "form": form, "confirmed": "yes"}
+        button = '<button type="submit" data-busy="Creating…">Create task</button>'
+    else:
+        opening = '<form method="get" action="/confirm" class="settings new-task">'
+        send = {"action": "act", **send}
+        button = '<button type="submit">Review and create</button>'
     body = (lede(f"A new task in {e(project_label(p.project))}&rsquo;s tracker, made by the flow its department binds "
                  f"to <code>task.create</code> (now <strong>{e(p.flow_name)}</strong>).")
-            + f'<form method="get" action="/confirm" class="settings new-task">'
-              f'{hidden({"action": "act", "project": p.project, "act": "task.create"})}{inputs}'
-              f'<div class="setting wide submit"><button type="submit">Review and create</button>{link(back, "Cancel")}'
+            + f'{opening}{hidden(send)}{inputs}'
+              f'<div class="setting wide submit">{button}{link(back, "Cancel")}'
               f'</div></form>')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, project_label(p.project) + " backlog")}'
               "</p>")
