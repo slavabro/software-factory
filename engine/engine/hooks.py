@@ -32,7 +32,6 @@ from engine.settings import EngineSettings
 
 SECRET = install.CONFIG_DIR / "hooks.secret"
 ROUTE = "/api/v1/hooks/"
-MAX_AGE_NOTE = "a webhook is at least once and unordered: it only says to read now"
 
 
 @dataclass(frozen=True)

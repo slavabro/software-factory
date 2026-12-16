@@ -699,7 +699,6 @@ DeployPlan: TypeAlias = enginedeploy.Plan  # what the engine's own deploy is: on
 DeployRun: TypeAlias = enginedeploy.Run
 DEPLOYS = enginedeploy.DEPLOYS
 EXIT_MARK = enginedeploy.EXIT_MARK
-DEPLOY_ID = enginedeploy.DEPLOY_ID
 
 
 def read_deploy(settings: EngineSettings, deploy_id: str) -> DeployRun | None:

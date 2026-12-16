@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from engine import delivery, ops, production, registry, schedules
+from engine import delivery, health as engine_health, ops, production, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
@@ -161,23 +161,10 @@ def short(commit: str | None) -> str:
 
 
 def health(live: Live) -> tuple[str, str, str]:
-    """(status key, word, why) for the whole engine: running, degraded or stopped, with the reason in words."""
-    snap = live.snap
-    if not live.reachable:
-        return "stopped", "Engine stopped", f"its Temporal server is not answering ({live.error})"
-    if snap is None:
-        return "degraded", "Engine degraded", f"the engine's state could not be read ({live.error})"
-    build = snap.current_build
-    if build is None:
-        return "degraded", "Engine degraded", f"no build is deployed on {ops.here(snap.settings).label} (factory engine install)"
-    view = next((b for b in snap.builds if b.build_id == build), None)
-    if view is None or view.server is None or not view.server.current:
-        return "degraded", "Engine degraded", f"build {build} is not the server's current build"
-    if live.pollers is None:
-        return "degraded", "Engine degraded", f"whether a worker is polling could not be read ({live.pollers_error})"
-    if build not in live.pollers:
-        return "degraded", "Engine degraded", f"no worker of build {build} is polling (factory engine start)"
-    return "running", "Engine running", ""
+    """(status key, word, why) for the whole engine: running, degraded or stopped, with the reason in words
+    (engine/health.py owns what it means)."""
+    v = engine_health.vitals(live)
+    return v.key, v.word, v.why
 
 
 def ci_mark(read: Reading[CI], quiet: bool = True) -> str:

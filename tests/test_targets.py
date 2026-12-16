@@ -124,7 +124,7 @@ class Actions(unittest.TestCase):
     def test_an_actions_needs_is_a_capability_of_its_port(self):
         self.assertEqual(sdlc.action_problems(self.action(needs="request")), [])
         self.assertEqual(sdlc.action_problems(self.action(on="project", needs="create")), [])
-        self.assertIn("the deploy record (request, pause, join)", " ".join(sdlc.action_problems(self.action(needs="create"))))
+        self.assertIn("the deploy record (request, pause, join, address)", " ".join(sdlc.action_problems(self.action(needs="create"))))
         self.assertIn("`on` is one of project, task, environment",
                       " ".join(sdlc.action_problems(self.action(on="galaxy"))))
 

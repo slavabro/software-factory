@@ -139,6 +139,17 @@ def settings(path: Path | None = None) -> dict:
     return tomllib.loads(path.read_text()) if path.is_file() else {}
 
 
+DEFAULT_LISTEN = "127.0.0.1:8245"  # engine/settings.py's default `listen`: its one owner there; a test holds the two equal
+
+
+def desk_url(path: Path | None = None) -> str:
+    """The Desk's address as people and machines reach it: engine.toml's `public_url`, else http://localhost:<the port
+    it listens on>, without a trailing slash. engine/settings.py `EngineSettings.desk_url` says the same of a loaded
+    file (a test holds them equal); this is for what only reads the file (the engine's deploy record)."""
+    raw = settings(path)
+    return (str(raw.get("public_url") or "") or f"http://localhost:{str(raw.get('listen') or DEFAULT_LISTEN).rpartition(':')[2]}").rstrip("/")
+
+
 def home_form(path: Path) -> str:
     """`~/…` for a path under the home directory, else absolute."""
     path = path.expanduser().resolve()
@@ -498,12 +509,6 @@ def newer_reads(root: Path, ref: str, timeout: float = 30) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return done.returncode == 0
-
-
-def source_unfit(source: str) -> str:
-    """Why the source checkout must not be deployed unasked ("" when it may): only what the default branch already has
-    goes live by itself, never a branch or a commit that is not merged. Local git, never a fetch."""
-    return enginesource.Checkout(Path(source).expanduser()).unfit()
 
 
 def deploy_source_config() -> enginesource.Config:

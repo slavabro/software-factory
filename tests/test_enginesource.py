@@ -70,11 +70,6 @@ class SourceContract:
         with self.assertRaises(es.SourceError):
             src.place("0" * 40)
 
-    def test_unfit_is_a_sentence_or_empty(self):
-        src = self.make()
-        src.refresh()
-        self.assertIsInstance(src.unfit(), str)
-
 
 class OriginCloneTest(Repos, SourceContract):
     def make(self) -> es.Source:
@@ -94,12 +89,11 @@ class OriginCloneTest(Repos, SourceContract):
         self.assertEqual(git(src.root, "rev-parse", "HEAD"), newer)  # the tree follows what was fetched
         self.assertTrue((src.root / "b.txt").is_file())
 
-    def test_it_is_never_unfit_and_a_stray_file_in_it_is_cleaned_before_a_deploy(self):
+    def test_a_stray_file_or_an_edit_in_it_is_cleaned_before_a_deploy(self):
         src = self.make()
         src.refresh()
         (src.root / "stray.py").write_text("x")
         (src.root / "a.txt").write_text("edited")
-        self.assertEqual(src.unfit(), "")
         tree = src.place(self.first)
         self.assertFalse((tree / "stray.py").exists())
         self.assertEqual((tree / "a.txt").read_text(), "one")
@@ -162,17 +156,7 @@ class CheckoutTest(Repos, SourceContract):
         self.advance("b.txt", "unpushed")  # a commit only on the person's machine
         before = git(src.root, "rev-parse", "HEAD")
         src.refresh()
-        src.follow()
         self.assertEqual(git(src.root, "rev-parse", "HEAD"), before)
-
-    def test_a_branch_or_unmerged_commits_are_unfit(self):
-        src = self.make()
-        self.assertEqual(src.unfit(), "")
-        git(src.root, "checkout", "-q", "-b", "topic")
-        self.assertIn("is on topic, not main", src.unfit())
-        git(src.root, "checkout", "-q", "main")
-        self.advance("b.txt", "unpushed")
-        self.assertIn("has commits origin/main does not", src.unfit())
 
     def test_it_only_deploys_the_commit_it_is_at(self):
         src = self.make()
