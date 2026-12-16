@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from record_fixture import read_only_record  # noqa: E402
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
@@ -177,7 +178,7 @@ class Project(unittest.TestCase):
             self.assertEqual(targets.CHOICE_BY_OF["instances"].options(cfg, "production"), (("eu", "eu"), ("us", "us")))
 
     def test_a_record_that_takes_no_requests_offers_nothing(self):
-        cfg = self.project(record="factory-engine").cfg
+        cfg = self.project(record=read_only_record(self)).cfg
         self.assertEqual(targets.RECORD.open(cfg, "production").can, frozenset())
 
     def test_a_tasks_subject_is_found_in_the_projection_with_its_kind(self):

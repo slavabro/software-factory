@@ -64,7 +64,7 @@ def decide(p: production.ProductView, now: float | None = None) -> list[Next]:
     """Each environment's next release, in `order`. Reads only what the view holds: nothing is fetched here."""
     record = production.RECORDS[p.deploy.record]
     if "request" not in record.can:
-        return [Next(e.name, ELSEWHERE, "the engine ships its own newest merge that passed CI, from its deploy source (below, or the Engine page)")
+        return [Next(e.name, ELSEWHERE, "its record takes no requests: it deploys another way")
                 for e in p.deploy.environments]
     at = time.time() if now is None else now
     envs = p.deploy.environments

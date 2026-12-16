@@ -39,7 +39,14 @@ from typing import Any
 
 from . import policy
 
-RECORDS = ("github-deployments", "factory-engine")
+
+def known_records() -> tuple[str, ...]:
+    """The records a product may name: the registry's own keys (records.RECORDS), the one owner of what exists."""
+    from .records import RECORDS  # records builds on this module's types: read when asked, never at import
+
+    return tuple(RECORDS)
+
+
 PLACE_KINDS = {"machine": {"machine"}, "kubernetes": {"cluster", "namespace"}, "cloud": {"provider", "service", "region"}}
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 RECORD_NAME = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")  # an environment's name in the record: a URL-safe word
@@ -242,7 +249,7 @@ def parse(raw: object, path: Path | str) -> DeploySettings:
     if not isinstance(raw, dict):
         raise _err(path, "", "must be a table")
     _known(raw, KEYS, path, "")
-    record = _choice(raw, "record", RECORDS, "github-deployments", path, "")
+    record = _choice(raw, "record", known_records(), "github-deployments", path, "")
     release = _policy(raw, policy.RELEASE, policy.RELEASE.default, path, "")
     services: dict[str, bool] = {}
     for name, body in (raw.get("services") or {}).items():

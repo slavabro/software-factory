@@ -12,7 +12,7 @@ from temporalio import activity
 
 from factory_runtime.testing import servers
 from engine import settings as settings_mod
-from engine.models import AutoDeployResult, SweepResult
+from engine.models import SweepResult
 
 ACTION = "test-servers"
 
@@ -28,19 +28,6 @@ async def sweep_test_servers() -> SweepResult:
             ops.log_action(settings_mod.load(), "engine", ACTION, "this machine", None, result.model_dump())
             for line in (*result.stopped, *result.failed):
                 activity.logger.info(f"test servers: {line}")
-        return result
-
-    return await asyncio.to_thread(run)
-
-
-@activity.defn(name="auto_deploy")
-async def auto_deploy() -> AutoDeployResult:
-    def run() -> AutoDeployResult:
-        from engine import ops
-
-        result = ops.auto_deploy(settings_mod.load())
-        if result.started or result.held:
-            activity.logger.info(f"auto-deploy: {result.started and 'started ' + result.started or 'held: ' + result.held}")
         return result
 
     return await asyncio.to_thread(run)

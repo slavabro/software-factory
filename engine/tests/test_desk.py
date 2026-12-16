@@ -691,23 +691,23 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
 
     def test_the_deploy_source_is_changed_from_the_desk_after_a_review_and_logged_as_the_desks(self):
         self.sign_in()
-        status, headers, _ = self.post("deploy-source-set", ci="none", when="behind", url="", branch="", path="", **{"from": "origin"})
+        fields = {"url": "", "path": "", "from": "checkout"}
+        status, headers, _ = self.post("deploy-source-set", **fields)
         self.assertEqual(status, 303)  # a change asks first
         self.assertTrue(headers["location"].startswith("/confirm?action=deploy-source-set"))
         confirm = self.get(headers["location"])[2]
         self.assertIn("Change where the engine deploys from?", confirm)
-        self.assertIn("any merge", confirm)  # the after, in words
+        self.assertIn("as it is", confirm)  # the after, in words
         self.assertFalse(install.DEPLOY_SOURCE.exists())  # nothing yet
-        status, headers, _ = self.post("deploy-source-set", confirmed="yes", ci="none", when="behind", url="", branch="",
-                                       path="", **{"from": "origin"})
+        status, headers, _ = self.post("deploy-source-set", confirmed="yes", **fields)
         self.assertEqual((status, headers["location"]), (303, "/production?done=deploy-source"))
-        self.assertEqual((install.deploy_source_config().ci, install.deploy_source_config().when), ("none", "behind"))
+        self.assertEqual(install.deploy_source_config().source, "checkout")
         (change,) = [c for c in ops.read_actions(self.settings) if c.action == "deploy-source-setting"]
         self.assertEqual(change.who, "desk")
-        status, _, body = self.post("deploy-source-set", confirmed="yes", ci="maybe")
+        status, _, body = self.post("deploy-source-set", confirmed="yes", **{"from": "ftp"})
         self.assertEqual(status, 409)  # a refused value says what is allowed and writes nothing
-        self.assertIn("one of gate, none", body)
-        self.assertEqual(install.deploy_source_config().ci, "none")
+        self.assertIn("one of origin, checkout", body)
+        self.assertEqual(install.deploy_source_config().source, "checkout")
 
     def test_nothing_to_deploy_when_the_build_is_the_checkouts_head(self):
         self.sign_in()

@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -115,6 +114,17 @@ class OriginCloneTest(Repos, SourceContract):
         src.refresh()
         self.assertEqual(git(src.root, "rev-parse", "HEAD"), newer)
 
+    def test_only_commits_of_the_branch_are_ever_put_in_the_tree(self):
+        git(self.remote, "checkout", "-q", "-b", "side")
+        side = commit(self.remote, "s", "unmerged work")
+        git(self.remote, "checkout", "-q", "main")
+        src = self.make()
+        src.refresh()
+        git(src.root, "fetch", "-q", "origin", "side")  # the object is there, but not on the branch that ships
+        with self.assertRaises(es.SourceError) as caught:
+            src.place(side)
+        self.assertIn("only merged code", str(caught.exception))
+
     def test_a_clone_of_another_repo_is_refused_never_overwritten(self):
         src = self.make()
         src.refresh()
@@ -135,14 +145,6 @@ class OriginCloneTest(Repos, SourceContract):
         with self.assertRaises(es.SourceError) as caught:
             es.OriginClone(self.tmp / "c2", str(self.tmp / "nowhere")).refresh()
         self.assertIn("failed", str(caught.exception))
-
-    def test_a_named_branch_is_the_one_that_ships(self):
-        git(self.remote, "checkout", "-q", "-b", "release")
-        on_release = commit(self.remote, "r.txt", "r")
-        git(self.remote, "checkout", "-q", "main")
-        src = es.OriginClone(self.tmp / "clone", str(self.remote), "release")
-        src.refresh()
-        self.assertEqual((src.branch(), src.head()), ("release", on_release))
 
 
 class CheckoutTest(Repos, SourceContract):
@@ -178,113 +180,6 @@ class CheckoutTest(Repos, SourceContract):
             src.place(self.first[:-1] + ("0" if self.first[-1] != "0" else "1"))
 
 
-@dataclass
-class Rel:
-    version: str
-    ci: str
-
-
-class NewestTest(Repos):
-    """Which commit ships: the newest that passed CI, never older than what runs, and only when it is a new build."""
-
-    def setUp(self):
-        super().setUp()
-        self.src = es.OriginClone(self.tmp / "clone", str(self.remote))
-        self.src.refresh()
-        self.cfg = es.Config()
-        self.builds = {}
-        self.asked = 0
-
-    def newest(self, listed, running=None, running_build=None, cfg=None):
-        def build_of(root, commit):
-            return self.builds.get(commit, "b-" + commit[:7])
-
-        def releases(root, branch, gate, limit):
-            self.asked += 1
-            return listed
-        return es.newest(self.src, cfg or self.cfg, running, running_build, build_of, releases, lambda root: "Checks")
-
-    def merged(self, name, text):
-        sha = commit(self.remote, name, text)
-        self.src.refresh()
-        return sha
-
-    def test_the_newest_merge_that_passed_ci_ships(self):
-        second, third = self.merged("b", "2"), self.merged("c", "3")
-        listed = [Rel(third, "running"), Rel(second, "passed"), Rel(self.first, "passed")]
-        self.assertEqual(self.newest(listed, running=self.first, running_build="b-old"), es.Pick(second))
-
-    def test_ci_still_running_is_quiet_and_nothing_passing_is_said_but_not_notable(self):
-        second = self.merged("b", "2")
-        got = self.newest([Rel(second, "running")], running=self.first)
-        self.assertEqual((got.commit, got.notable), (None, False))
-        self.assertIn("passed CI", got.why)
-
-    def test_a_merge_whose_ci_failed_is_never_shipped(self):
-        second = self.merged("b", "2")
-        self.assertIsNone(self.newest([Rel(second, "failed"), Rel(self.first, "passed")], running=self.first).commit)
-
-    def test_what_already_runs_is_quiet_and_asks_github_nothing(self):
-        self.assertEqual(self.newest([Rel(self.first, "passed")], running=self.first), es.Pick())
-        self.assertEqual(self.asked, 0)  # the branch is what runs: no CI is read, however often this is asked
-
-    def test_delivery_never_goes_back_to_an_older_release(self):
-        second = self.merged("b", "2")
-        self.assertEqual(self.newest([Rel(self.first, "passed")], running=second), es.Pick())
-
-    def test_a_merge_that_changes_no_file_the_worker_runs_is_the_same_build(self):
-        second = self.merged("docs", "2")
-        self.builds[second] = "same"
-        self.assertEqual(self.newest([Rel(second, "passed")], running=self.first, running_build="same"), es.Pick())
-
-    def test_ci_none_ships_the_branch_head_whatever_ci_says(self):
-        second = self.merged("b", "2")
-        got = self.newest([], running=self.first, running_build="old", cfg=es.Config(ci="none"))
-        self.assertEqual(got, es.Pick(second))
-        self.assertEqual(self.asked, 0)
-
-    def test_an_unreadable_ci_is_notable_and_never_ships(self):
-        self.merged("b", "2")
-
-        def broken(root, branch, gate, limit):
-            raise RuntimeError("gh: not logged in")
-        got = es.newest(self.src, self.cfg, self.first, "old", lambda r, c: "x", broken, lambda root: "")
-        self.assertEqual((got.commit, got.notable), (None, True))
-        self.assertIn("not logged in", got.why)
-
-    def test_a_rewritten_history_is_notable_and_never_guessed_at(self):
-        second = self.merged("b", "2")
-        git(self.remote, "reset", "-q", "--hard", self.first)  # a force-push: the running commit is gone from the branch
-        rewritten = commit(self.remote, "z", "rewritten")
-        self.src.refresh()
-        got = self.newest([Rel(rewritten, "passed")], running=second, running_build="old")
-        self.assertEqual((got.commit, got.notable), (None, True))
-        self.assertIn("deploy once by hand", got.why)
-        self.assertIn("unmerged branch", got.why)
-
-    def test_a_running_commit_that_is_in_no_history_here_is_notable(self):
-        self.merged("b", "2")
-        got = self.newest([Rel(self.src.head(), "passed")], running="f" * 40, running_build="old")
-        self.assertEqual((got.commit, got.notable), (None, True))
-
-    def test_a_person_checkout_is_not_asked_about_ci(self):
-        work = self.tmp / "work"
-        subprocess.run(["git", "clone", "-q", str(self.remote), str(work)], check=True, capture_output=True)
-        head = commit(work, "b", "2")
-        got = es.newest(es.Checkout(work), es.Config(source="checkout"), self.first, "old", lambda r, c: "new", None, None)
-        self.assertEqual(got, es.Pick(head))
-
-    def test_only_commits_of_the_branch_are_ever_put_in_the_tree(self):
-        git(self.remote, "checkout", "-q", "-b", "side")
-        side = commit(self.remote, "s", "unmerged work")
-        git(self.remote, "checkout", "-q", "main")
-        self.src.refresh()
-        git(self.src.root, "fetch", "-q", "origin", "side")  # the object is there, but not on the branch that ships
-        with self.assertRaises(es.SourceError) as caught:
-            self.src.place(side)
-        self.assertIn("only merged code", str(caught.exception))
-
-
 class CloneIsAtomicTest(Repos):
     def test_a_failed_clone_leaves_nothing_a_later_run_could_mistake_for_a_clone(self):
         target = self.tmp / "clone"
@@ -308,23 +203,29 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(es.render(es.Config()), "")
 
     def test_it_round_trips_and_keeps_only_what_differs_from_the_defaults(self):
-        cfg = es.parse('from = "checkout"\nci = "none"\nwhen = "behind"\npath = "~/Dev/x"\n')
+        cfg = es.parse('from = "checkout"\npath = "~/Dev/x"\n')
         self.assertEqual(es.parse(es.render(cfg)), cfg)
-        self.assertEqual(es.render(es.parse('ci = "gate"\n')), "")
+        self.assertEqual(es.render(es.parse('from = "origin"\n')), "")
 
     def test_a_key_or_value_it_does_not_know_is_refused_saying_what_is_allowed(self):
-        for text, said in (('mode = "x"', "not a setting"), ('ci = "maybe"', "one of gate, none"),
-                           ('from = "ftp"', "one of origin, checkout"), ("ci = 3", "must be text"), ("= nope", "TOML")):
+        for text, said in (('mode = "x"', "not a setting"), ('from = "ftp"', "one of origin, checkout"),
+                           ("url = 3", "must be text"), ("= nope", "TOML"),
+                           ('ci = "gate"', "not a setting")):  # which merges ship is the product's own gate, not here
             with self.assertRaises(es.SourceError) as caught:
                 es.parse(text)
             self.assertIn(said, str(caught.exception))
 
     def test_setting_one_key_keeps_the_others(self):
-        before = es.parse('ci = "none"\n')
-        after = es.with_changes(before, {"when": "behind"})
-        self.assertEqual((after.ci, after.when), ("none", "behind"))
+        before = es.parse('from = "checkout"\n')
+        after = es.with_changes(before, {"path": "~/x"})
+        self.assertEqual((after.source, after.path), ("checkout", "~/x"))
         with self.assertRaises(es.SourceError):
-            es.with_changes(before, {"when": "never"})
+            es.with_changes(before, {"from": "never"})
+
+    def test_an_empty_value_puts_a_key_back_to_its_default(self):
+        back = es.with_changes(es.parse('from = "checkout"\npath = "~/x"\n'), {"from": "", "path": ""})
+        self.assertEqual(back, es.Config())
+        self.assertEqual(es.render(back), "")
 
     def test_every_kind_the_file_allows_has_a_source_and_builds_from_the_config(self):
         self.assertEqual(set(es.SOURCES), set(es.FROM))
@@ -341,12 +242,6 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(es.SourceError) as caught:
             es.make(es.Config(), tmp, tmp / "c")
         self.assertIn("url", str(caught.exception))
-
-    def test_an_empty_value_puts_a_key_back_to_its_default(self):
-        cfg = es.parse('ci = "none"\nbranch = "release"\n')
-        back = es.with_changes(cfg, {"ci": "", "branch": ""})
-        self.assertEqual(back, es.Config())
-        self.assertEqual(es.render(back), "")
 
 
 if __name__ == "__main__":

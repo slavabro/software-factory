@@ -59,6 +59,27 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         self.serve(self)
         self.sign_in()
 
+    def decided(self, releases, gate: str = ""):
+        """What delivery decides for the engine product, with CI's verdicts on its releases as given."""
+        from dataclasses import replace
+        from engine import delivery
+        from engine.factory import deploy_releases
+        with mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, ci_gate: releases}):
+            [p] = production.read(self.settings, Readings(background=False), None, lambda project, d: True, False).products
+        [n] = delivery.decide(replace(p, rollouts={}))
+        return n
+
+    def test_the_engine_ships_like_any_product_the_newest_merge_that_passed_ci(self):
+        from engine import delivery
+        from engine.factory import deploy_releases as r
+        # the engine runs 2222222bbbbb (its current build); 3333333 passed CI after it, 4444444 is still running
+        newer = [r.Release("4444444dddd", r.RUNNING), r.Release("3333333cccc", r.PASSED, 9, "A merge"),
+                 r.Release("2222222bbbbb", r.PASSED)]
+        n = self.decided(newer)
+        self.assertEqual((n.state, n.version), (delivery.SHIPS, "3333333cccc"))  # by itself: the gate defaults to auto
+        self.assertEqual(self.decided(newer[2:]).state, delivery.CURRENT)  # nothing newer passed: up to date
+        self.assertEqual(self.decided([r.Release("4444444dddd", r.FAILED)] + newer[2:]).state, delivery.CURRENT)
+
     def test_a_product_shows_where_it_runs_what_it_runs_and_its_rollouts(self):
         prod = production.read(self.settings, Readings(background=False))
         [p] = prod.products

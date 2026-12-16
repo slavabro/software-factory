@@ -168,13 +168,6 @@ class SweepResult(BaseModel):
     failed: list[str] = Field(default_factory=list)
 
 
-class AutoDeployResult(BaseModel):
-    """What one pass of the engine's own deploy did: the deploy it started, or why it did not (empty: nothing was due)."""
-
-    started: str = ""
-    held: str = ""
-
-
 class RolloutInput(BaseModel):
     """A release to roll out through one environment of a project, wave by wave (workflows/rollout.py)."""
 

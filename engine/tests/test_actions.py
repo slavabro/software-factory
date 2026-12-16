@@ -20,7 +20,7 @@ from engine.activities import flows as flow_acts
 from engine.factory import deploy_records, install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef
 from engine.settings import EngineSettings
-from tests.repo_fixture import git
+from tests.repo_fixture import git, read_only_record
 
 PROJECT = "local/demo"
 DEPLOY = """
@@ -188,8 +188,8 @@ class ActionPlanTest(Base):
         self.assertEqual(actions.plan(self.settings(), PROJECT, "env.deploy", "production").refused, "")
 
     def test_a_record_that_takes_no_requests_refuses_what_needs_one(self):
-        p = actions.plan(self.settings(record="factory-engine"), PROJECT, "env.deploy", "production")
-        self.assertEqual(p.refused, "its deploy record (factory-engine) can't take a deploy request")
+        p = actions.plan(self.settings(record=read_only_record(self)), PROJECT, "env.deploy", "production")
+        self.assertEqual(p.refused, "its deploy record (read-only) can't take a deploy request")
 
     def test_a_task_action_needs_the_tracker_an_environment_action_does_not(self):
         settings = self.settings()

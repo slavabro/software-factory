@@ -3,7 +3,7 @@
 A record is a provider behind one port: `rollouts(root, record_name, limit) -> list[Rollout]`, newest first; a pause;
 and the live inventory of instances (`entries`, `entry`, `put`: docs/designs/instances.md, inventory.py).
 GitHub Deployments is the first (any deployer can write it, and it keeps history). The factory's own engine is a
-record too (EngineBuilds): its builds are the factory's releases, and it takes no requests.
+record too (EngineBuilds): its deploys are the factory's releases, and a request starts one.
 
 Capabilities, not assumptions: each record declares what it can do in `can` (CAPABILITIES), as the tracker port does;
 the faces and an action's `needs` read it, and offer nothing it can't.
@@ -214,24 +214,37 @@ class GitHubDeployments:
         _set_variable(root, entry.record_name, INSTANCE, entry.to_json())
 
 
+REQUEST_WAIT = 90.0  # seconds a request waits for an engine deploy that is already running (inside an activity's two minutes)
+
+
 @dataclass(frozen=True)
 class EngineBuilds:
-    """The factory engine's builds as rollouts, newest first: the current one deployed; one made before it, replaced
-    since (still draining, or kept); one made after it that is not current, rolled back. A build keeps its commit and
-    when it was made, not how long its deploy took. It takes no requests and has no pause: the factory deploys itself
-    from the Engine page (`factory engine upgrade`)."""
+    """The factory engine's own deploys as rollouts, newest first: the record of the factory's release (D-4, D-35). A
+    request starts `factory engine upgrade` of that commit from the deploy source (enginedeploy.py), the same deploy a
+    person's button starts, so delivery control ships the engine like any product: its gate, its soak, one rollout at
+    a time, what failed held, a rollback by asking for an older release. Each deploy is a rollout with the deploy's id;
+    it is `deployed` while its commit is the build that runs, `superseded` once another replaced it, `failed` when its
+    upgrade failed or never said how it ended. Builds that no deploy started (a person's own `factory engine upgrade`)
+    are rollouts too, so what runs is always known. The engine is one instance on the machine it runs on, and it has no
+    pause: a deploy a person doesn't want is a gate set to ask."""
 
     name: str = "factory-engine"
-    can: frozenset[str] = frozenset()
+    can: frozenset[str] = frozenset({"request"})
 
     def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
-        raise NotImplementedError("the engine deploys from its Engine page")
+        """Start the deploy of `version`, waiting for one that runs now (REQUEST_WAIT); the deploy's id is the
+        rollout's. enginedeploy.DeployError says why it could not."""
+        from .. import engine as install
+        from .. import enginedeploy
+
+        run = enginedeploy.start(install.state_dir(), version, wait=REQUEST_WAIT)
+        return {"id": run.deploy_id, "commit": run.commit, "url": ""}
 
     def paused(self, root: Path, record_name: str) -> str | None:
         return None
 
     def set_paused(self, root: Path, record_name: str, reason: str | None) -> None:
-        raise NotImplementedError("the engine deploys from its Engine page")
+        raise NotImplementedError("the engine has no pause: set its release gate to ask")
 
     def entries(self, root: Path, environment: str) -> list[Entry]:
         """The engine is one instance, on the machine it runs on: computed, never stored."""
@@ -250,19 +263,46 @@ class EngineBuilds:
 
     def rollouts(self, root: Path, record_name: str, limit: int = 8) -> list[Rollout]:
         from .. import engine as install
+        from .. import enginedeploy
 
+        state = install.state_dir()
         current = install.current_build()
-        made = {b: (install.BUILDS / b).stat().st_mtime for b in install.installed_builds()}
-        out = []
-        for build, at in sorted(made.items(), key=lambda x: x[1], reverse=True):
-            commit_file = install.BUILDS / build / install.COMMIT
-            commit = commit_file.read_text().strip() if commit_file.is_file() else build
-            when = datetime.fromtimestamp(at, timezone.utc).isoformat()
-            outcome = ("deployed" if build == current else
-                       "rolled-back" if current in made and at > made[current] else "superseded")
-            out.append(Rollout(version=commit, started=when, ended=when, outcome=outcome,
+        try:
+            running_commit = install.build_commit(current) if current else None
+        except OSError:
+            running_commit = None
+        out: list[Rollout] = []
+        seen: set[str] = set()
+        deployed = False
+        for run in enginedeploy.recent(state, 50):  # newest first
+            seen.add(run.commit)
+            if run.state == "done":
+                outcome = "deployed" if not deployed and run.commit == running_commit else "superseded"
+                deployed = deployed or outcome == "deployed"
+            else:
+                outcome = "running" if run.state == "running" else "failed"
+            try:
+                ended = datetime.fromtimestamp((enginedeploy.folder(state) / f"{run.deploy_id}.log").stat().st_mtime,
+                                               timezone.utc).isoformat()
+            except OSError:
+                ended = run.started_at
+            pr = pr_of(str(root), run.commit) if run.commit else None
+            out.append(Rollout(version=run.commit, started=run.started_at, outcome=outcome,
+                               ended=None if outcome == "running" else ended, says=run.says, id=run.deploy_id,
+                               pr=pr[0] if pr else None, title=pr[1] if pr else ""))
+        for build in install.installed_builds():  # builds no deploy of ours started: still what runs, or ran
+            try:
+                commit = install.build_commit(build)
+                made = datetime.fromtimestamp((install.BUILDS / build).stat().st_mtime, timezone.utc).isoformat()
+            except OSError:
+                continue
+            if commit in seen:
+                continue
+            outcome = "deployed" if build == current and not deployed else "superseded"
+            deployed = deployed or outcome == "deployed"
+            out.append(Rollout(version=commit, started=made, ended=made, outcome=outcome,
                                says=f"engine build {build}", id=build))
-        return out[:limit]
+        return sorted(out, key=lambda r: r.started, reverse=True)[:limit]
 
 
 RECORDS: dict[str, Record] = {"github-deployments": GitHubDeployments(), "factory-engine": EngineBuilds()}

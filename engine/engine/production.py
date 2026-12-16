@@ -250,7 +250,7 @@ def live(root: Path, deploy: Any, record: Any, environment: str) -> list[Any]:
 
 def asks(record: Any, deploy: Any, capability: str = "request") -> None:
     """Refused (ProductionError) unless the record can do it (`can`, sfactory/deploy/records.py): the factory
-    engine's own record can neither take a request nor pause (it deploys from its Engine page)."""
+    engine's own record takes a request but has no pause."""
     if capability not in record.can:
         raise ProductionError(f"its record ({deploy.record}) can't {deploy_records.CAPABILITIES[capability]}: it "
                               "deploys another way")

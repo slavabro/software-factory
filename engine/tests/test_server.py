@@ -54,7 +54,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         report = await schedules.reconcile(self.client, self.settings)
         self.assertEqual(report, [f"created {SID} (0 2 * * *, paused until a first run by hand)",
                                   *[line for line in report if any(s in line for s in schedules.MACHINE_SCHEDULES)]])
-        self.assertEqual(len(report), 3)
+        self.assertEqual(len(report), 2)  # the flow's schedule and the sweep
         self.assertEqual(await self.state(), (True, schedules.NEW_FLOW_NOTE))
         await self.client.get_schedule_handle(SID).unpause(note="first run was good")
         await schedules.reconcile(self.client, self.settings)  # an update keeps a person's pause and note

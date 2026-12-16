@@ -618,16 +618,9 @@ def quick_actions(r: Reads, settings: EngineSettings, form: str) -> str:
         rows.append(("Engine code", mark("running", "Deploying")))
     else:
         rows.append(("Engine code", mark("done", "Up to date")))
-    auto = install.auto_deploy_on()
-    try:
-        from_where = install.deploy_source_config().words()
-    except install.enginesource.SourceError as err:
-        from_where = str(err)
-    rows.append(("Engine updates itself", (mark("active", "On") if auto else mark("paused", "Off")) + " "
-                 + post_form("auto-deploy-off" if auto else "auto-deploy-on", {}, "Turn off" if auto else "Turn on",
-                             form, css="quiet")
-                 + f' <span class="note">{e(from_where)}. Change it: factory engine deploy-source</span>'
-                 + (f'<div class="note">{e(said)}</div>' if (said := ops.auto_deploy_says(settings)) else "")))
+    rows.append(("Engine updates itself", 'Like any product: when a merge passes CI is set by its release gate on '
+                 f'{link("/production", "the Production page")}, where the code comes from by '
+                 '<code>factory engine deploy-source</code>.'))
     if r.waiting:
         rows.append(("Decisions", link(pages.INBOX, f"Answer {plural(len(r.waiting), 'decision')} in the Inbox")))
     why = info("Each opens what it changes first: a run and a deploy have a confirm page, a task its form, the "

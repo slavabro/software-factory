@@ -220,7 +220,7 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
            "production-retire",
            "production-settings",
-           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "auto-deploy-on", "auto-deploy-off", "deploy-source-set", "pause", "resume", "add-repo",
+           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "template-override", "ci-use", "ci-tick", "ci-settings",
@@ -3106,9 +3106,7 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     for i, env in enumerate(p.deploy.environments):
         before = p.deploy.environments[i - 1] if i else None
         body += part(f"How releases reach {env.name}", (releases_html(p, form) if i == 0 else "")
-                     + delivery_html(p, env, before, form, labels, ops.auto_deploy_says(settings)
-                                                       if p.deploy.record == "factory-engine" else ""),
-                     anchor=f"delivery-{env.name}")
+                     + delivery_html(p, env, before, form, labels), anchor=f"delivery-{env.name}")
     findings = list(p.short) + [
         f"{i.key} is silent: not seen since {(i.seen or i.since)[:16].replace('T', ' ')} UTC, so releases skip it. "
         "Retire it if its machine is gone." for i in p.silent]
@@ -3303,13 +3301,12 @@ def releases_html(p: Any, form: str) -> str:
     return facts([(e(s.label), said_html)]) + change
 
 
-def deploy_source_html(cfg: Any, auto: bool, said_: str, form: str) -> str:
-    """The engine's own deploy source (sfactory/enginesource.py): each setting in words from its registry, whether the
-    engine deploys by itself, what it last said, and with `form` a change that is reviewed before it is made. The same
-    settings are `factory engine deploy-source` and the API action `deploy-source-set`, from any machine."""
-    rows = [("Updates itself", (mark("active", "On") if auto else mark("paused", "Off")) + " "
-             + post_form("auto-deploy-off" if auto else "auto-deploy-on", {}, "Turn off" if auto else "Turn on", form,
-                         css="quiet") + (f'<div class="note">{e(said_)}</div>' if said_ else ""))]
+def deploy_source_html(cfg: Any, form: str) -> str:
+    """Where the engine's code comes from (sfactory/enginesource.py): each setting in words from its registry, and with
+    `form` a change that is reviewed before it is made. Which release ships, and when, is the gate above, like any
+    product's. The same settings are `factory engine deploy-source` and the API action `deploy-source-set`, from any
+    machine."""
+    rows: list[tuple[str, str]] = []
     inputs = []
     for st in enginesource.SETTINGS:
         value = getattr(cfg, st.field)
@@ -3332,20 +3329,13 @@ def deploy_source_html(cfg: Any, auto: bool, said_: str, form: str) -> str:
             f'{hidden({"action": "deploy-source-set"})}<div class="settings">{"".join(inputs)}</div>'
             '<div class="actions"><button type="submit" class="secondary">Review the change…</button></div>'
             '<p class="note">Nothing changes here: the next page shows before → after. It applies at once, on this '
-            'machine\'s engine. From another machine: <code>factory fleet do deploy-source-set ci=none</code>.</p></form>'))
+            'machine\'s engine. From another machine: <code>factory fleet do deploy-source-set from=checkout</code>.</p></form>'))
     return facts(rows) + change
 
 
-def delivery_html(p: Any, env: Any, before: Any, form: str, labels: Labels, engine_said: str = "") -> str:
+def delivery_html(p: Any, env: Any, before: Any, form: str, labels: Labels) -> str:
     """How releases reach an environment, as its settings say (each from the registry, with what it means) and where
     they come from; with `form`, a change to the settings. What ships next is the environment's strip's."""
-    if p.deploy.record == "factory-engine":  # the factory's own release: the engine ships it from its deploy source
-        try:
-            cfg, auto = install.deploy_source_config(), install.auto_deploy_on()
-        except enginesource.SourceError as err:
-            return f'<p>{mark("failed", "Refused")} {e(str(err))}</p>'
-        return (f"<p>{next_html(next_of(p, env.name), p.project, labels)}</p>"
-                + deploy_source_html(cfg, auto, engine_said, form))
     if p.releases is None:  # its record takes no requests: delivered another way, as delivery says
         return f"<p>{next_html(next_of(p, env.name), p.project, labels)}</p>"
     rows = [("Comes from", (f"<strong>{e(before.name.capitalize())}</strong><div class=\"note\">the release it runs on "
@@ -3364,12 +3354,19 @@ def delivery_html(p: Any, env: Any, before: Any, form: str, labels: Labels, engi
             inputs += [setting_input(s, f"{env.name}/{g.label}.{s.key}", g.values.get(s.key, ""), follows=env.name)
                        for g in env.groups]
     rows.append(("Waves", " · ".join(f"{n}: {e(', '.join(w))}" for n, w in enumerate(env.waves, 1))))
-    rows.append(("Instances", "any number join from "
+    engine = p.deploy.record == "factory-engine"
+    rows.append(("Instances", "the engine, on the machine it is installed on" if engine else "any number join from "
                  + e(", ".join(p_.kind + "".join(f" {v}" for v in p_.where.values()) for p_ in env.places))
                  + (f", at least {env.min_instances}" if env.min_instances else "")
                  + (f", at most {env.max_instances}" if env.max_instances else "")
                  + '<div class="note">a machine joins one with <code>factory machine setup</code> and retires it with '
                    "<code>teardown</code>: never a PR</div>"))
     change = policy_form(p.project, "".join(inputs)) if form else ""
-    return (facts(rows) + '<p class="note">These settings live in .factory.toml: a change is a PR, reviewed like code. '
-            'Pause, resume and roll back act at once, from the environment above.</p>' + change)
+    out = (facts(rows) + '<p class="note">These settings live in .factory.toml: a change is a PR, reviewed like code. '
+           'Pause, resume and roll back act at once, from the environment above.</p>' + change)
+    if engine:  # where the build comes from is a machine's setting, not the repo's: shown and changed here all the same
+        try:
+            out += "<h3>Where the engine's code comes from</h3>" + deploy_source_html(install.deploy_source_config(), form)
+        except enginesource.SourceError as err:
+            out += f'<p>{mark("failed", "Refused")} {e(str(err))}</p>'
+    return out

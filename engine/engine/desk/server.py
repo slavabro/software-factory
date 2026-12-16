@@ -865,8 +865,6 @@ class Desk:
         project, process, step = f.get("project", ""), f.get("process", ""), f.get("step", "")
         if action in ("spend-on", "spend-off"):
             return "/?done=spend"
-        if action in ("auto-deploy-on", "auto-deploy-off"):
-            return "/"
         if action == "deploy-source-set":
             return "/production?" + urlencode({"done": "deploy-source"})
         if action in ("pause", "resume"):
