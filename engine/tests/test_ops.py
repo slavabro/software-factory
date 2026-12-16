@@ -236,6 +236,52 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertEqual(repo.problem.kind, "engine behind")
         self.assertEqual([s.schedule_id for s in snap.schedules], [SID])  # its schedules stay as they were
 
+    async def test_the_engine_deploys_itself_only_when_opted_in_and_a_repo_is_ahead(self):
+        behind = schedules.Wanted()
+        behind.unreadable["/r"] = ("local/demo", schedules.behind("a key it predates"))
+        plan = ops.DeployPlan("~/src", "h2", "main", "b1", "h1", None)
+        started = ops.DeployRun("d1", "", "running", None, {})
+        patches = (mock.patch.object(schedules, "desired", lambda s: behind),
+                   mock.patch.object(ops, "deploy_plan", lambda s: plan),
+                   mock.patch.object(ops, "start_deploy", lambda s, who="desk": started),
+                   mock.patch.object(install, "source_unfit", lambda src: ""),
+                   mock.patch.object(install, "auto_deploy_on", lambda: self.opted))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.opted = False
+        self.assertEqual(ops.auto_deploy(self.settings), ops.AutoDeployResult())  # not opted in: never
+        self.opted = True
+        self.assertEqual(ops.auto_deploy(self.settings).started, "d1")
+        again = ops.auto_deploy(self.settings)  # one started within the hour that did not cure it: no second
+        self.assertEqual((again.started, "did not cure" in again.held), ("", True))
+        self.assertEqual(len([c for c in ops.read_actions(self.settings) if c.action == "auto-deploy"]), 2)
+        ops.auto_deploy(self.settings)  # said once, not every pass
+        self.assertEqual(len([c for c in ops.read_actions(self.settings) if c.action == "auto-deploy"]), 2)
+
+    async def test_the_opt_in_is_one_action_for_every_face(self):
+        with mock.patch.object(install, "AUTO_DEPLOY", Path(tempfile.mkdtemp()) / "auto-deploy"):
+            self.assertFalse(install.auto_deploy_on())
+            change = ops.set_auto_deploy(self.settings, True, who="desk")
+            self.assertEqual((change.who, change.action, change.before, change.after), ("desk", "auto-deploy-setting", False, True))
+            self.assertTrue(install.auto_deploy_on())
+            ops.set_auto_deploy(self.settings, False)
+            self.assertFalse(install.auto_deploy_on())
+
+    async def test_nothing_is_deployed_when_no_repo_is_ahead_or_the_source_is_unfit(self):
+        ahead = schedules.Wanted()
+        with mock.patch.object(install, "auto_deploy_on", lambda: True), \
+                mock.patch.object(schedules, "desired", lambda s: ahead):
+            self.assertEqual(ops.auto_deploy(self.settings), ops.AutoDeployResult())  # nothing is behind
+        ahead.unreadable["/r"] = ("local/demo", schedules.behind("x"))
+        plan = ops.DeployPlan("~/src", "h2", "topic", "b1", "h1", None)
+        with mock.patch.object(install, "auto_deploy_on", lambda: True), \
+                mock.patch.object(schedules, "desired", lambda s: ahead), \
+                mock.patch.object(ops, "deploy_plan", lambda s: plan), \
+                mock.patch.object(install, "source_unfit", lambda src: "the source checkout is on topic, not main"), \
+                mock.patch.object(ops, "start_deploy", side_effect=AssertionError("deployed")):
+            self.assertIn("is on topic", ops.auto_deploy(self.settings).held)
+
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)
         run = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1", executor="engine")

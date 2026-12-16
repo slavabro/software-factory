@@ -37,7 +37,7 @@ class EngineInstallTest(unittest.TestCase):
             "CONFIG_DIR": self.tmp / "config", "SHARE": self.tmp / "share", "BUILDS": self.tmp / "share" / "builds",
             "CURRENT": self.tmp / "share" / "current", "ENV_FILE": self.tmp / "config" / "engine.env",
             "SETTINGS": self.tmp / "config" / "engine.toml", "DEPLOY_LOCK": self.tmp / "share" / "deploy.lock",
-            "SOURCE": self.tmp / "share" / "source", "DESK_TOKEN": self.tmp / "config" / "desk.token",
+            "SOURCE": self.tmp / "share" / "source", "AUTO_DEPLOY": self.tmp / "share" / "auto-deploy", "DESK_TOKEN": self.tmp / "config" / "desk.token",
         }
         real_run = engine._run
 
@@ -661,6 +661,30 @@ class EngineInstallTest(unittest.TestCase):
         self.stub_source(reads=True)
         with mock.patch.object(engine.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
             self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
+
+    def test_the_auto_deploy_opt_in_is_a_file_beside_the_builds_not_a_key(self):
+        self.assertFalse(engine.auto_deploy_on())
+        self.assertEqual(engine.set_auto_deploy(True), (False, True))
+        self.assertTrue(engine.auto_deploy_on())
+        self.assertEqual(engine.set_auto_deploy(True), (True, True))
+        self.assertEqual(engine.set_auto_deploy(False), (True, False))
+        self.assertFalse(engine.auto_deploy_on())
+        self.assertFalse(engine.SETTINGS.exists())  # engine.toml never learned a key an older build would refuse
+
+    def test_only_merged_default_branch_code_is_deployed_unasked(self):
+        repo = self.checkout()
+        remote = self.tmp / "remote.git"
+        git("init", "-q", "--bare", str(remote), cwd=self.tmp)
+        git("remote", "add", "origin", str(remote), cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        git("fetch", "-q", "origin", cwd=repo)
+        self.assertEqual(engine.source_unfit(str(repo)), "")
+        (repo / "x.txt").write_text("x")
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "not pushed", cwd=repo)
+        self.assertIn("has commits origin/main does not", engine.source_unfit(str(repo)))
+        git("checkout", "-q", "-b", "topic", cwd=repo)
+        self.assertIn("is on topic, not main", engine.source_unfit(str(repo)))
 
     def test_a_snapshot_is_the_committed_code_named_by_its_build_id(self):
         repo = self.checkout()

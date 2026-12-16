@@ -131,7 +131,14 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
   refusal is that gap, not the repo's mistake, it says so (`install.newer_reads`): the source checkout's own code, run in a
   process of its own, reads the same ref without a refusal, so the problem is "the engine is older than the factory it was
   built from" and the fix is a deploy. It asks the code, never the error's words, so it holds for any key, section or flow
-  field the factory adds; with no recorded source, or a source at the running commit, the refusal stays the repo's. An
+  field the factory adds; with no recorded source, or a source at the running commit, the refusal stays the repo's.
+  **Auto-deploy** (`factory engine auto-deploy on|off`, or the Desk's Quick actions; off by default): the engine's own
+  upkeep (`upkeep/auto-deploy`, every 5 minutes, always scheduled, a no-op until opted in) deploys the source checkout
+  when any repo's problem is "engine behind", exactly as the Deploy button does. It is one machine-wide setting, so it
+  covers every project present and future, and names none. Held, with its reason said once in the action log, while
+  a deploy runs, when the source checkout is not on the default branch or has commits `origin/<default>` lacks (only
+  merged code goes live unasked), and for an hour after one it started that did not cure it (no loop). The opt-in is a
+  file beside the builds (`install.AUTO_DEPLOY`), not a key of engine.toml, which an older build would refuse. An
   unchanged schedule is left alone and not reported: the server keeps a cron as calendars, so each schedule carries
   a digest of what reconcile built in its action's memo, and only a differing digest (or a drifted field) is updated.
 - **Overlap policy `SKIP`:** a schedule never starts a second run while its last one is open.

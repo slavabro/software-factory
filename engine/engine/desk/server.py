@@ -857,6 +857,8 @@ class Desk:
         project, process, step = f.get("project", ""), f.get("process", ""), f.get("step", "")
         if action in ("spend-on", "spend-off"):
             return "/?done=spend"
+        if action in ("auto-deploy-on", "auto-deploy-off"):
+            return "/"
         if action in ("pause", "resume"):
             sid = f.get("schedule", "")
             owner = next((p for _, p in ops.ci_projects(settings) if sid.startswith(f"schedule/{p}/flow-")), "")

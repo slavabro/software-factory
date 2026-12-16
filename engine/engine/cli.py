@@ -75,6 +75,7 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
         print(run_line(run))
     if not snap.settings.unattended:
         print(f"spend switch: {status.text('paused', 'Off')} — no flow starts an agent session (factory engine spend on)")
+    print(f"auto-deploy: {'on' if install.auto_deploy_on() else 'off'} (factory engine auto-deploy on|off)")
     print(desk_line(settings))
     return 0
 
@@ -173,6 +174,17 @@ async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespa
         print(line)
     for run in res.open_runs:
         print(f"{run.id} ({run.process}): still open; it finishes, nothing new starts")
+    return 0
+
+
+def cmd_auto_deploy(settings: EngineSettings, a: argparse.Namespace) -> int:
+    change = ops.set_auto_deploy(settings, a.state == "on")
+    was = "" if change.before != change.after else " (it already was)"
+    if a.state == "on":
+        print(f"auto-deploy on{was}: when a repo is merged ahead of the engine, the engine deploys the source checkout "
+              "(only merged default-branch code, never twice within an hour)")
+    else:
+        print(f"auto-deploy off{was}: a repo ahead of the engine is shown on the Desk with a Deploy button")
     return 0
 
 
@@ -410,6 +422,8 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--recent", type=int, default=10)
     sp = sub.add_parser("spend", help="the spend switch: off stops new agent sessions, a running one finishes")
     sp.add_argument("state", choices=["on", "off"])
+    ad = sub.add_parser("auto-deploy", help="on: the engine deploys itself when a repo is merged ahead of it")
+    ad.add_argument("state", choices=["on", "off"])
     dk = sub.add_parser("desk", help="print the link that signs a browser in to the Factory Desk")
     dk.add_argument("--open", action="store_true", help="open it in the browser instead of printing it")
     rp = sub.add_parser("repo", help="add or remove a repo the engine runs flows for")
@@ -510,6 +524,8 @@ async def run(argv: list[str]) -> int:
         return 0
     settings = settings_mod.load()
     try:
+        if a.command == "auto-deploy":  # a file change too
+            return cmd_auto_deploy(settings, a)
         if a.command == "spend":  # a file change: works while the server is down
             code = cmd_spend(settings, a)
             if a.state == "on":  # held runs read it again on their own; told at once when the server answers

@@ -64,7 +64,7 @@ from engine.factory import targets as factory_targets
 from engine.factory import sources as factory_sources
 from engine.factory import templates as factory_templates
 from engine.factory import install
-from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
+from engine.models import AutoDeployResult, EmitInput, EmitResult, FlowInput, FlowRef
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
 Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "factory" (a schedule or an event it started),
@@ -242,6 +242,42 @@ def test_server_sweeps(settings: EngineSettings, hours: int = 24) -> TestServerS
         failed += c.after.get("failed", [])
         last = c.time
     return TestServerSweeps(stopped, tuple(failed), last)
+
+
+AUTO_DEPLOY_ACTION = "auto-deploy"
+AUTO_DEPLOY_PAUSE = timedelta(hours=1)  # after one it started, no other: a deploy that does not cure it must not loop
+
+
+def auto_deploy(settings: EngineSettings) -> AutoDeployResult:
+    """The opt-in (`factory engine auto-deploy on`): when any repo the engine runs is merged ahead of this build (its
+    problem is "engine behind", schedules.behind), deploy the source checkout, as the Desk's button does. Held with
+    its reason, never forced, when a deploy runs, the source is not on merged default-branch code, or one started
+    within the hour. Every repo, present or future, is judged the same way; the repo names nothing."""
+    if not install.auto_deploy_on():
+        return AutoDeployResult()
+    behind = sorted(project for project, problem in schedules.desired(settings).unreadable.values()
+                    if problem.kind == schedules.BEHIND)
+    if not behind:
+        return AutoDeployResult()
+    target = ", ".join(behind)
+    plan = deploy_plan(settings)
+    why = "no deploy recorded the source checkout yet" if plan is None else plan.refusal or install.source_unfit(plan.source)
+    since = (datetime.now(timezone.utc) - AUTO_DEPLOY_PAUSE).isoformat(timespec="seconds")
+    mine = [c for c in read_actions(settings) if c.action == AUTO_DEPLOY_ACTION and isinstance(c.after, dict)]
+    if not why and any(c.time >= since and c.after.get("started") for c in mine):
+        why = "a deploy it started within the hour did not cure it"
+    if why:
+        if not mine or mine[-1].after.get("held") != why:  # said once, not every pass
+            log_action(settings, "engine", AUTO_DEPLOY_ACTION, target, None, {"held": why})
+        return AutoDeployResult(held=why)
+    run = start_deploy(settings, "engine")
+    log_action(settings, "engine", AUTO_DEPLOY_ACTION, target, None, {"started": run.deploy_id})
+    return AutoDeployResult(started=run.deploy_id)
+
+
+def set_auto_deploy(settings: EngineSettings, on: bool, who: Who = "cli") -> Change:
+    before, after = install.set_auto_deploy(on)
+    return log_action(settings, who, "auto-deploy-setting", "engine", before, after)
 
 
 # ---- repos ----------------------------------------------------------------------------------------------
