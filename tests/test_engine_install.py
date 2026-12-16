@@ -751,6 +751,22 @@ class EngineInstallTest(unittest.TestCase):
         (repo / "plugins/factory/sfactory/c.py").write_text("z = 4\n")
         self.assertNotEqual(engine.build_id(repo), first)
 
+    def test_what_the_build_reads_at_run_time_is_part_of_its_id_not_only_the_code(self):
+        repo = self.checkout()
+        first = engine.build_id(repo)
+        for rel in ("plugins/factory/reports/default.html", "plugins/factory/templates/readme.md", "plugins/factory/sdlc/flows/x.json"):
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("one\n")
+            made = engine.build_id(repo)
+            self.assertNotEqual(made, first, rel)  # a changed template or flow is a new build, never the old copy relabelled
+            path.write_text("two\n")
+            self.assertNotEqual(engine.build_id(repo), made, rel)
+            first = engine.build_id(repo)
+        (repo / "plugins/factory/sfactory/__pycache__").mkdir()
+        (repo / "plugins/factory/sfactory/__pycache__/c.pyc").write_text("cache")
+        self.assertEqual(engine.build_id(repo), first)  # a cache is not part of it
+
     def test_the_worker_service_runs_its_own_build_and_may_stop_gracefully(self):
         svc = engine.worker_service("abc123", Path("/b/abc123"), Path("/b/abc123/.venv/bin/python"))
         self.assertEqual(svc.argv, ["/b/abc123/.venv/bin/python", "-m", "engine.worker", "--build-id", "abc123"])

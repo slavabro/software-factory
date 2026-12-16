@@ -183,9 +183,10 @@ goes to the action log (who `engine`), and `factory engine status` and the Desk'
 Every workflow type is **Pinned**: a run finishes on the code it started with, so changing workflow code never
 breaks a run in flight and needs no patching. A run that waits for a person has already ended, so it holds no build.
 
-- **Build ID** = a hash of the code the worker runs: `engine/`, `runtime/`, the factory package its activities use
-  (`plugins/factory/sfactory`) and the engine's lockfile. A merge that changes none of them (docs, skills) deploys
-  nothing.
+- **Build ID** = a hash of every file the build contains (the paths of `SNAPSHOT`: `engine/`, `runtime/`,
+  `plugins/factory/`, minus caches and tests), so what the worker and the Desk read at run time (a report template, a
+  flow, a document template, a skill) is part of it: it can never change without a new build. A merge that changes none
+  of those files (docs) deploys nothing.
 - **Each build is frozen:** its committed code is copied to `~/.local/share/software-factory/engine/builds/<build>`
   with its own virtualenv and its own worker service, so restarting a worker never runs another build's code.
 - **Upgrade** (`factory engine upgrade`, which a rollout of delivery control or a person's Deploy starts, or you by hand), in this order: start a

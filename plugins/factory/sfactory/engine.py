@@ -80,20 +80,20 @@ DESK_STOP_WAIT = 20.0  # seconds the service manager may take to let the desk go
 LOCK_PATIENCE = 2.0  # seconds a deploy, start or stop waits for the deploy lock before it is refused
 SHUTDOWN_ALLOWANCE = 90  # seconds a stopping worker gets: 10 s graceful + 30 s agent kill grace + margin
 
-# Build ID: the code the worker runs (docs/designs/engine.md, section 6): the engine, the runtime and the factory's
-# own package its activities use. engine/worker.py uses this.
-VERSIONED = ("engine", "runtime", "plugins/factory/sfactory")
-SKIP_PARTS = {"__pycache__", "tests", ".venv", "build", "infra"}
-COUNTED = {".py", ".toml", ".lock", ".txt"}
+# Build ID: everything the build contains (docs/designs/engine.md, section 6). It is computed over the same paths the
+# snapshot takes (SNAPSHOT), every file but caches and tests, so what the worker and the Desk read at run time (a report
+# template, a flow, a document template, a skill) can never change without a new build: a list of "the code" kept apart
+# from what is shipped is how a changed template was once deployed as the old one.
+SKIP_PARTS = {"__pycache__", "tests", ".venv", "build", "infra", ".git"}
 
 
 def build_id(root: Path) -> str:
-    """sha256 over the source the worker runs and the engine's lockfile (path, then content); 12 hex characters."""
+    """sha256 over every file of the snapshot's paths (path, then content); 12 hex characters."""
     digest = hashlib.sha256()
-    for d in VERSIONED:
+    for d in SNAPSHOT:
         for path in sorted((root / d).rglob("*")):
             rel = path.relative_to(root)
-            if not path.is_file() or path.suffix not in COUNTED:
+            if not path.is_file() or path.name == ".DS_Store":
                 continue
             if any(p in SKIP_PARTS or p.endswith(".egg-info") for p in rel.parts):
                 continue
