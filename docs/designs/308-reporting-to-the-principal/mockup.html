@@ -1,13 +1,14 @@
 <title>Report templates by stage</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap">
 <style>
-/* Layout concept: a control-room sheet. One ruled column per report, five fixed layers down the left margin, a stage rail
-   at the top; state is always a shape plus a word, never a colour alone. The look here is a stand-in: the real page uses the
-   Desk's own colours, fonts and sizes, and this mock fixes the layout only. */
+/* Layout concept: one visual page, drawn from data. A header finding, a strip of key figures, then diagrams: the stage rail,
+   the parts as a mechanism, the steps as a timeline with their usual, proof as bars, decisions as option cards. Text is the
+   fallback, not the main thing. State is always a shape plus a word. The look is a stand-in: the real page uses the Desk's tokens. */
 :root {
-  --paper: #F3F5F8; --card: #FFFFFF; --ink: #16212C; --muted: #566879; --line: #D3DBE4; --soft: #E9EEF4;
+  --paper: #F4F6F9; --card: #FFFFFF; --ink: #15202B; --muted: #566879; --line: #D3DBE4; --soft: #E8EDF3;
   --accent: #1F5FBF; --ok: #0E6B5E; --attn: #A85200; --fail: #7F2796;
+  --serif: "Source Serif 4", "Iowan Old Style", Georgia, serif;
   --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
@@ -19,593 +20,395 @@
   --accent: #7DB1FF; --ok: #5CC9B4; --attn: #F2A04D; --fail: #D9A3EC; color-scheme: dark; }
 * { box-sizing: border-box; }
 body { background: var(--paper); color: var(--ink); font: 15px/1.5 var(--sans); margin: 0;
-  padding-block: 28px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-.wrap { max-width: 1040px; margin: 0 auto; }
-h1 { font-size: 26px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.01em; text-wrap: balance; }
-h2 { font-size: 18px; margin: 0 0 4px; text-wrap: balance; }
-h3 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; margin: 0; color: var(--muted); font-weight: 600; }
-p { margin: 0 0 8px; max-width: 68ch; }
+  padding-block: 24px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.wrap { max-width: 1000px; margin: 0 auto; }
 button { font: inherit; color: inherit; }
-.tag { font-family: var(--mono); font-size: 13px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
-.lede { color: var(--muted); max-width: 70ch; margin-bottom: 20px; }
-.mock { display: inline-block; font-family: var(--mono); font-size: 13px; border: 1px dashed var(--muted); color: var(--muted); padding: 2px 8px; border-radius: 4px; margin-bottom: 14px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mock { display: inline-block; font: 13px var(--mono); border: 1px dashed var(--muted); color: var(--muted); padding: 2px 8px; border-radius: 4px; margin-bottom: 12px; }
 .btn { min-height: 44px; padding: 0 14px; border: 1.5px solid var(--accent); background: var(--card); color: var(--accent); border-radius: 6px; cursor: pointer; font-weight: 600; }
 .btn.primary { background: var(--accent); color: var(--card); }
 .btn.quiet { border-color: var(--line); color: var(--ink); font-weight: 500; }
 .btn[disabled] { opacity: .55; cursor: not-allowed; border-style: dashed; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.link { background: none; border: 0; color: var(--accent); text-decoration: underline; cursor: pointer; min-height: 44px; padding: 0 4px; font-weight: 600; }
 
-.anatomy { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 0 0 22px; padding: 0; list-style: none; }
-.anatomy li { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 0; }
-.anatomy b { display: block; font-size: 14px; } .anatomy span { display: block; font-size: 13px; color: var(--muted); }
-
-nav.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-nav.tabs .grp { flex-basis: 100%; font-size: 13px; color: var(--muted); margin-top: 4px; }
-nav.tabs button { text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; cursor: pointer;
-  flex: 1 1 160px; min-width: 0; min-height: 52px; }
+nav.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+nav.tabs button { text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; cursor: pointer; flex: 1 1 180px; min-height: 52px; min-width: 0; }
 nav.tabs button small { display: block; color: var(--muted); font-size: 13px; }
 nav.tabs button[aria-selected="true"] { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 14px; font-size: 14px; color: var(--muted); }
+.seg button { border: 1.5px solid var(--line); background: var(--card); border-radius: 999px; padding: 0 14px; min-height: 44px; cursor: pointer; }
+.seg button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
 
-.sheet { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 12px; }
-.head { padding: 18px 20px 14px; border-bottom: 1px solid var(--line); }
-.head .meta { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; color: var(--muted); font-size: 14px; margin-top: 6px; }
-.live { font-family: var(--mono); font-size: 13px; }
+/* the page itself */
+.page { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px 22px 8px; }
+.crumbs { font-size: 13px; color: var(--muted); }
+.crumbs span + span::before { content: " › "; }
+h1.find { font: 600 28px/1.2 var(--serif); margin: 6px 0 4px; max-width: 26ch; text-wrap: balance; letter-spacing: -.01em; }
+.sub { color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.tag { font: 13px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
 .stale { border: 1.5px dashed var(--attn); color: var(--attn); border-radius: 4px; padding: 0 8px; font-weight: 600; font-size: 13px; }
-.rail { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; }
-.rail span { font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
-.rail span[data-past] { color: var(--ink); background: var(--soft); }
-.rail span[aria-current] { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; }
-.rail span[data-failed] { background: var(--card); border: 2px solid var(--fail); color: var(--fail); font-weight: 600; }
+.strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-block: 1px solid var(--line); margin: 14px 0 6px; }
+.strip > div { padding: 10px 14px 10px 0; min-width: 0; }
+.strip > div + div { padding-left: 14px; border-left: 1px solid var(--line); }
+.strip .l { font-size: 13px; color: var(--muted); }
+.strip .f { font: 600 30px/1.15 var(--serif); font-variant-numeric: tabular-nums; }
+.strip .n { font-size: 13px; color: var(--muted); }
+section.blk { padding: 16px 0 14px; border-top: 1px solid var(--line); margin-top: 8px; }
+section.blk:first-of-type { border-top: 0; }
+h2 { font: 600 13px/1.2 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+.claim { font: 500 17px/1.35 var(--serif); margin: 0 0 8px; max-width: 54ch; }
+figure { margin: 0; }
+figcaption { font-size: 14px; color: var(--muted); margin-top: 4px; max-width: 70ch; }
+.scroll { overflow-x: auto; }
+svg { display: block; max-width: 100%; height: auto; }
+svg text { font-family: var(--sans); fill: currentColor; }
+.t-s { font-size: 12.5px; } .t-m { font-size: 13.5px; } .t-b { font-weight: 600; } .t-mut { fill: var(--muted); }
+.s-done { fill: var(--ok); stroke: var(--ok); } .s-fail { stroke: var(--fail); fill: var(--card); }
+.s-now { stroke: var(--accent); fill: var(--card); } .s-todo { stroke: var(--muted); fill: var(--card); stroke-dasharray: 3 3; }
+.node { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+.edge { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.bar { fill: var(--accent); } .bar-slow { fill: url(#hatch); stroke: var(--fail); stroke-width: 1.5; }
+.tick { stroke: var(--ink); stroke-width: 2; }
+.grid { stroke: var(--line); stroke-width: 1; }
 
-.layer { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 0 18px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
-.lab .n { font-family: var(--mono); font-size: 13px; color: var(--muted); }
-.lab .by { font-size: 13px; color: var(--muted); margin-top: 2px; }
-.body { min-width: 0; }
-.verdict { font-size: 19px; line-height: 1.35; font-weight: 600; margin: 0 0 8px; max-width: 60ch; text-wrap: balance; }
-.jump { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font-weight: 600; min-height: 44px; }
+.pb { display: grid; grid-template-columns: 170px minmax(0, 1fr) 130px; gap: 10px; align-items: center; margin-bottom: 6px; font-size: 14px; }
+.pb .tr { display: flex; height: 16px; border-radius: 3px; overflow: hidden; background: var(--soft); min-width: 0; }
+.pb .ok { background: var(--ok); } .pb .bad { background: repeating-linear-gradient(135deg, var(--fail) 0 5px, var(--card) 5px 8px); border: 1.5px solid var(--fail); }
+.pb .v { font: 500 13px var(--mono); color: var(--muted); }
+.unk { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 10px; }
+.unk span, .st { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; font-weight: 600; border: 1.5px dashed var(--muted); color: var(--muted); border-radius: 4px; padding: 1px 8px; }
+.st { border-style: solid; }
+.st-needs { color: var(--attn); } .st-done { color: var(--ok); } .st-failed { color: var(--fail); }
 
-.st { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; border: 1.5px solid currentColor; border-radius: 4px; padding: 1px 8px 1px 6px; margin: 0 6px 6px 0; }
-.st i { font-style: normal; font-size: 13px; }
-.st-done { color: var(--ok); } .st-needs { color: var(--attn); } .st-failed { color: var(--fail); } .st-un { color: var(--muted); border-style: dashed; }
-
-.parts { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.part { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 4px 14px; padding: 9px 12px; border-bottom: 1px solid var(--line); align-items: baseline; }
-.part:last-child { border-bottom: 0; } .part .d { color: var(--muted); }
-details { border: 1px solid var(--line); border-radius: 6px; margin-top: 8px; }
-summary { cursor: pointer; padding: 8px 12px; min-height: 44px; font-weight: 600; list-style: none; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-summary::before { content: "+"; font-family: var(--mono); width: 14px; color: var(--accent); }
-details[open] > summary::before { content: "−"; }
-details > div { padding: 2px 12px 12px; border-top: 1px solid var(--line); }
-details .row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 2px 12px; padding-top: 8px; }
-details .row b { color: var(--muted); font-weight: 500; font-size: 14px; }
-.owed { color: var(--muted); font-style: italic; }
-
-.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.box { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 0; }
-.box.dashed { border-style: dashed; } .box h3 { margin-bottom: 6px; }
-ul { margin: 0; padding-left: 18px; } li { margin-bottom: 4px; max-width: 64ch; }
-
-.bars { display: grid; gap: 6px; margin: 8px 0 4px; }
-.bar { display: grid; grid-template-columns: 100px minmax(0, 1fr) 230px; gap: 10px; align-items: center; font-size: 14px; }
-.bar .track { background: var(--soft); height: 14px; border-radius: 3px; position: relative; min-width: 0; }
-.bar .fill { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 3px; min-width: 3px; }
-.bar.f .fill { background: repeating-linear-gradient(135deg, var(--fail) 0 6px, transparent 6px 10px); border: 1.5px solid var(--fail); }
-.bar .v { font-family: var(--mono); font-size: 13px; color: var(--muted); }
-
-.decision .opts { display: grid; gap: 8px; margin-top: 8px; }
-.opt { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; text-align: left; background: var(--card); border: 1.5px solid var(--line); border-radius: 6px; padding: 10px 12px; cursor: pointer; width: 100%; min-height: 44px; }
-.opt .k { font-family: var(--mono); width: 26px; height: 26px; border: 1.5px solid var(--muted); border-radius: 50%; display: grid; place-items: center; font-size: 13px; }
-.opt[aria-checked="true"] { border-color: var(--accent); background: var(--soft); }
-.opt[aria-checked="true"] .k { background: var(--accent); border-color: var(--accent); color: var(--card); }
-.opt[disabled] { cursor: default; opacity: .8; }
-.opt b { display: block; } .opt .cost { display: block; color: var(--muted); font-size: 14px; margin-top: 2px; }
-.rec { font-weight: 500; font-size: 13px; color: var(--accent); margin-left: 6px; border: 1px solid var(--accent); border-radius: 4px; padding: 0 5px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 8px; }
+.card { text-align: left; background: var(--card); border: 1.5px solid var(--line); border-radius: 8px; padding: 12px; cursor: pointer; display: grid; gap: 8px; min-height: 44px; }
+.card[aria-checked="true"] { border-color: var(--accent); background: var(--soft); }
+.card[disabled] { cursor: default; opacity: .8; }
+.card .h { display: flex; gap: 10px; align-items: center; }
+.card .k { font: 500 13px var(--mono); width: 26px; height: 26px; border: 1.5px solid var(--muted); border-radius: 50%; display: grid; place-items: center; flex: none; }
+.card[aria-checked="true"] .k { background: var(--accent); border-color: var(--accent); color: var(--card); }
+.card b { font-weight: 600; }
+.rec { font-size: 13px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 5px; margin-left: 6px; font-weight: 500; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; gap: 5px; align-items: center; font-size: 13px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px 1px 6px; color: var(--ink); }
+.chip svg { width: 14px; height: 14px; flex: none; }
 .confirm, .answered { margin-top: 10px; padding: 10px 12px; border: 1.5px solid var(--attn); border-radius: 6px; }
-.answered { border-color: var(--ok); }
-.confirm .acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.note { font-size: 14px; color: var(--muted); margin-top: 8px; }
-.foot { padding: 12px 20px; font-size: 14px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; border-top: 1px solid var(--line); background: var(--soft); }
+.answered { border-color: var(--ok); } .confirm .acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+details.tech { border-top: 1px solid var(--line); margin-top: 8px; }
+details.tech summary { cursor: pointer; padding: 10px 0; min-height: 44px; color: var(--muted); font-size: 14px; }
+details.tech dl { margin: 0 0 12px; display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 12px; font-size: 14px; }
+details.tech dt { color: var(--muted); } details.tech dd { margin: 0; font-family: var(--mono); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.pfoot { border-top: 1px solid var(--line); padding: 10px 0; font-size: 14px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
 
-pre.term { margin: 0; padding: 16px 20px; overflow-x: auto; font: 13.5px/1.55 var(--mono); }
-
-/* settings */
-.cfg { display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; gap: 0; }
-.cfg > div { padding: 16px; border-right: 1px solid var(--line); min-width: 0; }
-.cfg > div:last-child { border-right: 0; }
-.tpl { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; min-height: 44px; cursor: pointer; }
-.tpl[aria-current="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
-.tpl small { display: block; color: var(--muted); font-size: 13px; }
-.lrow { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
-.lrow .top { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: space-between; }
-.lrow .mv { display: flex; gap: 6px; }
-.lrow .mv .btn { padding: 0 10px; }
-.lrow .meta { font-size: 14px; color: var(--muted); margin-top: 4px; }
-.mark { font-size: 13px; font-weight: 600; border: 1px solid var(--accent); color: var(--accent); border-radius: 4px; padding: 0 6px; margin-left: 6px; }
-.field { display: grid; gap: 4px; margin-top: 6px; font-size: 14px; }
-select, textarea { font: inherit; color: var(--ink); background: var(--card); border: 1.5px solid var(--line); border-radius: 6px; padding: 8px; min-height: 44px; width: 100%; }
-.err { color: var(--fail); font-weight: 600; margin-top: 4px; font-size: 14px; }
-.draft { position: sticky; bottom: 0; background: var(--card); border-top: 2px solid var(--accent); padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
-.changes { margin: 0; padding: 0 16px 12px; list-style: none; }
-.changes li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
-.pend { margin: 12px 16px; padding: 10px 12px; border: 1.5px solid var(--accent); border-radius: 6px; }
-.pv { border: 1px dashed var(--muted); border-radius: 6px; padding: 8px; }
-.pv div { border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; margin-bottom: 6px; font-size: 14px; background: var(--paper); }
-.pv small { color: var(--muted); display: block; }
-.fine { margin-top: 18px; font-size: 14px; color: var(--muted); max-width: 74ch; }
-
+/* file + add tabs */
+.pane { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; }
+.pane h3 { font: 600 20px/1.2 var(--serif); margin: 0 0 6px; }
+.pane p { max-width: 70ch; margin: 0 0 10px; }
+pre { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); overflow-x: auto; font: 13px/1.55 var(--mono); }
+pre .ph { background: var(--card); border: 1px solid var(--accent); color: var(--accent); border-radius: 3px; padding: 0 3px; }
+table.t { border-collapse: collapse; width: 100%; font-size: 14px; }
+table.t th, table.t td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.t th { color: var(--muted); font-weight: 500; font-size: 13px; }
+table.t code { font-family: var(--mono); font-size: 13px; color: var(--accent); }
+.cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+textarea { width: 100%; min-height: 220px; font: 13px/1.5 var(--mono); color: var(--ink); background: var(--card); border: 1.5px solid var(--line); border-radius: 6px; padding: 10px; resize: vertical; }
+.prev { border: 1px dashed var(--muted); border-radius: 6px; padding: 10px 14px; min-height: 220px; }
+.prev h4 { font: 600 20px var(--serif); margin: 0 0 6px; } .prev h5 { font: 600 13px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 12px 0 4px; }
+.prev ul { margin: 0 0 8px; padding-left: 18px; } .prev .ph2 { display: inline-block; border: 1px solid var(--accent); color: var(--accent); border-radius: 4px; padding: 0 6px; font-size: 13px; margin: 2px 0; }
+.err { color: var(--fail); font-weight: 600; margin: 6px 0; }
+.files { display: grid; gap: 6px; margin: 8px 0 12px; }
+.files div { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; min-height: 44px; font-size: 14px; }
+.files code { font-family: var(--mono); font-size: 13px; min-width: 120px; }
+.new { font-size: 13px; font-weight: 600; border: 1px solid var(--accent); color: var(--accent); border-radius: 4px; padding: 0 6px; }
+.fine { margin-top: 16px; font-size: 14px; color: var(--muted); max-width: 74ch; }
 @media (max-width: 760px) {
-  .anatomy { grid-template-columns: 1fr; }
-  .layer { grid-template-columns: 1fr; gap: 6px; }
-  .lab { display: flex; gap: 10px; align-items: baseline; }
-  .part { grid-template-columns: 1fr; } .two { grid-template-columns: 1fr; }
-  .bar { grid-template-columns: 84px minmax(0, 1fr); } .bar .v { grid-column: 1 / -1; }
-  details .row { grid-template-columns: 1fr; }
-  .cfg { grid-template-columns: 1fr; } .cfg > div { border-right: 0; border-bottom: 1px solid var(--line); }
+  .strip { grid-template-columns: 1fr 1fr; } .strip > div:nth-child(3) { border-left: 0; padding-left: 0; }
+  .strip > div:nth-child(n+3) { border-top: 1px solid var(--line); }
+  .pb { grid-template-columns: 1fr; gap: 2px; } .cols { grid-template-columns: 1fr; }
+  details.tech dl { grid-template-columns: 1fr; } h1.find { font-size: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
 </style>
 
 <div class="wrap">
 <span class="mock">MOCK · layout only, example content from the agent sandbox work</span>
-<h1>Reports by stage</h1>
-<p class="lede">One page per piece of work, filled in as the work moves, with one link. Every page has the same five layers, so you always know where to look. The stage decides what each layer says. Pick a stage below, then look at the terminal view and at how you change a template.</p>
 
-<ol class="anatomy" aria-label="The five layers every report has">
-  <li><b>1 Verdict</b><span>The state, named. One sentence on top, written by an assistant.</span></li>
-  <li><b>2 Big picture</b><span>The parts and where this sits. Filled in automatically.</span></li>
-  <li><b>3 Zoom</b><span>What each part did and why. Open one at a time. Written by an assistant.</span></li>
-  <li><b>4 Proof</b><span>Known, set apart from not known. Filled in automatically.</span></li>
-  <li><b>5 Your decisions</b><span>Options, a recommendation, what each costs. Written by an assistant.</span></li>
-</ol>
-
-<nav class="tabs" role="tablist" aria-label="Report templates">
-  <span class="grp">The five pages</span>
-  <button role="tab" id="t-status" data-go="status"><b>Where it stands</b><small>while it is being built</small></button>
-  <button role="tab" id="t-design" data-go="design"><b>A design to approve</b><small>before anything is built</small></button>
-  <button role="tab" id="t-failure" data-go="failure"><b>Something failed</b><small>any stage</small></button>
-  <button role="tab" id="t-question" data-go="question"><b>A question for you</b><small>any stage</small></button>
-  <button role="tab" id="t-delivered" data-go="delivered"><b>Delivered</b><small>after it is merged and live</small></button>
-  <span class="grp">Around the pages</span>
-  <button role="tab" id="t-terminal" data-go="terminal"><b>In the terminal</b><small>the same page as text</small></button>
-  <button role="tab" id="t-settings" data-go="settings"><b>Change a template</b><small>the settings page</small></button>
+<nav class="tabs" role="tablist" aria-label="Views">
+  <button role="tab" id="t-page" data-go="page"><b>The page</b><small>one template, drawn from data</small></button>
+  <button role="tab" id="t-file" data-go="file"><b>The template is a file</b><small>what it looks like inside</small></button>
+  <button role="tab" id="t-add" data-go="add"><b>Add or change one</b><small>drop in an HTML or Markdown file</small></button>
 </nav>
 
-<!-- 1. WHERE IT STANDS -->
-<section class="sheet" id="p-status" role="tabpanel" aria-labelledby="t-status" hidden>
-  <div class="head">
-    <h2>The agent sandbox fix <span class="tag">#306</span></h2>
-    <div class="meta"><span>Task kind: quality</span><span class="live">updated automatically 2 minutes ago, after step “Deploy”</span></div>
-    <div class="rail" aria-label="Stage"><span data-past>Idea</span><span data-past>Design</span><span data-past>Build</span><span data-past>Review</span><span data-past>Merge</span><span aria-current="step">Live · you are here</span></div>
+<!-- THE PAGE -->
+<section id="p-page" role="tabpanel" aria-labelledby="t-page" hidden>
+  <div class="seg" role="group" aria-label="Sample data"><span>Same template, three samples:</span>
+    <button data-d="live" aria-pressed="true">Where it stands</button>
+    <button data-d="failed" aria-pressed="false">Something failed</button>
+    <button data-d="design" aria-pressed="false">A design to approve</button></div>
+  <article class="page" id="page"></article>
+</section>
+
+<!-- THE FILE -->
+<section id="p-file" role="tabpanel" aria-labelledby="t-file" hidden>
+  <div class="pane">
+    <h3>A template is one file</h3>
+    <p>It is plain HTML or Markdown with a few placeholders. The factory fills each placeholder from the work’s data, and draws it with the Desk’s own look: state shapes, bars, diagrams and the decision buttons. A placeholder with nothing to show draws nothing, so one file serves every stage.</p>
+    <pre id="src"></pre>
+    <h3 style="margin-top:18px">The placeholders</h3>
+    <div class="scroll"><table class="t"><thead><tr><th>Placeholder</th><th>Draws</th><th>Filled by</th></tr></thead><tbody>
+      <tr><td><code>{{ finding }}</code></td><td>The title sentence</td><td>an assistant, once per change</td></tr>
+      <tr><td><code>{{ figures }}</code></td><td>The strip of key figures</td><td>automatic</td></tr>
+      <tr><td><code>{{ stages }}</code></td><td>The stage rail, with where you are</td><td>automatic</td></tr>
+      <tr><td><code>{{ parts }}</code></td><td>The parts of the work as a mechanism</td><td>an assistant, from the design</td></tr>
+      <tr><td><code>{{ timeline }}</code></td><td>Steps against time, with their usual</td><td>automatic</td></tr>
+      <tr><td><code>{{ proof }}</code></td><td>Known as bars, not known as dashed chips</td><td>automatic</td></tr>
+      <tr><td><code>{{ decisions }}</code></td><td>Option cards, then confirm</td><td>an assistant</td></tr>
+      <tr><td><code>{{ details }}</code></td><td>Technical details, folded</td><td>automatic</td></tr>
+      <tr><td><code>{{ write "…" }}</code></td><td>A paragraph an assistant writes; the quoted words are its instructions</td><td>an assistant</td></tr>
+    </tbody></table></div>
+    <h3 style="margin-top:18px">Which file a piece of work gets</h3>
+    <p>By file name, first match wins: the state (<code>failed.html</code>), then the stage (<code>design.html</code>), then <code>default.html</code>. A project’s file of the same name beats the factory’s. Nothing to configure.</p>
   </div>
-  <div class="layer"><div class="lab"><div class="n">1</div><div><b>Verdict</b></div><div class="by">state automatic, sentence by an assistant</div></div>
-    <div class="body"><p class="verdict">The fix is merged and live. One task needs you to press Start.</p>
-      <span class="st st-done"><i>✓</i>Done</span><span class="st st-needs"><i>◆</i>Needs you: restart “Backlog page alignment”</span><br>
-      <button class="jump" data-jump="d-status">Go to your decision</button></div></div>
-  <div class="layer"><div class="lab"><div class="n">2</div><div><b>Big picture</b></div><div class="by">automatic</div></div>
-    <div class="body"><p>Agents were failing because their sandbox could not run the project’s tests. The fix has four parts.</p>
-      <div class="parts">
-        <div class="part"><b>Process info without <code>ps</code></b><span class="d"><span class="st st-done"><i>✓</i>Done</span> proven in the real sandbox</span></div>
-        <div class="part"><b>A clear signal when the sandbox blocks</b><span class="d"><span class="st st-done"><i>✓</i>Done</span> proven by tests and recorded real runs</span></div>
-        <div class="part"><b>A stopped step keeps its output</b><span class="d"><span class="st st-done"><i>✓</i>Done</span> proven by tests, not yet in a real run</span></div>
-        <div class="part"><b>Test servers fetched once</b><span class="d"><span class="st st-done"><i>✓</i>Done</span> proven: they run inside the sandbox</span></div>
-      </div></div></div>
-  <div class="layer"><div class="lab"><div class="n">3</div><div><b>Zoom</b></div><div class="by">written by an assistant</div></div>
-    <div class="body">
-      <details open><summary>Test servers fetched once <span class="st st-done"><i>✓</i>Done</span></summary><div>
-        <div class="row"><b>Problem</b><span>Tests that start a Temporal server downloaded its program every run, because the sandbox has its own temporary folder and no route to the download host.</span></div>
-        <div class="row"><b>Change</b><span>The programs now live in one folder per user, fetched once by the project’s setup outside the sandbox. The sandbox only runs them.</span></div>
-        <div class="row"><b>Proof</b><span>A check run inside the sandbox starts both programs. A brand new machine downloads once and then works.</span></div></div></details>
-      <details><summary>A stopped step keeps its output <span class="st st-done"><i>✓</i>Done</span></summary><div>
-        <div class="row"><b>Problem</b><span>A step stopped at its time limit left nothing, and was retried with the same limit, so one stuck step cost 40 minutes.</span></div>
-        <div class="row"><b>Change</b><span>What the agent said and its last commands are saved first, on every way out. The step stops once and says why.</span></div>
-        <div class="row"><b>Proof</b><span>Tests stop a fake agent at its limit and read back the saved account.</span></div></div></details>
-      <details><summary>A clear signal when the sandbox blocks <span class="st st-un"><i>○</i>Not written yet</span></summary><div>
-        <p class="owed">Not written yet. Owed by the review step’s assistant. The parts and their states above are already current.</p></div></details>
-    </div></div>
-  <div class="layer"><div class="lab"><div class="n">4</div><div><b>Proof</b></div><div class="by">automatic</div></div>
-    <div class="body two">
-      <div class="box"><h3>Known</h3><ul>
-        <li>Unit suite: all 1054 tests pass.</li>
-        <li>Runtime suite inside the real sandbox: 439 of 439 pass. Before the process-info fix: 121 errors.</li>
-        <li>CI on the pull request: all four jobs pass.</li></ul></div>
-      <div class="box dashed"><h3>Not known</h3><ul>
-        <li>A real “Quality fix” run with these fixes.</li>
-        <li>A replay test of the changed workflow code.</li>
-        <li>5 engine tests still fail inside the sandbox (test hygiene, filed as its own task).</li></ul></div></div></div>
-  <div class="layer" id="d-status"><div class="lab"><div class="n">5</div><div><b>Your decisions</b></div><div class="by">written by an assistant</div></div>
-    <div class="body decision" data-q="status"><p><b>Restart “Backlog page alignment”</b> <span class="tag">#300</span>? Its first run failed at the Complete step, before these fixes.</p>
-      <div class="opts" role="radiogroup" aria-label="Restart Backlog page alignment">
-        <button class="opt" role="radio" aria-checked="false" data-key="A" data-confirm="Start “Backlog page alignment” now? About an hour. The same Quality fix flow, with the fixes."><span class="k">A</span><span><b>Start it now <span class="rec">recommended</span></b><span class="cost">About an hour. The same “Quality fix” flow, now with the fixes.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="B" data-confirm="Do nothing for now? The task stays open and marked in progress."><span class="k">B</span><span><b>Do nothing for now</b><span class="cost">Nothing runs. The task stays open and marked in progress.</span></span></button>
-      </div></div></div>
-  <div class="foot"><span>Page: “Where it stands”, Factory’s version</span><button class="jump" data-go="settings">Change this template</button><button class="jump" data-go="terminal">See it as text</button></div>
 </section>
 
-<!-- 2. DESIGN TO APPROVE -->
-<section class="sheet" id="p-design" role="tabpanel" aria-labelledby="t-design" hidden>
-  <div class="head">
-    <h2>Design to approve: the agent sandbox fix <span class="tag">#306</span></h2>
-    <div class="meta"><span>Reviewed by three independent reviewers</span><span class="live">updated automatically when the review finished</span></div>
-    <div class="rail"><span data-past>Idea</span><span aria-current="step">Design · you are here</span><span>Build</span><span>Review</span><span>Merge</span><span>Live</span></div>
-  </div>
-  <div class="layer"><div class="lab"><div class="n">1</div><div><b>Verdict</b></div><div class="by">state automatic, sentence by an assistant</div></div>
-    <div class="body"><p class="verdict">The design is reviewed and ready. Nothing is built until you approve it.</p>
-      <span class="st st-needs"><i>◆</i>Needs you: approve the design for the agent sandbox fix</span><br>
-      <button class="jump" data-jump="d-design">Go to your decision</button></div></div>
-  <div class="layer"><div class="lab"><div class="n">2</div><div><b>Big picture</b></div><div class="by">automatic</div></div>
-    <div class="body"><p>Three changes, each in the place that already owns that kind of fact.</p>
-      <div class="parts">
-        <div class="part"><b>Process info</b><span class="d">Our code reads the process list through the operating system, not by running <code>ps</code>.</span></div>
-        <div class="part"><b>Clear signal</b><span class="d">A command the sandbox refuses is named once, with the fix.</span></div>
-        <div class="part"><b>Keep output</b><span class="d">A stopped step saves what it did and is not retried blindly.</span></div>
-      </div></div></div>
-  <div class="layer"><div class="lab"><div class="n">3</div><div><b>Zoom</b></div><div class="by">written by an assistant</div></div>
-    <div class="body">
-      <details open><summary>What changes for you</summary><div>
-        <ul><li>Tests that look at processes pass or fail on their merits inside the agent’s sandbox.</li>
-        <li>A step that runs out of time leaves a readable account of what it was doing.</li>
-        <li>A step that runs out of time fails once, not twice.</li></ul></div></details>
-      <details><summary>Risks</summary><div>
-        <ul><li>Reading process info through the operating system is code per OS. Each OS has its own reader and its own test.</li>
-        <li>Recognising “the sandbox blocked it” is a guess from the client’s text, so it is kept per client and tested for what it must not match.</li></ul></div></details>
-    </div></div>
-  <div class="layer"><div class="lab"><div class="n">4</div><div><b>Proof</b></div><div class="by">automatic</div></div>
-    <div class="body two">
-      <div class="box"><h3>Known</h3><ul><li>Architect review: 9 findings, all applied.</li><li>Testing review: 8 findings, all applied.</li><li>Workflows review: 6 findings, all applied.</li></ul></div>
-      <div class="box dashed"><h3>Not known</h3><ul><li>Whether the real sandbox lets the new reader run. It was tested before the design was written and will be tested again after the build.</li></ul></div></div></div>
-  <div class="layer" id="d-design"><div class="lab"><div class="n">5</div><div><b>Your decisions</b></div><div class="by">written by an assistant</div></div>
-    <div class="body decision" data-q="design"><p><b>Approve the design for the agent sandbox fix?</b></p>
-      <div class="opts" role="radiogroup" aria-label="Approve the design">
-        <button class="opt" role="radio" aria-checked="false" data-key="A" data-confirm="Approve the design and start the build? Then the checks run, then you approve the merge."><span class="k">A</span><span><b>Approve <span class="rec">recommended</span></b><span class="cost">The build starts, then the checks, then you approve the merge.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="B" data-confirm="Ask for changes? You say what to change and the design is reviewed again."><span class="k">B</span><span><b>Ask for changes</b><span class="cost">You say what to change. The design is reviewed again.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="C" data-confirm="Reject the design? The task is dropped and nothing is spent."><span class="k">C</span><span><b>Reject</b><span class="cost">The task is dropped and nothing is spent.</span></span></button>
-      </div></div></div>
-  <div class="foot"><span>Page: “A design to approve”, Factory’s version</span><button class="jump" data-go="settings">Change this template</button></div>
-</section>
-
-<!-- 3. SOMETHING FAILED -->
-<section class="sheet" id="p-failure" role="tabpanel" aria-labelledby="t-failure" hidden>
-  <div class="head">
-    <h2>Failed: “Backlog page alignment” <span class="tag">#300</span></h2>
-    <div class="meta"><span>Flow: Quality fix</span><span class="live">stopped at step “Complete” after 1 h 15 min</span><span class="stale">Not refreshed for 41 minutes: showing the last state</span></div>
-    <div class="rail"><span data-past>Idea</span><span data-past>Design</span><span data-failed aria-current="step">Build · failed here (Complete is a build step)</span><span>Review</span><span>Merge</span><span>Live</span></div>
-  </div>
-  <div class="layer"><div class="lab"><div class="n">1</div><div><b>Verdict</b></div><div class="by">state automatic, sentence by an assistant</div></div>
-    <div class="body"><p class="verdict">The fix was built and checked. The last step ran out of time before it saved its result.</p>
-      <span class="st st-failed"><i>✕</i>Failed at Complete</span><span class="st st-done"><i>✓</i>Work kept</span><span class="st st-needs"><i>◆</i>Needs you: decide what to do with “Backlog page alignment”</span><br>
-      <button class="jump" data-jump="d-failure">Go to your decision</button></div></div>
-  <div class="layer"><div class="lab"><div class="n">2</div><div><b>Big picture</b></div><div class="by">automatic</div></div>
-    <div class="body"><p>Where the time went, and what is usual for that step.</p>
-      <div class="bars" role="img" aria-label="Time per step: Start 3 seconds, Plan 73 seconds, Approve plan 81 seconds, Build 26 minutes, Docs 20 seconds, Verify 6 minutes, Complete 40 minutes, failed, slower than usual">
-        <div class="bar"><span>Start</span><span class="track"><span class="fill" style="width:1%"></span></span><span class="v">3 seconds</span></div>
-        <div class="bar"><span>Plan</span><span class="track"><span class="fill" style="width:3%"></span></span><span class="v">73 seconds</span></div>
-        <div class="bar"><span>Approve plan</span><span class="track"><span class="fill" style="width:3%"></span></span><span class="v">81 seconds (you)</span></div>
-        <div class="bar"><span>Build</span><span class="track"><span class="fill" style="width:65%"></span></span><span class="v">26 minutes</span></div>
-        <div class="bar"><span>Docs</span><span class="track"><span class="fill" style="width:1%"></span></span><span class="v">20 seconds</span></div>
-        <div class="bar"><span>Verify</span><span class="track"><span class="fill" style="width:16%"></span></span><span class="v">6 minutes</span></div>
-        <div class="bar f"><span>Complete ✕</span><span class="track"><span class="fill" style="width:100%"></span></span><span class="v">40 minutes ▲ slower than usual (usually 6)</span></div>
-      </div></div></div>
-  <div class="layer"><div class="lab"><div class="n">3</div><div><b>Zoom</b></div><div class="by">written by an assistant</div></div>
-    <div class="body">
-      <details open><summary>Why Complete failed <span class="st st-failed"><i>✕</i>Failed</span></summary><div>
-        <div class="row"><b>Happened</b><span>It tried twice for 20 minutes each, wrote no result file, and was stopped. The engine retried it with the same limit.</span></div>
-        <div class="row"><b>Likely cause</b><span>It tried to run test suites the agent’s sandbox could not run (the sandbox refused the <code>ps</code> command). This is inferred: the step’s own output was lost, which is also fixed now.</span></div>
-        <div class="row"><b>Kept</b><span>Four commits in the task’s work folder: plan, build, docs, and a commit that ticks the acceptance criteria. Nothing is pushed.</span></div></div></details>
-    </div></div>
-  <div class="layer"><div class="lab"><div class="n">4</div><div><b>Proof</b></div><div class="by">automatic</div></div>
-    <div class="body two">
-      <div class="box"><h3>Known</h3><ul><li>The project’s full gate passed at step Verify.</li><li>Approving the plan did not close the task, which was the original bug.</li></ul></div>
-      <div class="box dashed"><h3>Not known</h3><ul><li>What the agent was doing for the 40 minutes (inferred, not recorded).</li></ul></div></div></div>
-  <div class="layer" id="d-failure"><div class="lab"><div class="n">5</div><div><b>Your decisions</b></div><div class="by">written by an assistant</div></div>
-    <div class="body decision" data-q="failure"><p><b>What now?</b></p>
-      <div class="opts" role="radiogroup" aria-label="What to do with Backlog page alignment">
-        <button class="opt" role="radio" aria-checked="false" data-key="A" data-confirm="Start “Backlog page alignment” again? The causes are fixed and deployed. About an hour."><span class="k">A</span><span><b>Start it again <span class="rec">recommended</span></b><span class="cost">The causes are fixed and deployed. About an hour.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="B" data-confirm="Push the kept work as it is? It skips the review step that did not run."><span class="k">B</span><span><b>Push the kept work as it is</b><span class="cost">Fast, but it skips the review step that did not run.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="C" data-confirm="Drop the task? The page alignment stays unfixed."><span class="k">C</span><span><b>Drop the task</b><span class="cost">The page alignment stays unfixed.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="D" data-confirm="Do nothing? The task stays open, marked in progress, and nothing runs."><span class="k">D</span><span><b>Do nothing</b><span class="cost">The task stays open and marked in progress. Nothing runs.</span></span></button>
-      </div></div></div>
-  <div class="foot"><span>Page: “Something failed”, Your project’s version</span><button class="jump" data-go="settings">Change this template</button><button class="jump" data-go="terminal">See it as text</button></div>
-</section>
-
-<!-- 4. A QUESTION FOR YOU -->
-<section class="sheet" id="p-question" role="tabpanel" aria-labelledby="t-question" hidden>
-  <div class="head">
-    <h2>Question: where may the test servers keep their records?</h2>
-    <div class="meta"><span>Asked by the build step of the agent sandbox fix <span class="tag">#306</span></span><span class="live">waiting 3 minutes</span></div>
-    <div class="rail"><span data-past>Idea</span><span data-past>Design</span><span aria-current="step">Build · you are here</span><span>Review</span><span>Merge</span><span>Live</span></div>
-  </div>
-  <div class="layer"><div class="lab"><div class="n">1</div><div><b>Verdict</b></div><div class="by">state automatic, sentence by an assistant</div></div>
-    <div class="body"><p class="verdict">One choice stops the 118 test errors that remain. It changes what the sandbox may write, so it is yours to make.</p>
-      <span class="st st-needs"><i>◆</i>Needs you: choose where the test servers keep their records</span><br>
-      <button class="jump" data-jump="d-question">Go to your decision</button></div></div>
-  <div class="layer"><div class="lab"><div class="n">2</div><div><b>Big picture</b></div><div class="by">automatic</div></div>
-    <div class="body"><p>The tests start local servers and keep a small record of each, so a cleanup can stop leftovers. The sandbox cannot write to that record folder. That one write is the only thing between the sandbox and a passing test suite.</p></div></div>
-  <div class="layer"><div class="lab"><div class="n">3</div><div><b>Zoom</b></div><div class="by">written by an assistant</div></div>
-    <div class="body"><details open><summary>What a record is</summary><div>
-      <div class="row"><b>Contents</b><span>A process number and its start time. Nothing about code, credentials or data.</span></div>
-      <div class="row"><b>Worst case</b><span>A forged record can only make the cleanup stop one of your own test servers whose test run is gone.</span></div></div></details></div></div>
-  <div class="layer"><div class="lab"><div class="n">4</div><div><b>Proof</b></div><div class="by">automatic</div></div>
-    <div class="body two">
-      <div class="box"><h3>Known</h3><ul><li>All 118 remaining errors are this one write.</li><li>Everything else in the runtime suite already passes in the sandbox.</li></ul></div>
-      <div class="box dashed"><h3>Not known</h3><ul><li>Whether other tests, not yet reached, need more of the sandbox.</li></ul></div></div></div>
-  <div class="layer" id="d-question"><div class="lab"><div class="n">5</div><div><b>Your decisions</b></div><div class="by">written by an assistant</div></div>
-    <div class="body decision" data-q="question"><div class="opts" role="radiogroup" aria-label="Where the test servers keep their records">
-        <button class="opt" role="radio" aria-checked="false" data-key="A" data-confirm="Let the sandbox write that one folder? Smallest change, reversible by removing one line."><span class="k">A</span><span><b>Let the sandbox write that one folder <span class="rec">recommended</span></b><span class="cost">Smallest change. Records stay shared across projects. Reversible: remove one line.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="B" data-confirm="Give each run its own records folder? Widens nothing; records then belong to one run."><span class="k">B</span><span><b>Give each run its own records folder</b><span class="cost">Widens nothing. Records then belong to one run, and leftovers rely on the fallback rule.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="C" data-confirm="Do nothing? The test suites keep failing inside the sandbox and agents keep wasting time on it."><span class="k">C</span><span><b>Do nothing</b><span class="cost">The test suites keep failing inside the sandbox, and agents keep wasting time on it.</span></span></button>
-      </div>
-      <p class="note">In the real page, confirming starts the flow that applies the choice.</p></div></div>
-  <div class="foot"><span>Page: “A question for you”, Factory’s version</span><button class="jump" data-go="settings">Change this template</button></div>
-</section>
-
-<!-- 5. DELIVERED -->
-<section class="sheet" id="p-delivered" role="tabpanel" aria-labelledby="t-delivered" hidden>
-  <div class="head">
-    <h2>Delivered: every kind of task starts a flow that does its work <span class="tag">#301</span></h2>
-    <div class="meta"><span>Pull request: “Every kind of task starts a flow that does its work” <span class="tag">#305</span></span><span class="live">merged earlier today, live since the engine upgrade</span></div>
-    <div class="rail"><span data-past>Idea</span><span data-past>Design</span><span data-past>Build</span><span data-past>Review</span><span data-past>Merge</span><span aria-current="step">Live · you are here</span></div>
-  </div>
-  <div class="layer"><div class="lab"><div class="n">1</div><div><b>Verdict</b></div><div class="by">state automatic, sentence by an assistant</div></div>
-    <div class="body"><p class="verdict">Starting a task now runs a flow for its kind, and a kind with no flow is refused instead of being closed.</p>
-      <span class="st st-done"><i>✓</i>Live</span><span class="st st-needs"><i>◆</i>Follow-ups: product, release and upkeep flows; operations kind shares Decide</span><br>
-      <button class="jump" data-jump="d-delivered">Go to your decision</button></div></div>
-  <div class="layer"><div class="lab"><div class="n">2</div><div><b>Big picture</b></div><div class="by">automatic</div></div>
-    <div class="body"><div class="parts">
-      <div class="part"><b>Engineering</b><span class="d"><span class="st st-done"><i>✓</i>Has a flow</span> Feature delivery</span></div>
-      <div class="part"><b>Quality</b><span class="d"><span class="st st-done"><i>✓</i>Has a flow</span> Quality fix (new)</span></div>
-      <div class="part"><b>Design</b><span class="d"><span class="st st-done"><i>✓</i>Has a flow</span> Design to main (new)</span></div>
-      <div class="part"><b>Chief of staff</b><span class="d"><span class="st st-done"><i>✓</i>Has a flow</span> Decide (renamed from Review)</span></div>
-      <div class="part"><b>Product, release, upkeep</b><span class="d"><span class="st st-un"><i>○</i>No flow yet</span> refused, with one follow-up task each</span></div>
-    </div></div></div>
-  <div class="layer"><div class="lab"><div class="n">3</div><div><b>Zoom</b></div><div class="by">written by an assistant</div></div>
-    <div class="body"><details open><summary>What you can do now</summary><div>
-      <ul><li>Press Start on a quality task: it runs Quality fix, and approving its plan no longer closes it.</li>
-      <li>Add a department: one row in the table and one flow file. A department with neither fails the build.</li>
-      <li>See what each action runs, per kind, on the Backlog settings page.</li></ul></div></details>
-      <details><summary>The follow-up tasks, by name</summary><div><ul>
-        <li>A product task starts a flow: shaping an idea into small tasks <span class="tag">#302</span></li>
-        <li>A release task starts a flow that cuts and publishes a release <span class="tag">#303</span></li>
-        <li>An upkeep task starts a flow that runs the standing team it names <span class="tag">#304</span></li></ul></div></details></div></div>
-  <div class="layer"><div class="lab"><div class="n">4</div><div><b>Proof</b></div><div class="by">automatic</div></div>
-    <div class="body two">
-      <div class="box"><h3>Known</h3><ul><li>Pull request checks: all four jobs passed.</li><li>A real Start on “Backlog page alignment” picked Quality fix.</li></ul></div>
-      <div class="box dashed"><h3>Not known</h3><ul><li>Design to main has not run end to end.</li></ul></div></div></div>
-  <div class="layer" id="d-delivered"><div class="lab"><div class="n">5</div><div><b>Your decisions</b></div><div class="by">written by an assistant</div></div>
-    <div class="body decision" data-q="delivered"><p><b>Operations tasks still share “Decide”</b>, so one approval closes them. What should happen?</p>
-      <div class="opts" role="radiogroup" aria-label="Operations tasks">
-        <button class="opt" role="radio" aria-checked="false" data-key="A" data-confirm="Give operations its own flow later? One more task; until then an operations task closes on approval."><span class="k">A</span><span><b>Give operations its own flow later <span class="rec">recommended</span></b><span class="cost">One more task. Until then, an operations task closes on approval.</span></span></button>
-        <button class="opt" role="radio" aria-checked="false" data-key="B" data-confirm="Refuse operations tasks until then? Safe, but they cannot be started at all."><span class="k">B</span><span><b>Refuse operations tasks until then</b><span class="cost">Safe, but they cannot be started at all.</span></span></button>
-      </div></div></div>
-  <div class="foot"><span>Page: “Delivered”, Factory’s version</span><button class="jump" data-go="settings">Change this template</button></div>
-</section>
-
-<!-- 6. IN THE TERMINAL -->
-<section class="sheet" id="p-terminal" role="tabpanel" aria-labelledby="t-terminal" hidden>
-  <div class="head"><h2>The failure page, as text</h2>
-    <div class="meta"><span>What <code>factory report show task-300</code> prints. Every state is a shape and a word at a fixed width; the title comes before the tag; no colour is assumed.</span></div></div>
-<pre class="term">Failed: “Backlog page alignment”  [#300]
-Flow: Quality fix · stopped at step Complete after 1 h 15 min
-Not refreshed for 41 minutes: showing the last state.
-Stage: Idea > Design > [Build: FAILED HERE] > Review > Merge > Live
-
-1  VERDICT
-   [✕ FAILED   ] Failed at Complete
-   [✓ DONE     ] Work kept
-   [◆ NEEDS YOU] Decide what to do with “Backlog page alignment”
-   The fix was built and checked. The last step ran out of time before it saved its result.
-
-2  BIG PICTURE        (time per step, usual in brackets)
-   Start         3 seconds
-   Plan          73 seconds
-   Approve plan  81 seconds (you)
-   Build         26 minutes
-   Docs          20 seconds
-   Verify        6 minutes
-   Complete  ✕   40 minutes  ▲ slower than usual (usually 6)
-
-3  ZOOM
-   + Why Complete failed  [✕ FAILED]
-       Happened      Two tries of 20 minutes, no result file, stopped.
-       Likely cause  Inferred: it tried to run test suites the sandbox could not run.
-       Kept          Four commits in the task’s work folder. Nothing is pushed.
-
-4  PROOF
-   Known      The project’s full gate passed at step Verify.
-              Approving the plan did not close the task.
-   Not known  What the agent was doing for the 40 minutes.
-
-5  YOUR DECISIONS
-   What now?
-   A  Start it again  (recommended)   The causes are fixed and deployed. About an hour.
-   B  Push the kept work as it is     Fast, but it skips the review step that did not run.
-   C  Drop the task                   The page alignment stays unfixed.
-   D  Do nothing                      The task stays open, marked in progress. Nothing runs.
-   Answer with:  factory report answer task-300 failure-next A
-
-Page: “Something failed” · Your project’s version · change it: factory report template show failure</pre>
-</section>
-
-<!-- 7. CHANGE A TEMPLATE -->
-<section class="sheet" id="p-settings" role="tabpanel" aria-labelledby="t-settings" hidden>
-  <div class="head"><h2>Reports settings</h2>
-    <div class="meta"><span>Change what a page contains, and which page a piece of work gets. Nothing changes until you review and open a pull request.</span></div></div>
-  <div class="cfg">
-    <div>
-      <h3>Templates</h3><div style="height:8px"></div>
-      <button class="tpl" aria-current="false"><b>Where it stands</b><small>Factory’s version</small></button>
-      <button class="tpl" aria-current="false"><b>A design to approve</b><small>Factory’s version</small></button>
-      <button class="tpl" aria-current="true"><b>Something failed</b><small>Your project’s version</small>
-        <small style="color:var(--attn);font-weight:600">◆ The factory’s version has changed since you copied it</small></button>
-      <button class="btn quiet" style="width:100%;margin-bottom:8px">See what changed</button>
-      <button class="tpl" aria-current="false"><b>A question for you</b><small>Factory’s version</small></button>
-      <button class="tpl" aria-current="false"><b>Delivered</b><small>Factory’s version</small></button>
-      <button class="btn quiet" style="width:100%">New template from a copy</button>
+<!-- ADD OR CHANGE -->
+<section id="p-add" role="tabpanel" aria-labelledby="t-add" hidden>
+  <div class="pane">
+    <h3>Add or change a template</h3>
+    <p>Drop a file in <code>.factory/reports/</code>, or add it here, or from the terminal. The check and the preview run first; then it is a reviewed pull request, like any other setting.</p>
+    <div class="files" aria-label="Templates">
+      <div><code>default.html</code><span>Factory’s version</span><button class="link">Edit a copy</button></div>
+      <div><code>failed.md</code><span class="new">new</span><span>Your project’s version</span></div>
     </div>
-    <div>
-      <h3>Layers of “Something failed”</h3><div style="height:8px"></div>
-      <div id="layers"></div>
-      <div class="field"><button class="btn quiet" disabled>Add a layer</button>
-        <span class="note" style="margin:0">All five layers are in use. A template uses each one once, and the verdict cannot be removed.</span></div>
-      <div style="height:18px"></div>
-      <h3>Which page a piece of work gets</h3><p class="note">The first rule that matches is used.</p>
-      <div id="rules"></div>
+    <div class="cols">
+      <div><label for="md"><b>failed.md</b> (Markdown: edit it, the preview follows)</label>
+        <textarea id="md" spellcheck="false"># {{ finding }}
+
+## Where it stopped
+{{ stages }}
+
+## What happened
+{{ write "Say what happened, the likely cause marked as inferred, and what was kept." }}
+
+## Time
+{{ timeline }}
+
+## What now
+{{ decisions }}</textarea></div>
+      <div><b>Preview</b><div class="prev" id="prev" aria-live="polite"></div></div>
     </div>
-    <div>
-      <h3>Preview, with sample data</h3><div style="height:8px"></div>
-      <div class="pv" id="pv"></div>
-      <p class="note" id="pvnote">1 problem to fix: see rule 3.</p>
-    </div>
+    <div id="check" style="margin-top:10px"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="btn primary" id="openpr">Open the pull request</button>
+      <span class="chip" style="align-self:center">Terminal: <code>factory report template add failed.md</code></span>
+      <span class="chip" style="align-self:center">API: <code>PUT /projects/p/report-templates/failed.md</code></span></div>
+    <div id="pr" class="confirm" hidden style="border-color:var(--accent)"><span class="st st-needs">◆ Change waiting for review</span>
+      <p style="margin:6px 0 0">“Add the failed page template”, a pull request. The running pages keep the old template until it is merged.</p></div>
+    <p class="fine">Markdown pages use the Desk’s look for text, shapes and buttons. HTML gives full control of the layout. The check refuses an unknown placeholder and suggests the nearest one.</p>
   </div>
-  <ul class="changes" id="changes" aria-live="polite"></ul>
-  <div class="draft"><b id="dcount">No changes yet</b><span class="note" id="dnote" style="margin:0">Edits make a draft. Nothing is saved.</span>
-    <button class="btn primary" id="review" disabled>Review changes</button></div>
-  <div class="pend" id="reviewbox" hidden><b>Review before you open the pull request</b><ul id="reviewlist" style="margin-top:6px"></ul>
-    <p class="note">New pages use these settings once the pull request is merged. Pages already open keep the old layout until reloaded.</p>
-    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="open">Open the pull request</button><button class="btn quiet" id="cancelreview">Back to editing</button></div></div>
-  <div class="pend" id="pending" hidden><span class="st st-needs"><i>◆</i>Change waiting for review</span>
-    <p style="margin-top:6px">“Failure page: <span id="pendtitle">edited</span>”, a pull request waiting for your approval. The running pages still use the old settings.</p></div>
 </section>
 
-<p class="fine">The same page opens from the Desk, from a link in chat and as a shareable snapshot. Grey tags are only there to find an item; every item is named in words first. The colours, fonts and sizes here are a stand-in: the real page takes them from the Desk’s design system.</p>
+<p class="fine">The same page opens from the Desk, from a link in chat and as a shareable snapshot. Grey tags only help find an item; every item is named in words first. Colours, fonts and sizes here are a stand-in for the Desk’s design system.</p>
 </div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="var(--card)"/><rect width="3.5" height="7" fill="var(--fail)"/></pattern>
+  <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.5V8l2.5 1.5" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M4 6h6a3.5 3.5 0 010 7H6M4 6l2.5-2.5M4 6l2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 11.5l7-7" stroke="currentColor" stroke-width="1.5"/></symbol>
+</defs></svg>
 
 <script>
 (function () {
-  var names = ["status", "design", "failure", "question", "delivered", "terminal", "settings"];
-  function show(name) {
-    if (names.indexOf(name) < 0) name = "status";
-    names.forEach(function (n) {
-      var on = n === name;
-      document.getElementById("p-" + n).hidden = !on;
-      document.getElementById("t-" + n).setAttribute("aria-selected", on ? "true" : "false");
-    });
-  }
-  document.querySelectorAll("[data-go]").forEach(function (b) {
-    b.addEventListener("click", function () { var n = b.getAttribute("data-go"); try { location.hash = n; } catch (e) {} show(n); window.scrollTo(0, 0); });
-  });
+  var tabs = ["page", "file", "add"];
+  function show(n) { if (tabs.indexOf(n) < 0) n = "page";
+    tabs.forEach(function (t) { document.getElementById("p-" + t).hidden = t !== n; document.getElementById("t-" + t).setAttribute("aria-selected", t === n ? "true" : "false"); }); }
+  document.querySelectorAll("[data-go]").forEach(function (b) { b.addEventListener("click", function () { var n = b.getAttribute("data-go"); try { location.hash = n; } catch (e) {} show(n); }); });
   window.addEventListener("hashchange", function () { show(location.hash.slice(1)); });
-  document.querySelectorAll("[data-jump]").forEach(function (b) {
-    b.addEventListener("click", function () {
-      var el = document.getElementById(b.getAttribute("data-jump"));
-      if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); var f = el.querySelector(".opt"); if (f) f.focus({ preventScroll: true }); }
-    });
-  });
 
-  /* decisions: nothing is selected for you; a pick shows what it will do, and Confirm answers */
-  document.querySelectorAll(".decision").forEach(function (d) {
-    var opts = d.querySelectorAll(".opt"), box = null;
-    function clear() { if (box) { box.remove(); box = null; } opts.forEach(function (o) { o.setAttribute("aria-checked", "false"); }); }
-    opts.forEach(function (o) {
-      o.addEventListener("click", function () {
-        if (d.getAttribute("data-done")) return;
-        clear(); o.setAttribute("aria-checked", "true");
-        box = document.createElement("div"); box.className = "confirm";
-        var t = document.createElement("div"); t.textContent = o.getAttribute("data-confirm");
-        var acts = document.createElement("div"); acts.className = "acts";
-        var ok = document.createElement("button"); ok.className = "btn primary"; ok.textContent = "Confirm option " + o.getAttribute("data-key");
-        var no = document.createElement("button"); no.className = "btn quiet"; no.textContent = "Cancel";
-        acts.appendChild(ok); acts.appendChild(no); box.appendChild(t); box.appendChild(acts);
-        d.appendChild(box);
-        no.addEventListener("click", clear);
-        ok.addEventListener("click", function () {
-          var key = o.getAttribute("data-key"); d.setAttribute("data-done", "1"); box.remove();
-          opts.forEach(function (x) { x.disabled = true; });
-          var a = document.createElement("div"); a.className = "answered";
-          a.innerHTML = "<span class='st st-done'><i>✓</i>Answered</span> Option " + key + ", by you, just now. In the real page this starts the flow that applies it.";
-          d.appendChild(a);
-        });
-      });
-    });
-  });
-
-  /* settings: a draft of moves and changes, undo per change, review, then one pull request */
-  var layers = [
-    { id: "verdict", t: "Verdict", by: "state automatic, sentence by an assistant", src: "Source: run state", fixed: true },
-    { id: "picture", t: "Big picture", by: "automatic", src: "Source: the run’s steps, as a timeline" },
-    { id: "zoom", t: "Zoom", by: "written by an assistant", src: "Guidance: what happened, the likely cause marked as inferred, what was kept" },
-    { id: "proof", t: "Proof", by: "automatic", src: "Source: the run’s proof, known apart from not known" },
-    { id: "decisions", t: "Your decisions", by: "written by an assistant", src: "Guidance: options, one recommended, what each costs and what happens if nothing is done" }
-  ];
-  var rules = [
-    { w: "When a run has failed", tpl: "Something failed" },
-    { w: "When a design waits for approval", tpl: "A design to approve" },
-    { w: "When any step waits for you", tpl: "Quick look" },
-    { w: "When the work is live", tpl: "Delivered" }
-  ];
-  var good = ["Where it stands", "A design to approve", "Something failed", "A question for you", "Delivered"];
-  var log = [], pending = false;
   function esc(s) { var d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
-  function problems() { return rules.filter(function (r) { return good.indexOf(r.tpl) < 0; }); }
-  function draw() {
-    var L = document.getElementById("layers"); L.innerHTML = "";
-    layers.forEach(function (l, i) {
-      var moved = log.some(function (c) { return c.k === "layer" && c.id === l.id; });
-      var el = document.createElement("div"); el.className = "lrow";
-      el.innerHTML = "<div class='top'><b>" + (i + 1) + " " + esc(l.t) + "</b>" + (moved ? "<span class='mark'>moved</span>" : "") +
-        "<span class='mv'><button class='btn quiet' data-m='up' data-i='" + i + "'" + (i === 0 || l.fixed ? " disabled" : "") + ">Move up</button>" +
-        "<button class='btn quiet' data-m='down' data-i='" + i + "'" + (i === layers.length - 1 || l.fixed ? " disabled" : "") + ">Move down</button>" +
-        "<button class='btn quiet' disabled>Remove</button></span></div><div class='meta'>Filled in: " + esc(l.by) + ". " + esc(l.src) + "</div>";
-      L.appendChild(el);
+  var SHAPE = { done: "✓", now: "◐", needs: "◆", failed: "✕", todo: "○" };
+
+  /* ---- sample data: what the factory would hand the template ---- */
+  var DATA = {
+    live: {
+      crumbs: ["Reports", "Tasks", "The agent sandbox fix"], title: "The agent sandbox fix is live. One task waits for your restart.",
+      tag: "#306", updated: "updated automatically 2 minutes ago", stale: "",
+      figures: [["Stage", "Live", "merged and deployed"], ["Tests in the sandbox", "439 / 439", "before: 318 of 439"], ["Open decisions", "1", "restart one task"], ["Follow-ups", "2", "named below"]],
+      stages: { items: ["Idea", "Design", "Build", "Review", "Merge", "Live"], at: 5, failed: false },
+      parts: { claim: "Four changes let the gate’s tests run inside the sandbox, and say so when something is blocked.",
+        nodes: [{ id: "a", name: "Process info", note: "read through the OS", st: "done", c: 0, r: 0 }, { id: "d", name: "Test servers", note: "fetched once", st: "done", c: 0, r: 1 },
+          { id: "t", name: "Tests in the sandbox", note: "439 of 439 pass", st: "done", c: 1, r: 0.5 },
+          { id: "b", name: "Clear signal", note: "names what is blocked", st: "done", c: 2, r: 0 }, { id: "c", name: "Kept output", note: "survives a stop", st: "done", c: 2, r: 1 }],
+        edges: [["a", "t", "lets processes run"], ["d", "t", "has its servers"], ["t", "b", "reports a block"], ["t", "c", "saves what it did"]] },
+      timeline: null,
+      proof: { bars: [["Before the fix", 318, 121, 439, "121 errors"], ["Now, in the sandbox", 439, 0, 439, "439 of 439"]],
+        unknown: ["A real Quality fix run with these fixes", "A replay test of the workflow change", "5 engine tests still fail in the sandbox"] },
+      decisions: { q: "Restart “Backlog page alignment”?", opts: [
+        { k: "A", t: "Start it now", rec: true, time: "about 1 hour", rev: "stoppable", wid: "changes nothing else", c: "Start “Backlog page alignment” now? About an hour, the same flow with the fixes." },
+        { k: "B", t: "Do nothing for now", time: "no time", rev: "any time", wid: "changes nothing", c: "Do nothing for now? The task stays open and marked in progress." }] },
+      details: [["Run", "none running"], ["Engine build", "f8e51bc41abf"], ["Pull request", "Agent steps: the box runs the gate’s tests… (#310)"], ["Follow-up tasks", "Tests use the user’s real state folder (#309); Reporting contract (#308)"]]
+    },
+    failed: {
+      crumbs: ["Reports", "Tasks", "Backlog page alignment"], title: "The fix was built and checked. The last step ran out of time.",
+      tag: "#300", updated: "stopped after 1 h 15 min", stale: "Not refreshed for 41 minutes: showing the last state",
+      figures: [["Stopped at", "Complete", "a build-stage step"], ["Time lost", "40 min", "▲ usually 6"], ["Work kept", "4 commits", "nothing pushed"], ["Open decisions", "1", "what to do next"]],
+      stages: { items: ["Idea", "Design", "Build", "Review", "Merge", "Live"], at: 2, failed: true },
+      parts: null,
+      timeline: { claim: "Complete took 40 minutes against a usual 6: two tries of 20 that saved nothing.", rows: [
+        ["Start", 0, 0.05, 0.05, ""], ["Plan", 0.05, 1.2, 1.2, ""], ["Approve plan (you)", 1.25, 1.35, 0, "you"], ["Build", 2.6, 26, 25, ""], ["Docs", 28.6, 0.33, 0.3, ""], ["Verify", 28.93, 6.4, 6, ""], ["Complete", 35.33, 40, 6, "slow"]], total: 76 },
+      proof: { bars: [["Steps that passed", 6, 1, 7, "6 of 7"], ["Project’s full gate", 1, 0, 1, "passed at Verify"]],
+        unknown: ["What the agent did for the 40 minutes (inferred, not recorded)"] },
+      decisions: { q: "What now?", opts: [
+        { k: "A", t: "Start it again", rec: true, time: "about 1 hour", rev: "stoppable", wid: "causes are fixed", c: "Start “Backlog page alignment” again? The causes are fixed and deployed. About an hour." },
+        { k: "B", t: "Push the kept work", time: "minutes", rev: "revert later", wid: "skips a review", c: "Push the kept work as it is? It skips the review step that did not run." },
+        { k: "C", t: "Drop the task", time: "no time", rev: "reopen later", wid: "page stays unfixed", c: "Drop the task? The page alignment stays unfixed." },
+        { k: "D", t: "Do nothing", time: "no time", rev: "any time", wid: "changes nothing", c: "Do nothing? The task stays open, marked in progress." }] },
+      details: [["Run", "Quality fix, run of 16 Dec, 11:18"], ["Failed step", "Complete, attempts 1 and 2"], ["Kept in", "the task’s work folder, 4 commits"], ["Cause", "inferred: it ran suites the sandbox could not run"]]
+    },
+    design: {
+      crumbs: ["Reports", "Designs", "The agent sandbox fix"], title: "The design is reviewed. Nothing is built until you approve it.",
+      tag: "#306", updated: "reviewed by three independent reviewers", stale: "",
+      figures: [["Stage", "Design", "next: Build"], ["Review findings", "23", "all applied"], ["Parts", "3", "each in its own place"], ["Open decisions", "1", "approve or change"]],
+      stages: { items: ["Idea", "Design", "Build", "Review", "Merge", "Live"], at: 1, failed: false },
+      parts: { claim: "Three changes, each in the place that already owns that kind of fact.",
+        nodes: [{ id: "a", name: "Process info", note: "through the OS, not ps", st: "todo", c: 0, r: 0 }, { id: "b", name: "Clear signal", note: "names what is blocked", st: "todo", c: 1, r: 0 }, { id: "c", name: "Kept output", note: "saved on every way out", st: "todo", c: 2, r: 0 }],
+        edges: [["a", "b", "tests can run"], ["b", "c", "so a stop is clear"]] },
+      timeline: null,
+      proof: { bars: [["Architect review", 9, 0, 9, "9 of 9 applied"], ["Testing review", 8, 0, 8, "8 of 8 applied"], ["Workflows review", 6, 0, 6, "6 of 6 applied"]],
+        unknown: ["Whether the real sandbox lets the new reader run (tested before; tested again after the build)"] },
+      decisions: { q: "Approve the design?", opts: [
+        { k: "A", t: "Approve", rec: true, time: "build, then checks", rev: "stoppable", wid: "changes nothing yet", c: "Approve the design and start the build? Then the checks run, then you approve the merge." },
+        { k: "B", t: "Ask for changes", time: "design reviews again", rev: "any time", wid: "changes nothing", c: "Ask for changes? You say what to change and the design is reviewed again." },
+        { k: "C", t: "Reject", time: "no time", rev: "reopen later", wid: "nothing spent", c: "Reject the design? The task is dropped and nothing is spent." }] },
+      details: [["Design file", "docs/designs/306-agent-box-and-kept-output"], ["Reviewers", "architect, testing, workflows"], ["Mockup", "none (no screens)"]]
+    }
+  };
+
+  /* ---- drawing ---- */
+  function stagesSvg(s) {
+    var W = 720, n = s.items.length, step = (W - 80) / (n - 1), out = '<svg viewBox="0 0 ' + W + ' 92" width="' + W + '" style="min-width:560px" role="img" aria-label="Stage rail: ' + esc(s.items[s.at]) + (s.failed ? ", failed here" : ", you are here") + '">';
+    out += '<line class="edge" x1="40" y1="38" x2="' + (W - 40) + '" y2="38"/>';
+    s.items.forEach(function (name, i) {
+      var x = 40 + i * step, here = i === s.at, past = i < s.at, y = 38;
+      if (here && s.failed) out += '<rect class="s-fail" x="' + (x - 12) + '" y="' + (y - 12) + '" width="24" height="24" rx="4" stroke-width="3"/><path d="M' + (x - 5) + " " + (y - 5) + "l10 10m0 -10l-10 10" + '" stroke="var(--fail)" stroke-width="2.5" fill="none"/>';
+      else if (here) out += '<circle class="s-now" cx="' + x + '" cy="' + y + '" r="13" stroke-width="3"/><circle cx="' + x + '" cy="' + y + '" r="5" fill="var(--accent)"/>';
+      else if (past) out += '<circle class="s-done" cx="' + x + '" cy="' + y + '" r="11"/><path d="M' + (x - 5) + " " + y + "l3.5 3.5l6.5 -7" + '" stroke="var(--card)" stroke-width="2.5" fill="none"/>';
+      else out += '<circle class="s-todo" cx="' + x + '" cy="' + y + '" r="11" stroke-width="2"/>';
+      out += '<text x="' + x + '" y="72" text-anchor="middle" class="t-m' + (here ? " t-b" : "") + '">' + esc(name) + "</text>";
+      if (here) out += '<text x="' + x + '" y="14" text-anchor="middle" class="t-s t-b" style="fill:' + (s.failed ? "var(--fail)" : "var(--accent)") + '">' + (s.failed ? "failed here" : "you are here") + "</text>";
     });
-    var R = document.getElementById("rules"); R.innerHTML = "";
-    rules.forEach(function (r, i) {
-      var bad = good.indexOf(r.tpl) < 0, chg = log.some(function (c) { return c.k === "rule" && c.i === i; });
-      var el = document.createElement("div"); el.className = "lrow";
-      var opts = good.concat(bad ? [r.tpl] : []).map(function (g) { return "<option" + (g === r.tpl ? " selected" : "") + ">" + esc(g) + "</option>"; }).join("");
-      el.innerHTML = "<div class='top'><b>Rule " + (i + 1) + ": " + esc(r.w) + "</b>" + (chg ? "<span class='mark'>changed</span>" : "") + "</div>" +
-        "<label class='field'>Use this page<select data-r='" + i + "'>" + opts + "</select></label>" +
-        (bad ? "<div class='err'>✕ Rule " + (i + 1) + " uses the page “" + esc(r.tpl) + "”, which does not exist. Choose one above.</div>" : "");
-      R.appendChild(el);
+    return out + "</svg>";
+  }
+  function partsSvg(p) {
+    var cols = 0, rows = 0; p.nodes.forEach(function (n) { cols = Math.max(cols, n.c); rows = Math.max(rows, n.r); });
+    var bw = 190, bh = 58, gx = 270, gy = 84, W = cols * gx + bw + 20, H = rows * gy + bh + 30, pos = {};
+    var out = '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" style="min-width:' + Math.min(W, 640) + 'px" role="img" aria-label="' + esc(p.claim) + '">';
+    p.nodes.forEach(function (n) { pos[n.id] = { x: 10 + n.c * gx, y: 10 + n.r * gy }; });
+    p.edges.forEach(function (e) {
+      var a = pos[e[0]], b = pos[e[1]], x1 = a.x + bw, y1 = a.y + bh / 2, x2 = b.x, y2 = b.y + bh / 2, mx = (x1 + x2) / 2;
+      out += '<path class="edge" d="M' + x1 + " " + y1 + "C" + mx + " " + y1 + " " + mx + " " + y2 + " " + (x2 - 2) + " " + y2 + '" marker-end="url(#arr)" style="color:var(--muted)"/>';
+      out += '<text class="t-s t-mut" x="' + mx + '" y="' + ((y1 + y2) / 2 - 7) + '" text-anchor="middle" style="paint-order:stroke;stroke:var(--card);stroke-width:4px">' + esc(e[2]) + "</text>";
     });
-    var def = document.createElement("div"); def.className = "lrow"; def.style.borderStyle = "dashed";
-    def.innerHTML = "<div class='top'><b>Used when nothing above matches</b><span class='note' style='margin:0'>fixed, always last</span></div><div class='meta'>Page: Where it stands</div>";
-    R.appendChild(def);
-    var P = document.getElementById("pv"); P.innerHTML = "";
-    layers.forEach(function (l) { var e = document.createElement("div"); e.innerHTML = "<b>" + esc(l.t) + "</b><small>sample: " + esc(l.src.replace(/^(Source|Guidance): /, "")) + "</small>"; P.appendChild(e); });
-    var n = problems().length;
-    document.getElementById("pvnote").textContent = n ? n + " problem to fix: see " + problems().map(function (r) { return "rule " + (rules.indexOf(r) + 1); }).join(", ") + "." : "No problems found.";
-    var C = document.getElementById("changes"); C.innerHTML = "";
-    log.forEach(function (c, idx) {
-      var li = document.createElement("li");
-      li.innerHTML = "<span class='mark'>" + c.k2 + "</span><span>" + esc(c.text) + "</span>";
-      var u = document.createElement("button"); u.className = "btn quiet"; u.textContent = "Undo"; u.addEventListener("click", function () { undo(idx); });
-      li.appendChild(u); C.appendChild(li);
+    p.nodes.forEach(function (n) {
+      var q = pos[n.id], sh = SHAPE[n.st] || "○";
+      out += '<rect class="node" x="' + q.x + '" y="' + q.y + '" width="' + bw + '" height="' + bh + '" rx="8"' + (n.st === "todo" ? ' stroke-dasharray="4 3"' : "") + "/>";
+      out += '<text x="' + (q.x + 12) + '" y="' + (q.y + 24) + '" class="t-m t-b">' + esc(n.name) + "</text>";
+      out += '<text x="' + (q.x + 12) + '" y="' + (q.y + 44) + '" class="t-s t-mut">' + esc(n.note) + "</text>";
+      out += '<text x="' + (q.x + bw - 12) + '" y="' + (q.y + 24) + '" text-anchor="end" class="t-s t-b" style="fill:' + (n.st === "done" ? "var(--ok)" : "var(--muted)") + '">' + sh + " " + (n.st === "done" ? "done" : "planned") + "</text>";
     });
-    document.getElementById("dcount").textContent = log.length ? log.length + (log.length === 1 ? " change" : " changes") : "No changes yet";
-    document.getElementById("dnote").textContent = n ? "Fix the problem above before you can review." : (log.length ? "Review shows each before and after." : "Edits make a draft. Nothing is saved.");
-    var rv = document.getElementById("review"); rv.disabled = !log.length || n > 0 || pending;
-    document.querySelectorAll("[data-m]").forEach(function (b) { b.addEventListener("click", function () { moveLayer(+b.getAttribute("data-i"), b.getAttribute("data-m")); }); });
-    document.querySelectorAll("[data-r]").forEach(function (s) { s.addEventListener("change", function () { setRule(+s.getAttribute("data-r"), s.value); }); });
+    return out + "</svg>";
   }
-  function moveLayer(i, dir) {
-    var j = dir === "up" ? i - 1 : i + 1; if (j < 1 || j >= layers.length) return;
-    var a = layers[i], b = layers[j]; layers[i] = b; layers[j] = a;
-    log.push({ k: "layer", k2: "moved", id: a.id, i: i, j: j, text: "“" + a.t + "” moved " + (dir === "up" ? "up" : "down") + ", past “" + b.t + "”" });
-    draw();
+  function timelineSvg(t) {
+    var L = 150, R = 190, W = 760, plot = W - L - R, rowH = 28, H = t.rows.length * rowH + 40, sc = plot / t.total;
+    var out = '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" style="min-width:640px" role="img" aria-label="' + esc(t.claim) + '">';
+    for (var g = 0; g <= t.total; g += 15) out += '<line class="grid" x1="' + (L + g * sc) + '" y1="6" x2="' + (L + g * sc) + '" y2="' + (H - 24) + '"/><text class="t-s t-mut" x="' + (L + g * sc) + '" y="' + (H - 8) + '" text-anchor="middle">' + g + " min</text>";
+    t.rows.forEach(function (r, i) {
+      var y = 10 + i * rowH, x = L + r[1] * sc, w = Math.max(3, r[2] * sc), slow = r[4] === "slow", you = r[4] === "you";
+      out += '<text class="t-m" x="' + (L - 10) + '" y="' + (y + 13) + '" text-anchor="end"' + (slow ? ' style="font-weight:600"' : "") + ">" + esc(r[0]) + (slow ? " ✕" : "") + "</text>";
+      out += '<rect ' + (slow ? 'class="bar-slow"' : 'class="bar"') + ' x="' + x + '" y="' + y + '" width="' + w + '" height="16" rx="2"' + (you ? ' style="fill:var(--muted)"' : "") + "/>";
+      if (r[3] > 0) out += '<line class="tick" x1="' + (x + r[3] * sc) + '" y1="' + (y - 3) + '" x2="' + (x + r[3] * sc) + '" y2="' + (y + 19) + '"/>';
+      var lab = r[2] < 1 ? Math.round(r[2] * 60) + " seconds" : (Math.round(r[2] * 10) / 10) + " min";
+      out += '<text class="t-s' + (slow ? " t-b" : " t-mut") + '" x="' + (x + w + 8) + '" y="' + (y + 13) + '" style="' + (slow ? "fill:var(--fail)" : "") + '">' + lab + (slow ? " ▲ usually " + r[3] : "") + "</text>";
+    });
+    return out + "</svg>";
   }
-  function setRule(i, v) {
-    var before = rules[i].tpl; rules[i].tpl = v;
-    log.push({ k: "rule", k2: "changed", i: i, before: before, after: v, text: "Rule " + (i + 1) + " now uses “" + v + "” (was “" + before + "”)" });
-    draw();
+  function proofHtml(p) {
+    var h = "";
+    p.bars.forEach(function (b) {
+      var okp = b[3] ? (b[1] / b[3]) * 100 : 0, badp = b[3] ? (b[2] / b[3]) * 100 : 0;
+      h += '<div class="pb"><span>' + esc(b[0]) + '</span><span class="tr" role="img" aria-label="' + esc(b[0] + ": " + b[4]) + '"><span class="ok" style="width:' + okp + '%"></span><span class="bad" style="width:' + badp + '%"></span></span><span class="v">' + esc(b[4]) + "</span></div>";
+    });
+    h += '<div class="unk" aria-label="Not known">' + p.unknown.map(function (u) { return "<span>○ Not known: " + esc(u) + "</span>"; }).join("") + "</div>";
+    return h;
   }
-  function undo(idx) {
-    var c = log[idx];
-    if (c.k === "layer") { var x = layers[c.j], y = layers[c.i]; layers[c.i] = x; layers[c.j] = y; }
-    else { rules[c.i].tpl = c.before; }
-    log.splice(idx, 1); draw();
+  function chip(icon, text) { return '<span class="chip"><svg aria-hidden="true"><use href="#i-' + icon + '"/></svg>' + esc(text) + "</span>"; }
+  function render(key) {
+    var d = DATA[key], h = "";
+    h += '<div class="crumbs">' + d.crumbs.map(function (c) { return "<span>" + esc(c) + "</span>"; }).join("") + "</div>";
+    h += '<h1 class="find">' + esc(d.title) + '</h1><div class="sub"><span class="tag">' + esc(d.tag) + "</span><span>" + esc(d.updated) + "</span>" + (d.stale ? '<span class="stale">' + esc(d.stale) + "</span>" : "") + "</div>";
+    h += '<div class="strip">' + d.figures.map(function (f) { return '<div><div class="l">' + esc(f[0]) + '</div><div class="f">' + esc(f[1]) + '</div><div class="n">' + esc(f[2]) + "</div></div>"; }).join("") + "</div>";
+    h += '<section class="blk"><h2>Where it is</h2><figure><div class="scroll">' + stagesSvg(d.stages) + "</div></figure></section>";
+    if (d.parts) h += '<section class="blk"><h2>How it works</h2><p class="claim">' + esc(d.parts.claim) + '</p><figure><div class="scroll">' + partsSvg(d.parts) + "</div></figure></section>";
+    if (d.timeline) h += '<section class="blk"><h2>Where the time went</h2><p class="claim">' + esc(d.timeline.claim) + '</p><figure><div class="scroll">' + timelineSvg(d.timeline) + '</div><figcaption>Bars are time; the black tick on each is that step’s usual.</figcaption></figure></section>';
+    h += '<section class="blk"><h2>Proof</h2>' + proofHtml(d.proof) + "</section>";
+    h += '<section class="blk" id="dec"><h2>Your decision</h2><p class="claim">' + esc(d.decisions.q) + '</p><div class="cards" role="radiogroup" aria-label="' + esc(d.decisions.q) + '">' +
+      d.decisions.opts.map(function (o) { return '<button class="card" role="radio" aria-checked="false" data-k="' + o.k + '" data-c="' + esc(o.c) + '"><span class="h"><span class="k">' + o.k + "</span><b>" + esc(o.t) + "</b>" + (o.rec ? '<span class="rec">recommended</span>' : "") + '</span><span class="chips">' + chip("clock", o.time) + chip("undo", o.rev) + chip("lock", o.wid) + "</span></button>"; }).join("") + "</div></section>";
+    h += '<details class="tech"><summary>Technical details</summary><dl>' + d.details.map(function (r) { return "<dt>" + esc(r[0]) + "</dt><dd>" + esc(r[1]) + "</dd>"; }).join("") + "</dl></details>";
+    h += '<div class="pfoot"><span>Drawn by <code>' + (key === "failed" ? "failed.html" : key === "design" ? "design.html" : "default.html") + '</code>, ' + (key === "failed" ? "your project’s" : "the factory’s") + ' version</span><button class="link" data-go="add">Change this template</button></div>';
+    var el = document.getElementById("page"); el.innerHTML = h;
+    el.querySelectorAll("[data-go]").forEach(function (b) { b.addEventListener("click", function () { try { location.hash = "add"; } catch (e) {} show("add"); }); });
+    wire(el.querySelector("#dec"));
   }
-  document.getElementById("review").addEventListener("click", function () {
-    var ul = document.getElementById("reviewlist"); ul.innerHTML = "";
-    log.forEach(function (c) { var li = document.createElement("li"); li.textContent = c.text; ul.appendChild(li); });
-    document.getElementById("reviewbox").hidden = false;
-  });
-  document.getElementById("cancelreview").addEventListener("click", function () { document.getElementById("reviewbox").hidden = true; });
-  document.getElementById("open").addEventListener("click", function () {
-    pending = true; document.getElementById("reviewbox").hidden = true;
-    document.getElementById("pendtitle").textContent = log.length === 1 ? log[0].text : log.length + " changes";
-    document.getElementById("pending").hidden = false; draw();
-  });
-  draw();
-  show(location.hash.slice(1));
+  function wire(sec) {
+    var cards = sec.querySelectorAll(".card"), box = null;
+    function clear() { if (box) { box.remove(); box = null; } cards.forEach(function (c) { c.setAttribute("aria-checked", "false"); }); }
+    cards.forEach(function (c) { c.addEventListener("click", function () {
+      if (sec.getAttribute("data-done")) return; clear(); c.setAttribute("aria-checked", "true");
+      box = document.createElement("div"); box.className = "confirm";
+      var t = document.createElement("div"); t.textContent = c.getAttribute("data-c");
+      var a = document.createElement("div"); a.className = "acts";
+      var ok = document.createElement("button"); ok.className = "btn primary"; ok.textContent = "Confirm option " + c.getAttribute("data-k");
+      var no = document.createElement("button"); no.className = "btn quiet"; no.textContent = "Cancel";
+      a.appendChild(ok); a.appendChild(no); box.appendChild(t); box.appendChild(a); sec.appendChild(box);
+      no.addEventListener("click", clear);
+      ok.addEventListener("click", function () { sec.setAttribute("data-done", "1"); box.remove(); cards.forEach(function (x) { x.disabled = true; });
+        var r = document.createElement("div"); r.className = "answered"; r.innerHTML = '<span class="st st-done">✓ Answered</span> Option ' + esc(c.getAttribute("data-k")) + ", by you, just now. In the real page this starts the flow that applies it."; sec.appendChild(r); });
+    }); });
+  }
+  document.querySelectorAll("[data-d]").forEach(function (b) { b.addEventListener("click", function () {
+    document.querySelectorAll("[data-d]").forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); }); render(b.getAttribute("data-d")); }); });
+
+  /* ---- the file tab ---- */
+  var SRC = '<!-- default.html : the factory\'s starter template -->\n<main class="report">\n  <h1>{{ finding }}</h1>\n  {{ figures }}\n\n  <section><h2>Where it is</h2>   {{ stages }}</section>\n  <section><h2>How it works</h2>  {{ parts }}</section>      <!-- draws nothing when there are no parts -->\n  <section><h2>Where the time went</h2> {{ timeline }}</section>  <!-- draws nothing when no steps ran -->\n  <section><h2>Proof</h2>         {{ proof }}</section>\n  <section><h2>Your decision</h2> {{ decisions }}</section>\n  {{ details }}\n</main>';
+  document.getElementById("src").innerHTML = esc(SRC).replace(/\{\{[^}]*\}\}/g, function (m) { return '<span class="ph">' + m + "</span>"; });
+
+  /* ---- the add tab: a Markdown file and its live preview ---- */
+  var KNOWN = ["finding", "figures", "stages", "parts", "timeline", "proof", "decisions", "details"];
+  function near(w) { var best = "", bd = 99; KNOWN.forEach(function (k) { var d = lev(w, k); if (d < bd) { bd = d; best = k; } }); return bd <= 3 ? best : ""; }
+  function lev(a, b) { var m = [], i, j; for (i = 0; i <= a.length; i++) { m[i] = [i]; } for (j = 0; j <= b.length; j++) m[0][j] = j;
+    for (i = 1; i <= a.length; i++) for (j = 1; j <= b.length; j++) m[i][j] = Math.min(m[i - 1][j] + 1, m[i][j - 1] + 1, m[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return m[a.length][b.length]; }
+  function preview() {
+    var src = document.getElementById("md").value, out = "", bad = [];
+    src.split("\n").forEach(function (line) {
+      var ph = line.match(/^\s*\{\{\s*([a-z]+)(?:\s+"([^"]*)")?\s*\}\}\s*$/);
+      function inline(s) { return esc(s).replace(/\{\{\s*([a-z]+)[^}]*\}\}/g, function (m, w) { return KNOWN.indexOf(w) < 0 && w !== "write" ? (bad.push(w), '<span class="err">✕ ' + esc(m) + "</span>") : '<span class="ph2">' + esc(w) + "</span>"; }); }
+      if (/^# /.test(line)) out += "<h4>" + inline(line.slice(2)) + "</h4>";
+      else if (/^## /.test(line)) out += "<h5>" + inline(line.slice(3)) + "</h5>";
+      else if (/^- /.test(line)) out += "<ul><li>" + inline(line.slice(2)) + "</li></ul>";
+      else if (ph) { var w = ph[1]; if (KNOWN.indexOf(w) < 0 && w !== "write") { bad.push(w); out += '<div class="err">✕ {{ ' + esc(w) + ' }} is not a placeholder</div>'; } else out += '<div><span class="ph2">' + (w === "write" ? "an assistant writes: “" + esc(ph[2] || "") + "”" : "draws: " + esc(w)) + "</span></div>"; }
+      else if (line.trim()) out += "<p>" + inline(line) + "</p>";
+    });
+    document.getElementById("prev").innerHTML = out;
+    var c = document.getElementById("check");
+    if (bad.length) { var u = bad.filter(function (x, i) { return bad.indexOf(x) === i; }); c.innerHTML = u.map(function (w) { var s = near(w); return '<div class="err">✕ {{ ' + esc(w) + " }} is not a placeholder." + (s ? " Did you mean {{ " + s + " }}?" : "") + "</div>"; }).join("");
+      document.getElementById("openpr").disabled = true; }
+    else { c.innerHTML = '<span class="st st-done">✓ Check passed</span> every placeholder exists'; document.getElementById("openpr").disabled = false; }
+  }
+  document.getElementById("md").addEventListener("input", preview);
+  document.getElementById("openpr").addEventListener("click", function () { document.getElementById("pr").hidden = false; });
+  preview(); render("live"); show(location.hash.slice(1));
 })();
 </script>
