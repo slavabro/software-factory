@@ -22,6 +22,7 @@
     {
       "id": "design",
       "block": "factory:design-task",
+      "stage": "Design",
       "description": "Design",
       "model": "sonnet",
       "budget_minutes": 45,
@@ -41,6 +42,7 @@
     {
       "id": "review",
       "block": "factory:review-design",
+      "stage": "Design",
       "description": "Design review",
       "model": "opus",
       "budget_minutes": 60
@@ -48,6 +50,7 @@
     {
       "id": "compact",
       "block": "factory:compact-design",
+      "stage": "Design",
       "description": "Compact design",
       "model": "sonnet",
       "budget_minutes": 20
@@ -55,6 +58,7 @@
     {
       "id": "approve",
       "block": "factory:approve",
+      "stage": "Design",
       "description": "Approve the design",
       "asks": "always",
       "shows": "the design, its plain-language review and any mockup; your answer is the record of the approval, and Build needs it", "review": {"set": "design"},
@@ -99,6 +103,7 @@
     {
       "id": "verify",
       "block": "factory:verify",
+      "stage": "Land",
       "description": "The project's gate on the finished tree",
       "on_fail": {
         "back_to": "build",
@@ -108,6 +113,7 @@
     {
       "id": "complete",
       "block": "factory:complete-feature",
+      "stage": "Land",
       "description": "Complete",
       "model": "sonnet",
       "budget_minutes": 20,
@@ -119,6 +125,7 @@
     {
       "id": "gate",
       "block": "factory:review-code",
+      "stage": "Land",
       "description": "Review gate",
       "model": "opus",
       "budget_minutes": 60,
@@ -130,6 +137,7 @@
     {
       "id": "open-pr",
       "block": "factory:open-pr",
+      "stage": "Land",
       "description": "Open the PR, held for you: the merge gate answers ASK until you release it",
       "inputs": {
         "body": {
@@ -142,11 +150,13 @@
     {
       "id": "name-in-pr",
       "block": "factory:task-name-in-pr",
+      "stage": "Land",
       "description": "Name the task in the PR: merging closes it"
     },
     {
       "id": "approve-merge",
       "block": "factory:approve",
+      "stage": "Land",
       "description": "Approve the merge",
       "asks": "always",
       "shows": "the change, its checks and its review; approving is for the work as it is now, and lets the merge gate merge it", "review": {"set": "code"},
@@ -159,6 +169,7 @@
     {
       "id": "release",
       "block": "factory:release-pr",
+      "stage": "Land",
       "description": "Release the hold: you said yes",
       "requires": {
         "approve-merge": "approved"
@@ -167,6 +178,7 @@
     {
       "id": "merge-gate",
       "block": "factory:merge-gate",
+      "stage": "Land",
       "description": "Wait for the merge gate: CI green on the exact head",
       "inputs": {
         "wait_minutes": "40"
@@ -179,6 +191,7 @@
     {
       "id": "merge",
       "block": "factory:merge",
+      "stage": "Land",
       "description": "Merge it, pinned to the approved head",
       "requires": {
         "approve-merge": "approved"
@@ -187,6 +200,7 @@
     {
       "id": "watch",
       "block": "factory:watch-deploy",
+      "stage": "Land",
       "description": "Watch the deploy",
       "inputs": {
         "watch_minutes": "15"

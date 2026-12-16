@@ -1,181 +1,28 @@
 {
-  "name": "Quality fix",
-  "description": "A quality task from plan to main: in progress, a short plan, your approval of the plan, build, docs, the project's gate, complete, the review gate, the PR (opened held, merging it closes the task), your yes to the merge and landing it. Approving the plan never closes the task.",
+  "name": "Quick fix",
+  "description": "Feature delivery with a short plan in place of the full design: no design review, compact or deploy watch. You approve the plan, then the merge; only the merged PR closes the task.",
+  "extends": "feature-delivery",
   "department": "quality",
-  "runs_in": [
-    "engine",
-    "session"
-  ],
-  "triggers": [
-    {
-      "manual": true,
-      "on": "task"
-    }
-  ],
-  "steps": [
-    {
-      "id": "start",
-      "block": "factory:task-start",
-      "stage": "Design",
-      "description": "Put the task in progress"
-    },
-    {
-      "id": "plan",
-      "block": "factory:design-task",
-      "description": "Plan the fix",
-      "model": "sonnet",
-      "budget_minutes": 30,
-      "before": [
-        {
-          "name": "the task is on the board",
-          "run": "factory task design-path \"$FACTORY_SUBJECT\" > /dev/null"
+  "patch": {
+    "skip": [
+      "review",
+      "compact",
+      "watch"
+    ],
+    "set": {
+      "design": {
+        "description": "Plan the fix",
+        "budget_minutes": 30,
+        "instructions": "A short plan, not a full design: what is wrong, where, the smallest fix and how it is proved."
+      },
+      "approve": {
+        "description": "Approve the plan",
+        "shows": "the plan and any mockup; your answer is the record of the approval, and Build needs it",
+        "exits": {
+          "changes": "design",
+          "rejected": "end"
         }
-      ],
-      "after": [
-        {
-          "name": "the design is there",
-          "run": "factory task design-path --exists \"$FACTORY_SUBJECT\" > /dev/null"
-        }
-      ],
-      "instructions": "A short plan, not a full design: what is wrong, where, the smallest fix and how it is proved."
-    },
-    {
-      "id": "approve",
-      "block": "factory:approve",
-      "description": "Approve the plan",
-      "asks": "always",
-      "shows": "the plan and any mockup; your answer is the record of the approval, and Build needs it",
-      "review": {
-        "set": "design"
-      },
-      "exits": {
-        "changes": "plan",
-        "rejected": "end"
-      }
-    },
-    {
-      "id": "build",
-      "block": "factory:implement-feature",
-      "stage": "Build",
-      "description": "Build",
-      "model": "opus",
-      "budget_minutes": 120,
-      "requires": {
-        "approve": "approved"
-      },
-      "inputs": {
-        "design_decision": {
-          "decision": "approve"
-        }
-      },
-      "makes": [
-        "build.md"
-      ]
-    },
-    {
-      "id": "docs",
-      "block": "factory:sync-docs",
-      "stage": "Land",
-      "description": "Docs",
-      "model": "sonnet",
-      "budget_minutes": 30,
-      "after": [
-        {
-          "name": "skills check",
-          "run": "factory skillcheck . --strict"
-        }
-      ]
-    },
-    {
-      "id": "verify",
-      "block": "factory:verify",
-      "description": "The project's gate on the finished tree",
-      "on_fail": {
-        "back_to": "build",
-        "retries": 2
-      }
-    },
-    {
-      "id": "complete",
-      "block": "factory:complete-feature",
-      "description": "Complete",
-      "model": "sonnet",
-      "budget_minutes": 20,
-      "instructions": "Stop after the commit: this flow's next steps run the review gate, open the PR and land it.",
-      "makes": [
-        "complete.md"
-      ]
-    },
-    {
-      "id": "gate",
-      "block": "factory:review-code",
-      "description": "Review gate",
-      "model": "opus",
-      "budget_minutes": 60,
-      "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch).",
-      "makes": [
-        "review-gate.md"
-      ]
-    },
-    {
-      "id": "open-pr",
-      "block": "factory:open-pr",
-      "description": "Open the PR, held for you: the merge gate answers ASK until you release it",
-      "inputs": {
-        "body": {
-          "from": "gate",
-          "file": "review-gate.md"
-        },
-        "hold": "true"
-      }
-    },
-    {
-      "id": "name-in-pr",
-      "block": "factory:task-name-in-pr",
-      "description": "Name the task in the PR: merging closes it"
-    },
-    {
-      "id": "approve-merge",
-      "block": "factory:approve",
-      "description": "Approve the merge",
-      "asks": "always",
-      "shows": "the change, its checks and its review; approving is for the work as it is now, and lets the merge gate merge it",
-      "review": {
-        "set": "code"
-      },
-      "exits": {
-        "changes": "build",
-        "rejected": "end"
-      },
-      "binds": "head"
-    },
-    {
-      "id": "release",
-      "block": "factory:release-pr",
-      "description": "Release the hold: you said yes",
-      "requires": {
-        "approve-merge": "approved"
-      }
-    },
-    {
-      "id": "merge-gate",
-      "block": "factory:merge-gate",
-      "description": "Wait for the merge gate: CI green on the exact head",
-      "inputs": {
-        "wait_minutes": "40"
-      },
-      "on_fail": {
-        "back_to": "build",
-        "retries": 1
-      }
-    },
-    {
-      "id": "merge",
-      "block": "factory:merge",
-      "description": "Merge it, pinned to the approved head",
-      "requires": {
-        "approve-merge": "approved"
       }
     }
-  ]
+  }
 }

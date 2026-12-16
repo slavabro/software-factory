@@ -1068,8 +1068,8 @@ def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None
 
 
 # ---- a flow's structure: steps added, removed and moved; stages named, split and merged ------------------------
-# Each works on the steps grouped by stage (sdlc.stages) and writes them back, so a stage's name sits on its first
-# step and a stage starts once, whatever the edit. Positions are 0-based within a stage, after the edit's removals.
+# Each works on the steps grouped by stage (sdlc.stages) and writes them back the way the flow states its stages (on
+# every step, or on the first of each), so a stage starts once, whatever the edit. Positions are 0-based within a stage, after the edit's removals.
 
 @dataclass(frozen=True)
 class Insert:
@@ -1124,21 +1124,21 @@ class Done:
 
 
 def _groups(process: dict[str, Any]) -> list[list[Any]]:
-    """[[stage name, [step dicts]]], in order (sdlc.stages' rule)."""
-    out: list[list[Any]] = []
-    for step in process.get("steps", []):
-        if isinstance(step.get("stage"), str) or not out:
-            out.append([str(step.get("stage", "")), []])
-        out[-1][1].append(step)
-    return out
+    """[[stage name, [step dicts]]], in order."""
+    steps = [s for s in process.get("steps", []) if isinstance(s, dict)]
+    by_id = {str(s.get("id")): s for s in steps}
+    return [[name, [by_id[i] for i in ids]] for name, ids in sdlc.stages(steps)]
 
 
 def _flatten(process: dict[str, Any], groups: list[list[Any]]) -> None:
+    # read before anything is rewritten: does the flow name each step's stage, or only where one starts?
+    old = [s for s in process.get("steps", []) if isinstance(s, dict)]
+    each = bool(old) and all("stage" in s for s in old)
     steps = []
     for name, members in groups:
         for i, step in enumerate(members):
             step.pop("stage", None)
-            if i == 0 and name:
+            if (each or i == 0) and name:
                 step["stage"] = name
             steps.append(step)
     process["steps"] = steps

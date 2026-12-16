@@ -5,33 +5,33 @@
 <title>Report</title>
 <style>
 :root { --bg:#fff; --fg:#15202b; --muted:#566879; --line:#d3dbe4; --soft:#e8edf3; --accent:#1f5fbf; --ok:#566879; --attn:#1f5fbf; --fail:#15202b; /* three colours: ink, grey, one blue; state is a shape, a word and a border weight */
-  --serif: "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif; --sans: system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; --mono: ui-monospace,SFMono-Regular,Menlo,monospace; }
+  --serif: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; --sans: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; --mono: ui-monospace,SFMono-Regular,Menlo,monospace; }
 @media (prefers-color-scheme: dark) { :root { --bg:#0f161d; --fg:#e6edf3; --muted:#93a4b5; --line:#2a3846; --soft:#1d2a36; --accent:#7db1ff; --ok:#93a4b5; --attn:#7db1ff; --fail:#e6edf3; color-scheme: dark; } }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); padding: 8px 16px 32px; max-width: 1000px; margin-inline: auto; }
-h1 { font: 600 28px/1.2 var(--serif); margin: 8px 0 4px; max-width: 26ch; text-wrap: balance; }
-h2 { font: 600 13px/1.2 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--sans); padding: 8px 16px 32px; max-width: 980px; margin-inline: auto; }
+h1 { font: 600 17px/1.3 var(--serif); margin: 8px 0 6px; max-width: 80ch; }
+h2 { font: 600 12px/1.2 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
 button { font: inherit; color: inherit; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.btn { min-height: 44px; padding: 0 14px; border: 1.5px solid var(--accent); background: var(--accent); color: var(--bg); border-radius: 6px; font-weight: 600; }
+.btn { min-height: 34px; padding: 0 12px; border: 1.5px solid var(--accent); background: var(--accent); color: var(--bg); border-radius: 6px; font-weight: 600; }
 .btn.quiet { background: var(--bg); color: var(--fg); border-color: var(--line); font-weight: 500; }
-.chip { display: inline-flex; gap: 5px; align-items: center; font-size: 13px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; }
+.chip { font-size: 12px; color: var(--muted); border: 0; padding: 0; }
 .st.failed, .st.stopped, .st.over { border-width: 3px; font-weight: 700; } .st.waiting { border-width: 2px; }
-.st { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; font-weight: 600; border: 1.5px solid currentColor; border-radius: 4px; padding: 1px 8px; margin: 0 6px 6px 0; }
+.st { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; font-weight: 600; border: 1.5px solid currentColor; border-radius: 4px; padding: 1px 8px; margin: 0 6px 6px 0; }
 .st.done, .st.passed { color: var(--ok); } .st.waiting, .st.blocked, .st.paused { color: var(--attn); } .st.failed, .st.stopped, .st.over { color: var(--fail); }
 .st.planned, .st.unknown { color: var(--muted); border-style: dashed; }
-.words { font: 500 18px/1.5 var(--serif); max-width: 62ch; margin: 14px 0 4px; border-left: 3px solid var(--line); padding-left: 12px; }
+.words { font: 400 13px/1.5 var(--serif); max-width: 86ch; margin: 14px 0 4px; border-left: 3px solid var(--line); padding-left: 12px; }
 .label { font-size: 13px; color: var(--muted); margin: 14px 0 0; }
 section.blk { padding: 16px 0 6px; border-top: 1px solid var(--line); margin-top: 14px; }
-.claim { font: 500 17px/1.35 var(--serif); margin: 0 0 8px; max-width: 54ch; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 8px; }
-.card { text-align: left; background: var(--bg); border: 1.5px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 8px; min-height: 44px; }
+.claim { font: 600 13px/1.4 var(--serif); margin: 0 0 6px; max-width: 86ch; }
+.cards { display: grid; gap: 4px; margin-top: 6px; }
+.card { text-align: left; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-height: 36px; }
 .card:hover { border-color: var(--accent); }
-.card .h { display: flex; gap: 10px; align-items: center; } .card b { font-weight: 600; }
-.card .k { font: 500 13px var(--mono); width: 26px; height: 26px; border: 1.5px solid var(--muted); border-radius: 50%; display: grid; place-items: center; flex: none; }
-.rec { font-size: 13px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 5px; margin-left: 6px; font-weight: 500; }
+.card .h { display: flex; gap: 8px; align-items: baseline; } .card b { font-weight: 600; }
+.card .k { font: 600 12px var(--mono); color: var(--accent); } .card .k::before { content: "["; } .card .k::after { content: "]"; }
+.rec { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 5px; margin-left: 6px; font-weight: 500; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.free { display: grid; gap: 8px; margin-top: 10px; } textarea { width: 100%; min-height: 84px; font: 16px/1.5 var(--sans); color: var(--fg); background: var(--bg); border: 1.5px solid var(--line); border-radius: 6px; padding: 10px; resize: vertical; }
+.free { display: grid; gap: 8px; margin-top: 10px; } textarea { width: 100%; min-height: 60px; font: 13px/1.5 var(--sans); color: var(--fg); background: var(--bg); border: 1.5px solid var(--line); border-radius: 6px; padding: 10px; resize: vertical; }
 .answered { margin-top: 10px; padding: 10px 12px; border: 1.5px solid var(--ok); border-radius: 6px; }
 details.fold { border-top: 1px solid var(--line); }
 details.fold > summary { display: grid; grid-template-columns: 190px minmax(0, 1fr) 24px; gap: 4px 12px; align-items: center; cursor: pointer; padding: 10px 0; min-height: 48px; list-style: none; }
@@ -127,8 +127,8 @@ details.fold[open] > summary::after { content: "−"; }
   function decisions() { var asks = R.decisions || []; if (!asks.length) return ""; return asks.map(function (a) {
     if (a.status === "answered") { var an = a.answer || {}, ch = (a.options || []).filter(function (o) { return o.key === an.option; })[0];
       return '<section class="blk"><h2>Your decision</h2><p class="claim">' + esc(a.question) + '</p>' + (a.why ? '<p class="why">' + esc(a.why) + "</p>" : "") + '<div class="answered"><span class="st done">✓ Answered</span> ' + esc(ch ? ch.label : "in your own words") + (an.words ? ": “" + esc(an.words) + "”" : "") + ", by " + esc(an.who || "you") + ".</div></section>"; }
-    var cards = (a.options || []).map(function (o) { return '<button class="card" type="button" data-ask="' + esc(a.id) + '" data-opt="' + esc(o.key) + '"><span class="h"><span class="k">' + esc(o.key) + "</span><b>" + esc(o.label) + "</b>" + (o.recommended ? '<span class="rec">recommended</span>' : "") + '</span><span class="chips">'
-      + (o.time ? '<span class="chip">Time: ' + esc(o.time) + "</span>" : "") + (o.reversible ? '<span class="chip">Undo: ' + esc(o.reversible) + "</span>" : "") + (o.effect ? '<span class="chip">Effect: ' + esc(o.effect) + "</span>" : "") + (o.careful ? '<span class="chip" style="border-color:var(--attn);color:var(--attn);font-weight:600">▲ careful: ' + esc(o.careful) + "</span>" : "") + "</span></button>"; }).join("");
+    var cards = (a.options || []).map(function (o) { return '<button class="card" type="button" title="' + esc([o.time && "time: " + o.time, o.reversible && "undo: " + o.reversible].filter(Boolean).join(" · ")) + '" data-ask="' + esc(a.id) + '" data-opt="' + esc(o.key) + '"><span class="h"><span class="k">' + esc(o.key) + "</span><b>" + esc(o.label) + "</b>" + (o.recommended ? '<span class="rec">recommended</span>' : "") + '</span><span class="chips">'
+      + (o.effect ? '<span class="chip">' + esc(o.effect) + "</span>" : "") + (o.careful ? '<span class="chip" style="color:var(--attn);font-weight:600">▲ careful: ' + esc(o.careful) + "</span>" : "") + "</span></button>"; }).join("");
     return '<section class="blk" id="decision-' + esc(a.id) + '"><h2>Your decision</h2><p class="claim">' + esc(a.question) + (a.status === "left-open" ? ' <span class="st planned">○ left open</span>' : "") + '</p>' + (a.why ? '<p class="why">' + esc(a.why) + "</p>" : "") + '<div class="cards">' + cards + '<button class="card" type="button" data-ask="' + esc(a.id) + '" data-free="1"><span class="h"><span class="k">…</span><b>Something else</b></span><span class="chips"><span class="chip">in your own words</span></span></button></div><div class="free" data-for="' + esc(a.id) + '" hidden><label for="w-' + esc(a.id) + '" class="label">Say it in your own words. The assistant reads it and acts on it, or asks you back.</label><textarea id="w-' + esc(a.id) + '"></textarea><div><button class="btn" type="button" data-send="' + esc(a.id) + '">Send my words</button></div></div></section>'; }).join(""); }
   function extras() { var ex = R.extra || [], q = R.asks_for_more || []; if (!ex.length && !q.length) return "";
     return '<section class="blk"><h2>More you asked for</h2>' + q.filter(function (x) { return x.status !== "answered"; }).map(function (x) { return '<div class="asked"><span class="st planned">○ Asked</span> “' + esc(x.text) + "”: waiting for the assistant to add the answer here.</div>"; }).join("")

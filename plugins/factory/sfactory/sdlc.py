@@ -462,8 +462,40 @@ def catalog_table_problems(catalog: Catalog) -> list[str]:
     the same check CI and `factory sdlc check` run, so a new department or flow cannot be left out."""
     from . import bindings, org
 
-    flows = {path.stem: json.loads(path.read_text()) for path in action_flows().values()}
+    flows = {pid: shipped(pid) or {} for pid in action_flows()}
     return bindings.department_table_problems(catalog.actions, flows, [d.id for d in org.load().departments])
+
+
+def shipped(flow_id: str, stack: tuple[str, ...] = ()) -> dict[str, Any] | None:
+    """A factory flow whole, as the factory's own files make it: its file, or, when that `extends` another factory
+    flow, that one with its patch applied. None when there is no such flow. The one reader of a factory flow outside
+    `load`, where a shipped patch follows the project's flow of its base's id. SdlcError when the factory's files are
+    broken."""
+    path = starters().get(flow_id)
+    if path is None:
+        return None
+    data, problems = _json(path)
+    if not problems and "extends" in data:
+        ref = str(data["extends"]).removeprefix("factory:")
+        base = None if flow_id in stack else shipped(ref, (*stack, flow_id))
+        if base is None:
+            problems = [f"{path}: extends `{data['extends']}`, which is not a factory flow"]
+        else:
+            data, problems = apply_patch(base, data, str(path))
+    if problems:
+        raise SdlcError("; ".join(problems))
+    return data
+
+
+def flow_hash(flow_id: str) -> str:
+    """What a copy of a factory flow records, so a later check can tell it moved: of the file, or of the whole flow when
+    the file is a patch (its base can move without it)."""
+    import hashlib
+
+    path = starters()[flow_id]
+    if "extends" not in _json(path)[0]:
+        return file_hash(path)
+    return hashlib.sha256(json.dumps(shipped(flow_id), sort_keys=True).encode()).hexdigest()[:12]
 
 
 def file_hash(path: Path) -> str:
@@ -489,11 +521,13 @@ def _step_lists(steps: list[Any]) -> list[list[Any]]:
     return found
 
 
-def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str) -> tuple[dict[str, Any], list[str]]:
+def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str,
+                gone_ok: bool = False) -> tuple[dict[str, Any], list[str]]:
     """A shipped (or other) flow with a patch applied: `set` changes the named step's settings (a setting's value is replaced as
     a whole, a `null` removes it), `skip` drops steps, `insert` adds a step `after` or `before` another. A patch that names a step
     the base lacks is a problem, so a factory change that removes or renames a step is found by `factory sdlc check`, never by a
-    run. Malformed patches are problems too: one bad project file never stops the project from loading."""
+    run. Malformed patches are problems too: one bad project file never stops the project from loading. `gone_ok`: a
+    step to skip that the base lacks is no problem (a factory patch over a base the project changed)."""
     import copy
 
     out, problems = copy.deepcopy(base), []
@@ -535,7 +569,8 @@ def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str) -> tuple[
     for step_id in skips:
         at = find(step_id)
         if at is None:
-            problems.append(f"{label}: patch.skip names step `{step_id}`, which the base does not have")
+            if not gone_ok:
+                problems.append(f"{label}: patch.skip names step `{step_id}`, which the base does not have")
         else:
             del at[0][at[1]]
     for n, ins in enumerate(inserts, 1):
@@ -555,9 +590,7 @@ def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str) -> tuple[
 def base_flow(project: "Project", ref: str) -> dict[str, Any] | None:
     """The flow a patch extends, whole: `factory:<id>` is a shipped one, any other id a flow of the project (as resolved)."""
     if ref.startswith("factory:"):
-        path = starters().get(ref.removeprefix("factory:"))
-        data, _ = _json(path) if path else (None, [])
-        return data if isinstance(data, dict) else None
+        return shipped(ref.removeprefix("factory:"))
     got = project.processes.get(ref)
     return got if isinstance(got, dict) else None
 
@@ -646,20 +679,16 @@ def write_patch_flow(project: "Project", pid: str, base_ref: str, changed: dict[
     return target
 
 
-def resolve_patch_flows(processes: dict[str, Any], paths: dict[str, Path], report: "Report") -> dict[str, str]:
+def resolve_patch_flows(processes: dict[str, Any], paths: dict[str, Path], report: "Report",
+                        factory: frozenset[str] = frozenset()) -> dict[str, str]:
     """Replace each flow that `extends` another by the result of its patch. `extends` is `factory:<id>` (a shipped flow)
-    or the id of another flow of the project. Returns {flow id: its base} for the flows that were patches."""
+    or the id of another flow of the project. `factory`: the ids that are the factory's own, whose patches skip a step
+    the project's base no longer has without complaint. Returns {flow id: its base} for the flows that were patches."""
     patched: dict[str, str] = {}
 
     def base_of(ref: str, stack: tuple[str, ...]) -> Any:
         if ref.startswith("factory:"):
-            path = starters().get(ref.removeprefix("factory:"))
-            if path is None:
-                return None
-            data, found = _json(path)
-            if found:
-                raise SdlcError("; ".join(found))  # the factory's own file: the factory is broken
-            return data
+            return shipped(ref.removeprefix("factory:"))
         return resolve(ref, stack) if ref in processes else None
 
     def resolve(pid: str, stack: tuple[str, ...]) -> Any:
@@ -679,7 +708,7 @@ def resolve_patch_flows(processes: dict[str, Any], paths: dict[str, Path], repor
         if not isinstance(base, dict):
             report.errors.append(f"{label}: extends `{ref}`, which is not a flow (factory:<id> or a flow of this project)")
             return None
-        merged, problems = apply_patch(base, data, label)
+        merged, problems = apply_patch(base, data, label, gone_ok=pid in factory)
         report.errors += problems
         patched[pid] = str(ref)
         processes[pid] = merged
@@ -736,13 +765,14 @@ def load(cfg: Config) -> Project:
         if data is not None:
             processes[path.stem], paths[path.stem] = data, path
     own_ids = set(processes)
-    patched = resolve_patch_flows(processes, paths, report)
     for pid, path in action_flows().items():
         if pid not in own_ids:
             data, problems = _json(path)
             if problems:
                 raise SdlcError("; ".join(problems))  # the factory's own file: the factory is broken
             processes[pid], paths[pid] = data, path
+    # after the factory's flows are in: a factory patch follows the project's flow of its base's id
+    patched = resolve_patch_flows(processes, paths, report, frozenset(processes) - own_ids)
     return Project(cfg=cfg, catalog=catalog, blocks=blocks, processes=processes, paths=paths, report=report,
                    factory_flows=frozenset(set(processes) - own_ids), replaced=replaced, patched=patched)
 
@@ -1212,14 +1242,16 @@ def _on_problems(trigger: dict[str, Any], cfg: Config | None = None) -> list[str
 
 
 def stages(steps: list[Any]) -> list[tuple[str, list[str]]]:
-    """(stage name, its top-level step ids) in order: a step's `stage` starts a stage that lasts until the next
-    one; steps before the first named stage are in a stage named ""."""
+    """(stage name, its top-level step ids) in order: a step's `stage` names the stage it and the steps after it are
+    in, so the same name on steps that follow each other is one stage; steps before the first named one are in a stage
+    named ""."""
     out: list[tuple[str, list[str]]] = []
     for step in steps:
         if not isinstance(step, dict):
             continue
-        if isinstance(step.get("stage"), str) or not out:
-            out.append((str(step.get("stage", "")), []))
+        name = str(step["stage"]) if isinstance(step.get("stage"), str) else None
+        if not out or (name is not None and name != out[-1][0]):
+            out.append((name or "", []))
         out[-1][1].append(str(step.get("id")))
     return out
 
@@ -1405,10 +1437,10 @@ def check(cfg: Config) -> Report:
                         for old, new in project.replaced.items()]
     for pid, proc in project.processes.items():  # a copy of a shipped flow is its owner's: say when the factory's moved on
         base, _, was = str(proc.get("copied_from", "")).partition("@")
-        shipped = starters().get(base)
-        if was and shipped and file_hash(shipped) != was:
+        now = flow_hash(base) if was and base in starters() else was
+        if now != was:
             report.warnings.append(f"{project.paths[pid]}: copied from the factory's `{base}` ({was}), which has changed since "
-                                   f"({file_hash(shipped)}): `factory sdlc diff` shows what, or patch the shipped flow instead "
+                                   f"({now}): `factory sdlc diff` shows what, or patch the shipped flow instead "
                                    "(extends)")
     report.errors += bindings.problems(cfg, project)
     report.errors += catalog_table_problems(project.catalog)
@@ -1679,13 +1711,13 @@ def main(argv: list[str], cfg: Config) -> int:
     if args.action in ("templates", "template", "sources"):
         return _templates_main(args, cfg, project)
     if args.action == "detach":
-        base = project.patched.get(args.process) or (f"factory:{args.process}" if args.process in project.factory_flows else "")
+        base = (f"factory:{args.process}" if args.process in project.factory_flows else project.patched.get(args.process, ""))
         if not base:
             print(f"`{args.process}` is a flow of its own: nothing to detach from", file=sys.stderr)
             return 1
         data = dict(project.processes[args.process])
         if base.startswith("factory:") and base.removeprefix("factory:") in starters():
-            data["copied_from"] = f"{base.removeprefix('factory:')}@{file_hash(starters()[base.removeprefix('factory:')])}"
+            data["copied_from"] = f"{base.removeprefix('factory:')}@{flow_hash(base.removeprefix('factory:'))}"
         try:
             print(f"wrote {write_process(project, args.process, data)}")
         except SdlcError as e:
@@ -1714,12 +1746,11 @@ def main(argv: list[str], cfg: Config) -> int:
         if args.process in project.processes:
             print(f"process `{args.process}` already exists", file=sys.stderr)
             return 1
-        data, problems = _json(found[args.starter])
-        if problems:
-            print(problems[0], file=sys.stderr)
+        try:
+            data = {**shipped(args.starter), "copied_from": f"{args.starter}@{flow_hash(args.starter)}"}
+        except SdlcError as e:
+            print(e, file=sys.stderr)
             return 1
-        if isinstance(data, dict):
-            data = {**data, "copied_from": f"{args.starter}@{file_hash(found[args.starter])}"}
         try:
             print(f"wrote {write_process(project, args.process, data)}")
         except SdlcError as e:
