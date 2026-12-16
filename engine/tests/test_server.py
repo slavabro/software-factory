@@ -4,6 +4,7 @@ each repo's default branch, and a versioned worker runs a flow pinned to its Bui
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import os
 import tempfile
 import unittest
@@ -98,6 +99,22 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await schedules.reconcile(self.client, self.settings), [f"updated {SID} (0 2 * * *)"])
         self.assertEqual((await handle.describe()).schedule.spec.time_zone_name, "UTC")
         self.assertEqual(await schedules.reconcile(self.client, self.settings), [])
+
+    async def test_a_machine_schedule_an_older_engine_left_is_deleted_and_nothing_else_is(self):
+        # The engine's release and delivery were schedules once; this build has neither workflow, so a schedule that
+        # still named one would fail every time it fired. Reconcile removes exactly the ones it knows were removed.
+        from temporalio.client import Schedule, ScheduleActionStartWorkflow, ScheduleIntervalSpec, ScheduleSpec
+        for sid in schedules.REMOVED_SCHEDULES:
+            await self.client.create_schedule(sid, Schedule(
+                action=ScheduleActionStartWorkflow("DeliveryControl", id=f"{sid}-run", task_queue="factory"),
+                spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=timedelta(days=1))])))
+        report = await schedules.reconcile(self.client, self.settings)
+        for sid in schedules.REMOVED_SCHEDULES:
+            self.assertTrue(any(line.startswith(f"deleted {sid} ") for line in report), report)
+            with self.assertRaises(Exception):
+                await self.client.get_schedule_handle(sid).describe()
+        self.assertEqual(await self.state(), (True, schedules.NEW_FLOW_NOTE))  # a flow's schedule is not touched
+        self.assertFalse(any(line.startswith("deleted") for line in await schedules.reconcile(self.client, self.settings)))
 
     async def test_schedules_follow_the_engine_time_zone(self):
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="Asia/Jerusalem")

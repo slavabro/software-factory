@@ -676,6 +676,18 @@ class EngineInstallTest(unittest.TestCase):
         self.assertNotEqual(engine.commit_build_id(repo, "HEAD"), before)
         self.assertEqual(list(engine.BUILDS.glob("staging-*")), [])  # asking leaves nothing behind
 
+    def test_engine_toml_keeps_a_hand_written_table_when_a_machine_edits_it(self):
+        # `[feeds."owner/repo"]` was never writable: the first CLI or Desk edit after one would have crashed
+        engine.CONFIG_DIR.mkdir(parents=True)
+        engine.SETTINGS.write_text('repos = ["~/a"]\n\n[feeds."owner/repo"]\npull_seconds = 45\n'
+                                   '\n[feeds."machine/delivery"]\npull_seconds = 15\nreconcile_seconds = 900\n')
+        engine.add_repos(["~/b"])
+        engine.set_setting("unattended", False)
+        self.assertEqual(engine.settings(), {"repos": ["~/a", "~/b"], "unattended": False,
+                                             "feeds": {"owner/repo": {"pull_seconds": 45},
+                                                       "machine/delivery": {"pull_seconds": 15, "reconcile_seconds": 900}}})
+        self.assertNotIn('"pull_seconds"', engine.SETTINGS.read_text())  # a plain key is written bare
+
     def test_the_deploy_source_is_one_file_beside_the_builds_and_defaults_to_a_clone_of_origin(self):
         self.assertEqual(engine.deploy_source_config().source, "origin")
         before, after = engine.set_deploy_source({"from": "checkout"})

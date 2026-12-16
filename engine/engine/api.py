@@ -21,7 +21,7 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel
 from temporalio.client import Client
 
-from engine import actions, backlog, ops, production, registry, tokens
+from engine import actions, backlog, feeds, ops, production, registry, tokens
 from engine.factory import board as factory_board
 from engine.factory import deploy_policy
 from engine.factory import gh as factory_gh
@@ -423,6 +423,38 @@ DEPLOY_SOURCE_KEYS = {st.key: st.question + (f" ({' · '.join(o.value for o in s
                       for st in install.enginesource.SETTINGS}  # declared once, in enginesource.SETTINGS
 
 
+def _feed_values(f: dict[str, str]) -> dict[str, int]:
+    """The intervals the request gives, as whole seconds."""
+    out: dict[str, int] = {}
+    for key in ("pull_seconds", "reconcile_seconds"):
+        if f.get(key, "").strip():
+            try:
+                out[key] = int(f[key])
+            except ValueError:
+                raise Refused(f"{key}: whole seconds, e.g. 60") from None
+    if not out:
+        raise Refused("give pull_seconds and/or reconcile_seconds")
+    return out
+
+
+def _feed_set_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    feed = _need(f, "feed")[0]
+    subject, kind = ops.feed_id(feed)
+    pull, reconcile = feeds.intervals(ctx.settings, feeds.kinds()[kind], subject)
+    after = {"pull_seconds": pull, "reconcile_seconds": reconcile} | _feed_values(f)
+    return {"feed": feed, "pull seconds": {"now": pull, "after": after["pull_seconds"]},
+            "reconcile seconds": {"now": reconcile, "after": after["reconcile_seconds"]}}
+
+
+def _feed_read(ctx: Ctx, f: dict[str, str]) -> Any:
+    subject, kind = ops.feed_id(_need(f, "feed")[0])
+    told = ctx.on_engine(lambda c: feeds.poke(c, ctx.settings, kind, subject, bool(f.get("full"))))
+    if not told:
+        raise Refused(f"{subject}/{kind} is not running (factory engine reconcile starts it)", 404, "not-found")
+    ops.log_action(ctx.settings, ctx.who, "feed-read", f"{subject}/{kind}", None, "full" if f.get("full") else "changes")
+    return {"feed": f"{subject}/{kind}", "reading": "everything" if f.get("full") else "what changed"}
+
+
 def _deploy_source_keys(f: dict[str, str]) -> dict[str, str]:
     """The deploy source's keys the request gives (an empty value puts a key back to its default)."""
     keys = {k: f[k].strip() for k in DEPLOY_SOURCE_KEYS if k in f}
@@ -452,6 +484,13 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("spend-off", "/engine/spend/off",
            "turn unattended agent runs off: runs wait at their next agent step until it is on",
            _spend(False)),
+    Action("feed-set", "/engine/feeds/set", "set a feed's intervals: how often it pulls, and how often it reads everything",
+           lambda ctx, f: ops.set_feed(ctx.settings, _need(f, "feed")[0], _feed_values(f), who=ctx.who),
+           (Field("feed", "its name: <subject>/<kind>, e.g. machine/delivery or owner/repo/tasks"),
+            Field("pull_seconds", "seconds between reads (at least 10)", False),
+            Field("reconcile_seconds", "seconds between full reads (at least 10)", False)), preview=_feed_set_preview),
+    Action("feed-read", "/engine/feeds/read", "read a feed now (everything with full)", _feed_read,
+           (Field("feed", "its name: <subject>/<kind>"), Field("full", "read everything, not only what changed", False))),
     Action("deploy-source-set", "/engine/deploy-source",
            "set where the engine's code comes from and what ships by itself (deploy-source.toml; a key left empty goes "
            "back to its default)",
@@ -656,6 +695,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: builds, workers, schedules, settings",
          lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
+    Read("feeds", "/engine/feeds", "every feed: what it keeps current, how it learns of change (push or pull only, and "
+         "why), its intervals and what it last read",
+         lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings))),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
     Read("report", "/projects/{project}/reports/{subject}", "one piece of work's report: where it stands, what is proven, what waits",
          lambda ctx, p: _work_report(ctx, p)),

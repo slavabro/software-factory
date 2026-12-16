@@ -124,16 +124,26 @@ class EmitInput(BaseModel):
     id: str = ""  # a stable id: sent again under it, it starts each listening flow at most once ("" every time)
 
 
+MACHINE = "machine"  # the subject of a feed that is the machine's own, not a project's
+
+
 class FeedRef(BaseModel):
-    """A project's feed: the FeedWorkflow that keeps its tasks' projection current (docs/designs/backlog.md §6)."""
-    repo: str  # absolute path of the repo's main checkout
-    project_id: str
+    """One feed: the FeedWorkflow that keeps one source's copy current (docs/designs/platform.md §5, "Feeds"). `kind`
+    names what it keeps (engine/feeds.py: the tasks of a project's tracker, delivery's reads of every product), its
+    subject whose it is: a project, or the machine."""
+    repo: str = ""  # a project's feed: the absolute path of the repo's main checkout
+    project_id: str = ""  # a project's feed: its id; "" for the machine's
+    kind: str = "tasks"
     pull_seconds: int = 60
     reconcile_seconds: int = 3600
 
     @property
+    def subject(self) -> str:
+        return self.project_id or MACHINE
+
+    @property
     def workflow_id(self) -> str:
-        return f"feed/{self.project_id}/tasks"
+        return f"feed/{self.subject}/{self.kind}"
 
 
 class FeedState(BaseModel):
@@ -176,12 +186,6 @@ class RolloutInput(BaseModel):
     version: str  # a commit or a tag the record's deployer can check out
     by: str  # who asked: the action log's principal
     yes: int = 1  # the waves a person said yes to by starting it: 1 when a person did, 0 when delivery control did
-
-
-class DeliveryResult(BaseModel):
-    """A turn of delivery control (workflows/delivery.py): what it started, or why it couldn't, per environment."""
-
-    said: list[str] = Field(default_factory=list)
 
 
 class RolloutWave(BaseModel):

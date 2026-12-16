@@ -44,7 +44,8 @@ from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import registry, schedules
+from engine import feeds, registry, schedules
+from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
 from engine.factory import ci as factory_ci
@@ -67,7 +68,7 @@ from engine.factory import targets as factory_targets
 from engine.factory import sources as factory_sources
 from engine.factory import templates as factory_templates
 from engine.factory import install
-from engine.models import EmitInput, EmitResult, FlowInput, FlowRef
+from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
 Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "factory" (a schedule or an event it started),
@@ -245,6 +246,36 @@ def test_server_sweeps(settings: EngineSettings, hours: int = 24) -> TestServerS
         failed += c.after.get("failed", [])
         last = c.time
     return TestServerSweeps(stopped, tuple(failed), last)
+
+
+async def feed_views(client: Client, settings: EngineSettings) -> list[feeds.FeedView]:
+    """Every running feed with how it learns of change (push or pull only, and why) and what it last read."""
+    from engine import hooks
+
+    return await feeds.views(client, settings, hooks.mode(settings))
+
+
+def feed_id(raw: str) -> tuple[str, str]:
+    """(subject, kind) from `<subject>/<kind>` (a project id has a slash); OpError saying what a feed is called."""
+    subject, _, kind = raw.strip().rpartition("/")
+    if not subject or kind not in feeds.kinds():
+        raise OpError(f"{raw!r}: a feed is called <subject>/<kind>, e.g. {MACHINE}/delivery or owner/repo/tasks; the kinds "
+                      f"are {', '.join(feeds.kinds())}")
+    return subject, kind
+
+
+def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: Who = "cli") -> Change:
+    """Set a feed's intervals (engine.toml `[feeds."<subject>/<kind>"]`), whole seconds, at least 10; a running feed is told
+    on the next reconcile (every deploy), or at once by `factory engine reconcile`."""
+    feed_id(feed)
+    bad = set(values) - settings_mod.FEED_KEYS
+    if bad or not values or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 10 for v in values.values()):
+        raise OpError("give pull_seconds and/or reconcile_seconds, whole seconds of at least 10")
+
+    def change(data: dict[str, Any]) -> None:
+        data.setdefault("feeds", {}).setdefault(feed, {}).update(values)
+    before, after = install.edit_settings(change)
+    return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
 
 
 def set_deploy_source(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:
@@ -553,7 +584,7 @@ async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") 
     from engine import backlog  # it builds on this module
 
     report = await schedules.reconcile(client, settings)
-    report += await backlog.ensure_feeds(client, settings)  # a feed for every project with a tracker, like schedules
+    report += await feeds.ensure(client, settings)  # a feed for every subject of every kind (a project's tasks, delivery)
     report += await move_upkeep(client)  # every upkeep run on the current build: none keeps an old one alive
     changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed ", "moving "))]
     if changed:

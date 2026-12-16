@@ -307,20 +307,6 @@ async def ensure_ci_control(client: Client, wanted: bool | None) -> str:
                               "no project declares [ci]")
 
 
-DELIVERY_SCHEDULE = "delivery/control"
-DELIVERY_EVERY = timedelta(minutes=1)
-
-
-async def ensure_delivery_control(client: Client, wanted: bool | None) -> str:
-    """Delivery control every minute (engine/workflows/delivery.py), while some project's [deploy] takes requests or
-    some flow listens for a production event: each environment's next release ships by its gate, and production's
-    changes are sent as events (engine/watch.py). It starts no agent session, so the spend switch doesn't hold it; a
-    pause holds a product."""
-    return await ensure_every(client, DELIVERY_SCHEDULE, "DeliveryControl", DELIVERY_EVERY, wanted,
-                              "delivery control every minute",
-                              "no project's [deploy] takes requests, and no flow listens for a production event")
-
-
 SWEEP_SCHEDULE = "upkeep/test-servers"
 SWEEP_EVERY = timedelta(minutes=10)
 
@@ -335,7 +321,7 @@ async def ensure_test_server_sweep(client: Client) -> str:
 # Machine schedules that no longer exist: removed wherever an older engine left them (the engine's release is now a
 # rollout of delivery control, like any product's: docs/designs/engine.md §6), so none keeps starting a workflow this
 # build no longer has.
-REMOVED_SCHEDULES = ("upkeep/auto-deploy",)
+REMOVED_SCHEDULES = ("upkeep/auto-deploy", "delivery/control")
 MACHINE_SCHEDULES = (SWEEP_SCHEDULE,)  # the machine's own upkeep: no project's flows
 
 
@@ -344,7 +330,7 @@ async def remove_old_schedules(client: Client) -> list[str]:
     for sid in REMOVED_SCHEDULES:
         try:
             await client.get_schedule_handle(sid).delete()
-            said.append(f"deleted {sid} (the engine's release is a rollout of delivery control now)")
+            said.append(f"deleted {sid} (replaced: see engine/feeds.py)")
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:
                 raise
@@ -412,8 +398,6 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     if made := await ensure_event_poll(client, want.github):
         report.append(made)
     if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False):
-        report.append(made)
-    if made := await ensure_delivery_control(client, True if want.delivery else None if want.unreadable else False):
         report.append(made)
     if made := await ensure_test_server_sweep(client):
         report.append(made)

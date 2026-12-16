@@ -116,7 +116,8 @@ each later one takes the release the environment before it runs on every instanc
 read from its record (build once, promote the same release). Delivery never goes back to an older release: a person
 rolls back.
 
-**Delivery control** (`engine/delivery.py`, the schedule `delivery/control`, every minute) decides each
+**Delivery control** (`engine/delivery.py`; the machine's `delivery` feed, `machine/delivery`: it reads on a merge, a
+finished CI run or a deployment's status when a webhook can say so, and every minute otherwise) decides each
 environment's next release, the one way every face shows it:
 
 | State | When |

@@ -1,9 +1,9 @@
-"""FeedWorkflow: keeps one project's tasks' projection current from its tracker (docs/designs/backlog.md §6;
-platform.md §5, "Feeds"). An entity workflow, `feed/<project>/tasks`, one per project with a tracker, kept running
-by `backlog.ensure_feeds` like the schedules:
+"""FeedWorkflow: keeps one source's copy current (docs/designs/platform.md §5, "Feeds"; D-43). An entity workflow,
+`feed/<subject>/<kind>` (engine/feeds.py: a project's tasks, delivery's reads), kept running by `feeds.ensure` like the
+schedules; what it reads is its kind's (engine/feedkinds.py):
 
     loop: feed_read (what changed since the cursor; everything when a reconcile is due) → wait for the earlier of
-          a push (the `poke` signal: the webhook route, a task step's own write, `factory task sync`) or the pull
+          a push (the `poke` signal: the webhook route (hooks.py), a task step's own write, `factory task sync`) or the pull
           interval → … ; continue as new every TURNS reads, so its history stays small
 
 `configure` brings new intervals to a running feed; `reconcile` asks for a full read now. A read that fails is said
@@ -42,6 +42,8 @@ class FeedWorkflow:
         self.full = False
         self.moving = False
         self.last: FeedResult | None = None
+        self.read_at: float | None = None  # workflow time (epoch s) of the last read that ended
+        self.changed_at: float | None = None  # ... and of the last that found a change
 
     @workflow.signal
     def poke(self) -> None:
@@ -62,9 +64,10 @@ class FeedWorkflow:
     @workflow.query
     def status(self) -> dict[str, object]:
         last = self.last
-        return {"pull_seconds": self.ref.pull_seconds, "reconcile_seconds": self.ref.reconcile_seconds,
-                "ok": last.ok if last else None, "changed": last.changed if last else 0,
-                "message": last.message if last else ""}
+        return {"kind": self.ref.kind, "pull_seconds": self.ref.pull_seconds,
+                "reconcile_seconds": self.ref.reconcile_seconds, "ok": last.ok if last else None,
+                "changed": last.changed if last else 0, "message": last.message if last else "",
+                "read_at": self.read_at, "changed_at": self.changed_at}
 
     @workflow.run
     async def run(self, state: FeedState) -> None:
@@ -81,6 +84,9 @@ class FeedWorkflow:
                     summary="read everything" if full else "read what changed")
             except ActivityError as e:  # e.g. a config this build can't read: said, and tried again next turn
                 self.last = FeedResult(ok=False, message=str(e.cause or e))
+            self.read_at = workflow.time()
+            if self.last.ok and self.last.changed:
+                self.changed_at = self.read_at
             if full and self.last.ok:
                 reconciled = now
             try:

@@ -14,9 +14,9 @@ public_url = "https://desk.example.ts.net"  # the Desk's address as people and m
 network_encrypts = false  # true: the network between devices encrypts (Tailscale, WireGuard), so plain http beyond
                           # loopback is allowed. How devices reach this machine is the network's business.
 
-[feeds."owner/repo"]      # a project's task feed (docs/designs/backlog.md §6), when not the defaults below
-pull_seconds = 60         # read what changed this often
-reconcile_seconds = 3600  # read everything this often
+[feeds."owner/repo/tasks"]  # a feed's intervals (docs/designs/platform.md §5): "<subject>/<kind>", e.g. machine/delivery;
+pull_seconds = 60         # "<subject>" alone sets all of that subject's feeds. Read what changed this often (at least 10)
+reconcile_seconds = 3600  # read everything this often (at least 10)
 ```
 
 The file is machine-written (`sfactory/engine.py`'s settings writer: install, the CLI and the desk), so it keeps no
@@ -102,8 +102,6 @@ class EngineSettings:
     feeds: dict[str, dict[str, int]] = field(default_factory=dict)  # project id -> its feed's intervals
     control_plane_url: str = ""  # a joined machine: where the control plane's API is (fleet.md §4); "" on it
     state: Path = field(default_factory=default_state)
-    feed_pull_seconds: int = 60  # a feed's defaults (not keys of the file)
-    feed_reconcile_seconds: int = 3600
 
     @property
     def zone(self) -> ZoneInfo:

@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 
@@ -199,6 +200,52 @@ def cmd_deploy_source(settings: EngineSettings, a: argparse.Namespace) -> int:
     print("keys: " + " · ".join(st.key + (" = " + "|".join(o.value for o in st.options) if st.options else "")
                                 for st in install.enginesource.SETTINGS) + "  (factory engine deploy-source set KEY=VALUE …; "
           "an empty value is the default)")
+    return 0
+
+
+def _ago(read_at: float | None) -> str:
+    if read_at is None:
+        return "not read yet"
+    seconds = max(0, int(time.time() - read_at))
+    return f"read {seconds}s ago" if seconds < 120 else f"read {seconds // 60} min ago"
+
+
+async def cmd_feeds(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    """Every running feed: what it keeps current, how it learns of change, its intervals and what it last read."""
+    for v in await ops.feed_views(client, settings):
+        how = "push + pull" if v.push else f"pull only ({v.why_not_push})"
+        last = "—" if v.ok is None else ("ok" if v.ok else "FAILED")
+        print(f"{v.subject}/{v.kind}: {v.says}\n  {how}; pull {v.pull_seconds}s, full read {v.reconcile_seconds}s; "
+              f"{last}, {_ago(v.read_at)}" + (f": {v.message}" if v.message else ""))
+    return 0
+
+
+def cmd_feeds_set(settings: EngineSettings, a: argparse.Namespace) -> int:
+    values: dict[str, int] = {}
+    for pair in a.values:
+        key, sep, value = pair.partition("=")
+        if not sep or not value.strip().isdigit():
+            raise ops.OpError(f"{pair}: say pull_seconds=N and/or reconcile_seconds=N (whole seconds)")
+        values[key.strip()] = int(value)
+    change = ops.set_feed(settings, a.feed, values)
+    print(f"feed {a.feed}: {change.after}  (a running feed takes it at the next `factory engine reconcile`)")
+    return 0
+
+
+def cmd_hooks(settings: EngineSettings, a: argparse.Namespace) -> int:
+    """The push half of feeds: whether a provider can tell the engine of changes, and how to set that up."""
+    from engine import hooks
+
+    if a.action == "new-secret":
+        value = hooks.new_secret()
+        print(f"a new webhook secret is kept at {install.home_form(hooks.SECRET)} (0600). Give it to the provider; it is "
+              f"shown only now:\n  {value}")
+    on, why = hooks.mode(settings)
+    print("push: " + ("on: a provider's webhook tells the feeds to read now; pull and reconcile still catch what it misses"
+                      if on else f"off: every feed is pull only. {why}"))
+    for provider in hooks.PROVIDERS.values():
+        print(f"{provider.name}: POST {settings.desk_url}{hooks.ROUTE}{provider.name}  ({provider.content_type}, "
+              f"events: {', '.join(provider.events)}), signed with the secret")
     return 0
 
 
@@ -436,6 +483,12 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--recent", type=int, default=10)
     sp = sub.add_parser("spend", help="the spend switch: off stops new agent sessions, a running one finishes")
     sp.add_argument("state", choices=["on", "off"])
+    fd = sub.add_parser("feeds", help="every feed: how it learns of change, its intervals, what it last read")
+    fd.add_argument("action", nargs="?", choices=["set"], help="`set FEED pull_seconds=N reconcile_seconds=N`")
+    fd.add_argument("feed", nargs="?", help="a feed's name: <subject>/<kind>, e.g. machine/delivery")
+    fd.add_argument("values", nargs="*")
+    hk = sub.add_parser("hooks", help="push: whether a provider's webhook tells the engine of changes; `new-secret` makes the secret")
+    hk.add_argument("action", nargs="?", choices=["new-secret"])
     ds = sub.add_parser("deploy-source", help="where the engine's code comes from, and when it ships by itself")
     ds.add_argument("set", nargs="*", metavar="set KEY=VALUE", help="`set` then the keys to change; none: show it")
     dk = sub.add_parser("desk", help="print the link that signs a browser in to the Factory Desk")
@@ -525,7 +578,7 @@ def parser() -> argparse.ArgumentParser:
 
 COMMANDS: dict[str, Command] = {
     "pause": cmd_pause, "resume": cmd_pause, "reconcile": cmd_reconcile,
-    "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained,
+    "feeds": cmd_feeds, "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained,
     "forget-versions": cmd_forget_versions, "repo": cmd_repo,
     "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "act": cmd_task, "get": cmd_table, "do": cmd_table,
 }
@@ -538,6 +591,12 @@ async def run(argv: list[str]) -> int:
         return 0
     settings = settings_mod.load()
     try:
+        if a.command == "feeds" and a.action == "set":  # a file change: works while the server is down
+            if not a.feed:
+                raise ops.OpError("say which feed: feeds set <subject>/<kind> pull_seconds=N")
+            return cmd_feeds_set(settings, a)
+        if a.command == "hooks":  # the secret file and the settings: no server needed
+            return cmd_hooks(settings, a)
         if a.command == "deploy-source":  # a file change too
             if a.set and a.set[0] == "set":
                 a.set = a.set[1:]

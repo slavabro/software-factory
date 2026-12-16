@@ -140,6 +140,21 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.call("POST", path, self.act, {"from": "", "path": ""})  # empty: back to the defaults
         self.assertFalse(install.DEPLOY_SOURCE.exists())
 
+    def test_a_feeds_intervals_are_set_through_the_one_action_with_a_preview_that_writes_nothing(self):
+        path = "/api/v1/engine/feeds/set"
+        body = {"feed": "machine/delivery", "pull_seconds": "20"}
+        status, _, out = self.call("POST", path + "/preview", self.read, body)
+        self.assertEqual((status, out["data"]["pull seconds"]["after"]), (200, 20))
+        self.assertEqual(settings_mod.load().feeds, {})  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, body)
+        self.assertEqual((status, out["data"]["action"], out["data"]["who"]), (200, "feed-setting", "token:script"))
+        self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})
+        for bad in ({"feed": "machine/delivery", "pull_seconds": "5"}, {"feed": "machine/delivery"},
+                    {"feed": "nowhere", "pull_seconds": "30"}, {"feed": "machine/delivery", "pull_seconds": "soon"}):
+            self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
+        self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})  # refused: nothing written
+        self.assertEqual(self.call("GET", "/api/v1/engine/feeds", self.read)[0], 503)  # no engine answering here: said
+
     def test_another_machine_manages_the_engines_deploy_source_through_the_api_alone(self):
         # The engine runs on one machine; a person on another uses `factory fleet do …`, which is only the API with their
         # token. Nothing connects in, and nothing here is special-cased: any action in the table works this way.
