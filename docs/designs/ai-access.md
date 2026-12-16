@@ -1,7 +1,7 @@
 # AI access: one place for every model the factory and its products use
 
-Status: proposed, for the principal's read. Priority: now (2026-12-15). Task F-41; the house stack's "LiteLLM for every
-model call" (F-40, VISION). Nothing here is built; the design ends in open questions the principal decides.
+Status: decided 2026-12-16 (nine questions answered below); not yet built. Priority: now (2026-12-15). Task F-41; the house stack's "LiteLLM for every
+model call" (F-40, VISION). Nothing here is built; the principal's decisions close the design.
 
 ## The problem
 
@@ -92,34 +92,28 @@ gate that fails open) is the donor; the factory's own callers become its first u
    Backends per step, subscription first with a fallback, and the plan windows, all by configuration.
 5. **A gateway**, only if the principal wants one.
 
-## Open questions
+## Decisions (the principal, 2026-12-16)
 
-1. **Tier names.** The factory says `opus`/`sonnet`/`haiku` (Claude's names, on every flow and in the Desk); FamilyOffice
-   says `FULL`/`FAST`. Neutral tiers (top, standard, small) are agnostic to the provider but touch every flow setting that
-   names a model. *Recommendation*: neutral tiers in the registry, the old names kept as aliases so no flow changes.
-2. **Should an agent step become a job at all?** A coding session is long, tool-using and sandboxed, unlike a drafted
-   answer. As a job on the `worker` backend it gains routing, budgets and fallback (a step could run on the API when the
-   plan window is full); it risks forcing a short-answer shape on something that is not. *Recommendation*: yes, with the
-   worker backend owning the client and sandbox exactly as built, and typed output optional for a step.
-3. **A gateway or not.** One LiteLLM proxy gives central keys, per-key budgets and logs for every client, at the price of a
-   service on every machine and a new failure point. *Recommendation*: not now; slice 5 only on a need.
-4. **Prices: snapshot or live.** A vendored snapshot is reproducible and works offline, and goes stale; a live fetch is
-   fresh and adds a network dependency to a cost page. *Recommendation*: the snapshot, refreshed by a command and by a
-   scheduled flow, with local overrides for a contract rate.
-5. **Subscription first, then pay per call: the factory's default?** FamilyOffice runs it so (a window near its limit
-   diverts a job). For the factory's unattended runs that means spending real money without a person's yes when the plan
-   is full. *Recommendation*: the factory's default is `worker` only with the spend switch deciding, never an automatic
-   fallback to billed, until the principal sets a budget.
-6. **Keys.** One place for API keys, and agents never see them (a sandboxed agent session does not need a provider key; the
-   `api` backend runs outside it). Where that store is (the engine's config, the machine's keychain, the product's
-   secrets) is a choice the principal should make once.
-7. **How the lift lands on FamilyOffice.** The decisions module's route (a contract suite, then a switch with the product's
-   tests unchanged) is the model. The cost: its `LLM_*` environment and routing file become `[ai]`, and its Costs page reads
-   the shared record. Is that the order the principal wants against the Feature delivery work already open there?
-8. **Other agent clients.** The worker backend and the plan-window adapters are built for more than Claude Code, but only
-   Claude Code is tested. Does the principal want Codex (or another) proven in slice 4, or later?
-9. **What the factory's own cost pages keep.** They read Claude Code transcripts today (the subscription's usage is only
-   there). With one usage record, the transcripts become one adapter among others; the plan-versus-billed split must stay.
+1. **Tier names: neutral tiers (top, standard, small), greenfield.** No old names are kept as aliases; every flow, the
+   catalog and the Desk move to the tiers in the same change. The registry also maps real models and clients (Opus, Sonnet,
+   Haiku, Codex, and so on) onto the tiers, so a person may choose either a tier or a named model.
+2. **An agent step becomes a job only if the current full-session experience does not change.** The most common use is
+   the principal working through steps and flows on their own subscription; that path stays exactly as it is (the same
+   client, sandbox, session and result). Routing, budgets and fallback attach around it by configuration; typed output is
+   optional for a step. A step is moved onto the port only after a test proves a session behaves the same.
+3. **No gateway now.** Slice 5 only on a need.
+4. **Prices: a vendored snapshot,** refreshed by a command and a scheduled flow, with local overrides for a contract rate.
+5. **Spend is configurable, and the default is subscription only.** An automatic fallback to billed calls is a setting,
+   off until set, changed with one click on the Desk (and by the CLI and API), never by code.
+6. **Keys and config are one file.** Settings and secrets live in the same store, one place; agents never see keys (the
+   `api` backend runs outside the sandbox). The file's location and permissions are decided in slice 1's design pass.
+7. **FamilyOffice moves last, as a task of its own right after the module is built** (slice 3 builds the module, the
+   contract suite and the lift of the code; moving FamilyOffice onto it, with its tests unchanged and its `LLM_*`
+   environment and routing file becoming `[ai]`, is its own task, next in line).
+8. **Other clients: designed for, not tested.** Interfaces and the registry take a client as data (Codex's plan windows,
+   model arguments), with no second client proven in this work.
+9. **The factory's cost pages stay, and stay generic.** Usage comes through one adapter interface; Claude Code
+   transcripts are one adapter. The plan-versus-billed split stays, whatever the source.
 
 ## What this does not change
 
