@@ -1,0 +1,162 @@
+{
+ "schema": 1,
+ "updated": "2026-12-16T13:00:00Z",
+ "subject": {
+  "kind": "task",
+  "key": "300",
+  "title": "Backlog page alignment"
+ },
+ "stale": "Not refreshed for 41 minutes: showing the last state",
+ "finding": "The fix was built and checked. The last step ran out of time.",
+ "words": "The fix itself passed the project’s full checks. The last step, which saves the result, ran for 40 minutes instead of about 6 and was stopped, so nothing was pushed.",
+ "states": [
+  {
+   "word": "failed",
+   "text": "Failed at Complete"
+  },
+  {
+   "word": "waiting",
+   "text": "Needs you: decide what to do with “Backlog page alignment”"
+  }
+ ],
+ "stages": {
+  "items": [
+   "Idea",
+   "Design",
+   "Build",
+   "Review",
+   "Merge",
+   "Live"
+  ],
+  "at": 2,
+  "failed": true,
+  "note": "step Complete"
+ },
+ "timeline": {
+  "claim": "Complete took 40 minutes against a usual 6: two tries of 20 that saved nothing.",
+  "usual_note": "Black tick: that step’s usual, the median of 12 earlier runs.",
+  "total": 76,
+  "rows": [
+   {
+    "step": "Start",
+    "start": 0,
+    "duration": 0.05,
+    "usual": 0.05,
+    "flag": ""
+   },
+   {
+    "step": "Plan",
+    "start": 0.05,
+    "duration": 1.2,
+    "usual": 1.2,
+    "flag": ""
+   },
+   {
+    "step": "Approve plan (you)",
+    "start": 1.25,
+    "duration": 1.35,
+    "usual": null,
+    "flag": "you"
+   },
+   {
+    "step": "Build",
+    "start": 2.6,
+    "duration": 26,
+    "usual": 25,
+    "flag": ""
+   },
+   {
+    "step": "Docs",
+    "start": 28.6,
+    "duration": 0.33,
+    "usual": 0.3,
+    "flag": ""
+   },
+   {
+    "step": "Verify",
+    "start": 28.93,
+    "duration": 6.4,
+    "usual": 6,
+    "flag": ""
+   },
+   {
+    "step": "Complete",
+    "start": 35.33,
+    "duration": 40,
+    "usual": 6,
+    "flag": "slow"
+   }
+  ]
+ },
+ "proof": {
+  "bars": [
+   {
+    "label": "Steps that passed",
+    "ok": 6,
+    "bad": 1,
+    "total": 7,
+    "note": "6 of 7; Complete failed"
+   }
+  ],
+  "facts": [
+   "The project’s full gate passed at step Verify"
+  ]
+ },
+ "unknown": [
+  "What the agent did for the 40 minutes (inferred, not recorded)"
+ ],
+ "decisions": [
+  {
+   "id": "next",
+   "question": "What now?",
+   "status": "open",
+   "options": [
+    {
+     "key": "A",
+     "label": "Start it again",
+     "recommended": true,
+     "time": "about 1 hour",
+     "reversible": "stoppable",
+     "effect": "causes are fixed",
+     "confirm": "Start “Backlog page alignment” again? The causes are fixed and deployed."
+    },
+    {
+     "key": "B",
+     "label": "Push the kept work",
+     "careful": "skips a review",
+     "time": "minutes",
+     "reversible": "revert later",
+     "effect": "skips the review step",
+     "confirm": "Push the kept work as it is? It skips the review step that did not run."
+    },
+    {
+     "key": "C",
+     "label": "Drop the task",
+     "time": "no time",
+     "reversible": "reopen later",
+     "effect": "page stays unfixed",
+     "confirm": "Drop the task?"
+    },
+    {
+     "key": "D",
+     "label": "Not now",
+     "later": true,
+     "time": "no time",
+     "reversible": "decide later",
+     "effect": "changes nothing",
+     "confirm": "Leave it open for now?"
+    }
+   ]
+  }
+ ],
+ "details": [
+  {
+   "k": "Run",
+   "v": "Quality fix, 16 Dec, 11:18"
+  },
+  {
+   "k": "Failed step",
+   "v": "Complete, attempts 1 and 2"
+  }
+ ]
+}

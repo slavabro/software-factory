@@ -1,0 +1,169 @@
+{
+ "schema": 1,
+ "updated": "2026-12-16T13:00:00Z",
+ "subject": {
+  "kind": "task",
+  "key": "306",
+  "title": "The agent sandbox fix"
+ },
+ "finding": "The agent sandbox fix is live. One task waits for your restart.",
+ "words": "The fix is in and running. Agents can now run the project’s tests inside their sandbox, and when the sandbox blocks something they say so once, with the fix. The earlier run of “Backlog page alignment” failed before these fixes, so it needs a restart.",
+ "states": [
+  {
+   "word": "done",
+   "text": "Live"
+  },
+  {
+   "word": "waiting",
+   "text": "Needs you: restart “Backlog page alignment”"
+  }
+ ],
+ "stages": {
+  "items": [
+   "Idea",
+   "Design",
+   "Build",
+   "Review",
+   "Merge",
+   "Live"
+  ],
+  "at": 5,
+  "failed": false,
+  "note": ""
+ },
+ "parts": {
+  "claim": "Two changes let the gate’s tests run inside the sandbox; the other two report what happens when they do.",
+  "nodes": [
+   {
+    "id": "a",
+    "name": "Process info",
+    "note": "read through the OS",
+    "state": "done",
+    "col": 0,
+    "row": 0
+   },
+   {
+    "id": "d",
+    "name": "Test servers",
+    "note": "fetched once",
+    "state": "done",
+    "col": 0,
+    "row": 1
+   },
+   {
+    "id": "t",
+    "name": "Tests in the sandbox",
+    "note": "439 of 439 pass",
+    "state": "done",
+    "role": "outcome",
+    "col": 1,
+    "row": 0.5
+   },
+   {
+    "id": "b",
+    "name": "Clear signal",
+    "note": "names what is blocked",
+    "state": "done",
+    "col": 2,
+    "row": 0
+   },
+   {
+    "id": "c",
+    "name": "Kept output",
+    "note": "survives a stop",
+    "state": "done",
+    "col": 2,
+    "row": 1
+   }
+  ],
+  "edges": [
+   {
+    "from": "a",
+    "to": "t",
+    "label": "lets processes run"
+   },
+   {
+    "from": "d",
+    "to": "t",
+    "label": "supplies its servers"
+   },
+   {
+    "from": "t",
+    "to": "b",
+    "label": "says what is blocked"
+   },
+   {
+    "from": "t",
+    "to": "c",
+    "label": "saves what it did"
+   }
+  ]
+ },
+ "proof": {
+  "bars": [
+   {
+    "label": "Runtime tests, before the fix",
+    "ok": 318,
+    "bad": 121,
+    "total": 439,
+    "note": "121 errors"
+   },
+   {
+    "label": "Runtime tests, now",
+    "ok": 439,
+    "bad": 0,
+    "total": 439,
+    "note": "439 of 439 pass"
+   },
+   {
+    "label": "Engine tests in the sandbox",
+    "ok": 341,
+    "bad": 5,
+    "total": 346,
+    "note": "5 fail (test hygiene, filed)"
+   }
+  ],
+  "facts": []
+ },
+ "unknown": [
+  "A real Quality fix run with these fixes",
+  "A replay test of the workflow change"
+ ],
+ "decisions": [
+  {
+   "id": "restart",
+   "question": "Restart “Backlog page alignment”?",
+   "status": "open",
+   "options": [
+    {
+     "key": "A",
+     "label": "Start it now",
+     "recommended": true,
+     "time": "about 1 hour",
+     "reversible": "stoppable",
+     "effect": "changes nothing else",
+     "confirm": "Start “Backlog page alignment” now? About an hour; the same flow, with the fixes."
+    },
+    {
+     "key": "B",
+     "label": "Not now",
+     "later": true,
+     "time": "no time",
+     "reversible": "decide later",
+     "effect": "changes nothing",
+     "confirm": "Leave it open for now?"
+    }
+   ]
+  }
+ ],
+ "details": [
+  {
+   "k": "Engine build",
+   "v": "f8e51bc41abf"
+  },
+  {
+   "k": "Pull request",
+   "v": "Agent steps: the box runs the gate’s tests (#310)"
+  }
+ ]
+}
