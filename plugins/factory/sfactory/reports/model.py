@@ -4,7 +4,7 @@ One report per *subject* (`task-300`, `session-<id>`): a JSON file, the source; 
 with one owner, and a writer may change only the blocks it owns:
 
     engine     states, stages, timeline, proof, figures, details       deterministic facts from the run record
-    assistant  finding, words, parts, unknown, extra                   what an assistant writes
+    assistant  finding, words, context, parts, unknown, extra          what an assistant writes
     principal  the answer to a decision, a question for more           only through `answer` and `ask` (a flow), never written by
                                                                         a layer writer, so the principal's words are never mixed
                                                                         into text an assistant produced
@@ -39,10 +39,10 @@ SUBJECT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 
 OWNER = {"states": "engine", "stages": "engine", "timeline": "engine", "proof": "engine", "figures": "engine",
-         "details": "engine", "finding": "assistant", "words": "assistant", "parts": "assistant", "unknown": "assistant",
+         "details": "engine", "finding": "assistant", "words": "assistant", "context": "assistant", "parts": "assistant", "unknown": "assistant",
          "extra": "assistant", "decisions": "assistant"}
 EXTRA_KINDS = ("words", "parts", "list")  # what an assistant may add on request: never an engine fact, never a decision
-LIMITS = {"report": 200_000, "words": 2_000, "extra_blocks": 8, "extra_bytes": 8_000, "asks": 12, "details": 40, "rows": 60}
+LIMITS = {"report": 200_000, "words": 2_000, "terms": 40, "pieces": 30, "why": 1_500, "extra_blocks": 8, "extra_bytes": 8_000, "asks": 12, "details": 40, "rows": 60}
 ASK_STATUS = ("open", "answered", "left-open", "withdrawn", "answered-elsewhere")
 COMPARE = ("before", "usual", "target", "share")
 UNDO_SECONDS = 120
@@ -90,7 +90,7 @@ def _texts(value: Any, where: str) -> list[tuple[str, str]]:
     if isinstance(value, list):
         return [t for i, v in enumerate(value) for t in _texts(v, f"{where}[{i}]")]
     if isinstance(value, dict):
-        return [t for k, v in value.items() if k not in ("tag", "kind", "id", "key", "word", "from", "to", "role", "flag", "state", "answer", "undo")
+        return [t for k, v in value.items() if k not in ("tag", "kind", "id", "key", "word", "from", "to", "role", "flag", "state", "answer", "undo", "where")
                 for t in _texts(v, f"{where}.{k}")]
     return []
 
@@ -159,6 +159,7 @@ def check(report: Any) -> list[str]:
             problems.append(f"unknown[{i}]: text")
         elif MEASURED_FAILURE.search(u):
             problems.append(f"unknown[{i}]: a measured failure (“{u[:50]}”) is known, not unknown: it belongs in a proof bar")
+    problems += _check_context(report.get("context"))
     problems += _check_decisions(report.get("decisions"))
     extra = report.get("extra", []) or []
     if len(extra) > LIMITS["extra_blocks"]:
@@ -171,11 +172,34 @@ def check(report: Any) -> list[str]:
     if isinstance(report.get("words"), str) and len(report["words"]) > LIMITS["words"]:
         problems.append(f"words: over {LIMITS['words']} characters")
     # `details` is where the mechanics live (IDs, builds, hashes), folded away: the one block exempt from the bare-reference rule
-    for block in ("finding", "words", "states", "figures", "stages", "parts", "timeline", "proof", "unknown", "decisions", "extra"):
+    for block in ("finding", "words", "context", "states", "figures", "stages", "parts", "timeline", "proof", "unknown", "decisions", "extra"):
         if block in report:
             for where, text in _texts(report[block], block):
                 if BARE_NUMBER.search(text) or BARE_HASH.search(text):
                     problems.append(f"{where}: a bare number or hash (“{(BARE_NUMBER.search(text) or BARE_HASH.search(text)).group()}”): name the item and put the number beside it as a tag")
+    return problems
+
+
+def _check_context(context: Any) -> list[str]:
+    """What a reader needs to follow the page without remembering anything: what this is, the words it uses explained, and how the
+    work is built (what each piece does and where it is), for the reader who wants to comment on that."""
+    if context is None:
+        return []
+    if not isinstance(context, dict) or set(context) - {"about", "terms", "built"}:
+        return ["context: {about, terms, built}"]
+    problems = []
+    if "about" in context and not (isinstance(context["about"], str) and 0 < len(context["about"]) <= LIMITS["words"] * 2):
+        problems.append("context.about: plain words saying what this work is and why it matters")
+    terms = context.get("terms", [])
+    if not (isinstance(terms, list) and len(terms) <= LIMITS["terms"] and all(
+            isinstance(t, dict) and isinstance(t.get("term"), str) and isinstance(t.get("meaning"), str) and t["term"].strip() and t["meaning"].strip()
+            for t in terms)):
+        problems.append(f"context.terms: at most {LIMITS['terms']} of {{term, meaning}}: every word the page uses that a reader may not know")
+    built = context.get("built")
+    if built is not None and not (isinstance(built, dict) and isinstance(built.get("summary"), str) and isinstance(built.get("pieces", []), list)
+                                  and len(built.get("pieces", [])) <= LIMITS["pieces"]
+                                  and all(isinstance(x, dict) and isinstance(x.get("name"), str) and isinstance(x.get("what"), str) for x in built.get("pieces", []))):
+        problems.append(f"context.built: {{summary, pieces: [{{name, what, where}}]}}, at most {LIMITS['pieces']} pieces")
     return problems
 
 
@@ -194,6 +218,8 @@ def _check_decisions(asks: Any) -> list[str]:
         if ask["id"] in seen:
             problems.append(f"{where}: the id {ask['id']} is used twice")
         seen.add(ask["id"])
+        if "why" in ask and not (isinstance(ask["why"], str) and len(ask["why"]) <= LIMITS["why"]):
+            problems.append(f"{where}: `why` is plain words, at most {LIMITS['why']} characters: what this decision is about, in full")
         options = ask.get("options")
         keys = [o.get("key") for o in options if isinstance(o, dict)] if isinstance(options, list) else []
         if not options or len(keys) != len(options) or len(set(keys)) != len(keys):

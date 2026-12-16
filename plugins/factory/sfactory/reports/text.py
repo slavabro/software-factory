@@ -28,6 +28,8 @@ def _decisions(report: dict[str, Any]) -> list[str]:
     out: list[str] = []
     for ask in report.get("decisions", []) or []:
         out += ["", f"Decision: {ask['question']}  ({ASK_WORDS.get(ask['status'], ask['status'])})"]
+        if ask.get("why"):
+            out += ["  " + ln for ln in ask["why"].splitlines()]
         if ask["status"] in ("answered", "answered-elsewhere"):
             a = ask["answer"]
             chosen = next((o["label"] for o in ask["options"] if o["key"] == a.get("option")), "")
@@ -84,6 +86,13 @@ def render(report: dict[str, Any]) -> str:
             out += ["", f"{block['title']}:", *("  " + ln for ln in body.splitlines())]
         else:
             out += ["", f"{block['title']}: (a mechanism: open the page)"]
+    if ctx := report.get("context"):
+        if ctx.get("about"):
+            out += ["", "What this is:", *("  " + ln for ln in ctx["about"].splitlines())]
+        if ctx.get("terms"):
+            out += ["", "The words used here:", *(f"  {t['term']}: {t['meaning']}" for t in ctx["terms"])]
+        if built := ctx.get("built"):
+            out += ["", f"How it is built: {built['summary']}", *(f"  {x['name']}: {x['what']}" + (f"  [{x['where']}]" if x.get("where") else "") for x in built.get("pieces", []))]
     if details := report.get("details"):
         out += ["", "Technical details:", *(f"  {d['k']}: {d['v']}" for d in details)]
     return "\n".join(out) + "\n"

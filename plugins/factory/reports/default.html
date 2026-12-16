@@ -54,6 +54,7 @@ details.fold[open] > summary::after { content: "−"; }
 .pb .tr2 { display: flex; height: 16px; border-radius: 3px; overflow: hidden; background: var(--soft); } .pb .ok { background: var(--ok); }
 .pb .bad { background: repeating-linear-gradient(135deg, var(--fail) 0 5px, var(--bg) 5px 8px); border: 1.5px solid var(--fail); }
 .unk { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; } .unk span { border: 1.5px dashed var(--muted); color: var(--muted); border-radius: 4px; padding: 1px 8px; font-size: 14px; font-weight: 600; }
+.why { max-width: 66ch; margin: 0 0 6px; color: var(--fg); } dd.mean { font: inherit; } table.pieces { border-collapse: collapse; width: 100%; font-size: 14px; } table.pieces th { text-align: left; color: var(--muted); font-size: 13px; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); } table.pieces td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; } table.pieces code { font: 13px var(--mono); overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; } .vertical { display: none; } svg { display: block; } dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 12px; font-size: 14px; margin: 0 0 12px; } dt { color: var(--muted); } dd { margin: 0; font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
 .askrow { display: flex; flex-wrap: wrap; gap: 6px; } .askrow button { border: 1px solid var(--line); background: var(--bg); border-radius: 999px; padding: 0 12px; min-height: 44px; }
 .asked { margin-top: 8px; padding: 8px 12px; border: 1.5px dashed var(--muted); border-radius: 6px; }
@@ -106,6 +107,8 @@ details.fold[open] > summary::after { content: "−"; }
     return h + (u.length ? '<div class="unk">' + u.map(function (x) { return "<span>○ Not known: " + esc(x) + "</span>"; }).join("") + "</div>" : ""); }
   function summary(name) {
     if (name === "stages") { var s = R.stages; return s.items[s.at] + " · " + (s.failed ? "failed here" + (s.note ? " (" + s.note + ")" : "") : "you are here"); }
+    if (name === "about") { var c = R.context, first = (c.about || "").split(/(?<=[.!?])\s/)[0]; return first + ((c.terms || []).length ? " · " + c.terms.length + " words explained" : ""); }
+    if (name === "built") { var b = R.context.built; return b.summary + (b.pieces && b.pieces.length ? " · " + b.pieces.length + " pieces" : ""); }
     if (name === "parts") return R.parts.claim;
     if (name === "timeline") { var rows = R.timeline.rows, sl = rows.filter(function (r) { return r.flag === "slow"; })[0], withUsual = rows.filter(function (r) { return r.usual != null; }).length;
       if (sl) return sl.step + " took " + minutes(sl.duration) + (sl.usual != null ? " ▲ usually " + minutes(sl.usual) : " ▲ slower than usual");
@@ -116,12 +119,16 @@ details.fold[open] > summary::after { content: "−"; }
   function fold(name, head, inner, open) { return '<details class="fold"' + (open ? " open" : "") + '><summary><span class="hd">' + esc(head) + '</span><span class="sm">' + esc(summary(name)) + "</span></summary><div class=\"inner\">" + inner + "</div></details>"; }
   var failedHere = (R.states || []).some(function (s) { return s.word === "failed"; });
 
+  function about() { var c = R.context; if (!c || !(c.about || (c.terms || []).length)) return ""; return (c.about ? "<p>" + esc(c.about) + "</p>" : "")
+    + ((c.terms || []).length ? '<h3 class="label">The words used here</h3><dl>' + c.terms.map(function (t) { return "<dt>" + esc(t.term) + "</dt><dd class=\"mean\">" + esc(t.meaning) + "</dd>"; }).join("") + "</dl>" : ""); }
+  function built() { var b = (R.context || {}).built; if (!b) return ""; return "<p>" + esc(b.summary) + "</p>" + ((b.pieces || []).length ? '<div class="scroll"><table class="pieces"><thead><tr><th>Piece</th><th>What it does</th><th>Where</th></tr></thead><tbody>'
+    + b.pieces.map(function (x) { return "<tr><td>" + esc(x.name) + "</td><td>" + esc(x.what) + "</td><td><code>" + esc(x.where || "") + "</code></td></tr>"; }).join("") + "</tbody></table></div>" : ""); }
   function decisions() { var asks = R.decisions || []; if (!asks.length) return ""; return asks.map(function (a) {
     if (a.status === "answered") { var an = a.answer || {}, ch = (a.options || []).filter(function (o) { return o.key === an.option; })[0];
-      return '<section class="blk"><h2>Your decision</h2><p class="claim">' + esc(a.question) + '</p><div class="answered"><span class="st done">✓ Answered</span> ' + esc(ch ? ch.label : "in your own words") + (an.words ? ": “" + esc(an.words) + "”" : "") + ", by " + esc(an.who || "you") + ".</div></section>"; }
+      return '<section class="blk"><h2>Your decision</h2><p class="claim">' + esc(a.question) + '</p>' + (a.why ? '<p class="why">' + esc(a.why) + "</p>" : "") + '<div class="answered"><span class="st done">✓ Answered</span> ' + esc(ch ? ch.label : "in your own words") + (an.words ? ": “" + esc(an.words) + "”" : "") + ", by " + esc(an.who || "you") + ".</div></section>"; }
     var cards = (a.options || []).map(function (o) { return '<button class="card" type="button" data-ask="' + esc(a.id) + '" data-opt="' + esc(o.key) + '"><span class="h"><span class="k">' + esc(o.key) + "</span><b>" + esc(o.label) + "</b>" + (o.recommended ? '<span class="rec">recommended</span>' : "") + '</span><span class="chips">'
       + (o.time ? '<span class="chip">Time: ' + esc(o.time) + "</span>" : "") + (o.reversible ? '<span class="chip">Undo: ' + esc(o.reversible) + "</span>" : "") + (o.effect ? '<span class="chip">Effect: ' + esc(o.effect) + "</span>" : "") + (o.careful ? '<span class="chip" style="border-color:var(--attn);color:var(--attn);font-weight:600">▲ careful: ' + esc(o.careful) + "</span>" : "") + "</span></button>"; }).join("");
-    return '<section class="blk" id="decision-' + esc(a.id) + '"><h2>Your decision</h2><p class="claim">' + esc(a.question) + (a.status === "left-open" ? ' <span class="st planned">○ left open</span>' : "") + '</p><div class="cards">' + cards + '<button class="card" type="button" data-ask="' + esc(a.id) + '" data-free="1"><span class="h"><span class="k">…</span><b>Something else</b></span><span class="chips"><span class="chip">in your own words</span></span></button></div><div class="free" data-for="' + esc(a.id) + '" hidden><label for="w-' + esc(a.id) + '" class="label">Say it in your own words. The assistant reads it and acts on it, or asks you back.</label><textarea id="w-' + esc(a.id) + '"></textarea><div><button class="btn" type="button" data-send="' + esc(a.id) + '">Send my words</button></div></div></section>'; }).join(""); }
+    return '<section class="blk" id="decision-' + esc(a.id) + '"><h2>Your decision</h2><p class="claim">' + esc(a.question) + (a.status === "left-open" ? ' <span class="st planned">○ left open</span>' : "") + '</p>' + (a.why ? '<p class="why">' + esc(a.why) + "</p>" : "") + '<div class="cards">' + cards + '<button class="card" type="button" data-ask="' + esc(a.id) + '" data-free="1"><span class="h"><span class="k">…</span><b>Something else</b></span><span class="chips"><span class="chip">in your own words</span></span></button></div><div class="free" data-for="' + esc(a.id) + '" hidden><label for="w-' + esc(a.id) + '" class="label">Say it in your own words. The assistant reads it and acts on it, or asks you back.</label><textarea id="w-' + esc(a.id) + '"></textarea><div><button class="btn" type="button" data-send="' + esc(a.id) + '">Send my words</button></div></div></section>'; }).join(""); }
   function extras() { var ex = R.extra || [], q = R.asks_for_more || []; if (!ex.length && !q.length) return "";
     return '<section class="blk"><h2>More you asked for</h2>' + q.filter(function (x) { return x.status !== "answered"; }).map(function (x) { return '<div class="asked"><span class="st planned">○ Asked</span> “' + esc(x.text) + "”: waiting for the assistant to add the answer here.</div>"; }).join("")
       + ex.map(function (b) { var d = b.data; return "<h3>" + esc(b.title) + "</h3>" + (b.kind === "words" ? '<p class="words">' + esc(d) + "</p>" : b.kind === "list" ? "<ul>" + (d || []).map(function (i) { return "<li>" + esc(i) + "</li>"; }).join("") + "</ul>" : parts(d)); }).join("") + "</section>"; }
@@ -131,10 +138,12 @@ details.fold[open] > summary::after { content: "−"; }
   h += (R.states || []).map(function (s) { return mark(s.word, s.glyph, s.label, s.text); }).join("");
   if (R.words) h += '<p class="label">In plain words, written by the assistant</p><p class="words">' + esc(R.words) + "</p>";
   h += decisions();
+  if (R.context && (R.context.about || (R.context.terms || []).length)) h += fold("about", "What this is", about(), false);
   if (R.stages) h += fold("stages", "Where it is", stages(), R.stages.failed);
   if (R.parts) h += fold("parts", "How it works", parts(R.parts), false);
   if (R.timeline) h += fold("timeline", "Where the time went", timeline(), failedHere);
   if (R.proof || (R.unknown || []).length) h += fold("proof", "Proof", proof(), false);
+  if (R.context && R.context.built) h += fold("built", "How it is built", built(), false);
   h += extras();
   if ((R.details || []).length) h += '<details class="fold"><summary><span class="hd">Technical details</span><span class="sm">' + R.details.length + ' facts: ids, builds, files</span></summary><div class="inner"><dl>' + R.details.map(function (d) { return "<dt>" + esc(d.k) + "</dt><dd>" + esc(d.v) + "</dd>"; }).join("") + "</dl></div></details>";
   h += askbox();

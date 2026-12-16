@@ -155,7 +155,8 @@
      "confirm": "Leave it open for now?",
      "undo": true
     }
-   ]
+   ],
+   "why": "The first run of Backlog page alignment failed before these fixes. Starting it again runs the same flow with the fixes in place."
   }
  ],
  "details": [
@@ -167,5 +168,33 @@
    "k": "Pull request",
    "v": "Agent steps: the box runs the gate’s tests (#310)"
   }
- ]
+ ],
+ "context": {
+  "about": "Agents used to fail because their sandbox could not run the project's tests. This work lets them run, says clearly when the sandbox blocks something, and keeps what a stopped step did.",
+  "terms": [
+   {
+    "term": "Sandbox",
+    "meaning": "The locked box an agent works in: it can write only in its own folder and reach only a few websites."
+   },
+   {
+    "term": "Agent",
+    "meaning": "A model session the factory runs to do one step of the work, such as planning or building."
+   }
+  ],
+  "built": {
+   "summary": "Our own code now reads the process list through the operating system, and the Temporal test servers are fetched once.",
+   "pieces": [
+    {
+     "name": "Process reader",
+     "what": "Lists running processes without running ps",
+     "where": "runtime/factory_runtime/host.py"
+    },
+    {
+     "name": "Stream reader",
+     "what": "Reads an agent's output as it happens and spots refused commands",
+     "where": "plugins/factory/sfactory/agentresult.py"
+    }
+   ]
+  }
+ }
 }
