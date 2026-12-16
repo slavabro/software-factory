@@ -518,7 +518,7 @@ def cache_section(m: Model) -> str:
 
 
 CSS = ui.CSS + """
-main{max-width:1120px;margin:0 auto;padding:24px 16px 48px}
+main.wrap{padding-top:24px;padding-bottom:48px}
 header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:20px}
 h3.label{margin:0 0 8px}
 .label{font-size:var(--size-label);font-weight:500;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
@@ -571,7 +571,7 @@ def render(m: Model) -> str:
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent costs</title><style>{CSS}</style></head>
-<body><main>
+<body><main class="wrap">
 <header><h1>Agent costs</h1>
 <span class="caption">{esc(m.period.last)} · {esc(m.period.since.strftime("%-d %b"))} to {esc(asof)}</span></header>
 {stats(m)}

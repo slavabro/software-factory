@@ -2147,7 +2147,6 @@ def deploy_page(settings: EngineSettings, run: ops.DeployRun) -> str:
 
 
 STYLE: str = ui.CSS + """
-.wrap{max-width:1100px;margin:0 auto;padding:12px 16px}
 header.top{border-bottom:1px solid var(--border);background:var(--card)}
 header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
 .brand{font-family:var(--serif);font-size:var(--size-finding);font-weight:600;color:var(--fg);text-decoration:none}

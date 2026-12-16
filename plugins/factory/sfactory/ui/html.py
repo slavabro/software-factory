@@ -305,6 +305,8 @@ def live(region: str, every: float, body: str) -> str:
 
 CSS: str = tokens.css_vars() + """
 *{box-sizing:border-box}
+html{scrollbar-gutter:stable}
+.wrap{max-width:var(--page-width);margin:0 auto;padding:12px 16px}
 body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans)}
 a{color:var(--ink)}
 code{font:var(--size-note) var(--mono);overflow-wrap:anywhere}
