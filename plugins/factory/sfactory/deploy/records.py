@@ -98,6 +98,7 @@ CAPABILITIES = {
     "request": "take a deploy request",
     "pause": "pause and resume an environment's deploys",
     "join": "keep instances that machines join and retire",
+    "address": "give each instance its own address, where its health answers",
 }
 PAUSED = "FACTORY_DEPLOY_PAUSED"  # an environment variable in the record: set (to the reason) while it is paused
 INSTANCE = "FACTORY_INSTANCE"  # an instance's entry (inventory.Entry, as JSON) on its own environment in the record
@@ -229,7 +230,7 @@ class EngineBuilds:
     pause: a deploy a person doesn't want is a gate set to ask."""
 
     name: str = "factory-engine"
-    can: frozenset[str] = frozenset({"request"})
+    can: frozenset[str] = frozenset({"request", "address"})
 
     def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
         """Start the deploy of `version`, waiting for one that runs now (REQUEST_WAIT); the deploy's id is the
@@ -247,12 +248,13 @@ class EngineBuilds:
         raise NotImplementedError("the engine has no pause: set its release gate to ask")
 
     def entries(self, root: Path, environment: str) -> list[Entry]:
-        """The engine is one instance, on the machine it runs on: computed, never stored."""
+        """The engine is one instance, on the machine it runs on, at the Desk's own address (where its health answers):
+        computed, never stored."""
         from .. import engine as install
 
         here = install.machine_id()
-        return [Entry(environment, "engine", Place("machine", {"machine": here}), holder=here, generation=1,
-                      seen=datetime.now(timezone.utc).isoformat())]  # it answers: it is what reads this
+        return [Entry(environment, "engine", Place("machine", {"machine": here}), url=install.desk_url(), holder=here,
+                      generation=1, seen=datetime.now(timezone.utc).isoformat())]  # it answers: it is what reads this
 
     def entry(self, root: Path, record_name: str) -> Entry | None:
         env, _, name = record_name.partition("/")

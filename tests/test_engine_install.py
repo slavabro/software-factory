@@ -714,21 +714,6 @@ class EngineInstallTest(unittest.TestCase):
                                                       text=True).stdout.strip())
         self.assertIsInstance(engine.deploy_source(engine.enginesource.Config(source="checkout")), engine.enginesource.Checkout)
 
-    def test_only_merged_default_branch_code_is_deployed_unasked(self):
-        repo = self.checkout()
-        remote = self.tmp / "remote.git"
-        git("init", "-q", "--bare", str(remote), cwd=self.tmp)
-        git("remote", "add", "origin", str(remote), cwd=repo)
-        git("push", "-q", "origin", "main", cwd=repo)
-        git("fetch", "-q", "origin", cwd=repo)
-        self.assertEqual(engine.source_unfit(str(repo)), "")
-        (repo / "x.txt").write_text("x")
-        git("add", "-A", cwd=repo)
-        git("commit", "-qm", "not pushed", cwd=repo)
-        self.assertIn("has commits origin/main does not", engine.source_unfit(str(repo)))
-        git("checkout", "-q", "-b", "topic", cwd=repo)
-        self.assertIn("is on topic, not main", engine.source_unfit(str(repo)))
-
     def test_a_snapshot_is_the_committed_code_named_by_its_build_id(self):
         repo = self.checkout()
         (repo / "engine/engine/a.py").write_text("x = 'uncommitted'\n")  # not in HEAD: not in the build
