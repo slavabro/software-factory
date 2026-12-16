@@ -343,6 +343,7 @@ and its default flow. The first ones:
 | Action | Acts on | Asks for | Default flow |
 |---|---|---|---|
 | `task.create` | a project | title, kind, bucket, priority, size, body | `task-apply`: one step that creates it |
+| `task.capture` | a project | your words | `task-intake` (below) |
 | `task.update` | a task | the fields to change | `task-apply` |
 | `task.start` | a task | — | `review`: Start the task → **Review** (a human step: approved → done, changes → back to open, rejected → dropped) |
 | `task.drop` | a task | a reason | `task-apply` |
@@ -365,6 +366,17 @@ another (docs/factory-sdlc.md, "Targets"). The Desk, `factory task …`, `factor
 **The Desk's new-task form** says what its flow does, so when that flow spends nothing and touches no production, one
 press starts it; otherwise the confirm page comes first. The Desk waits briefly for a light run, so the page it shows
 next holds the change (a new task opens in its drawer), and a failed run is said as an error.
+
+**A task from your words** (`task.capture`, the new-task form's first box; `factory task new --ask "…"`). The
+`task-intake` flow: **gather** (a script writes your words, what each field may hold, the tasks, the open PRs and the
+other drafts waiting) → **draft** (an agent writes `draft.json`: the fields, possible duplicates, conflicts, open
+questions; it changes nothing) → **check** (a script: the fields fit the project and every task named exists; it
+writes the draft as you read it, and sends a bad one back once) → **you decide** in the Inbox → **create**. Approve
+makes the task. Ask for changes, with a note, drafts again from your words and the note. Reject makes nothing. The
+flow is `"parallel": true`, so several drafts may wait at once. A project replaces it by binding its own flow to
+`task.capture`.
+
+A change form is filled with what the task holds, and only the boxes you change are sent.
 
 **Light flows.** A flow none of whose steps needs a checkout (no agent step, and only blocks marked
 `checkout = false`, like the task blocks) starts at once: no worktree, no fetch of the repo's code beyond its

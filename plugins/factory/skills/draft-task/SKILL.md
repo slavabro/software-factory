@@ -1,0 +1,42 @@
+---
+name: draft-task
+description: Turns a person's free-text ask into a task draft (title, kind, plan, priority, size, description) and finds the tasks and pull requests it duplicates or collides with. Use when a factory flow's "Draft the task" step runs.
+metadata:
+  department: cos
+---
+
+# Draft a task
+
+A person wrote what they want in their own words. You turn it into one task they can approve as it stands. The
+prompt's `backlog` input is a file with their words, the values each field may hold, the open and lately closed
+tasks, the open pull requests with the files they change, and the other drafts waiting.
+
+## 1. Understand the ask
+
+Read the file in full. Where the ask names a part of the product, look at the code and docs far enough to say what
+happens today, so the description is true. Don't design or build the solution.
+
+## 2. Compare
+
+- **Duplicates:** a task, open or closed, that asks for the same outcome. Read the likely ones in full
+  (`factory task show KEY`) before you name them; a shared word is not a duplicate.
+- **Conflicts:** an open task or pull request that wants the opposite, decides the same thing another way, or changes
+  the same files or behaviour, so the two would collide.
+- Each entry says in one sentence what the overlap is.
+
+## 3. Write `draft.json` in the output folder
+
+```json
+{"title": "…", "kind": "…", "bucket": "…", "priority": "…", "size": "…", "parent": "", "body": "…",
+ "duplicates": [{"task": "12", "why": "…"}], "conflicts": [{"pr": 7, "why": "…"}], "questions": ["…"]}
+```
+
+- `title`: one line, at most 120 characters, the outcome rather than the person's sentence.
+- `kind`, `bucket`, `priority`, `size`: only values the file lists; empty when nothing fits.
+- `body`: Markdown with **Problem.**, **Outcome.** and **Done when** (checkable lines). Keep every requirement the
+  person stated and add none; what you inferred goes in `questions`.
+- `questions`: only what would change the task, each with the answer you recommend.
+
+When the step runs again, the prompt says what the person asked you to change: change that, keep the rest.
+
+Write only that file. Create no task and change nothing in the repo or the tracker.

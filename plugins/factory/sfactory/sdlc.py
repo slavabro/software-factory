@@ -79,7 +79,7 @@ PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
                    "resume": "resumes releases into the run's environment",
                    "request": "asks the deploy record to roll a release out through the run's environment"}
 PRODUCTION = "production"  # the resource a production block touches: no other block may name it
-PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from"})
+PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from", "parallel"})
 PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "runs_in", "triggers", "limits"})
 # A factory block or flow that was renamed keeps its old id here for a release, so a project's flow that names it still runs and
 # `check` says what to change: {"factory:old-id": "factory:new-id"}. Step ids and block ids of the shipped flows are a contract.
@@ -1066,6 +1066,8 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
         runs_in = []
     problems += [f"runs_in: unknown executor `{x}`" for x in runs_in if x not in cat.executors]
     problems += _trigger_problems(process.get("triggers"), known_events, project.cfg)
+    if not isinstance(process.get("parallel", False), bool):
+        problems.append("`parallel` is true or false: whether a run may start while another of this flow is open")
     limits = process.get("limits", {})
     if not isinstance(limits, dict):
         problems.append("`limits` must be an object")
@@ -1581,6 +1583,7 @@ def main(argv: list[str], cfg: Config) -> int:
     ra.add_argument("run")
     ra.add_argument("step")
     ra.add_argument("outcome")
+    ra.add_argument("--note", default="", help="what to change, for the step that runs again")
     ra.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     sub.add_parser("starters", help="the factory's ready-made flows")
     np = sub.add_parser("new", help="start a flow from a starter: a copy (--from), or a patch that keeps following it (--extends)")
@@ -1879,7 +1882,8 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 try:
                     run = runlog.start(cfg.project, str(cfg.root), args.process, target=target, subject=subject,
                                        who="cli", person=True, session=args.session, executor="session",
-                                       billing=args.billing, data=run_data(args.data))
+                                       billing=args.billing, data=run_data(args.data),
+                                       parallel=bool(merged.processes[args.process].get("parallel")))
                 except runlog.Busy as e:
                     raise flow.FlowError(f"{e} (`{e.stop_command}` ends it)") from None
                 out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
@@ -1917,7 +1921,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 if run.executor != "session":
                     raise flow.FlowError(f"run {run.id} runs in the {run.executor}: answer it on the Desk, or with "
                                          f"factory engine flow answer {run.id} {args.step} OUTCOME")
-                result = flow.answer(merged, run.id, args.step, args.outcome, who="cli", person=True)
+                result = flow.answer(merged, run.id, args.step, args.outcome, who="cli", person=True, note=args.note)
             fresh = runlog.get(run.id)
             assert fresh is not None
             out(result | {"next": flow.advance(merged, fresh)})

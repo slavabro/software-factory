@@ -69,6 +69,7 @@ class Plan:
     production: tuple[str, ...] = ()  # its steps that change production (factory:production-*), in words
     running: Any = None  # the open run that keeps it back (runlog.Run): a page links it rather than name its id
     running_name: str = ""  # that run's flow, by its name
+    fillable: bool = False  # refused only for an input not yet given: a form still shows the box to give it in
 
     @property
     def ok(self) -> bool:
@@ -169,9 +170,7 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             value_in = given.get(i.name, "")
             if refused:
                 break
-            if i.required and not value_in.strip():
-                refused = f"{i.label} is required"
-            elif value_in and i.type == "choice" and value_in not in {v for v, _ in i.options}:
+            if value_in and i.type == "choice" and value_in not in {v for v, _ in i.options}:
                 refused = f"{i.label}: one of {', '.join(v for v, _ in i.options) or 'nothing yet'}"
             elif value_in and i.type == "flag" and value_in != "yes":
                 refused = f"{i.label}: ticked (yes) or left out"
@@ -179,6 +178,10 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             port_now = opened[needs_port.key]
             if needs not in port_now.can:
                 refused = f"{port_now.where} can't {needs_port.capabilities.get(needs, needs)}"
+        # last, so it is the only thing wrong: a confirm page asks for it rather than saying the action can't run
+        fillable = False
+        if not refused and (missing := next((i for i in inputs if i.required and not given.get(i.name, "").strip()), None)):
+            refused, fillable = f"{missing.label} is required", True
         light = spends = False
         steps: tuple[str, ...] = ()
         touching: tuple[str, ...] = ()
@@ -189,7 +192,8 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             steps = tuple(str(e["name"]) for e in entries)
             touching = tuple(str(e["name"]) for e in entries if e.get("face") == "production")
         running, running_name = None, ""
-        if not refused and (holder := factory_runlog.busy(project_id, chosen, target.key, subject)):
+        parallel = bool((process or {}).get("parallel"))
+        if not refused and (holder := factory_runlog.busy(project_id, chosen, target.key, subject, parallel=parallel)):
             running = holder
             running_name = str(project.processes.get(holder.process, {}).get("name", holder.process))
             refused = f"{running_name} is running on {target.display(subject) or 'the project'}; it finishes first"
@@ -199,7 +203,7 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             flow_name=str((process or {}).get("name", chosen)), flow_department=str((process or {}).get("department", "")),
             flow_factory=chosen in project.factory_flows, steps=steps, light=light, spends=spends,
             spend_switch=settings.unattended, inputs=tuple(inputs), given=given, refused=refused, production=touching,
-            running=running, running_name=running_name)
+            running=running, running_name=running_name, fillable=fillable)
 
 
 def _takes(cfg: object, process: dict[str, object], name: str, target: str, subject: str) -> str:

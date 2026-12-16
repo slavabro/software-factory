@@ -1778,7 +1778,7 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
 
 
 async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
-                      who: Who = "cli", ticked: set[int] | bool = False, person: bool = True) -> str:
+                      who: Who = "cli", ticked: set[int] | bool = False, person: bool = True, note: str = "") -> str:
     """Answer a run's waiting human step: a new FlowWorkflow on the same run records it, with who answered and
     whether a person did, and goes on. Approve needs every box of the decision's form ticked (`ticked`: their
     indexes, or True for all), and a person: a script's token can't give the yes a production step relies on."""
@@ -1801,7 +1801,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     attempt = run.open_step.attempt if run.open_step else 1
     workflow_id = await flow_acts.start_flow(
         client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=person,
-                          trigger="answer", answer_step=step, answer=outcome),
+                          trigger="answer", answer_step=step, answer=outcome, answer_note=note),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
     return workflow_id

@@ -70,7 +70,7 @@ CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
 LIGHT_RUN_WAIT = 15.0  # seconds a light run (no checkout needed, nothing spent) is waited for before the next page
-BODY_LIMIT = 16 * 1024  # bytes a form may have
+BODY_LIMIT = 512 * 1024  # bytes a form may have (a task's description, url-encoded, with what it was)
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
 TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
 KEPT_LIMIT = 8 * 1024 * 1024  # a kept file shows at most this many bytes
@@ -215,6 +215,16 @@ def refused(status: int, text: str) -> Response:
 def _short(error: BaseException) -> str:
     text = str(error).strip() or type(error).__name__
     return text.splitlines()[0][:300]
+
+
+def changed_only(fields: dict[str, str]) -> dict[str, str]:
+    """An action's form as it is sent on: a box still holding what the page was filled with (`was.<name>`) is left
+    out, so a change writes only what you changed and never writes back a value someone else has moved on since. A
+    browser sends a textarea's lines with CRLF; they are compared and kept with LF."""
+    lf = {k: v.replace("\r\n", "\n") for k, v in fields.items()}
+    was = {k.removeprefix("was."): v.replace("\r\n", "\n") for k, v in lf.items() if k.startswith("was.")}
+    return {k: v for k, v in lf.items()
+            if not k.startswith("was.") and not (k.startswith("in.") and was.get(k[3:]) == v)}
 
 
 class Desk:
@@ -659,7 +669,8 @@ class Desk:
             if path == "/backlog/new":
                 made = actions.plan(settings, project_id, "task.create", given={
                     k[3:]: v for k, v in args.items() if k.startswith("in.")})
-                return Response(200, backlog_pages.new_task_page(settings, made, form))
+                words = actions.plan(settings, project_id, "task.capture")
+                return Response(200, backlog_pages.new_task_page(settings, made, form, words))
             if path == "/backlog":
                 shown = backlog.board(settings, project_id, factory_board.Filters.parse(args))
                 return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form))
@@ -874,7 +885,7 @@ class Desk:
         entry = api.ACTIONS.get(action)
         if entry is None:
             raise ops.OpError(f"no such change: {action}")
-        given = dict(fields)
+        given = changed_only(fields) if action == "act" else dict(fields)
         ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op))
         try:
             result = api.perform(entry, ctx, given)
@@ -933,7 +944,7 @@ class Desk:
             p = result.plan
             back = act_pages.act_back(p, f.get("back", ""))
             what = p.action_name + (f" {factory_targets.BY_KEY[p.target].display(p.subject)}" if p.subject else "")
-            done = {"done": "act", "flow_name": p.flow_name, "what": what}
+            done = {"done": "act", "flow_name": p.flow_name, "what": what} | ({"asks": "1"} if p.spends else {})
             if p.light and not p.spends and (ended := self.finished(settings, result.workflow_id)) is not None:
                 if ended.state == "failed":
                     raise ops.OpError(f"{p.flow_name} failed: {ended.summary or 'see its run'}")

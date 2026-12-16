@@ -185,7 +185,7 @@ def _answer(ctx: Ctx, f: dict[str, str]) -> Any:
     run_id, step, outcome = _need(f, "run", "step", "outcome")
     ticked = {int(k[4:]) for k, v in f.items() if k.startswith("box-") and k[4:].isdigit() and v}
     return ctx.on_engine(lambda c: ops.answer_flow(c, ctx.settings, run_id, step, outcome, who=ctx.who, ticked=ticked,
-                                                   person=ctx.person))
+                                                   person=ctx.person, note=f.get("note", "")))
 
 
 def _add_repo(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -511,7 +511,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ctx.on_engine(lambda c: ops.stop_run(c, ctx.settings, _need(f, "run")[0], who=ctx.who)),
            (Field("run", "the run's id"),), preview=lambda ctx, f: ops.stop_preview(ctx.settings, _need(f, "run")[0])),
     Action("answer", "/decisions/answer", "answer a decision a run waits for", _answer,
-           (Field("run", "the run's id"), STEP, Field("outcome", "the answer, as the decision lists it"))),
+           (Field("run", "the run's id"), STEP, Field("outcome", "the answer, as the decision lists it"),
+            Field("note", "what to change, for the step that runs again", required=False))),
     Action("trust-stop", "/projects/{project}/flows/trust-stop", "a trusted human step asks again, at once",
            lambda ctx, f: ops.stop_trusting(ctx.settings, _project(ctx, f), _need(f, "process")[0],
                                             _need(f, "step")[0], who=ctx.who),

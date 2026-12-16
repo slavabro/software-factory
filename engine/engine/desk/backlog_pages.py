@@ -526,6 +526,8 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
         flow, what = args.get("flow_name", ""), args.get("what", "")
         if args.get("finished"):
             return notice("active", "Done", f"{what}: {flow} finished.")
+        if args.get("asks"):
+            return notice("running", "Started", f"{what}: {flow} runs now. It asks you in the Inbox when it needs you.")
         return notice("running", "Started", f"{what}: {flow} runs now. The board shows it as it moves.")
     if args.get("done") == "task-sync":
         return notice("running", "Reading", "the tracker is being read now; reload in a moment.")
@@ -683,7 +685,24 @@ def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
 
 # ---- the new task form (an action's confirm page is act_pages.py's) ---------------------------------------------
 
-def new_task_page(settings: EngineSettings, p: Plan, form: str) -> str:
+def words_form(p: Plan, form: str, back: str) -> str:
+    """A task from the person's own words (task.capture): one box, then an agent drafts it. What the flow does and
+    spends is said beside the button, so submitting starts it; one that touches production confirms first."""
+    if p.refused and not p.fillable:
+        return f'<p class="note">Writing it in your own words isn&rsquo;t available: {e(p.refused)}</p>'
+    if p.production:
+        return f'<p>{link(act_url(p.project, p.action), "Write it in your own words…")}</p>'
+    send = {"project": p.project, "act": p.action, "flow": p.flow, "back": back, "form": form, "confirmed": "yes"}
+    held = (' The spend switch is off: it waits until you turn it on.' if p.held_for_spend else "")
+    return (f'<form method="post" action="/act/act" class="settings new-task">{hidden(send)}'
+            + "".join(input_html(i, p.given.get(i.name, "")) for i in p.inputs)
+            + f'<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). '
+              f'Nothing is created until you approve it in the {link("/inbox", "Inbox")}.{held}</p>'
+              '<div class="setting wide submit"><button type="submit" data-busy="Starting…">Draft the task</button>'
+              f'{link(back, "Cancel")}</div></form>')
+
+
+def new_task_page(settings: EngineSettings, p: Plan, form: str, words: Plan | None = None) -> str:
     """A new task: the catalog action's inputs as a form (whatever the catalog asks for). A flow that spends nothing
     and touches no production runs on submit, with what it does said on the form; any other goes to its confirm
     page first."""
@@ -699,11 +718,13 @@ def new_task_page(settings: EngineSettings, p: Plan, form: str) -> str:
         opening = '<form method="get" action="/confirm" class="settings new-task">'
         send = {"action": "act", **send}
         button = '<button type="submit">Review and create</button>'
-    body = (lede(f"A new task in {e(project_label(p.project))}&rsquo;s tracker, made by the flow its department binds "
+    fields = (lede(f"A new task in {e(project_label(p.project))}&rsquo;s tracker, made by the flow its department binds "
                  f"to <code>task.create</code> (now <strong>{e(p.flow_name)}</strong>).")
             + f'{opening}{hidden(send)}{inputs}'
               f'<div class="setting wide submit">{button}{link(back, "Cancel")}'
               f'</div></form>')
+    body = fields if words is None else (lede("Say what you want in your own words.") + words_form(words, form, back)
+                                         + '<h2>Or fill the fields yourself</h2>' + fields)
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, project_label(p.project) + " backlog")}'
               "</p>")
     return layout("New task", "/backlog", settings, None, body, crumbs)

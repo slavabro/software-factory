@@ -368,7 +368,8 @@ class Migrate(unittest.TestCase):
 class SdlcParts(unittest.TestCase):
     def test_the_catalogs_actions_and_their_default_flows_are_every_projects(self):
         project = sdlc.load(config.load(ROOT))
-        self.assertEqual(sorted(project.catalog.actions), ["environment.incident", "environment.run", "project.doctor", "task.create",
+        self.assertEqual(sorted(project.catalog.actions), ["environment.incident", "environment.run", "project.doctor", "task.capture",
+                                                           "task.create",
                                                            "task.drop", "task.move", "task.start", "task.update"])
         self.assertLessEqual({"decide", "task-apply", "move-tasks", "incident"}, project.factory_flows)
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])

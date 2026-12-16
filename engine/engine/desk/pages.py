@@ -452,6 +452,12 @@ def subject_html(project: str, target: str, subject: str, title: str = "") -> st
     return e(words)
 
 
+def note_field(key: str) -> str:
+    """The person's words with their answer, for the step that runs again."""
+    return (f'<label class="help" for="note-{e(key)}">What to change (sent with “Ask for changes”)</label>'
+            f'<textarea id="note-{e(key)}" name="note" rows="2"></textarea>')
+
+
 def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str = "", linked: bool = True,
                titles: dict[tuple[str, str], str] | None = None) -> str:
     """Waiting for you: every decision a flow run waits for, oldest first, each with what it takes to decide and its
@@ -476,7 +482,9 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
             outcomes = [o for o in ("approved", "changes", "rejected") if o in i.get("outcomes", [])
                         and not (o == "approved" and i.get("boxes"))]  # a form's boxes are ticked on its page
             act = actions(*(post_form("answer", {"run": i["run"], "step": i["step"], "outcome": o},
-                                      OUTCOME_LABELS.get(o, o), form) for o in outcomes), brief_link)
+                                      OUTCOME_LABELS.get(o, o), form,
+                                      inputs=note_field(i["run"]) if o == "changes" else "") for o in outcomes),
+                          brief_link)
         else:
             act = f'<p class="note">{brief_link}</p>'
         link_html = link(f'/run?project={quote(i["project"])}&process={quote(i["process"])}&id={quote(i["run"])}',
@@ -625,7 +633,8 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
                 if boxes else "")
         act = (f'<form method="post" action="/act/answer" class="decide">'
                f'{hidden({"run": b["run"], "step": b["step"], "form": form})}{tick}'
-               f'<div class="actions">{buttons}</div></form>')
+               + (note_field(b["run"]) if "changes" in b["outcomes"] else "")
+               + f'<div class="actions">{buttons}</div></form>')
     else:
         act = ""
     head_line = (e(b["shows"][:1].upper() + b["shows"][1:] + ".") if b["shows"] else e(b["step_name"]))
