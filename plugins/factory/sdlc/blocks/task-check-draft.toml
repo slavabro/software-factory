@@ -1,0 +1,5 @@
+kind = "script"
+name = "Check the draft"
+does = "The drafted task's fields fit the project and every task it names exists; writes it as the person reads it."
+run = ["factory task step intake-check"]
+runs_in = ["session", "engine"]

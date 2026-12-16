@@ -286,12 +286,23 @@ class GitHubReadTest(unittest.TestCase):
 
 
 class Isolated:
-    """The desk's token, engine.toml and builds in a temp dir, never this machine's own install."""
+    """The desk's token, engine.toml and builds in a temp dir, never this machine's own install; and its Desk never
+    reaches this machine's own engine: a test that needs Temporal names its test server's address."""
 
     def isolate(self, case: unittest.TestCase) -> Path:
         tmp = tempfile.TemporaryDirectory()
         case.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
+        connect = desk_server.get_client
+
+        async def never_the_machines(temporal):
+            if temporal.server_url.endswith(f":{EngineSettings.server_port}"):
+                raise AssertionError(f"a test's Desk must not reach this machine's engine ({temporal.server_url})")
+            return await connect(temporal)
+
+        guard = mock.patch.object(desk_server, "get_client", never_the_machines)
+        guard.start()
+        case.addCleanup(guard.stop)
         for name, value in (("DESK_TOKEN", base / "desk.token"), ("SETTINGS", base / "engine.toml"),
                             ("BUILDS", base / "builds"), ("CURRENT", base / "current"), ("SOURCE", base / "source"),
                             ("DEPLOY_SOURCE", base / "deploy-source.toml"), ("DEPLOY_LOCK", base / "deploy.lock")):

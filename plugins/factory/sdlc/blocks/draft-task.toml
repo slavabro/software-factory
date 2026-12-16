@@ -1,0 +1,9 @@
+kind = "agent"
+name = "Draft the task"
+does = "Turns a person's words into a task's fields, and says which tasks and pull requests it duplicates or collides with."
+skill = "draft-task"
+runs_in = ["session", "engine"]
+
+[defaults]
+model = "sonnet"
+budget_minutes = 15

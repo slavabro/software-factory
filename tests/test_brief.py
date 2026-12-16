@@ -91,7 +91,7 @@ class Brief(unittest.TestCase):
                                                "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"])
         self.assertEqual({v["group"] for v in catalog.views.values()}, set(sdlc.VIEW_GROUPS))
         self.assertEqual([s["name"] for s in catalog.review_sets.values()],
-                         ["Quick look", "Document review", "Design review", "Code review", "Everything"])
+                         ["Quick look", "Document review", "Design review", "Code review", "Draft", "Everything"])
 
     def test_review_and_the_projects_defaults_are_checked(self):
         bad = json.loads(json.dumps(PROCESS))

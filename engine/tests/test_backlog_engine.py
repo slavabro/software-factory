@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 import uuid
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -44,6 +47,19 @@ PROJECT = "local/demo"
 OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup")
 
 
+# the drafting agent's stand-in: it keeps the prompt it was given and writes a draft, shorter when asked again
+DRAFTER = """
+import json, re, sys
+from pathlib import Path
+prompt = sys.argv[1]
+out = Path(re.search(r"for the person who decides\) in (.+?); repo", prompt).group(1))
+(out / "prompt.txt").write_text(prompt)
+title = "Filter, smaller" if "make it smaller" in prompt else "Filter the backlog"
+(out / "draft.json").write_text(json.dumps({"title": title, "body": "**Problem.** No filter.", "kind": "feature",
+                                            "bucket": "M1", "priority": "P2", "size": "S"}))
+"""
+
+
 def make_backlog_repo(base: Path) -> Path:
     origin, repo = base / "origin.git", base / "demo"
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
@@ -52,8 +68,10 @@ def make_backlog_repo(base: Path) -> Path:
         git("config", key, value, cwd=repo)
     script, db = base / "tracker.py", base / "tracker.json"
     script.write_text(COMMANDS_SCRIPT)
+    drafter = base / "drafter.py"
+    drafter.write_text(DRAFTER)
     commands = "\n".join(f'{op} = {json.dumps(f"{sys.executable} {script} {op} {db}")}' for op in OPS)
-    (repo / ".factory.toml").write_text('\n[agent]\ncommand = ["true"]\n')
+    (repo / ".factory.toml").write_text(f'\n[agent]\ncommand = {json.dumps([sys.executable, str(drafter), "{{prompt}}"])}\n')
     (repo / ".factory/processes").mkdir(parents=True)
     (repo / ".factory/processes/qa.json").write_text(json.dumps({
         "name": "QA", "runs_in": ["engine"], "triggers": [{"manual": True}],
@@ -106,7 +124,9 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             "FACTORY_TASKS_DB": str(self.base / "tasks.db")})
         env.start()
         self.addCleanup(env.stop)
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True)
+        host, port = self.client.service_client.config.target_host.rsplit(":", 1)  # the Desk starts runs here too
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True, server_host=host,
+                                       server_port=int(port))
         self.build = f"test-{uuid.uuid4().hex[:8]}"
         self.worker = make_worker(self.client, self.settings, build=self.build)
 
@@ -218,7 +238,12 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, _, page = self.get(f"/confirm?action=act&project={PROJECT}&act=task.create&in.title=x")
             self.assertEqual(status, 200, page)
             self.assertIn("It runs <strong>Apply a task change</strong>, the factory&rsquo;s default", page)
-            self.assertEqual(self.get(f"/backlog/new?project={PROJECT}")[0], 200)
+            status, _, page = self.get(f"/backlog/new?project={PROJECT}")
+            self.assertEqual(status, 200, page)
+            # it spends nothing: one press creates it, no second page
+            self.assertIn('<form method="post" action="/act/act" class="settings new-task">', page)
+            self.assertIn(">Create task</button>", page)
+            self.assertIn(">Draft the task</button>", page)
             status, _, page = self.get(f"/backlog/settings?project={PROJECT}")
             self.assertEqual(status, 200, page)
             self.assertIn("Stand-in", page)
@@ -257,6 +282,85 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             after = report_model.read(report_model.path_of(PROJECT, "task", task.key))  # and the answer moved it on
             self.assertEqual(after["states"][0]["word"], "done")
             self.assertEqual(after["runs"], stored["runs"])  # the same runs: refreshing again never adds one
+
+    async def test_the_desk_creates_a_task_on_one_submit_and_opens_its_card(self):
+        async with self.worker:
+            await self.current()
+            self.serve(self, self.settings)
+            self.sign_in()
+            page = self.get(f"/backlog/new?project={PROJECT}")[2]
+            fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page))
+            status, headers, page = await asyncio.to_thread(
+                partial(self.post, "act", **{k: html.unescape(v) for k, v in fields.items() if k != "form"},
+                        **{"in.title": "One press"}))
+            self.assertEqual(status, 303, page)
+            [task] = tasks_store.TaskStore().tasks(PROJECT)  # made before the redirect, not after it
+            where = headers["location"]
+            self.assertIn(f"task={task.key}", where)
+            status, _, page = self.get(where)
+            self.assertEqual(status, 200, page)
+            self.assertIn('class="drawer is-open', page)
+            self.assertIn("One press", page)
+            self.assertIn("finished.", page)
+
+    async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
+        async with self.worker:
+            await self.current()
+            first = await actions.act(self.client, self.settings, PROJECT, "task.capture",
+                                      given={"ask": "let me filter the backlog"})
+            waiting = await self.result(first.workflow_id)
+            self.assertEqual(waiting["state"], "waiting", waiting)
+            self.assertEqual(tasks_store.TaskStore().tasks(PROJECT), [])  # nothing is made before your yes
+            # a second draft may wait beside the first
+            second = actions.plan(self.settings, PROJECT, "task.capture", given={"ask": "another"})
+            self.assertEqual(second.refused, "")
+            [item] = ops.inbox(self.settings)
+            self.assertEqual((item["step"], sorted(k["name"] for k in item["outputs"]["kept"])[1:2]),
+                             ("approve", ["draft.json"]))
+            self.serve(self, self.settings)
+            self.sign_in()
+            page = self.get(f"/decide?run={waiting['run_id']}&step=approve")[2]
+            self.assertIn("Possible duplicates: none found", page)  # the draft, read in full where you answer
+            self.assertIn('name="note"', page)
+            self.assertIn('name="note"', self.get("/inbox")[2])
+            answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "approve", "changes",
+                                             note="make it smaller")
+            self.assertEqual((await self.result(answered))["state"], "waiting")
+            done = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "approve", "approved",
+                                         ticked=True)
+            self.assertEqual((await self.result(done))["state"], "ok")
+            [task] = tasks_store.TaskStore().tasks(PROJECT)
+            self.assertEqual((task.title, task.kind, task.bucket, task.priority), ("Filter, smaller", "feature", "M1",
+                                                                                   "P2"))
+
+    async def test_on_the_desk_a_change_is_filled_in_and_a_drop_asks_why(self):
+        async with self.worker:
+            await self.current()
+            made = await actions.act(self.client, self.settings, PROJECT, "task.create",
+                                     given={"title": "Old title", "kind": "feature", "body": "one\ntwo"})
+            await self.result(made.workflow_id)
+            [task] = tasks_store.TaskStore().tasks(PROJECT)
+            self.serve(self, self.settings)
+            self.sign_in()
+            drop = self.get(f"/confirm?action=act&project={PROJECT}&act=task.drop&task={task.key}")[2]
+            self.assertIn('name="in.reason"', drop)
+            self.assertNotIn("Can\u2019t run", drop)
+            change = self.get(f"/confirm?action=act&project={PROJECT}&act=task.update&task={task.key}")[2]
+            self.assertIn('value="Old title"', change)
+            self.assertIn(">one\ntwo</textarea>", change)
+            self.assertIn('<option value="feature" selected>', change)
+            fields = {k: html.unescape(v) for k, v in
+                      re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', change) if k != "form"}
+            sent = {"in.title": "New title", "in.kind": "feature", "in.body": "one\r\ntwo"}  # as a browser sends it
+            status, _, page = await asyncio.to_thread(partial(self.post, "act", **fields, **sent))
+            self.assertEqual(status, 303, page)
+            now = tasks_store.TaskStore().get(PROJECT, task.key)
+            self.assertEqual((now.title, now.body), ("New title", "one\ntwo"))
+            status, _, page = await asyncio.to_thread(partial(
+                self.post, "act", project=PROJECT, act="task.drop", task=task.key, confirmed="yes",
+                **{"in.reason": "not needed"}))
+            self.assertEqual(status, 303, page)
+            self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "dropped")
 
     async def test_the_feed_reads_a_change_made_in_the_tracker_itself(self):
         script, db = self.base / "tracker.py", self.base / "tracker.json"

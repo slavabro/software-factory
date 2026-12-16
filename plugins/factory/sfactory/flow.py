@@ -500,7 +500,9 @@ def reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> st
     why = []
     for r in [rows[mine[-1]], *rows[mine[-1] + 1:]]:
         said = notes.get(r.seq, "")
-        if r.result == "changes":
+        if r.result == "changes" and said:
+            why.append(f"- {names.get(r.step, r.step)}: the person asked for changes, in these words: {said}")
+        elif r.result == "changes":
             why.append(f"- {names.get(r.step, r.step)}: the person asked for changes. Read what they asked for in the task's and "
                        "the pull request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
                        "Questions, then do that.")
@@ -767,10 +769,14 @@ def outputs_text(run: runlog.Run) -> str:
     return "\n".join(lines)
 
 
+NOTE_LIMIT = 4000  # characters of a person's note with their answer
+
+
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
-           person: bool = False) -> dict[str, Any]:
+           person: bool = False, note: str = "") -> dict[str, Any]:
     """A human step's answer: one of the catalog's outcomes, which picks the step's exit; recorded with who gave it
-    and whether a person did (what a production step relies on)."""
+    and whether a person did (what a production step relies on). `note`: the person's words, kept with the step for
+    the one that runs again (`reentry`)."""
     if outcome not in project.catalog.human_outcomes:
         raise FlowError(f"an answer is one of {', '.join(project.catalog.human_outcomes)}")
     run = _reload(run_id)
@@ -778,7 +784,10 @@ def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str
     if run.open_step is None:
         runlog.begin(run_id, step)
     basis = version(run) if entry.get("binds") == "head" else ""
-    runlog.end(run_id, outcome, who=who, person=person, basis=basis)
+    row = runlog.end(run_id, outcome, who=who, person=person, basis=basis)
+    if note.strip():
+        runlog.output_begin(run_id, row.seq, step, row.attempt, "")
+        runlog.output_end(run_id, row.seq, note=note.strip()[:NOTE_LIMIT])
     return {"step": step, "ok": True, "result": outcome}
 
 

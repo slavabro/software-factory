@@ -280,7 +280,7 @@ async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespa
         return 0
     if held := factory_flow.inside_step():
         raise SystemExit(f"factory engine: a flow step (run {held}) can't answer a decision: a person answers it")
-    wid = await ops.answer_flow(client, settings, a.run, a.step, a.outcome, ticked=bool(a.ticked))
+    wid = await ops.answer_flow(client, settings, a.run, a.step, a.outcome, ticked=bool(a.ticked), note=a.note)
     print(f"{wid}: answered {a.step} with {a.outcome}; the run goes on")
     return 0
 
@@ -508,6 +508,7 @@ def parser() -> argparse.ArgumentParser:
     fa.add_argument("run")
     fa.add_argument("step")
     fa.add_argument("outcome")
+    fa.add_argument("--note", default="", help="what to change, for the step that runs again")
     fa.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     fs.add_parser("stop", help="end an open run where it is: its session stops, it ends stopped").add_argument("run")
     fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")

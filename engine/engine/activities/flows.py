@@ -125,6 +125,7 @@ class FlowActivities:
                     return FlowStart(ok=False, reason=f"{ref.process} doesn't run in the engine (runs_in)")
                 light = not factory_flow.needs_checkout(project, ref.process)
                 spends = factory_flow.has_agents(project, ref.process)
+                parallel = bool(project.processes[ref.process].get("parallel"))
                 try:  # the one check every start passes: the subject exists and the flow takes it
                     targets.check(project.cfg, project.processes[ref.process], ref.process, inp.target, inp.subject,
                                   ("event",) if inp.trigger == "event" else targets.BY_HAND)
@@ -147,7 +148,7 @@ class FlowActivities:
                                    who=inp.who, session="", executor="engine", billing="plan", event=inp.event,
                                    data=inp.data, depth=inp.depth, workflow=activity.info().workflow_id,
                                    trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
-                                   execution=activity.info().workflow_run_id)
+                                   execution=activity.info().workflow_run_id, parallel=parallel)
             except runlog.Busy as e:
                 return FlowStart(ok=False, reason=str(e))
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
@@ -354,7 +355,7 @@ class FlowActivities:
             runlog.set_workflow(inp.run_id, activity.info().workflow_id)  # the run goes on in this workflow now
             with merged(inp.ref) as project:
                 try:
-                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person)
+                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person, inp.note)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             report_current(inp.ref, inp.run_id)

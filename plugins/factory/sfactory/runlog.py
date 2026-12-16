@@ -208,21 +208,27 @@ class Busy(RunLogError):
                 else f"factory sdlc run stop {self.run.id}")
 
 
-def _busy(con: sqlite3.Connection, project: str, process: str, target: str, subject: str) -> Run | None:
+def _exclusive(target: str) -> bool:
     from . import targets
 
-    exclusive = targets.BY_KEY[target].exclusive if target in targets.BY_KEY else False
+    return targets.BY_KEY[target].exclusive if target in targets.BY_KEY else False
+
+
+def _busy(con: sqlite3.Connection, project: str, process: str, target: str, subject: str) -> Run | None:
+    exclusive = _exclusive(target)
     rows = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE ended IS NULL AND project=? AND target=? AND subject=? "
                        "AND trigger != 'event' ORDER BY started", (project, target, subject)).fetchall()
     return next((r for r in (_load(con, row) for row in rows) if exclusive or r.process == process), None)
 
 
-def busy(project: str, process: str, target: str, subject: str, trigger: str = "manual") -> Run | None:
+def busy(project: str, process: str, target: str, subject: str, trigger: str = "manual",
+         parallel: bool = False) -> Run | None:
     """The open run that keeps this one from starting, or None: the one owner of the one-at-a-time rule. A run
     started by an event is never kept back and never keeps one back (two merged PRs are two runs); any other waits
     for an open one on its subject: any flow's on an exclusive target (a task), else its own flow's (an environment,
-    the project: an open incident flow never blocks another flow)."""
-    if trigger == "event":
+    the project: an open incident flow never blocks another flow). Nor is a `parallel` flow's run kept back by
+    another run of it (several drafts may wait for a person at once); an exclusive target still takes one at a time."""
+    if trigger == "event" or (parallel and not _exclusive(target)):
         return None
     con = connect()
     try:
@@ -234,7 +240,7 @@ def busy(project: str, process: str, target: str, subject: str, trigger: str = "
 def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
           session: str = "", executor: str = "session", billing: str = "plan", event: str = "",
           data: dict[str, str] | None = None, depth: int = 0, workflow: str = "", trigger: str = "manual",
-          person: bool = False, execution: str = "") -> Run:
+          person: bool = False, execution: str = "", parallel: bool = False) -> Run:
     """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back. An
     engine start names its workflow `execution`: started again by a retry of the same execution (an attempt that
     died after it recorded the run), it gets that run back, never Busy on itself."""
@@ -252,7 +258,8 @@ def start(project: str, root: str, process: str, *, target: str = "project", sub
                                              (execution,)).fetchone()):
             con.execute("ROLLBACK")
             return _load(con, row)  # this execution's own run, recorded by an attempt that didn't return
-        if trigger != "event" and (holder := _busy(con, project, process, run.target, subject)):
+        kept_back = trigger != "event" and not (parallel and not _exclusive(run.target))
+        if kept_back and (holder := _busy(con, project, process, run.target, subject)):
             con.execute("ROLLBACK")
             raise Busy(holder)
         _insert(con, run)
