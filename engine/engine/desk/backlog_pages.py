@@ -24,7 +24,7 @@ from urllib.parse import urlencode
 from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
 from engine.desk.act_pages import input_html
-from engine.desk.pages import flow_url, run_url_of as run_url
+from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import board as factory_board
@@ -496,7 +496,10 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
                     f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>. '
                     + (link("/inbox", "Answer it in the inbox") if c.waits else link(
                         run_url(project_id, c.run.flow, c.run.run), "Follow the run")) + "</p>")
-    head = (f'<p class="where">On the board: <strong>{e(where)}</strong></p>{run_note}'
+    report_note = (f'<p class="note">{link(report_url(project_id, "task", t.key), "Open its report")}: where it stands, what is proven, '
+                   f'what waits for you.</p>' if has_report(project_id, "task", t.key)
+                   else '<p class="note">Its report starts with the first run the engine makes on it.</p>')
+    head = (f'<p class="where">On the board: <strong>{e(where)}</strong></p>{run_note}{report_note}'
             f'{actions(start, others, *quiet)}')
     main = f'<h3>What it asks</h3>{text_html(t.body)}<h3>Fields</h3>{facts(rows)}'
     side = ((f"<h3>Links</h3>{facts(links)}" if links else "") + f"<h3>Runs</h3>{runs}"

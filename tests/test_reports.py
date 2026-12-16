@@ -31,6 +31,7 @@ from sfactory import overlay, status  # noqa: E402
 from sfactory.reports import cli, layout, model, page, text  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "reports"
+PROJECT = "local/demo"
 STARTER = (ROOT / "plugins" / "factory" / "reports" / "default.html").read_text()
 
 
@@ -56,7 +57,7 @@ class Folder(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.tmp / "runs.db")})
         env.start()
         self.addCleanup(env.stop)
-        self.path = model.path_of("task", "300")
+        self.path = model.path_of(PROJECT, "task", "300")
 
 
 class Contract(unittest.TestCase):
@@ -166,8 +167,36 @@ class Contract(unittest.TestCase):
         self.assertTrue(model.check([]) and model.check({"schema": 2}))
 
 
+class Where(Folder):
+    def test_two_projects_with_a_task_300_each_have_their_own_report(self):
+        a, b = model.path_of("owner/one", "task", "300"), model.path_of("owner/two", "task", "300")
+        self.assertNotEqual(a, b)
+        model.set_block(a, "assistant", "words", "one", create=("task", "300", "A"))
+        model.set_block(b, "assistant", "words", "two", create=("task", "300", "B"))
+        self.assertEqual((model.read(a)["words"], model.read(b)["words"]), ("one", "two"))
+        with self.assertRaisesRegex(model.ReportError, "belongs to a project"):
+            model.path_of("", "task", "300")
+        with self.assertRaisesRegex(model.ReportError, "not a project id"):  # a report has a home only under a real `owner/repo`
+            model.path_of("demo", "task", "300")
+
+    def test_a_subject_is_a_word_and_a_safe_key(self):
+        for kind, key in (("Task", "1"), ("task", "../x"), ("task", ""), ("task", "a b")):
+            with self.subTest((kind, key)), self.assertRaises(model.ReportError):
+                model.path_of(PROJECT, kind, key)
+
+
 class Writers(Folder):
     CREATE = ("task", "300", "Backlog page alignment")
+
+    def test_several_blocks_of_one_owner_land_in_one_write_or_none_do(self):
+        model.set_blocks(self.path, "engine", {"states": [{"word": "done", "text": "Done"}], "details": [{"k": "a", "v": "b"}]}, create=self.CREATE)
+        self.assertEqual(model.read(self.path)["states"][0]["word"], "done")
+        before = self.path.read_text()
+        with self.assertRaisesRegex(model.ReportError, "written by the assistant"):
+            model.set_blocks(self.path, "engine", {"details": [{"k": "x", "v": "y"}], "words": "not mine"})
+        self.assertEqual(self.path.read_text(), before)  # the engine's valid block was not half-written
+        model.set_blocks(self.path, "engine", {"details": None})  # None takes a block away
+        self.assertNotIn("details", model.read(self.path))
 
     def test_a_writer_changes_only_the_blocks_it_owns(self):
         model.set_block(self.path, "assistant", "words", "Plain words.", create=self.CREATE)
@@ -179,7 +208,7 @@ class Writers(Folder):
 
     def test_what_is_not_a_block_cannot_be_written_as_one(self):
         model.set_block(self.path, "assistant", "words", "x", create=self.CREATE)
-        for name in ("answer", "stale", "runs", "asks_for_more", "subject", "schema", "updated"):
+        for name in ("answer", "stale", "asks_for_more", "subject", "schema", "updated"):
             with self.subTest(name), self.assertRaisesRegex(model.ReportError, "is not a block"):
                 model.set_block(self.path, "engine", name, "x")
 
@@ -286,7 +315,7 @@ class Answers(Folder):
         with self.assertRaisesRegex(model.ReportError, "already answered"):
             model.apply_answer(self.path, "next", words="and again")
         model.undo_answer  # noqa: B018 — the function exists; the refusal above is its rule
-        fresh = model.path_of("task", "301")
+        fresh = model.path_of(PROJECT, "task", "301")
         model.set_block(fresh, "assistant", "decisions", fixture("failed")["decisions"], create=("task", "301", "Other"))
         with self.assertRaisesRegex(model.ReportError, "over 2000"):
             model.apply_answer(fresh, "next", words="x" * 2001)
@@ -306,7 +335,7 @@ class Answers(Folder):
             model.undo_answer(self.path, "next", now=1000.0 + model.UNDO_SECONDS + 1)
         with self.assertRaisesRegex(model.ReportError, "nothing to take back"):
             model.undo_answer(self.path, "zzz")
-        fresh = model.path_of("task", "302")
+        fresh = model.path_of(PROJECT, "task", "302")
         model.set_block(fresh, "assistant", "decisions", fixture("failed")["decisions"], create=("task", "302", "Other"))
         model.apply_answer(fresh, "next", option="C", now=1000.0)  # "Drop the task": undo is false
         with self.assertRaisesRegex(model.ReportError, "cannot be taken back"):
@@ -665,7 +694,7 @@ class Commands(Folder):
         super().setUp()
         self.root = self.tmp / "repo"
         (self.root / ".factory").mkdir(parents=True)
-        self.cfg = types.SimpleNamespace(root=self.root, sdlc=types.SimpleNamespace(dir=".factory"))
+        self.cfg = types.SimpleNamespace(root=self.root, project=PROJECT, sdlc=types.SimpleNamespace(dir=".factory"))
 
     def run_cli(self, *argv: str, stdin: str = "") -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -711,16 +740,23 @@ class Commands(Folder):
         self.assertEqual(code, 0)
         self.assertIn("drawn by: default.html", out)
 
-    def test_the_command_is_reachable_through_the_factory_cli(self):
-        self.make()
+    def test_the_command_is_reachable_through_the_factory_cli_and_reads_that_projects_report(self):
+        from sfactory import config
+
         repo = self.tmp / "gitrepo"
         repo.mkdir()
         subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
         (repo / ".factory.toml").write_text('[repo]\ndefault_branch = "main"\n')
+        mine = config.load(repo).project
+        model.set_block(model.path_of(mine, "task", "300"), "assistant", "words", "A few plain words.", create=("task", "300", "Backlog page alignment"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = factory_cli.main(["--repo", str(repo), "report", "show", "task-300"])
         self.assertEqual((code, "A few plain words." in out.getvalue()), (0, True))
+        self.make()  # a report of the same number in another project is not this project's
+        other = io.StringIO()
+        with contextlib.redirect_stdout(other), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(factory_cli.main(["--repo", str(repo), "report", "show", "task-301"]), 1)
 
     def test_an_assistant_cannot_write_an_engine_block_from_the_command_line(self):
         code, _, err = self.run_cli("write", "task-300", "proof", "--file", "-", stdin=json.dumps({"bars": [], "facts": []}), *["--create", "x"])

@@ -78,6 +78,19 @@ def merged(ref: FlowRef) -> Iterator[Any]:
         yield project
 
 
+def report_current(ref: FlowRef, run_id: str) -> None:
+    """Keep the work's report current after a change to its run (reports/fill.py): the engine writes the engine's blocks, so the
+    Desk, the terminal and a link all read the same facts. Never fails a step: a report is read, a run does not depend on it."""
+    try:
+        run = runlog.get(run_id)
+        if run is None or not run.subject or not run.target:
+            return
+        with merged(ref) as project:
+            factory.report_fill.refresh(project, run)
+    except Exception as e:  # noqa: BLE001
+        activity.logger.warning("the report of run %s was not refreshed: %s", run_id, str(e)[:200])
+
+
 def _flow_error(e: Exception) -> ApplicationError:
     return ApplicationError(str(e), type="FlowRefused", non_retryable=True)
 
@@ -142,6 +155,7 @@ class FlowActivities:
             if light:  # no worktree: its steps run in a folder of the run's own and read the repo as merged
                 Path(paths.worktree).mkdir(parents=True, exist_ok=True)
             runlog.set_root(run.id, paths.worktree)
+            report_current(ref, run.id)
             return FlowStart(ok=True, run_id=run.id, paths=paths, checkout=not light)
 
         return await asyncio.to_thread(go)
@@ -209,6 +223,7 @@ class FlowActivities:
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             failed = [h for h in began["hooks"] if h["code"] and h["blocking"]]
+            report_current(inp.ref, run.id)
             return FlowStepResult(ok=bool(began["ok"]), message="; ".join(
                 [*([began["problem"]] if began.get("problem") else []),
                  *(f"{h['name']} exited {h['code']}" for h in failed)]))
@@ -230,6 +245,7 @@ class FlowActivities:
                     ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
+            report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]))
 
         return await asyncio.to_thread(go)
@@ -240,6 +256,7 @@ class FlowActivities:
         schedules with a note (a person looks, then resumes them)."""
         run = runlog.get(inp.run_id)
         assert run is not None
+        await asyncio.to_thread(report_current, inp.ref, inp.run_id)
         folder = Path(run.root)
         if folder.is_dir() and not (folder / ".git").exists() and not any(folder.iterdir()):
             folder.rmdir()  # a light run's own folder, left empty: its steps wrote nothing there
@@ -288,6 +305,7 @@ class FlowActivities:
                     raise _flow_error(e) from None
 
         done = await asyncio.to_thread(go)
+        await asyncio.to_thread(report_current, inp.ref, inp.run_id)
         message = str(done["result"])
         run = runlog.get(inp.run_id)
         assert run is not None
@@ -325,6 +343,7 @@ class FlowActivities:
                 note = f"; its brief is kept{' (' + made['written'] + ')' if made['written'] else ''}"
             except Exception as e:  # noqa: BLE001 — the decision is still asked; the brief is built on request
                 note = f"; no brief: {str(e)[:200]}"
+            report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
 
         return await asyncio.to_thread(go)
@@ -338,6 +357,7 @@ class FlowActivities:
                     factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
+            report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=inp.outcome)
 
         return await asyncio.to_thread(go)

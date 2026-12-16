@@ -23,7 +23,7 @@ from engine import delivery, ops, production, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
-from engine.factory import deploy_policy, enginesource, identity, install, outputs, runlog, sdlc, status, ui, ui_fmt
+from engine.factory import deploy_policy, enginesource, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_fmt
 from engine.factory import targets as factory_targets
 from engine.settings import NAMESPACE, EngineSettings
 
@@ -481,6 +481,8 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
             act = f'<p class="note">{brief_link}</p>'
         link_html = link(f'/run?project={quote(i["project"])}&process={quote(i["process"])}&id={quote(i["run"])}',
                          "Open the run")
+        if i.get("subject") and i.get("target") and has_report(i["project"], i["target"], i["subject"]):
+            link_html += " · " + link(report_url(i["project"], i["target"], i["subject"]), "Open the report")
         trust = f'<p class="note">{trust_words(i.get("trust_lost"))}</p>' if i.get("trust_lost") else ""
         if i.get("asks") == "until-trusted":
             streak, after = int(i.get("streak") or 0), int(i.get("trust_after") or 10)
@@ -551,6 +553,20 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: 
 
 def decide_url(run_id: str, step: str) -> str:
     return "/decide?" + urlencode({"run": run_id, "step": step})
+
+
+def report_url(project_id: str, kind: str, key: str) -> str:
+    """The page of a piece of work's report (engine/reports.py): where it stands, what is proven, what waits for you."""
+    return "/report?" + urlencode({"project": project_id, "subject": f"{kind}-{key}"})
+
+
+def has_report(project_id: str, kind: str, key: str) -> bool:
+    """Whether the engine has written that report: a link is shown only where there is a page behind it (a run in a developer's
+    own session never passes through the engine, so it has none)."""
+    try:
+        return bool(report_model.path_of(project_id, kind, key).is_file())
+    except report_model.ReportError:
+        return False
 
 
 def _brief_text(text: str) -> str:

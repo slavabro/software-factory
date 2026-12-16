@@ -26,6 +26,7 @@ from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import actions, api, backlog, ops
 from engine.cli import COMMANDS, parser
+from engine.factory import report_model, report_page
 from engine.factory import board as factory_board
 from engine.factory import tasks_port
 from engine.factory import install
@@ -221,6 +222,26 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, _, page = self.get(f"/backlog/settings?project={PROJECT}")
             self.assertEqual(status, 200, page)
             self.assertIn("Stand-in", page)
+            # the run left its report as it went (engine/activities/flows.py report_current), and every face reads that one file
+            stored = report_model.read(report_model.path_of(PROJECT, "task", task.key))
+            self.assertEqual([x["word"] for x in stored["states"]], ["waiting"])
+            self.assertEqual(stored["states"][0]["text"], "Needs you: You decide")
+            self.assertEqual((stored["subject"]["title"], stored["stages"]["at"], stored["stages"]["failed"]), ("Feeds push and pull", 0, False))
+            self.assertEqual(len(stored["runs"]), 2)  # the run that made the task, then this one: newest first, in the order the events came
+            self.assertEqual([r["step"] for r in stored["timeline"]["rows"]], ["Put the task in progress", "You decide"])
+            entry, values, _ = api.match("GET", f"/projects/{PROJECT}/reports/task-{task.key}")
+            self.assertEqual(api.run(entry, ctx, values)["report"]["states"], stored["states"])
+            status, headers, page = self.get(f"/report?project={PROJECT}&subject=task-{task.key}")
+            self.assertEqual(status, 200, page)
+            self.assertIn('sandbox="allow-scripts"', page)
+            self.assertIn("Feeds push and pull", page)
+            self.assertEqual(headers.get("content-security-policy"), report_page.HOST_CSP)  # the page sets its own policy
+            self.assertIn("1 decision waits for you" if stored.get("decisions") else "Reports", page)
+            status, _, page = self.get(f"/report?project={PROJECT}&subject=task-999")  # no run, no report: said, never worked out
+            self.assertEqual(status, 404, page)
+            self.assertIn("No report for task-999 yet", page)
+            status, _, page = self.get(f"/inbox")
+            self.assertIn("Open the report", page)
             status, _, page = self.get("/backlog")  # every project at a glance: its figures, where, the way in
             self.assertEqual(status, 200, page)
             self.assertIn("1 waits for you", page)
@@ -233,6 +254,9 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual((await self.result(answered))["state"], "ok")
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "done")
             self.assertEqual(self.card(task.key).column, "done")
+            after = report_model.read(report_model.path_of(PROJECT, "task", task.key))  # and the answer moved it on
+            self.assertEqual(after["states"][0]["word"], "done")
+            self.assertEqual(after["runs"], stored["runs"])  # the same runs: refreshing again never adds one
 
     async def test_the_feed_reads_a_change_made_in_the_tracker_itself(self):
         script, db = self.base / "tracker.py", self.base / "tracker.json"

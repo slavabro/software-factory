@@ -1,6 +1,6 @@
 """The report's data contract: what the factory hands a template, what is checked, and who may write which part.
 
-One report per *subject* (`task-300`, `session-<id>`): a JSON file, the source; every face reads it. Each part is a *block*
+One report per *subject* of a project (`task-300`, `session-<id>`): a JSON file, the source; every face reads it. Each part is a *block*
 with one owner, and a writer may change only the blocks it owns:
 
     engine     states, stages, timeline, proof, figures, details       deterministic facts from the run record
@@ -31,7 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .. import outputs, status
+from .. import identity, outputs, status
 
 SCHEMA = 1
 SUBJECT_KIND = re.compile(r"[a-z][a-z0-9]*")
@@ -39,7 +39,7 @@ SUBJECT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 
 OWNER = {"states": "engine", "stages": "engine", "timeline": "engine", "proof": "engine", "figures": "engine",
-         "details": "engine", "finding": "assistant", "words": "assistant", "context": "assistant", "parts": "assistant", "unknown": "assistant",
+         "details": "engine", "runs": "engine", "finding": "assistant", "words": "assistant", "context": "assistant", "parts": "assistant", "unknown": "assistant",
          "extra": "assistant", "decisions": "assistant"}
 EXTRA_KINDS = ("words", "parts", "list")  # what an assistant may add on request: never an engine fact, never a decision
 LIMITS = {"report": 200_000, "words": 2_000, "terms": 40, "pieces": 30, "why": 1_500, "extra_blocks": 8, "extra_bytes": 8_000, "asks": 12, "details": 40, "rows": 60}
@@ -60,8 +60,15 @@ class ReportError(ValueError):
 
 # ---- where reports live ------------------------------------------------------------------------------------------
 
-def reports_dir() -> Path:
-    return outputs.root() / "reports"
+def reports_dir(project: str = "") -> Path:
+    """Where reports live: one folder per project (two projects can both have a task 300), or all of them when `project` is empty."""
+    root = outputs.root() / "reports"
+    if not project:
+        return root
+    try:
+        return root / identity.slug(project)
+    except ValueError as e:  # not an `owner/repo` id: a report has no home there
+        raise ReportError(f"{project!r} is not a project id: {e}") from None
 
 
 def subject_id(kind: str, key: str) -> str:
@@ -70,8 +77,11 @@ def subject_id(kind: str, key: str) -> str:
     return f"{kind}-{key}"
 
 
-def path_of(kind: str, key: str) -> Path:
-    return reports_dir() / f"{subject_id(kind, key)}.json"
+def path_of(project: str, kind: str, key: str) -> Path:
+    """The one file of a piece of work's report: `<outputs>/reports/<project>/<kind>-<key>.json`."""
+    if not project:
+        raise ReportError("a report belongs to a project")
+    return reports_dir(project) / f"{subject_id(kind, key)}.json"
 
 
 def parse_subject(text: str) -> tuple[str, str]:
@@ -112,7 +122,7 @@ def check(report: Any) -> list[str]:
     if len(json.dumps(report)) > LIMITS["report"]:
         problems.append(f"the report is over {LIMITS['report'] // 1000} KB")
     for key in report:
-        if key not in OWNER and key not in ("schema", "subject", "updated", "stale", "asks_for_more", "runs"):
+        if key not in OWNER and key not in ("schema", "subject", "updated", "stale", "asks_for_more"):
             problems.append(f"{key}: not a block of the contract")
     for state in report.get("states", []) or []:
         if not (isinstance(state, dict) and isinstance(state.get("word"), str) and isinstance(state.get("text"), str)):
@@ -290,20 +300,31 @@ def update(path: Path, change: Callable[[dict[str, Any]], None], *, create: tupl
         return report
 
 
-def set_block(path: Path, owner: str, block: str, value: Any, *, create: tuple[str, str, str] | None = None) -> dict[str, Any]:
-    """Replace one block, only if `owner` owns it. A decision's answer and a question are not blocks: they have their own
-    functions, so a layer writer can never put words in the principal's mouth."""
-    if block not in OWNER:
-        raise ReportError(f"{block} is not a block (the blocks: {', '.join(sorted(OWNER))})")
-    if OWNER[block] != owner:
-        raise ReportError(f"{block} is written by the {OWNER[block]}, not by the {owner}")
+def set_blocks(path: Path, owner: str, blocks: dict[str, Any], *, create: tuple[str, str, str] | None = None) -> dict[str, Any]:
+    """Replace blocks, only ones `owner` owns, in one atomic write (so the engine refreshing six blocks is one change that
+    an assistant writing a seventh cannot interleave with). A decision's answer and a question are not blocks: they have their
+    own functions, so a layer writer can never put words in the principal's mouth."""
+    for block in blocks:
+        if block not in OWNER:
+            raise ReportError(f"{block} is not a block (the blocks: {', '.join(sorted(OWNER))})")
+        if OWNER[block] != owner:
+            raise ReportError(f"{block} is written by the {OWNER[block]}, not by the {owner}")
 
     def change(report: dict[str, Any]) -> None:
-        if block == "decisions":
-            _keep_answers(report.get("decisions") or [], value)
-        report[block] = value
+        for block, value in blocks.items():
+            if block == "decisions":
+                _keep_answers(report.get("decisions") or [], value)
+            if value is None:
+                report.pop(block, None)
+            else:
+                report[block] = value
 
     return update(path, change, create=create)
+
+
+def set_block(path: Path, owner: str, block: str, value: Any, *, create: tuple[str, str, str] | None = None) -> dict[str, Any]:
+    """Replace one block (see `set_blocks`)."""
+    return set_blocks(path, owner, {block: value}, create=create)
 
 
 def _shape(ask: dict[str, Any]) -> tuple[Any, tuple[tuple[Any, Any], ...]]:
