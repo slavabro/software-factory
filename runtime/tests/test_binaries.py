@@ -65,6 +65,23 @@ class Where(Folder):
                     self.assertEqual(seen["download_dest_dir"], want)
 
 
+    def test_a_machine_with_no_folder_yet_gets_it_made_before_the_sdk_is_asked_to_download_into_it(self):
+        self.assertFalse(binaries.directory().exists())  # a fresh machine, as CI is
+        seen = {}
+
+        async def fake(**kwargs):
+            seen["existed"] = Path(kwargs["download_dest_dir"]).is_dir()  # the SDK fails with "No such file" if it is not there
+            return mock.Mock()
+
+        async def passthrough(start_it):
+            return await start_it()
+
+        with mock.patch.object(servers.WorkflowEnvironment, "start_local", side_effect=fake), \
+                mock.patch.object(servers, "guarded", passthrough):
+            asyncio.run(servers.local_env())
+        self.assertTrue(seen["existed"])
+
+
 class Check(Folder):
     def test_a_missing_executable_is_named_with_the_command_that_fetches_it(self):
         found = binaries.check()

@@ -235,7 +235,9 @@ async def guarded(start: Callable[[], Awaitable[WorkflowEnvironment]]) -> Workfl
 def _binaries() -> str:
     from factory_runtime.testing import binaries  # here, so `python -m factory_runtime.testing.binaries` imports it once
 
-    return str(binaries.directory())
+    where = binaries.directory()
+    where.mkdir(parents=True, exist_ok=True)  # the SDK downloads into a folder it is given but never makes it: a fresh machine has none
+    return str(where)
 
 
 async def local_env(**kwargs: Any) -> WorkflowEnvironment:
