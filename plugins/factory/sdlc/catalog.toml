@@ -161,7 +161,7 @@ detail = "everything"
 # capability of its port (the task tracker's create, update, …; the deploy record's request, pause); `inputs`: what
 # it asks for (a choice `of` kinds, buckets, priorities, sizes, or an environment's instances), which the flow's steps
 # read as $FACTORY_DATA_<NAME>, beside $FACTORY_DATA_ACTION, $FACTORY_DATA_TARGET and the subject ($FACTORY_DATA_TASK,
-# $FACTORY_DATA_ENVIRONMENT). Work on something defaults to a human Review; a record change to one step that applies it.
+# $FACTORY_DATA_ENVIRONMENT). Work on something runs its department's flow, and none bound is refused; a record change is one step that applies it.
 # An input of type flag is a box to tick: the run's data holds "yes" when it is ticked, nothing otherwise.
 [actions."task.create"]
 name = "New task"
@@ -195,11 +195,15 @@ inputs = [
 
 [actions."task.start"]
 name = "Start"
-does = "starts work on the task: runs its kind's flow, its department's, the factory's Review when neither is set"
+does = "starts work on the task: runs its kind's flow, else its department's; when neither is bound it says so and starts nothing"
 on = "task"
-flow = "review"
 needs = "update"
-by_department = { engineering = "feature-delivery" }  # a project's own binding of a kind (actions.toml) wins
+# No default `flow`: a placeholder that can close work is worse than a refusal. The table is the one owner of
+# department -> flow; `factory sdlc check` and tests/test_sdlc.py require every org department to be here or in
+# `unbound_departments` (with the task that will give it a flow), and each flow to name its department.
+by_department = { engineering = "feature-delivery", quality = "quality-fix", design = "design-to-main", cos = "decide" }
+unbound_departments = { product = "#302", release = "#303", upkeep = "#304" }
+# a project's own binding of a kind (.factory/actions.toml) wins
 
 [actions."task.drop"]
 name = "Drop"
