@@ -47,6 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("-o", "--output", default="")
     c = sub.add_parser("check")
     c.add_argument("subject", nargs="?", default="")
+    c.add_argument("--written", action="store_true", help="also fail unless an assistant has written the finding (a step that was to write it)")
     w = sub.add_parser("write")
     w.add_argument("subject")
     w.add_argument("block")
@@ -100,6 +101,8 @@ def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
         if args.subject:
             _, report = _load(cfg, args.subject)
             problems = model.check(report)
+            if args.written and not report.get("finding"):
+                problems.append("no assistant has written the finding: the report holds only the engine's facts")
             names = [n for n in layout.names_for(report)]
             used, skipped = layout.usable(project, report)
             print(f"{args.subject}: " + ("fine" if not problems else "; ".join(problems)))

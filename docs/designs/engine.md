@@ -187,6 +187,11 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   `plugins/factory/`, minus caches and tests), so what the worker and the Desk read at run time (a report template, a
   flow, a document template, a skill) is part of it: it can never change without a new build. A merge that changes none
   of those files (docs) deploys nothing.
+- **A run is pinned to the flow it started with.** `flow_start` pins the default branch's commit to a git ref per open run
+  (`refs/factory/flows/<run>`, `sfactory/flow.py` `pin_run`), and every step, answer and page about the run reads the flow,
+  the configuration and the skills at that commit, never at the branch as it is now: a step that runs on the build the run began
+  on never meets a configuration written for a later build. The pin goes when the run ends. A failure of an activity outside a
+  step's own result (`flow_fail`) ends the run `failed` with why, so no run stays open saying Running.
 - **Each build is frozen:** its committed code is copied to `~/.local/share/software-factory/engine/builds/<build>`
   with its own virtualenv and its own worker service, so restarting a worker never runs another build's code.
 - **Upgrade** (`factory engine upgrade`, which a rollout of delivery control or a person's Deploy starts, or you by hand), in this order: start a

@@ -10,6 +10,7 @@ import asyncio
 import re
 import json
 import os
+import subprocess
 import uuid
 import tempfile
 import unittest
@@ -23,6 +24,7 @@ from factory_runtime.testing import local_env
 from engine import ops, schedules
 from engine.cli import COMMANDS, parser
 from engine.factory import brief, install, runlog, tasks_model, tasks_store
+from engine.factory import flow as factory_flow
 from engine.models import CiControlResult, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
@@ -198,6 +200,43 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             after = await self.result(started[0].id)
             self.assertEqual(after["state"], "failed")  # its own worktree has no `built`: a failed check, recorded
             self.assertEqual(runlog.get(after["run_id"]).steps[0].result, "failed")
+
+    def change_flow_on_origin(self, steps: list[str]) -> None:
+        """origin's default branch now has the demo flow with only these steps (as when a flow is edited and merged mid-run)."""
+        other = self.base / f"other-{uuid.uuid4().hex[:6]}"
+        git("clone", "-q", str(self.base / "origin.git"), str(other), cwd=self.base)
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git("config", key, value, cwd=other)
+        flow = dict(DEMO, steps=[st for st in DEMO["steps"] if st["id"] in steps])
+        (other / ".factory/processes/demo.json").write_text(json.dumps(flow, indent=2))
+        git("commit", "-qam", "the flow was edited", cwd=other)
+        git("push", "-q", "origin", "main", cwd=other)
+        git("fetch", "-q", "origin", "main", cwd=self.repo)
+
+    def pins(self) -> list[str]:
+        done = subprocess.run(["git", "for-each-ref", "--format=%(refname)", "refs/factory/flows"], cwd=self.repo, capture_output=True, text=True)
+        return done.stdout.split()
+
+    async def test_a_run_follows_the_flow_it_started_with_and_one_that_fails_outside_a_step_ends_failed(self):
+        async with self.worker:
+            await self.current()
+            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1"))
+            self.assertEqual((first["state"], self.pins()), ("waiting", [f"refs/factory/flows/{first['run_id']}"]))  # pinned at its start
+            self.change_flow_on_origin(["plan", "approve"])  # the branch moves: the flow loses its build, verify and announce
+            done = await self.result(await ops.answer_flow(self.client, self.settings, first["run_id"], "approve", "approved", ticked={0, 1}))
+            self.assertEqual(done["state"], "ok")
+            self.assertEqual([s.step for s in runlog.get(first["run_id"]).steps], ["plan", "approve", "build", "verify", "announce"])  # the flow it began with
+            self.assertNotIn(f"refs/factory/flows/{first['run_id']}", self.pins())  # and its pin went when it ended
+            # a step's activity fails outside the step's own result (here, the flow cannot be read): the run ends failed, not open for ever
+            second = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-2"))
+            self.assertEqual(second["state"], "waiting")
+            with mock.patch.object(factory_flow, "advance", side_effect=factory_flow.FlowError("the flow cannot be read")):
+                ended = await self.result(await ops.answer_flow(self.client, self.settings, second["run_id"], "approve", "approved", ticked={0, 1}))
+            self.assertEqual((ended["state"], ended["summary"].count("cannot be read")), ("failed", 1))
+            run = runlog.get(second["run_id"])
+            self.assertEqual((run.result, bool(run.ended), run.open_step), ("failed", True, None))  # closed: the Desk does not say Running
+            third = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-2"))
+            self.assertNotEqual(third["state"], "skipped")  # and the work can be run again
 
     async def test_a_human_rejection_ends_the_run_and_events_reach_listeners_by_hand(self):
         async with self.worker:

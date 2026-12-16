@@ -15,6 +15,7 @@ desk (a build is frozen code, not a checkout, so the desk can't deploy in-proces
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -1608,7 +1609,7 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
         if root is None or run.open_step is None:
             continue
         try:
-            with flow_acts.merged(FlowRef(repo=str(root), project_id=run.project, process=run.process)) as project:
+            with flow_acts.merged(FlowRef(repo=str(root), project_id=run.project, process=run.process), run.id) as project:
                 item = factory_flow.waiting(project, run)
                 if item:
                     item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
@@ -1650,7 +1651,7 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
         flow, step_name, human = run.process, step.step if step else "", False
         if root is not None:
             try:
-                with flow_acts.merged(FlowRef(repo=str(root), project_id=project, process=run.process)) as merged:
+                with flow_acts.merged(FlowRef(repo=str(root), project_id=project, process=run.process), run.id) as merged:
                     flow = merged.processes.get(run.process, {}).get("name", run.process)
                     entry = next((x for x in factory_flow.plan(merged, run.process) if step and x["id"] == step.step),
                                  None)
@@ -1721,7 +1722,7 @@ def decision_brief(settings: EngineSettings, run_id: str, step: str) -> dict[str
         raise OpError(f"no brief was kept for {step}, and the run's checkout is gone: `factory brief {run_id}`")
     try:
         with flow_acts.merged(FlowRef(repo=str(roots[run.project]), project_id=run.project,
-                                      process=run.process)) as project:
+                                      process=run.process), run.id) as project:
             made: dict[str, Any] = factory_brief.build(project, run, step, write=False, records=None)
             return made
     except factory_flow.FlowError as e:
@@ -1760,6 +1761,9 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
         factory_runlog.end(run.id, "stopped")
     factory_runlog.hold(run.id, "")
     factory_runlog.finish(run.id, "stopped")
+    if run.root:
+        with contextlib.suppress(OSError):
+            factory_flow.unpin_run(flow_root(settings, run.project), run.id)  # a stopped run keeps no pin
     try:
         repo_root_of = str(flow_root(settings, run.project)) if run.executor == "engine" and run.root else ""
     except OpError:

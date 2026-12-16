@@ -707,6 +707,15 @@ class Commands(Folder):
         words.write_text("A few plain words.")
         self.assertEqual(self.run_cli("write", subject, "words", "--file", str(words), "--create", title)[0], 0)
 
+    def test_check_written_fails_for_a_report_that_holds_only_the_engines_facts(self):
+        path = model.path_of(PROJECT, "task", "300")
+        model.set_blocks(path, "engine", {"states": [{"word": "running", "text": "Running"}]}, create=("task", "300", "Backlog page alignment"))
+        self.assertEqual(self.run_cli("check", "task-300")[0], 0)  # a valid report
+        code, out, _ = self.run_cli("check", "--written", "task-300")
+        self.assertEqual((code, "only the engine's facts" in out), (1, True))  # but a step that was to write the words has not
+        model.set_block(path, "assistant", "finding", "It is built.")
+        self.assertEqual(self.run_cli("check", "--written", "task-300")[0], 0)
+
     def test_write_show_render_and_check_a_report(self):
         self.make()
         code, out, _ = self.run_cli("show", "task-300")
