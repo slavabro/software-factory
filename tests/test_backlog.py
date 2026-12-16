@@ -145,25 +145,25 @@ class Board(unittest.TestCase):
     def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
              bindings: bindings_mod.Bindings | None = None) -> board.Board:
         return board.build("o/r", SETTINGS, tasks, [Bucket("M1", due="2027-01-31")], None, list(runs), self.flows(),
-                           bindings or bindings_mod.Bindings(), "review", filters or board.Filters(),
+                           bindings or bindings_mod.Bindings(), "decide", filters or board.Filters(),
                            {"engineering": "Engineering", "quality": "Quality"}, now=self.NOW)
 
     def test_columns_are_open_the_bound_flows_stages_done_and_dropped(self):
         b = self.make([task("1"), task("2", status="done", closed="2026-12-04T00:00:00Z")])
         self.assertEqual([(c.id, c.name, c.group) for c in b.columns],
-                         [("open", "Open", ""), ("flow:review:0", "Review", "Review"), ("done", "Done", ""),
+                         [("open", "Open", ""), ("flow:decide:0", "Decide", "Decide"), ("done", "Done", ""),
                           ("dropped", "Dropped", "")])
         self.assertEqual(b.card("2").column, "done")
 
     def test_a_run_in_flight_puts_its_card_in_its_stage_and_a_human_step_waits(self):
         with runs_db():
-            r = runlog.start("o/r", "/x", "review", target="task", subject="1", executor="engine")
+            r = runlog.start("o/r", "/x", "decide", target="task", subject="1", executor="engine")
             runlog.begin(r.id, "start")
             runlog.end(r.id, "ok")
-            runlog.begin(r.id, "review")
+            runlog.begin(r.id, "decide")
             b = self.make([task("1", status="in_progress")], [runlog.get(r.id)])
         c = b.card("1")
-        self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:review:0", True, "Review"))
+        self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:decide:0", True, "Decide"))
         self.assertEqual(b.counts["in_flow"], 1)
 
     def test_in_progress_by_hand_gets_its_own_column_only_when_there_is_one(self):
@@ -173,7 +173,7 @@ class Board(unittest.TestCase):
 
     def test_a_failed_run_marks_an_open_task_stopped(self):
         with runs_db():
-            r = runlog.start("o/r", "/x", "review", target="task", subject="1", executor="engine")
+            r = runlog.start("o/r", "/x", "decide", target="task", subject="1", executor="engine")
             runlog.finish(r.id, "failed")
             b = self.make([task("1")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("open", "failed"))
@@ -211,8 +211,8 @@ class Board(unittest.TestCase):
 
     def test_run_menu_lists_the_kinds_flow_first(self):
         flows = self.flows()
-        out = board.runnable(SETTINGS, bindings_mod.Bindings(), flows, "feature", "review")
-        self.assertEqual((out[0][0].id, out[0][1]), ("review", True))
+        out = board.runnable(SETTINGS, bindings_mod.Bindings(), flows, "feature", "decide")
+        self.assertEqual((out[0][0].id, out[0][1]), ("decide", True))
 
     def test_as_json_it_carries_every_field_and_where_each_card_sits(self):
         data = board.board_json(self.make([task("1", extra={"assignees": ["a"]})]))
@@ -275,10 +275,10 @@ class Steps(unittest.TestCase):
 
     def test_start_then_settle_by_the_decision(self):
         key = self.tracker.create(Draft(title="Review me", kind="bug")).key
-        run = runlog.start(self.project, str(self.repo), "review", target="task", subject=key)
+        run = runlog.start(self.project, str(self.repo), "decide", target="task", subject=key)
         steps.start(self.env(run), self.repo)
         self.assertEqual(self.tracker.get(key).status, "in_progress")
-        runlog.begin(run.id, "review")
+        runlog.begin(run.id, "decide")
         runlog.end(run.id, "rejected")
         steps.settle(self.env(run), self.repo)
         self.assertEqual(self.tracker.get(key).status, "dropped")
@@ -370,12 +370,12 @@ class SdlcParts(unittest.TestCase):
         project = sdlc.load(config.load(ROOT))
         self.assertEqual(sorted(project.catalog.actions), ["environment.incident", "environment.run", "project.doctor", "task.create",
                                                            "task.drop", "task.move", "task.start", "task.update"])
-        self.assertLessEqual({"review", "task-apply", "move-tasks", "incident"}, project.factory_flows)
+        self.assertLessEqual({"decide", "task-apply", "move-tasks", "incident"}, project.factory_flows)
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_task_flows_are_light_and_spend_nothing(self):
         project = sdlc.load(config.load(ROOT))
-        for pid in ("review", "task-apply", "move-tasks"):
+        for pid in ("decide", "task-apply", "move-tasks"):
             self.assertFalse(flow.needs_checkout(project, pid), pid)
             self.assertFalse(flow.has_agents(project, pid), pid)
 
@@ -383,7 +383,7 @@ class SdlcParts(unittest.TestCase):
         self.assertTrue(sdlc.action_problems({"name": "x", "does": "y", "on": "nowhere", "flow": "f",
                                               "inputs": [{"name": "k", "label": "K", "type": "choice"}]}))
         project = sdlc.load(config.load(ROOT))
-        found = sdlc.process_problems({**project.processes["review"], "department": "nope"}, project,
+        found = sdlc.process_problems({**project.processes["decide"], "department": "nope"}, project,
                                       set(project.catalog.events))
         self.assertTrue(any("department" in p for p in found))
 

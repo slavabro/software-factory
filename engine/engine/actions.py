@@ -150,9 +150,11 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
                                 help=str(i.get("help", "")), options=options,
                                 value=str(found.fields.get(i["name"], "")) if found else ""))
         value = found.value if found else (subject if target.filter_names_subjects else "")
-        chosen = flow or bound.flow(action, value, spec["flow"])
+        chosen, unbound = (flow, "") if flow else factory_bindings.resolve(bound, action, value, spec)
         process = project.processes.get(chosen)
-        if not refused and process is None:
+        if not refused and unbound:
+            refused = unbound
+        elif not refused and process is None:
             refused = f"{project_id} has no flow `{chosen}`"
         elif not refused and process is not None and (taken := _takes(cfg, process, chosen, target.key, subject)):
             refused = taken

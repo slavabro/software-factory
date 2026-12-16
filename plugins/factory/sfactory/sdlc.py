@@ -86,7 +86,7 @@ PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "departm
 BLOCK_ALIASES: dict[str, str] = {}
 NEEDS_UNSET = "set in .factory.toml"  # how a block's unmet need reads: a flow the factory ships is not refused for it by `check`
 PATCH_KEYS = frozenset({"set", "skip", "insert"})  # a patch flow: change a step, drop a step, add a step to a shipped flow
-ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs", "by_department"})
+ACTION_KEYS = frozenset({"name", "does", "on", "flow", "needs", "inputs", "by_department", "unbound_departments"})
 ACTION_TARGETS = targets.KEYS  # what an action acts on (sfactory/targets.py)
 ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") or not ("")
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
@@ -249,9 +249,15 @@ def action_problems(action: Any) -> list[str]:
     by_department = action.get("by_department", {})
     if not isinstance(by_department, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in by_department.items()):
         found.append("`by_department` maps a department's id to the flow it runs")
-    for key in ("name", "does", "flow"):
+    unbound = action.get("unbound_departments", {})
+    if not isinstance(unbound, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in unbound.items()):
+        found.append("`unbound_departments` maps a department's id to the task that will give it a flow")
+    # an action with a department table may have no default flow: a subject it does not name is then refused
+    for key in ("name", "does", *(() if "by_department" in action else ("flow",))):
         if not isinstance(action.get(key), str) or not action[key].strip():
             found.append(f"`{key}` is text")
+    if "flow" in action and (not isinstance(action["flow"], str) or not action["flow"].strip()):
+        found.append("`flow` is text")
     target = targets.BY_KEY.get(action.get("on")) if isinstance(action.get("on"), str) else None
     if target is None:
         found.append(f"`on` is one of {', '.join(ACTION_TARGETS)}")
@@ -449,6 +455,15 @@ ACTION_FLOWS = FACTORY_DIR / "flows"
 def action_flows() -> dict[str, Path]:
     """The factory's default flow for each catalog action, by id: part of every project that has none of that id."""
     return {p.stem: p for p in sorted(ACTION_FLOWS.glob("*.json"))}
+
+
+def catalog_table_problems(catalog: Catalog) -> list[str]:
+    """The catalog's department tables against the org and the factory's own flows (bindings.department_table_problems):
+    the same check CI and `factory sdlc check` run, so a new department or flow cannot be left out."""
+    from . import bindings, org
+
+    flows = {path.stem: json.loads(path.read_text()) for path in action_flows().values()}
+    return bindings.department_table_problems(catalog.actions, flows, [d.id for d in org.load().departments])
 
 
 def file_hash(path: Path) -> str:
@@ -1396,6 +1411,7 @@ def check(cfg: Config) -> Report:
                                    f"({file_hash(shipped)}): `factory sdlc diff` shows what, or patch the shipped flow instead "
                                    "(extends)")
     report.errors += bindings.problems(cfg, project)
+    report.errors += catalog_table_problems(project.catalog)
     for cycle in event_cycles(project):
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")

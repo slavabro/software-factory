@@ -1,7 +1,7 @@
 """A project's tasks, end to end in the engine (docs/designs/backlog.md): actions start the factory's light flows
 against a real local Temporal server, the real worker and activities, and a stand-in tracker the project's own
 commands keep in a file (the `commands` adapter, so the steps' subprocesses share it). A new task is created; Run ▸
-starts Review, the card sits in its stage and waits for a person; the answer settles it to Done. The feed reads a
+starts Decide, the card sits in its stage and waits for a person; the answer settles it to Done. The feed reads a
 change made in the tracker itself. The Desk shows the board, the details, the confirm page, the form and the
 settings, all from the same service."""
 
@@ -72,6 +72,14 @@ order = ["Now", "M1"]
 [[kinds]]
 id = "feature"
 department = "engineering"
+
+[[kinds]]
+id = "quality"
+department = "quality"
+
+[[kinds]]
+id = "product"
+department = "product"
 ''')
     git("add", "-A", cwd=repo)
     git("commit", "-q", "-m", "init", cwd=repo)
@@ -100,6 +108,29 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True)
         self.build = f"test-{uuid.uuid4().hex[:8]}"
         self.worker = make_worker(self.client, self.settings, build=self.build)
+
+    async def test_start_runs_the_kinds_department_flow_and_refuses_a_kind_with_none(self):
+        """#301: from the real catalog, bindings and tracker, a kind runs its department's flow; a kind whose
+        department has no flow is refused, never run in a placeholder that closes it."""
+        async with self.worker:
+            await self.current()
+            keys = {}
+            for kind in ("feature", "quality", "product"):
+                made = await actions.act(self.client, self.settings, PROJECT, "task.create",
+                                         given={"title": f"A {kind} task", "kind": kind})
+                self.assertEqual((await self.result(made.workflow_id))["state"], "ok")
+            for t in tasks_store.TaskStore().tasks(PROJECT):
+                keys[t.kind] = t.key
+            for kind, flow in (("feature", "feature-delivery"), ("quality", "quality-fix")):
+                with self.subTest(kind):
+                    plan = actions.plan(self.settings, PROJECT, "task.start", keys[kind])
+                    self.assertEqual(plan.flow, flow)  # this stand-in project has no gate: that is its own refusal
+                    self.assertNotIn("no flow is bound", plan.refused)
+            refused = actions.plan(self.settings, PROJECT, "task.start", keys["product"])
+            self.assertEqual(refused.flow, "")
+            self.assertIn("no flow is bound for a task of kind product", refused.refused)
+            self.assertIn("actions.toml", refused.refused)
+            self.assertEqual(tasks_store.TaskStore().get(PROJECT, keys["product"]).status, "open")  # nothing changed
 
     async def current(self) -> None:
         args = parser().parse_args(["set-current", "--build-id", self.build])
@@ -135,21 +166,21 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual((task.title, task.kind, task.bucket, task.status), ("Feeds push and pull", "feature",
                                                                                   "M1", "open"))
             self.assertEqual(self.card(task.key).column, "open")
-            # Run ▸ Review, from the CLI through the one table (engine/api.py): a light flow (no worktree), the card
+            # Run ▸ Decide, from the CLI through the one table (engine/api.py): a light flow (no worktree), the card
             # in its stage, waiting for a person
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = await COMMANDS["task"](self.client, self.settings, parser().parse_args(
-                    ["task", "act", "--project", PROJECT, "--action", "task.start", "--task", task.key, "--flow", "review", "--json"]))
+                    ["task", "act", "--project", PROJECT, "--action", "task.start", "--task", task.key, "--flow", "decide", "--json"]))
             self.assertEqual(code, 0, out.getvalue())
             waiting = await self.result(json.loads(out.getvalue())["workflow"])
             self.assertEqual(waiting["state"], "waiting", waiting)
             c = self.card(task.key)
-            self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:review:0", True, "Review"))
+            self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:decide:0", True, "Decide"))
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "in_progress")
-            again = actions.plan(self.settings, PROJECT, "task.start", task.key, flow="review")
-            self.assertIn("Review is running on", again.refused)  # by its name; the run is linked, never its id
-            self.assertEqual(again.running.process, "review")
+            again = actions.plan(self.settings, PROJECT, "task.start", task.key, flow="decide")
+            self.assertIn("Decide is running on", again.refused)  # by its name; the run is linked, never its id
+            self.assertEqual(again.running.process, "decide")
             # the API's reads and an action's preview: the same service, as JSON
             ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"))
             entry, values, _ = api.match("GET", f"/projects/{PROJECT}/backlog")
@@ -158,10 +189,10 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             entry, values, _ = api.match("GET", f"/projects/{PROJECT}/tasks/{task.key}")
             self.assertEqual(api.run(entry, ctx, values)["title"], "Feeds push and pull")
             entry, values, preview = api.match("POST", f"/projects/{PROJECT}/act/preview")
-            said = api.run(entry, ctx, values | {"act": "task.start", "task": task.key, "flow": "review"}, preview)
-            self.assertIn("Review is running on", said["refused"])
+            said = api.run(entry, ctx, values | {"act": "task.start", "task": task.key, "flow": "decide"}, preview)
+            self.assertIn("Decide is running on", said["refused"])
             with self.assertRaises(api.Refused):
-                api.perform(api.ACTIONS["act"], ctx, {"project": PROJECT, "act": "task.start", "task": task.key, "flow": "review"})
+                api.perform(api.ACTIONS["act"], ctx, {"project": PROJECT, "act": "task.start", "task": task.key, "flow": "decide"})
             entry, values, _ = api.match("GET", f"/projects/{PROJECT}/settings/tasks")
             self.assertEqual(api.run(entry, ctx, values)["project"], PROJECT)
             # the Desk: the board, its details expanded, Run's confirm page, the new-task form, the settings
@@ -170,7 +201,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, _, page = self.get(f"/backlog?project={PROJECT}")
             self.assertEqual(status, 200, page)
             self.assertIn("Feeds push and pull", page)
-            self.assertIn("Review flow", page)
+            self.assertIn("Decide flow", page)
             self.assertIn("Waits for you", page)
             status, _, page = self.get(f"/backlog?project={PROJECT}&task={task.key}&expand=1")
             self.assertEqual(status, 200, page)
@@ -198,7 +229,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn(f'href="/backlog?project={PROJECT.replace("/", "%2F")}&amp;in_flow=1"', page)
             self.assertNotIn("Open its backlog", page)
             # the answer settles it
-            answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "review", "approved")
+            answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "decide", "approved")
             self.assertEqual((await self.result(answered))["state"], "ok")
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "done")
             self.assertEqual(self.card(task.key).column, "done")

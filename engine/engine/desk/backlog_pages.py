@@ -886,9 +886,14 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
         for aid, a in view.actions.items():
             bound = dict(view.bindings.by_action.get(aid, {}))
             per = ", ".join(f"{e(kind_names.get(k, k))}: {link(flow_url(v.project, f), f)}" for k, f in bound.items())
-            arows.append([f"<strong>{e(a['name'])}</strong>", e(a["does"]), link(flow_url(v.project, a["flow"]),
-                                                                                  a["flow"]),
-                          per or '<span class="note">—</span>'])
+            default = (link(flow_url(v.project, a["flow"]), a["flow"]) if a.get("flow")
+                       else '<span class="note">none: a kind with no flow is refused</span>')
+            waiting = ", ".join(f"{e(kind_names.get(k.id, k.id))} ({e(k.department)}: {e(a['unbound_departments'][k.department])})"
+                                for k in (ts.kinds if ts else ()) if k.department in a.get("unbound_departments", {})
+                                and k.id not in bound)
+            arows.append([f"<strong>{e(a['name'])}</strong>", e(a["does"]), default,
+                          (per or '<span class="note">—</span>')
+                          + (f'<br><span class="note">no flow yet: {waiting}</span>' if waiting else "")])
         acts = details("What each action runs", table(
             [Col("Action", phone=False), Col("Does"), Col("Runs"), Col("Per kind")], arows),
             fact=plural(len(arows), "action"))

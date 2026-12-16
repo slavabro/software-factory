@@ -275,7 +275,7 @@ def main(argv: list[str], cfg: Config) -> int:
     try:
         with at_ref(cfg.root, f"origin/{cfg.default_branch}") as project:
             built, settings, bindings = board_mod.load(project, filters, designs_root=cfg.root)
-            default = project.catalog.actions.get("task.start", {}).get("flow", "review")
+            default = project.catalog.actions.get("task.start", {}).get("flow", "")
     except (board_mod.BoardError, FlowError) as e:
         print(f"factory task {a.cmd}: {e}", file=sys.stderr)
         return 1

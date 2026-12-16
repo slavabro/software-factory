@@ -3,7 +3,7 @@ from the tasks' projection, the run log and the project's flows; it changes noth
 sections 1 and 2).
 
 Columns: Open; In progress, no flow (only while a task is in progress by hand); the stages of each flow a task can
-be started in (the kinds' bound `task.start` flows, Review by default, and any flow a run on a task is in now);
+be started in (the kinds' bound `task.start` flows, and any flow a run on a task is in now);
 Done and Dropped (the last `days` days, with the whole count); Unmapped (what the project's settings can't place).
 
 Where a card sits, one rule: a run on the task in flight puts it in the stage of the step it is on (waiting for you
@@ -449,7 +449,7 @@ def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] |
     except port.TrackerError as e:
         source, link = f"{settings.tracker_kind}: {e}", ""
     departments = {d.id: d.name for d in org_mod.load().departments}
-    default = project.catalog.actions.get("task.start", {}).get("flow", "review")
+    default = project.catalog.actions.get("task.start", {}).get("flow", "")
     built = build(cfg.project, settings, store.tasks(cfg.project), store.buckets(cfg.project),
                   store.feed(cfg.project), runlog.runs(cfg.project) if runs is None else runs, flows_of(project),
                   bindings, default, filters, departments, source=source, link=link,
