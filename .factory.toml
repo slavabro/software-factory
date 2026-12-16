@@ -29,6 +29,9 @@ extra_allowed_tools = [
 
 [agent.sandbox]
 local_binding = true   # the gate's engine tests start a Temporal test server on a local port
+# the one folder outside the worktree the gate's tests write: a record per test server (pid and start time), so a sweep from
+# outside can stop one whose test run is gone; the principal chose this over per-run state (#306)
+write = ["~/.local/state/factory-runtime/test-servers"]
 # what the gate's tests need from the box: the process table (read through the OS: the box refuses `ps`) and the Temporal test
 # servers' executables, fetched once by the worktree setup (outside the box, which has no route to the download host)
 must_run = [

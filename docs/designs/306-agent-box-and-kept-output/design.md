@@ -230,11 +230,13 @@ research (the SDK's source; Temporal's testing guide says nothing on provisionin
 Proof in the real box (this repo's own generated settings, no host or folder added): `binaries check` exits 0 (the executables
 run there), and the runtime suite's 118 errors that remain are all the one write below.
 
-## Open Questions (after the build)
+## Decided at build
 
-- [ ] The test servers keep a record of each server per user (`~/.local/state/factory-runtime/test-servers`, pid and start time,
-  so a sweep from outside can stop leftovers). The box cannot write there: all 118 remaining errors in the runtime suite in the box
-  are that one write. Two ways, neither made without the owner: (A) add that one folder to `[agent.sandbox] write` (a folder of
-  pid records; a record can only make the sweep stop an SDK test-server binary of this user whose run is gone); (B) point
-  `XDG_STATE_HOME` at the run's own folder for agent runs (no widening; the records are then per run, and a leftover is still
-  swept by the unrecorded-orphan rule). Recommended: A, the smaller and clearer change.
+- **The server-record folder: option A, chosen by the principal (2026-12-16).** `[agent.sandbox] write` lists
+  `~/.local/state/factory-runtime/test-servers`, the one folder outside the worktree the gate's tests write (a record per test
+  server). Proven in the real box with this repo's generated settings: the runtime suite passes 439 of 439 (121 errors before)
+  and the engine suite 341 of 346.
+- **The five engine tests still failing inside the box** are test hygiene, not this change: four Desk tests open a sqlite
+  database in the real state folder, one starts a server that answers late in the box. They pass outside it, where the gate step
+  runs, so no run is blocked; the isolation is a task of its own (#309), which also adds the sqlite refusal's wording to the box
+  signatures (it does not say "Operation not permitted").
