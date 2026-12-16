@@ -120,14 +120,17 @@ def read_committed(root: Path) -> Committed:
             "Clone it there again, or remove the repo from the engine. Until then its schedules stay as they are."))
     name, ref = identity.of(root), f"origin/{config.default_branch(root)}"
     found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True, text=True)
+    # A refusal is "the repo's own" or "the engine is older" by what the deploy source's code reads: so a read is kept per
+    # commit of the repo AND of the deploy source (a source fetched since may read what it could not).
+    key = (root, found.stdout.strip() + "@" + install.deploy_source_commit())
     with _COMMITTED_LOCK:
-        kept = _COMMITTED.get((root, found.stdout.strip())) if not found.returncode else None
+        kept = _COMMITTED.get(key) if not found.returncode else None
     if kept is not None:
         return kept
     read = _read_committed(root, name, ref, found.returncode)
     if not found.returncode:
         with _COMMITTED_LOCK:
-            _COMMITTED[(root, found.stdout.strip())] = read
+            _COMMITTED[key] = read
             while len(_COMMITTED) > _COMMITTED_KEPT:
                 _COMMITTED.pop(next(iter(_COMMITTED)))
     return read
