@@ -19,14 +19,15 @@ the factory's version has changed since.
 
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import overlay
+
 FACTORY_TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
-NAME = re.compile(r"[a-z][a-z0-9-]*")
-MARKER = re.compile(r"\A<!-- factory template: ([a-z][a-z0-9-]*) sha256:([0-9a-f]{12}) -->\n?")
+KIND = overlay.register(overlay.Kind("document template", FACTORY_TEMPLATES, "templates", (".md",), "<!-- factory template: {name} sha256:{hash} -->"))
+MARKER = KIND.marker_pattern()
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 OPTIONAL = re.compile(r"\s*\(optional\)\s*", re.I)
 BOX = re.compile(r"^\s*[-*]\s+\[ \]\s+(.+?)\s*$")
@@ -55,8 +56,6 @@ class Template:
     problems: tuple[str, ...] = field(default=())
 
 
-def digest(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def parse(name: str, path: Path, text: str, source: str) -> Template:
@@ -105,27 +104,22 @@ def _read(name: str, path: Path, source: str) -> Template:
 
 
 def factory_templates() -> dict[str, Path]:
-    return {p.stem: p for p in sorted(FACTORY_TEMPLATES.glob("*.md")) if NAME.fullmatch(p.stem)}
+    return overlay.factory_files(KIND)
 
 
 def project_folder(project_dir: Path) -> Path:
-    return project_dir / "templates"
+    return overlay.project_folder(KIND, project_dir)
 
 
 def available(project_dir: Path | None) -> dict[str, Template]:
     """Every template a project can use, by name: its own files win over the factory's."""
-    shipped = factory_templates()
-    out = {name: _read(name, path, "factory") for name, path in shipped.items()}
-    folder = project_folder(project_dir) if project_dir else None
-    for path in sorted(folder.glob("*.md")) if folder and folder.is_dir() else []:
-        if not NAME.fullmatch(path.stem):
-            continue
-        source = "overridden" if path.stem in shipped else "project"
-        t = _read(path.stem, path, source)
-        if source == "overridden" and t.copied:
-            t = Template(**{**t.__dict__, "factory_changed": t.copied != digest(shipped[path.stem].read_text())})
-        out[path.stem] = t
-    return dict(sorted(out.items()))
+    out = {}
+    for name, found in overlay.files(KIND, project_dir).items():
+        t = _read(name, found.path, found.source)
+        if found.source == "overridden" and t.copied:
+            t = Template(**{**t.__dict__, "factory_changed": found.factory_changed})
+        out[name] = t
+    return out
 
 
 def resolve(project_dir: Path | None, name: str) -> Template | None:
@@ -134,11 +128,7 @@ def resolve(project_dir: Path | None, name: str) -> Template | None:
 
 def override_text(name: str) -> str:
     """The factory's template with the marker an override keeps: which file and which version it was copied from."""
-    path = factory_templates().get(name)
-    if path is None:
-        raise KeyError(name)
-    text = path.read_text()
-    return f"<!-- factory template: {name} sha256:{digest(text)} -->\n{text}"
+    return overlay.override_text(KIND, name)
 
 
 # ---- a document against its template ------------------------------------------------------------------------------

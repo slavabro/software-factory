@@ -277,6 +277,14 @@ def main(argv: list[str] | None = None) -> int:
     lead = 2 if argv[:1] == ["--repo"] else 0
     if argv[lead:lead + 1] == ["task"]:  # its own parser: options after `task` belong to it
         return task(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[lead:lead + 1] == ["report"]:  # its own parser, like task and sdlc
+        from .reports import cli as report_cli
+
+        rest, repo = argv[lead + 1:], Path(argv[1]) if lead else None
+        if "--repo" in rest:
+            i = rest.index("--repo")
+            repo, rest = Path(rest[i + 1]), rest[:i] + rest[i + 2:]
+        return report_cli.main(rest, config_mod.load(_root(repo)))
     if argv[lead:lead + 1] == ["sdlc"]:  # its own parser, like task
         rest, repo = argv[lead + 1:], Path(argv[1]) if lead else None
         if "--repo" in rest:
@@ -409,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
     eh.add_argument("session", help="a session id or its first characters")
     eh.add_argument("--json", action="store_true")
     sub.add_parser("task", help="the task system: factory task --help")  # parsed by task() above
+    sub.add_parser("report", help="the report page for a piece of work: factory report --help")  # parsed by reports.cli above
     sub.add_parser("sdlc", help="the repo's SDLC: factory sdlc --help")  # parsed by sdlc.main above
     sub.add_parser("fleet", help="this machine in the factory's fleet: join, report: factory fleet --help")
     sub.add_parser("branches", help="merged branches leave no trace: factory branches tidy")  # parsed by branches above

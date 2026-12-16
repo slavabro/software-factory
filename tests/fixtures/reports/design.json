@@ -1,0 +1,119 @@
+{
+ "schema": 1,
+ "updated": "2026-12-16T13:00:00Z",
+ "subject": {
+  "kind": "task",
+  "key": "306",
+  "title": "The agent sandbox fix (design)"
+ },
+ "finding": "The design is reviewed. Nothing is built until you approve it.",
+ "words": "This design changes three things so agents can run the project’s tests safely. It has been reviewed three times and every finding is applied.",
+ "states": [
+  {
+   "word": "waiting",
+   "text": "Needs you: approve the design"
+  }
+ ],
+ "stages": {
+  "items": [
+   "Idea",
+   "Design",
+   "Build",
+   "Review",
+   "Merge",
+   "Live"
+  ],
+  "at": 1,
+  "failed": false,
+  "note": ""
+ },
+ "parts": {
+  "claim": "Each change builds on the one before it.",
+  "nodes": [
+   {
+    "id": "a",
+    "name": "Process info",
+    "note": "through the OS, not ps",
+    "state": "planned",
+    "col": 0,
+    "row": 0
+   },
+   {
+    "id": "b",
+    "name": "Clear signal",
+    "note": "names what is blocked",
+    "state": "planned",
+    "col": 1,
+    "row": 0
+   },
+   {
+    "id": "c",
+    "name": "Kept output",
+    "note": "saved on every way out",
+    "state": "planned",
+    "col": 2,
+    "row": 0
+   }
+  ],
+  "edges": [
+   {
+    "from": "a",
+    "to": "b",
+    "label": "so tests can run"
+   },
+   {
+    "from": "b",
+    "to": "c",
+    "label": "so a stop is clear"
+   }
+  ]
+ },
+ "proof": {
+  "bars": [],
+  "facts": [
+   "Architect review: 9 of 9 findings applied",
+   "Testing review: 8 of 8 findings applied",
+   "Workflows review: 6 of 6 findings applied"
+  ]
+ },
+ "unknown": [
+  "Whether the real sandbox lets the new reader run (tested before; tested again after the build)"
+ ],
+ "decisions": [
+  {
+   "id": "approve",
+   "question": "Approve the design?",
+   "status": "open",
+   "options": [
+    {
+     "key": "A",
+     "label": "Approve",
+     "recommended": true,
+     "time": "build, then checks",
+     "reversible": "stoppable",
+     "effect": "changes nothing yet",
+     "confirm": "Approve the design and start the build?",
+     "undo": true
+    },
+    {
+     "key": "B",
+     "label": "Ask for changes",
+     "time": "design reviews again",
+     "reversible": "any time",
+     "effect": "changes nothing",
+     "confirm": "Ask for changes?",
+     "undo": true
+    },
+    {
+     "key": "C",
+     "label": "Reject",
+     "time": "no time",
+     "reversible": "reopen later",
+     "effect": "nothing spent",
+     "confirm": "Reject the design?",
+     "undo": false
+    }
+   ]
+  }
+ ]
+}

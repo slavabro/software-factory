@@ -10,6 +10,7 @@ the factory's tests validate the factory's own layers.
 | Factory blocks | `plugins/factory/sdlc/blocks/<id>.toml` | `factory:<id>` | a PR to the factory |
 | Starters | `plugins/factory/sdlc/processes/<id>.json` | `factory sdlc new P --from <id>` | a PR to the factory |
 | Document templates | `plugins/factory/templates/<name>.md`; a project's `<dir>/templates/<name>.md` wins by name | `factory sdlc templates` | a PR to the factory, or the project's own |
+| Report templates | `plugins/factory/reports/<name>.html`; a project's `<dir>/reports/<name>.html` wins by name | `factory report template list` | a PR to the factory, or the project's own |
 | Project settings | `.factory.toml` `[sdlc]` | — | a PR to the repo |
 | Project skills | `<skills dir>/<name>/SKILL.md` | `skill:<name>` | a PR to the repo (the skill is the block) |
 | Project blocks | `<dir>/blocks/<id>.toml` | `repo:<id>` | a PR to the repo; only for defaults of its own on top of a skill |
@@ -404,6 +405,19 @@ by how it exits (`exit 75`), in any language; the factory reads no output for it
 
 **Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
+
+**Report templates** draw the page the principal reads about one piece of work (design: `docs/designs/308-reporting-to-the-principal`).
+A report is a JSON file per subject (`task-300`) that the factory fills (`sfactory/reports/model.py`: the contract, who may write
+which block, the principal's answers); a template is **one self-contained HTML file** that draws itself from `window.REPORT` with its
+own style and script. Which file draws a report is its **name**: the report's most urgent state (`failed`), then its stage (`design`),
+then `default`; a project's file of the same name wins, and a file that fails the lint is never used (the starter draws the page and
+says which file it skipped). The template runs in a locked frame (`sfactory/reports/page.py`): no network, no storage, no forms, no
+way to reach the page around it, and one door out, `window.reportHost`, whose messages the host page reads, confirms and acts on
+itself; the host draws the decision line, the stale notice and the confirm outside the frame, so no template can hide a decision or
+answer for the principal. `factory report show|render|check|write|template ...`: a report is a *kept output* like the brief (`write` is
+an assistant writing its own output, not a change to the project), and `template add|override` put a checked file in the project's
+reports folder for you to commit; changing a template for the project as a reviewed pull request, and answering a decision, are the
+Desk's and the API's flows, with the engine (the rules of an answer are in `reports/model.py`, called only by those flows).
 
 **Document templates** say what a document must contain, never where it lives. A template is Markdown:
 - a paragraph before the first section says who it is for;
