@@ -27,6 +27,7 @@ from engine.desk.act_pages import input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
+from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
 from engine.factory import targets as factory_targets
@@ -205,9 +206,10 @@ def card_html(view: BoardView, c: Card, b: Board, project_id: str) -> str:
         bound = runnable(view, c)
         attrs = {"draggable": "true", "data-key": t.key, "data-col": c.column,
                  "data-drop": act_url(project_id, "task.drop", t.key)}
-        if bound:
-            attrs |= {"data-start": act_url(project_id, "task.start", t.key, bound[0][0].id),
-                      "data-flow": bound[0][0].name}
+        if bound and bound[0][1]:  # only the flow bound to its kind: a drag never picks another
+            f0 = bound[0][0]
+            attrs |= {"data-start": act_url(project_id, "task.start", t.key, f0.id), "data-flow": f0.name,
+                      "data-start-column": factory_board.stage_column(f0.stages[0][0] if f0.stages else f0.name)}
     drag = "".join(f' {k}="{e(v)}"' for k, v in attrs.items())
     here = backlog_url(project_id, {**b.filters.query(), "task": t.key})
     meta_html = f'<div class="tmeta">{meta}</div>' if meta else ""
@@ -217,13 +219,11 @@ def card_html(view: BoardView, c: Card, b: Board, project_id: str) -> str:
             f'{meta_html}{card_marks(c, b)}{run_menu(view, c, project_id)}</article>')
 
 
-def column_head(col: Any, b: Board, first_of_group: bool) -> str:
+def column_head(col: Any) -> str:
     counted = f"{col.count}" if col.id not in ("done", "dropped") or col.count == col.total else \
         f"{col.count} of {col.total}"
-    group = f'<span class="cgroup">{e(col.group)} flow</span>' if col.group and first_of_group else \
-        ('<span class="cgroup" aria-hidden="true">&nbsp;</span>' if col.group else "")
-    where = " inflow" if col.flow else ""
-    return (f'<div class="colhead{where}" data-col="{e(col.id)}">{group}<span class="cname">{e(col.name)}</span>'
+    where = " inflow" if col.stage else ""
+    return (f'<div class="colhead{where}" data-col="{e(col.id)}"><span class="cname">{e(col.name)}</span>'
             f'<span class="ccount">{e(counted)}</span></div>')
 
 
@@ -238,20 +238,15 @@ def board_html(view: BoardView, b: Board, project_id: str) -> str:
         return empty("No task matches these filters.", link(backlog_url(project_id, {"view": b.filters.view}),
                                                             "Clear the filters"))
     n = len(b.columns)
-    groups_seen: set[str] = set()
-    heads = []
-    for col in b.columns:
-        first = bool(col.flow) and col.flow not in groups_seen
-        groups_seen.add(col.flow)
-        heads.append(column_head(col, b, first))
+    heads = [column_head(col) for col in b.columns]
     lanes = []
     for lane in b.lanes:
         cells = []
         for col in b.columns:
             cards = lane.cards.get(col.id, [])
             drop = {"done": "", "dropped": "drop"}.get(col.id, "")
-            if col.flow and col.id.endswith(":0"):
-                drop = "start"
+            if col.stage:
+                drop = "start"  # for a card whose flow starts in this stage
             body = "".join(card_html(view, c, b, project_id) for c in cards) or '<span class="cempty" aria-hidden="true"></span>'
             cells.append(f'<div class="col" data-col="{e(col.id)}" data-accept="{e(drop)}" data-label="{e(col.name)}">'
                          f'{body}</div>')
@@ -276,7 +271,7 @@ SORT_WORDS = {"key": "Key", "title": "Title", "column": "Where", "bucket": "Buck
 
 
 def list_html(view: BoardView, b: Board, project_id: str) -> str:
-    names = {c.id: (f"{c.group} · {c.name}" if c.group else c.name) for c in b.columns}
+    names = {c.id: c.name for c in b.columns}
     sort = b.filters.sort.lstrip("-")
     descending = b.filters.sort.startswith("-")
     order = {"priority": lambda c: c.task.priority or "P9", "column": lambda c: [x.id for x in b.columns].index(
@@ -442,7 +437,7 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
     key, word = STATUS_MARK.get(t.status, ("unknown", t.status))
     parent = b.card(t.parent) if t.parent else None
     col = b.column(c.column)
-    where = (f"{col.group} flow · {col.name}" if col and col.group else col.name if col else c.column)
+    where = col.name if col else c.column
     fields_shown = {"status": mark(key, word), "kind": e(c.kind_name) if t.kind else "", "department": e(
         dict(b.options.get("department", [])).get(c.department, c.department)), "bucket": e(t.bucket),
         "priority": e(t.priority), "size": e(t.size),
@@ -482,14 +477,17 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
                  empty_text="No flow has run on this task yet.")
     start = ""
     flows = runnable(view, c) if "update" in view.can else []
-    if flows and c.run is None and not t.is_closed:
+    if flows and flows[0][1] and c.run is None and not t.is_closed:
         f0 = flows[0][0]
         start = f'<a class="button" href="{e(act_url(project_id, "task.start", t.key, f0.id))}">Start · {e(f0.name)}</a>'
     quiet = []
     if "update" in view.can and not t.is_closed and c.run is None:
         quiet += [link(act_url(project_id, "task.update", t.key), "Change…"),
                   link(act_url(project_id, "task.drop", t.key), "Drop…")]
-    others = run_menu(view, c, project_id, "Other flows ▸") if len(flows) > 1 else ""
+    others = run_menu(view, c, project_id, "Other flows ▸") if len(flows) > 1 or (flows and not flows[0][1]) else ""
+    if "update" in view.can and c.run is None and not t.is_closed and not start:
+        why = factory_bindings.resolve(view.bindings, "task.start", t.kind, view.actions.get("task.start", {}))[1]
+        start = f'<span class="note">{e(why or "Its kind’s flow is not one of the project’s.")}</span>'
     run_note = ""
     if c.run:
         run_note = (f'<p class="runnow">{mark("waiting" if c.waits else "running", "Waits for you" if c.waits else "Running")} '
@@ -923,14 +921,8 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
         for aid, a in view.actions.items():
             bound = dict(view.bindings.by_action.get(aid, {}))
             per = ", ".join(f"{e(kind_names.get(k, k))}: {link(flow_url(v.project, f), f)}" for k, f in bound.items())
-            default = (link(flow_url(v.project, a["flow"]), a["flow"]) if a.get("flow")
-                       else '<span class="note">none: a kind with no flow is refused</span>')
-            waiting = ", ".join(f"{e(kind_names.get(k.id, k.id))} ({e(k.department)}: {e(a['unbound_departments'][k.department])})"
-                                for k in (ts.kinds if ts else ()) if k.department in a.get("unbound_departments", {})
-                                and k.id not in bound)
-            arows.append([f"<strong>{e(a['name'])}</strong>", e(a["does"]), default,
-                          (per or '<span class="note">—</span>')
-                          + (f'<br><span class="note">no flow yet: {waiting}</span>' if waiting else "")])
+            arows.append([f"<strong>{e(a['name'])}</strong>", e(a["does"]), link(flow_url(v.project, a["flow"]), a["flow"]),
+                          per or '<span class="note">—</span>'])
         acts = details("What each action runs", table(
             [Col("Action", phone=False), Col("Does"), Col("Runs"), Col("Per kind")], arows),
             fact=plural(len(arows), "action"))
@@ -1038,8 +1030,6 @@ background:var(--card);margin:0 0 8px;overscroll-behavior:contain}
 border-right:1px solid var(--border);border-top:3px solid transparent}
 .colhead.inflow{border-top-color:var(--ink)}
 .colhead:last-child,.col:last-child{border-right:0}
-.colhead .cgroup{grid-column:1/3;font-size:var(--size-label);font-weight:600;color:var(--ink);text-transform:uppercase;
-letter-spacing:.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:14px}
 .colhead .cname{font-size:var(--size-body);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .colhead .ccount{font-size:var(--size-label);color:var(--muted);font-variant-numeric:tabular-nums}
 details.lane{scroll-margin-top:56px;border-bottom:1px solid var(--border)}
@@ -1200,7 +1190,7 @@ const cards = document.querySelectorAll(".tcard[draggable=true]");
 if (cards.length) document.querySelector("[data-drag-note]")?.removeAttribute("hidden");
 const target = (col) => {
   if (!dragged || !col) return "";
-  if (col.dataset.accept === "start" && dragged.dataset.start && col.dataset.col.startsWith("flow:")) return dragged.dataset.start;
+  if (col.dataset.accept === "start" && dragged.dataset.start && col.dataset.col === dragged.dataset.startColumn) return dragged.dataset.start;
   if (col.dataset.accept === "drop" && dragged.dataset.drop) return dragged.dataset.drop;
   return "";
 };

@@ -19,28 +19,30 @@ DEPARTMENTS = [d.id for d in org.load().departments]
 START = CATALOG.actions["task.start"]
 
 
-def table(**by_department):
-    """A one-action catalog whose table is `by_department` (a synthetic one: the check does not know this repo)."""
-    return {"task.start": {**START, "by_department": by_department, "unbound_departments": {}}}
+MAIN = START["flow"]
+
+
+def start_flows() -> dict[str, dict]:
+    """Every flow Start can run, whole: the main one and each variant in the table."""
+    return {f: sdlc.shipped(f) for f in [MAIN, *START["by_department"].values()]}
 
 
 class Contract(unittest.TestCase):
-    def test_the_real_catalog_binds_or_declares_every_department(self):
+    def test_the_real_catalog_holds(self):
         self.assertEqual(bindings.department_table_problems(CATALOG.actions, FLOWS, DEPARTMENTS), [])
 
-    def test_a_department_added_to_the_org_fails_until_it_is_bound_or_declared(self):
-        found = bindings.department_table_problems(CATALOG.actions, FLOWS, [*DEPARTMENTS, "legal"])
-        self.assertEqual(len(found), 1)
-        self.assertIn("department `legal` has no flow", found[0])
+    def test_a_department_added_to_the_org_needs_no_row_it_runs_the_main_flow(self):
+        self.assertEqual(bindings.department_table_problems(CATALOG.actions, FLOWS, [*DEPARTMENTS, "legal"]), [])
+        self.assertEqual(bindings.resolve(bindings.Bindings(), "task.start", "legal-review", START), (MAIN, ""))
 
     def test_each_wrong_row_is_named(self):
         spec = dict(START["by_department"])
         cases = {
-            "not a department of the org": {**spec, "ghost": "decide"},
+            "not a department of the org": {**spec, "ghost": "quality-fix"},
             "not one of the factory's flows": {**spec, "quality": "nope"},
             "doesn't run in the engine": {**spec, "quality": "quality-fix"},
             "doesn't take a task": {**spec, "quality": "doctor"},
-            "not quality's": {**spec, "quality": "decide"},
+            "not a variant of": {**spec, "quality": "task-apply"},
         }
         for want, by_department in cases.items():
             with self.subTest(want):
@@ -51,62 +53,54 @@ class Contract(unittest.TestCase):
                     {"task.start": {**START, "by_department": by_department}}, use, DEPARTMENTS)
                 self.assertTrue(any(want in f for f in found), found)
 
-    def test_a_department_both_bound_and_declared_unbound_is_named(self):
-        found = bindings.department_table_problems(
-            {"task.start": {**START, "unbound_departments": {"quality": "#1"}}}, FLOWS, DEPARTMENTS)
-        self.assertTrue(any("both bound and declared unbound" in f for f in found), found)
+    def test_a_table_without_a_default_flow_is_named(self):
+        spec = {k: v for k, v in START.items() if k != "flow"}
+        found = bindings.department_table_problems({"task.start": spec}, FLOWS, DEPARTMENTS)
+        self.assertTrue(any("needs a default `flow`" in f for f in found), found)
 
 
 class Resolve(unittest.TestCase):
-    def test_start_has_no_default_flow_and_every_other_action_keeps_its_own(self):
-        self.assertNotIn("flow", START)
-        for action in ("task.create", "task.update", "task.drop", "task.move", "project.doctor", "environment.run"):
-            with self.subTest(action):
-                flow, why = bindings.resolve(bindings.Bindings(), action, "x", CATALOG.actions[action])
-                self.assertEqual((flow, why), (CATALOG.actions[action]["flow"], ""))
+    def test_every_action_has_its_default_flow(self):
+        for name, spec in CATALOG.actions.items():
+            with self.subTest(name):
+                self.assertEqual(bindings.resolve(bindings.Bindings(), name, "x", spec), (spec["flow"], ""))
 
-    def test_an_unbound_kind_gets_no_flow_and_a_reason_that_says_how_to_bind_one(self):
-        for value in ("product", "", "not-in-tasks-toml"):
-            with self.subTest(value):
-                flow, why = bindings.resolve(bindings.Bindings(), "task.start", value, START)
-                self.assertEqual(flow, "")
-                self.assertIn("no flow is bound", why)
-                self.assertIn("actions.toml", why)
-
-    def test_one_unbound_kind_among_bound_ones_is_still_refused(self):
-        b = bindings.Bindings(by_action={"task.start": {"quality": "quality-fix"}})
-        self.assertEqual(bindings.resolve(b, "task.start", "quality", START)[0], "quality-fix")
-        self.assertEqual(bindings.resolve(b, "task.start", "product", START)[0], "")
-
-    def test_a_project_that_binds_every_kind_is_never_refused(self):
-        b = bindings.parse('[task.start]\n"*" = "decide"\n', "actions.toml")
-        for kind in ("feature", "product", "upkeep", ""):
-            self.assertEqual(bindings.resolve(b, "task.start", kind, START), ("decide", ""))
+    def test_an_action_with_no_default_and_no_binding_says_how_to_bind_one(self):
+        flow, why = bindings.resolve(bindings.Bindings(), "task.start", "product", {})
+        self.assertEqual(flow, "")
+        self.assertIn("actions.toml", why)
 
     def test_bindings_flow_is_unchanged_it_still_takes_its_default(self):
         self.assertEqual(bindings.Bindings().flow("task.drop", "x", "task-apply"), "task-apply")
 
 
 class Flows(unittest.TestCase):
-    def test_each_department_flow_names_its_department_and_takes_a_task(self):
-        for dept, flow in START["by_department"].items():
-            with self.subTest(flow):
-                self.assertEqual(FLOWS[flow]["department"], dept)
-                self.assertTrue(bindings.targets.takes(FLOWS[flow], "task", ""))
+    def test_variants_keep_the_main_flows_order_of_the_stages_they_share(self):
+        main = [name for name, _ in sdlc.stages(sdlc.shipped(MAIN)["steps"])]
+        for pid, process in start_flows().items():
+            with self.subTest(pid):
+                names = [name for name, _ in sdlc.stages(process["steps"])]
+                self.assertEqual([n for n in names if n in main], [n for n in main if n in names])
 
-    def test_quality_fix_never_settles_a_task_so_only_the_merged_pr_closes_it(self):
-        blocks = [s["block"] for s in FLOWS["quality-fix"]["steps"]]
-        self.assertNotIn("factory:task-settle", blocks)
-        self.assertIn("factory:task-name-in-pr", blocks)
+    def test_only_a_merge_you_approve_closes_a_task(self):
+        for pid, process in start_flows().items():
+            with self.subTest(pid):
+                steps = {s["id"]: s for s in process["steps"]}
+                merge = next(s for s in process["steps"] if s["block"] == "factory:merge")
+                approvals = [steps[i] for i, out in merge["requires"].items() if out == "approved"]
+                self.assertTrue(any(s["block"] == "factory:approve" and s["binds"] == "head" for s in approvals))
+                # and the merge can close the task only if the pull request names it
+                blocks = [s["block"] for s in process["steps"]]
+                self.assertLess(blocks.index("factory:open-pr"), blocks.index("factory:task-name-in-pr"))
+                self.assertLess(blocks.index("factory:task-name-in-pr"), blocks.index("factory:merge"))
 
-    def test_decide_settles_each_answer_and_a_timeout(self):
-        steps = {s["id"]: s for s in FLOWS["decide"]["steps"]}
-        self.assertEqual(set(steps["decide"]["exits"]), {"approved", "changes", "rejected", "timeout"})
-        self.assertEqual(set(steps["decide"]["exits"].values()), {"settle"})
+    def test_this_repos_bindings_hold_and_a_decision_is_written_up(self):
+        from sfactory import config
 
-    def test_a_flow_that_was_renamed_says_what_it_is_now(self):
-        self.assertEqual(bindings.RENAMED["review"], "decide")
-        self.assertNotIn("review", FLOWS)
+        cfg = config.load(Path(__file__).resolve().parent.parent)
+        project = sdlc.load(cfg)
+        self.assertEqual(bindings.problems(cfg, project), [])
+        self.assertEqual(bindings.load(cfg).flow("task.start", "decision", MAIN), "design-to-main")
 
 
 if __name__ == "__main__":

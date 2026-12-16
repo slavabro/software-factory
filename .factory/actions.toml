@@ -1,0 +1,5 @@
+# Which flow each action runs here, where it differs from the factory's default (plugins/factory/sdlc/catalog.toml).
+# Every kind runs the main flow or the variant its department has; a decision's work is the written decision, so it
+# takes the variant that builds nothing: the document reaches main through a PR you approve.
+[task.start]
+decision = "design-to-main"

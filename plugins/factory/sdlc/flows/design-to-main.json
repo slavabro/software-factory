@@ -1,165 +1,37 @@
 {
   "name": "Design to main",
-  "description": "A design task from design to main: in progress, design, review, compact, your approval of the design, complete, the PR (opened held, merging it closes the task), your yes to the merge and landing it. The design reaches the repo through a PR like any change; nothing is built.",
+  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve; merging it closes the task.",
+  "extends": "feature-delivery",
   "department": "design",
-  "runs_in": [
-    "engine",
-    "session"
-  ],
-  "triggers": [
-    {
-      "manual": true,
-      "on": "task"
-    }
-  ],
-  "steps": [
-    {
-      "id": "start",
-      "block": "factory:task-start",
-      "stage": "Design",
-      "description": "Put the task in progress"
-    },
-    {
-      "id": "design",
-      "block": "factory:design-task",
-      "description": "Design",
-      "model": "sonnet",
-      "budget_minutes": 45,
-      "before": [
-        {
-          "name": "the task is on the board",
-          "run": "factory task design-path \"$FACTORY_SUBJECT\" > /dev/null"
-        }
-      ],
-      "after": [
-        {
-          "name": "the design is there",
-          "run": "factory task design-path --exists \"$FACTORY_SUBJECT\" > /dev/null"
-        }
-      ]
-    },
-    {
-      "id": "review",
-      "block": "factory:review-design",
-      "description": "Design review",
-      "model": "opus",
-      "budget_minutes": 60
-    },
-    {
-      "id": "compact",
-      "block": "factory:compact-design",
-      "description": "Compact design",
-      "model": "sonnet",
-      "budget_minutes": 20
-    },
-    {
-      "id": "report",
-      "block": "factory:report",
-      "description": "Write the report",
-      "model": "sonnet",
-      "budget_minutes": 15,
-      "instructions": "Write the report page for this task before the principal's approval: what is proposed (finding), plain words, the parts and how they connect, what is not known, the terms they may not know, how it is built, and the approval asked next as a decision with options and a recommendation. The subject is task-$FACTORY_SUBJECT.",
-      "after": [
-        {
-          "name": "the report holds its contract",
-          "run": "factory report check \"task-$FACTORY_SUBJECT\" > /dev/null"
-        }
-      ]
-    },
-    {
-      "id": "approve",
-      "block": "factory:approve",
-      "description": "Approve the design",
-      "asks": "always",
-      "shows": "the design, its plain-language review and any mockup; your answer is the record of the approval, and Build needs it",
-      "review": {
-        "set": "design"
+  "patch": {
+    "skip": [
+      "build",
+      "docs",
+      "verify",
+      "gate",
+      "watch"
+    ],
+    "set": {
+      "complete": {
+        "instructions": "Commit the design and its files: this flow has no build, and its next steps open the PR and land it."
       },
-      "exits": {
-        "changes": "design",
-        "rejected": "end"
-      }
-    },
-    {
-      "id": "complete",
-      "block": "factory:complete-feature",
-      "description": "Complete",
-      "model": "sonnet",
-      "budget_minutes": 20,
-      "instructions": "Commit the design and its files: this flow has no build, and its next steps open the PR and land it.",
-      "makes": [
-        "complete.md"
-      ]
-    },
-    {
-      "id": "open-pr",
-      "block": "factory:open-pr",
-      "description": "Open the PR, held for you: the merge gate answers ASK until you release it",
-      "inputs": {
-        "hold": "true"
-      }
-    },
-    {
-      "id": "name-in-pr",
-      "block": "factory:task-name-in-pr",
-      "description": "Name the task in the PR: merging closes it"
-    },
-    {
-      "id": "report-merge",
-      "block": "factory:report",
-      "description": "Write the report",
-      "model": "sonnet",
-      "budget_minutes": 15,
-      "instructions": "Write the report page for this task before the principal's yes to the merge: what was built (finding), plain words, the parts, what is proven by the checks and reviews and what is not known, the terms, how it is built, and the merge as a decision with options and a recommendation. The subject is task-$FACTORY_SUBJECT.",
-      "after": [
-        {
-          "name": "the report holds its contract",
-          "run": "factory report check \"task-$FACTORY_SUBJECT\" > /dev/null"
+      "open-pr": {
+        "inputs": {
+          "hold": "true"
         }
-      ]
-    },
-    {
-      "id": "approve-merge",
-      "block": "factory:approve",
-      "description": "Approve the merge",
-      "asks": "always",
-      "shows": "the change, its checks and its review; approving is for the work as it is now, and lets the merge gate merge it",
-      "review": {
-        "set": "code"
       },
-      "exits": {
-        "changes": "design",
-        "rejected": "end"
+      "approve-merge": {
+        "exits": {
+          "changes": "design",
+          "rejected": "end"
+        }
       },
-      "binds": "head"
-    },
-    {
-      "id": "release",
-      "block": "factory:release-pr",
-      "description": "Release the hold: you said yes",
-      "requires": {
-        "approve-merge": "approved"
-      }
-    },
-    {
-      "id": "merge-gate",
-      "block": "factory:merge-gate",
-      "description": "Wait for the merge gate: CI green on the exact head",
-      "inputs": {
-        "wait_minutes": "40"
-      },
-      "on_fail": {
-        "back_to": "design",
-        "retries": 1
-      }
-    },
-    {
-      "id": "merge",
-      "block": "factory:merge",
-      "description": "Merge it, pinned to the approved head",
-      "requires": {
-        "approve-merge": "approved"
+      "merge-gate": {
+        "on_fail": {
+          "back_to": "design",
+          "retries": 1
+        }
       }
     }
-  ]
+  }
 }

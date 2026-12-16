@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -328,7 +329,7 @@ class APatchFlowChangesOneThing(unittest.TestCase):
         self.assertNotIn("boundary", steps)
         self.assertEqual(project.processes["mine"]["name"], "Mine")
         self.assertEqual(next(s for s in project.processes["mine"]["steps"] if s["id"] == "gate")["on_fail"], "continue")
-        self.assertEqual(project.patched, {"mine": "factory:doctor"})
+        self.assertEqual(project.patched["mine"], "factory:doctor")
         self.assertNotIn("extends", project.processes["mine"])
 
     def test_the_shipped_flow_is_read_fresh_so_a_fix_reaches_the_patch(self):
@@ -374,6 +375,96 @@ class APatchFlowChangesOneThing(unittest.TestCase):
         self.assertTrue(any("has changed since" in w for w in sdlc.check(cfg).warnings))
 
 
+class VariantsFollowTheProjectsMainFlow(unittest.TestCase):
+    """feature-delivery is the main flow; quality-fix and design-to-main are patches of it (#322)."""
+
+    def project(self, patch: dict) -> sdlc.Project:
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n', files={".factory/processes/feature-delivery.json":
+                        json.dumps({"extends": "factory:feature-delivery", "patch": patch})})
+        return sdlc.load(cfg)
+
+    def ids(self, project: sdlc.Project, pid: str) -> list[str]:
+        return [s["id"] for s in project.processes[pid]["steps"]]
+
+    def test_a_step_added_to_the_main_flow_is_in_every_variant(self):
+        project = self.project({"insert": [{"after": "complete", "step": {"id": "qa", "block": "factory:verify",
+                                                                           "stage": "Land"}}]})
+        for pid in ("feature-delivery", "quality-fix", "design-to-main"):
+            with self.subTest(pid):
+                self.assertIn("qa", self.ids(project, pid))
+        self.assertEqual(project.report.errors, [])
+
+    def stage_of(self, project: sdlc.Project, pid: str, step: str) -> str:
+        return next(name for name, ids in sdlc.stages(project.processes[pid]["steps"]) if step in ids)
+
+    def test_a_new_stage_in_the_middle_of_one_reaches_every_variant(self):
+        project = self.project({"insert": [{"after": "complete", "step": {"id": "qa", "block": "factory:verify",
+                                                                           "stage": "QA"}}]})
+        self.assertEqual(project.report.errors, [])
+        for pid in ("feature-delivery", "quality-fix", "design-to-main"):
+            with self.subTest(pid):
+                self.assertEqual((self.stage_of(project, pid, "qa"), self.stage_of(project, pid, "merge")), ("QA", "QA"))
+
+    def test_a_step_referring_to_one_a_variant_leaves_out_makes_it_run_the_main_flow(self):
+        project = self.project({"insert": [{"after": "complete", "step": {
+            "id": "qa", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}}}]})
+        self.assertTrue(any("`build`, which this variant leaves out" in w for w in project.report.warnings),
+                        project.report.warnings)
+        self.assertEqual(self.ids(project, "design-to-main"), self.ids(project, "feature-delivery"))
+        self.assertEqual(sdlc.check(project.cfg).errors, [])
+
+    def test_an_edit_of_a_variant_still_follows_the_main_flow(self):
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n')
+        flow.apply(sdlc.load(cfg), "quality-fix", [flow.Change("build", "model", "sonnet")])
+        (cfg.root / ".factory/processes/feature-delivery.json").write_text(json.dumps(
+            {"extends": "factory:feature-delivery", "patch": {"insert": [
+                {"after": "complete", "step": {"id": "qa", "block": "factory:verify"}}]}}))
+        project = sdlc.load(cfg)
+        self.assertIn("qa", self.ids(project, "quality-fix"))
+        self.assertEqual(next(s for s in project.processes["quality-fix"]["steps"] if s["id"] == "build")["model"], "sonnet")
+
+    def test_a_factory_flow_that_extends_itself_or_nothing_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, base in (("loop", "loop"), ("lost", "nowhere")):
+                (Path(tmp) / f"{name}.json").write_text(json.dumps({"extends": base}))
+                with self.subTest(name), mock.patch.object(sdlc, "starters", lambda: {
+                        p.stem: p for p in Path(tmp).glob("*.json")}):
+                    with self.assertRaisesRegex(sdlc.SdlcError, "not a factory flow"):
+                        sdlc.shipped(name)
+
+    def test_the_copys_hash_moves_when_only_the_base_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, patch = Path(tmp) / "main.json", Path(tmp) / "variant.json"
+            patch.write_text(json.dumps({"extends": "main"}))
+            with mock.patch.object(sdlc, "starters", lambda: {"main": base, "variant": patch}):
+                base.write_text(json.dumps({"name": "M", "steps": []}))
+                before = sdlc.flow_hash("variant")
+                base.write_text(json.dumps({"name": "M", "steps": [{"id": "a", "block": "factory:verify"}]}))
+                self.assertNotEqual(sdlc.flow_hash("variant"), before)
+
+    def test_a_step_a_variant_skips_may_be_gone_already(self):
+        project = self.project({"skip": ["watch"]})
+        self.assertEqual(project.report.errors, [])
+        self.assertNotIn("watch", self.ids(project, "quality-fix"))
+
+    def test_a_variant_that_does_not_fit_runs_the_main_flow_and_says_so(self):
+        project = self.project({"skip": ["complete"]})
+        self.assertEqual(project.report.errors, [])
+        self.assertTrue(any("`design-to-main` does not fit" in w for w in project.report.warnings),
+                        project.report.warnings)
+        self.assertEqual(self.ids(project, "design-to-main"), self.ids(project, "feature-delivery"))
+
+    def test_a_copy_of_a_variant_is_whole_and_records_the_whole_flows_hash(self):
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(sdlc.main(["new", "mine", "--from", "quality-fix"], cfg), 0)
+        written = json.loads((cfg.root / ".factory/processes/mine.json").read_text())
+        self.assertIn("build", [s["id"] for s in written["steps"]])
+        self.assertEqual(written["copied_from"], f"quality-fix@{sdlc.flow_hash('quality-fix')}")
+        self.assertNotEqual(sdlc.flow_hash("quality-fix"), sdlc.file_hash(sdlc.starters()["quality-fix"]))
+        self.assertEqual(sdlc.flow_hash("doctor"), sdlc.file_hash(sdlc.starters()["doctor"]))
+
+
 class ARenamedBlockKeepsRunningForARelease(unittest.TestCase):
     def test_the_old_id_resolves_and_check_says_what_to_change(self):
         from unittest import mock
@@ -401,7 +492,7 @@ class ChangingAShippedFlowIsAPatchNotAFork(unittest.TestCase):
         self.assertEqual(written, {"extends": "factory:doctor", "patch": {"set": {"gate": {"on_fail": "stop"}}}})
         project = sdlc.load(cfg)
         self.assertEqual(next(s for s in project.processes["doctor"]["steps"] if s["id"] == "gate")["on_fail"], "stop")
-        self.assertEqual(project.patched, {"doctor": "factory:doctor"})
+        self.assertEqual(project.patched["doctor"], "factory:doctor")
 
     def test_a_second_change_adds_to_the_patch_and_changing_it_back_empties_it(self):
         cfg = self.cfg()
@@ -951,16 +1042,16 @@ class AProjectsDepartmentChoosesItsFlow(unittest.TestCase):
         cfg = repo_with(self, "", files=files)
         return bindings.load(cfg)
 
-    def test_a_kind_of_the_engineering_department_runs_the_shipped_flow_with_no_line_of_config(self):
+    def test_each_kind_runs_the_main_flow_or_its_departments_variant_with_no_line_of_config(self):
         b = self.bound()
-        self.assertEqual(b.flow("task.start", "feature", "review"), "feature-delivery")
-        self.assertEqual(b.flow("task.start", "bug", "review"), "feature-delivery")
-        self.assertEqual(b.flow("task.start", "chore", "review"), "review")  # a department with no default keeps the catalog's
+        self.assertEqual(b.flow("task.start", "feature", "main"), "main")  # no row: the catalog's default, the main flow
+        self.assertEqual(b.flow("task.start", "bug", "main"), "main")
+        self.assertEqual(b.flow("task.start", "chore", "main"), "quality-fix")
 
     def test_the_projects_own_binding_of_a_kind_or_of_every_kind_wins(self):
         own = self.bound('[task.start]\nfeature = "my-flow"\n')
-        self.assertEqual((own.flow("task.start", "feature", "review"), own.flow("task.start", "bug", "review")),
-                         ("my-flow", "feature-delivery"))
+        self.assertEqual((own.flow("task.start", "feature", "main"), own.flow("task.start", "chore", "main")),
+                         ("my-flow", "quality-fix"))
         every = self.bound('[task.start]\n"*" = "review"\n')
         self.assertEqual(every.flow("task.start", "feature", "review"), "review")
 

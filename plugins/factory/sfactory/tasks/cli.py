@@ -86,14 +86,14 @@ def render_board(b: board_mod.Board) -> str:
         for col in b.columns:
             cards = lane.cards.get(col.id, [])
             if cards:
-                out.append(f" {col.group + ' · ' if col.group else ''}{col.name} · {len(cards)}")
+                out.append(f" {col.name} · {len(cards)}")
                 out += [card_line(c, b) for c in cards]
     return "\n".join(out)
 
 
 def render_list(b: board_mod.Board) -> str:
     out = [header(b), ""]
-    names = {c.id: (f"{c.group} · {c.name}" if c.group else c.name) for c in b.columns}
+    names = {c.id: c.name for c in b.columns}
     for c in b.cards:
         t = c.task
         out.append(f"{t.key:>6}  {t.title[:60]:<60}  {names.get(c.column, c.column):<22} {t.bucket or '—':<10} "
@@ -132,7 +132,7 @@ def render_task(c: board_mod.Card, b: board_mod.Board, flows: list[tuple[board_m
     t = c.task
     col = b.column(c.column)
     out = [f"{t.key} {t.title}", f"  {STATUS_WORDS[t.status]} · on the board: "
-           f"{(col.group + ' · ' + col.name) if col and col.group else col.name if col else c.column}"]
+           f"{col.name if col else c.column}"]
     rows = [("kind", c.kind_name), ("department", c.department), ("bucket", t.bucket), ("priority", t.priority),
             ("size", t.size), ("parent", t.parent), ("blocked by", ", ".join(f"{k} ({w})" for k, _, w in c.blocked)),
             ("design", c.design), ("url", t.url), ("created", t.created), ("updated", t.updated),

@@ -4,8 +4,6 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
 
     apply        the run's action (FACTORY_DATA_ACTION) on the tracker: task.create, task.update or task.drop
     start        the run's task in progress
-    settle       the run's task moved by the run's last decision (approved → done, changes → open,
-                 rejected → dropped, no answer → open)
     name-in-pr   the tracker's closing reference for the task added to the run's open PR
     intake-context, intake-check, intake-create
                  a task from the person's words (FACTORY_DATA_ASK; tasks/intake.py): what the drafting agent reads,
@@ -34,7 +32,6 @@ from .port import Tracker, TrackerError, open_tracker
 from .settings import SettingsError, TaskSettings, load
 from .store import TaskStore
 
-OUTCOME_STATUS = {"approved": "done", "changes": "open", "rejected": "dropped", "timeout": "open"}
 
 
 class StepError(Exception):
@@ -133,26 +130,17 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
     return f"{task.key} {task.title}: {task.status.replace('_', ' ')}"
 
 
-def _move(env: Mapping[str, str], cwd: Path, status_of: str | None) -> str:
+def start(env: Mapping[str, str], cwd: Path) -> str:
+    """The task in progress. No step closes a task: the merged PR that names it does."""
     run, _, _, tracker = context(env, cwd)
     key = run.on("task")
     if not key:
         raise StepError("the run has no task")
-    status = status_of or OUTCOME_STATUS.get(next((s.result for s in reversed(run.steps)
-                                                   if s.result in OUTCOME_STATUS), ""), "open")
     task = tracker.get(key)
-    if task.status != status:
-        task = tracker.update(key, Change({"status": status}))
+    if task.status != "in_progress":
+        task = tracker.update(key, Change({"status": "in_progress"}))
     record(run, tracker, task, env)
-    return f"{task.key} {task.title}: {status.replace('_', ' ')}"
-
-
-def start(env: Mapping[str, str], cwd: Path) -> str:
-    return _move(env, cwd, "in_progress")
-
-
-def settle(env: Mapping[str, str], cwd: Path) -> str:
-    return _move(env, cwd, None)
+    return f"{task.key} {task.title}: in progress"
 
 
 def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
@@ -290,7 +278,7 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "settle": settle, "name-in-pr": name_in_pr, "move-check": move_check,
+STEPS = {"apply": apply, "start": start, "name-in-pr": name_in_pr, "move-check": move_check,
          "move": move, "intake-context": intake_context, "intake-check": intake_check,
          "intake-create": intake_create}
 
