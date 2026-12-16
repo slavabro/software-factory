@@ -15,6 +15,7 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
     flow_close   the run has ended: a run of failures pauses the flow's schedules
+    flow_fail    the workflow failed outside a step (an unreadable configuration, a lost repo): the run's record ends failed, with why
     emit_event   an event: every flow listening for it starts (to the catalog's chain depth)
 """
 
@@ -72,9 +73,13 @@ def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
 
 
 @contextmanager
-def merged(ref: FlowRef) -> Iterator[Any]:
-    """The project as its default branch has it (fetched by flow_start; later steps read the fetched ref)."""
-    with factory_flow.at_ref(Path(ref.repo), f"origin/{config.default_branch(Path(ref.repo))}") as project:
+def merged(ref: FlowRef, run_id: str = "") -> Iterator[Any]:
+    """The project as its default branch has it (fetched by flow_start). A run reads it as it was when the run started
+    (the commit flow_start pinned it to), never as the branch is now: a step of a run that began on one build must not meet a
+    configuration written for the next. Without a run (a start, a page), the branch as fetched."""
+    root = Path(ref.repo)
+    at = factory_flow.pinned(root, run_id) or f"origin/{config.default_branch(root)}"
+    with factory_flow.at_ref(root, at) as project:
         yield project
 
 
@@ -85,7 +90,7 @@ def report_current(ref: FlowRef, run_id: str) -> None:
         run = runlog.get(run_id)
         if run is None or not run.subject or not run.target:
             return
-        with merged(ref) as project:
+        with merged(ref, run_id) as project:
             factory.report_fill.refresh(project, run)
     except Exception as e:  # noqa: BLE001
         activity.logger.warning("the report of run %s was not refreshed: %s", run_id, str(e)[:200])
@@ -156,6 +161,7 @@ class FlowActivities:
             if light:  # no worktree: its steps run in a folder of the run's own and read the repo as merged
                 Path(paths.worktree).mkdir(parents=True, exist_ok=True)
             runlog.set_root(run.id, paths.worktree)
+            factory_flow.pin_run(Path(ref.repo), run.id, f"origin/{branch}")  # the flow this run follows, to its end
             report_current(ref, run.id)
             return FlowStart(ok=True, run_id=run.id, paths=paths, checkout=not light)
 
@@ -167,7 +173,7 @@ class FlowActivities:
             run = runlog.get(inp.run_id)
             if run is None:
                 raise _flow_error(ValueError(f"no run {inp.run_id}"))
-            with merged(inp.ref) as project:
+            with merged(inp.ref, inp.run_id) as project:
                 nxt = factory_flow.advance(project, run)
                 process = project.processes[inp.ref.process]
                 light = not factory_flow.needs_checkout(project, inp.ref.process)
@@ -212,7 +218,7 @@ class FlowActivities:
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
-            with merged(inp.ref) as project:
+            with merged(inp.ref, inp.run_id) as project:
                 cap = project.processes[inp.ref.process].get("limits", {}).get("budget_usd")
                 if cap and run.open_step is None:
                     spent = factory_flow.run_cost(run)
@@ -235,7 +241,7 @@ class FlowActivities:
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
         def go() -> FlowStepResult:
             result = inp.result or "failed"
-            with merged(inp.ref) as project:
+            with merged(inp.ref, inp.run_id) as project:
                 if inp.timed_out:  # a timeout the machine's sleep caused is no verdict on the step
                     entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
                     minutes = factory_flow.step_minutes(entry, project.processes[inp.ref.process])
@@ -255,6 +261,12 @@ class FlowActivities:
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
         """A run has ended: after PAUSE_AFTER_FAILURES failed engine runs of the process in a row, pause its
         schedules with a note (a person looks, then resumes them)."""
+        try:
+            return await self._close(inp)
+        finally:  # the run has ended: its pin goes
+            await asyncio.to_thread(factory_flow.unpin_run, Path(inp.ref.repo), inp.run_id)
+
+    async def _close(self, inp: FlowStepInput) -> FlowStepResult:
         run = runlog.get(inp.run_id)
         assert run is not None
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
@@ -264,7 +276,7 @@ class FlowActivities:
         failures = await asyncio.to_thread(runlog.failed_in_a_row, run.project, run.process)
         if failures < PAUSE_AFTER_FAILURES:
             return FlowStepResult(ok=True, message=f"{failures} failed in a row")
-        with merged(inp.ref) as project:
+        with merged(inp.ref, inp.run_id) as project:
             indexes = [i for pid, i, _ in factory_flow.scheduled(project.processes) if pid == inp.ref.process]
         paused = 0
         for i in indexes:
@@ -276,6 +288,24 @@ class FlowActivities:
                 if e.status != RPCStatusCode.NOT_FOUND:
                     raise
         return FlowStepResult(ok=True, message=f"{failures} failed in a row: paused {paused} schedule(s)")
+
+    @activity.defn(name="flow_fail")
+    async def flow_fail(self, inp: FlowStepInput) -> FlowStepResult:
+        """The workflow failed outside any step. The run must not stay open (the Desk would say Running for ever and refuse a
+        new run on the work): its open step and the run end `failed`, and the reason is kept where a person reads it."""
+        def go() -> None:
+            run = runlog.get(inp.run_id)
+            if run is None or run.ended:
+                return
+            if run.open_step is not None:
+                runlog.end(run.id, "failed")
+            activity.logger.warning("run %s failed outside a step: %s", run.id, inp.problem[:300])
+            runlog.finish(run.id, "failed")
+            report_current(inp.ref, inp.run_id)
+            factory_flow.unpin_run(Path(inp.ref.repo), inp.run_id)
+
+        await asyncio.to_thread(go)
+        return FlowStepResult(ok=True, message=inp.problem[:200])
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
@@ -298,7 +328,7 @@ class FlowActivities:
                                        roll_out)
 
         def go() -> dict[str, Any]:
-            with merged(inp.ref) as project:
+            with merged(inp.ref, inp.run_id) as project:
                 try:
                     done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act)
                     return done
@@ -336,7 +366,7 @@ class FlowActivities:
                 assert run is not None
             note = ""
             try:
-                with merged(inp.ref) as project:
+                with merged(inp.ref, inp.run_id) as project:
                     on = settings_mod.load().unattended  # its written views are an agent pass: only with the switch on
                     made = factory_brief.build(project, run, inp.step, write=on,
                                                unwritten="" if on else factory_brief.SPEND_OFF)
@@ -353,7 +383,7 @@ class FlowActivities:
     async def flow_answer(self, inp: FlowStepInput) -> FlowStepResult:
         def go() -> FlowStepResult:
             runlog.set_workflow(inp.run_id, activity.info().workflow_id)  # the run goes on in this workflow now
-            with merged(inp.ref) as project:
+            with merged(inp.ref, inp.run_id) as project:
                 try:
                     factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person, inp.note)
                 except factory_flow.FlowError as e:

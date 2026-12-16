@@ -61,8 +61,8 @@
       "instructions": "Write the report page for this task before the principal's approval: what is proposed (finding), plain words, the parts and how they connect, what is not known, the terms they may not know, how it is built, and the approval asked next as a decision with options and a recommendation. The subject is task-$FACTORY_SUBJECT.",
       "after": [
         {
-          "name": "the report holds its contract",
-          "run": "factory report check \"task-$FACTORY_SUBJECT\" > /dev/null"
+          "name": "the report is written and holds its contract",
+          "run": "factory report check --written \"task-$FACTORY_SUBJECT\" > /dev/null"
         }
       ]
     },
@@ -170,8 +170,8 @@
       "instructions": "Write the report page for this task before the principal's yes to the merge: what was built (finding), plain words, the parts, what is proven by the checks and reviews and what is not known, the terms, how it is built, and the merge as a decision with options and a recommendation. The subject is task-$FACTORY_SUBJECT.",
       "after": [
         {
-          "name": "the report holds its contract",
-          "run": "factory report check \"task-$FACTORY_SUBJECT\" > /dev/null"
+          "name": "the report is written and holds its contract",
+          "run": "factory report check --written \"task-$FACTORY_SUBJECT\" > /dev/null"
         }
       ]
     },

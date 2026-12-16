@@ -25,7 +25,7 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
-from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError
+from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import (
@@ -113,6 +113,20 @@ class FlowWorkflow:
                 if not prepared.ok:
                     return FlowResult(state="failed", run_id=self.run_id, summary=prepared.message)
         step_in = FlowStepInput(ref=ref, run_id=self.run_id)
+        try:
+            return await self._drive(inp, step_in)
+        except ActivityError as e:
+            if isinstance(e.cause, CancelledError):
+                raise  # the workflow was cancelled: that is its own end
+            # An activity failed outside a step's own result (a configuration the build cannot read, a repo that is gone): the
+            # run must not stay open, saying Running for ever and refusing the next run on the work. It ends failed, with why.
+            problem = str(e.cause or e)[:500]
+            await self._state("flow_fail", step_in.model_copy(update={"problem": problem}), FlowStepResult)
+            self.state = "failed"
+            return FlowResult(state="failed", run_id=self.run_id, summary=problem)
+
+    async def _drive(self, inp: FlowInput, step_in: FlowStepInput) -> FlowResult:
+        ref = inp.ref
         if inp.trigger == "answer" and inp.answer_step:
             await self._state("flow_answer", step_in.model_copy(update={
                 "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person, "note": inp.answer_note}), FlowStepResult)
