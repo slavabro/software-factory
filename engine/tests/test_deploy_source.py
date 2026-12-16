@@ -116,20 +116,19 @@ if __name__ == "__main__":
 
 
 class DeploySourcePartTest(unittest.TestCase):
-    """The Production page's part for the engine's own release: every setting in words from the one registry."""
+    """The Production page's part for where the engine's code comes from: every setting in words from the one registry."""
 
     def test_every_setting_is_shown_and_asked_for_from_its_registry_and_a_read_only_page_has_no_form(self):
         from engine.desk import pages
         from engine.factory import enginesource
-        page = pages.deploy_source_html(enginesource.Config(), True, "waiting since 2026-12-16 18:00 UTC: offline", "x")
+        page = pages.deploy_source_html(enginesource.Config(), "x")
         for st in enginesource.SETTINGS:
             self.assertIn(st.label, page)
             self.assertIn(f'name="{st.key}"', page)  # a field for each, so a new setting appears without a page change
             for option in st.options:
                 self.assertIn(option.label, page)
-        self.assertIn("waiting since", page)
         self.assertIn("factory fleet do deploy-source-set", page)  # from another machine too
-        quiet = pages.deploy_source_html(enginesource.Config(), False, "", "")
+        quiet = pages.deploy_source_html(enginesource.Config(), "")
         self.assertNotIn("Change…", quiet)  # read-only: no way to change it
-        self.assertNotIn('name="ci"', quiet)
+        self.assertNotIn('name="from"', quiet)
         self.assertIn("A deploy-only clone of origin", quiet)  # but it still says what it is

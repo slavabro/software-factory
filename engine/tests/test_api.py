@@ -125,18 +125,19 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
 
     def test_the_deploy_source_is_set_through_the_one_action_and_a_bad_value_changes_nothing(self):
         path = "/api/v1/engine/deploy-source"
-        status, _, out = self.call("POST", path + "/preview", self.read, {"ci": "none"})
-        self.assertEqual((status, "any merge" in out["data"]["deploy source"]["after"]), (200, True))
+        status, _, out = self.call("POST", path + "/preview", self.read, {"from": "checkout"})
+        self.assertEqual((status, "as it is" in out["data"]["deploy source"]["after"]), (200, True))
         self.assertFalse(install.DEPLOY_SOURCE.exists())  # a preview writes nothing
-        status, _, out = self.call("POST", path, self.act, {"ci": "none", "when": "behind"})
+        status, _, out = self.call("POST", path, self.act, {"from": "checkout", "path": "~/Dev/x"})
         self.assertEqual((status, out["data"]["action"], out["data"]["who"]), (200, "deploy-source-setting", "token:script"))
-        self.assertEqual((install.deploy_source_config().ci, install.deploy_source_config().when), ("none", "behind"))
-        status, _, out = self.call("POST", path, self.act, {"ci": "maybe"})
+        self.assertEqual((install.deploy_source_config().source, install.deploy_source_config().path),
+                         ("checkout", "~/Dev/x"))
+        status, _, out = self.call("POST", path, self.act, {"from": "ftp"})
         self.assertEqual(status, 400)
-        self.assertIn("one of gate, none", out["error"]["message"])
-        self.assertEqual(install.deploy_source_config().ci, "none")  # refused: nothing written
+        self.assertIn("one of origin, checkout", out["error"]["message"])
+        self.assertEqual(install.deploy_source_config().source, "checkout")  # refused: nothing written
         self.assertEqual(self.call("POST", path, self.act, {})[0], 400)  # asking for nothing is a mistake
-        self.call("POST", path, self.act, {"ci": "", "when": ""})  # empty: back to the defaults
+        self.call("POST", path, self.act, {"from": "", "path": ""})  # empty: back to the defaults
         self.assertFalse(install.DEPLOY_SOURCE.exists())
 
     def test_another_machine_manages_the_engines_deploy_source_through_the_api_alone(self):
@@ -150,15 +151,15 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         token = Path(tempfile.mkdtemp()) / "api.token"
         token.write_text(self.act + "\n")
         with mock.patch.object(agent, "API_TOKEN", token):
-            shown = agent.remote("do", "deploy-source-set", ["ci=none", "when=behind"], preview=True)
-            self.assertIn("any merge", shown["deploy source"]["after"])
+            shown = agent.remote("do", "deploy-source-set", ["from=checkout"], preview=True)
+            self.assertIn("as it is", shown["deploy source"]["after"])
             self.assertFalse(install.DEPLOY_SOURCE.exists())  # a preview writes nothing, from anywhere
-            done = agent.remote("do", "deploy-source-set", ["ci=none", "when=behind"])
+            done = agent.remote("do", "deploy-source-set", ["from=checkout"])
             self.assertEqual((done["action"], done["who"]), ("deploy-source-setting", "token:script"))
             with self.assertRaises(agent.AgentError) as caught:
-                agent.remote("do", "deploy-source-set", ["ci=maybe"])
-            self.assertIn("one of gate, none", str(caught.exception))
-        self.assertEqual((install.deploy_source_config().ci, install.deploy_source_config().when), ("none", "behind"))
+                agent.remote("do", "deploy-source-set", ["from=ftp"])
+            self.assertIn("one of origin, checkout", str(caught.exception))
+        self.assertEqual(install.deploy_source_config().source, "checkout")
 
     def test_only_get_and_post_and_a_retry_with_another_body_is_refused(self):
         status, headers, out = self.call("DELETE", "/api/v1/projects/remove", self.act)

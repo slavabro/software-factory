@@ -75,7 +75,7 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
         print(run_line(run))
     if not snap.settings.unattended:
         print(f"spend switch: {status.text('paused', 'Off')} — no flow starts an agent session (factory engine spend on)")
-    print(f"auto-deploy: {'on' if install.auto_deploy_on() else 'off'} (factory engine auto-deploy on|off)")
+    print("what ships, and when: the factory's release gate on the Production page (auto or ask), like every product")
     print(desk_line(settings))
     return 0
 
@@ -177,17 +177,6 @@ async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespa
     return 0
 
 
-def cmd_auto_deploy(settings: EngineSettings, a: argparse.Namespace) -> int:
-    change = ops.set_auto_deploy(settings, a.state == "on")
-    was = "" if change.before != change.after else " (it already was)"
-    if a.state == "on":
-        print(f"auto-deploy on{was}: the engine deploys the newest merge that passed CI from its own clone of origin "
-              "(where from and when: factory engine deploy-source; never twice within an hour)")
-    else:
-        print(f"auto-deploy off{was}: a repo ahead of the engine is shown on the Desk with a Deploy button")
-    return 0
-
-
 def cmd_deploy_source(settings: EngineSettings, a: argparse.Namespace) -> int:
     """Show where the engine's code comes from and when it ships by itself, or set keys of deploy-source.toml."""
     if a.set:
@@ -206,7 +195,7 @@ def cmd_deploy_source(settings: EngineSettings, a: argparse.Namespace) -> int:
         raise ops.OpError(str(e)) from None
     print(f"deploy source: {cfg.words()}")
     print(f"file: {install.home_form(install.DEPLOY_SOURCE)}" + ("" if install.DEPLOY_SOURCE.is_file() else " (absent: the defaults)"))
-    print(f"auto-deploy: {'on' if install.auto_deploy_on() else 'off'} (factory engine auto-deploy on|off)")
+    print("what ships, and when: the factory's release gate on the Production page (auto or ask), like every product")
     print("keys: " + " · ".join(st.key + (" = " + "|".join(o.value for o in st.options) if st.options else "")
                                 for st in install.enginesource.SETTINGS) + "  (factory engine deploy-source set KEY=VALUE …; "
           "an empty value is the default)")
@@ -447,8 +436,6 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--recent", type=int, default=10)
     sp = sub.add_parser("spend", help="the spend switch: off stops new agent sessions, a running one finishes")
     sp.add_argument("state", choices=["on", "off"])
-    ad = sub.add_parser("auto-deploy", help="on: the engine deploys itself when a repo is merged ahead of it")
-    ad.add_argument("state", choices=["on", "off"])
     ds = sub.add_parser("deploy-source", help="where the engine's code comes from, and when it ships by itself")
     ds.add_argument("set", nargs="*", metavar="set KEY=VALUE", help="`set` then the keys to change; none: show it")
     dk = sub.add_parser("desk", help="print the link that signs a browser in to the Factory Desk")
@@ -551,8 +538,6 @@ async def run(argv: list[str]) -> int:
         return 0
     settings = settings_mod.load()
     try:
-        if a.command == "auto-deploy":  # a file change too
-            return cmd_auto_deploy(settings, a)
         if a.command == "deploy-source":  # a file change too
             if a.set and a.set[0] == "set":
                 a.set = a.set[1:]

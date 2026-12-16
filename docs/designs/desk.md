@@ -244,7 +244,7 @@ onto them, so the desk and the CLI share one owner per action:
   source is the engine's own deploy-only clone of origin, fetched by the engine's upkeep (engine.md §6, "The deploy
   source"), so it shows the newest merged code without anyone pulling. When they differ, it offers **Deploy**. The
   desk never pulls or switches branches in a checkout of the principal's: with `from = "checkout"` that checkout is
-  deployed exactly as the CLI would.
+  deployed exactly as the CLI would. The release itself (which merge, when) is the Production page's, like any product's.
 - Deploy runs `<tree at the commit>/home/bin/factory engine upgrade` (the clone, put at the commit) as a detached process (its own session, stdin closed) with
   its output in `state/deploys/<time>.log`, then redirects to a page that shows that log by its ID (the UTC start
   time), never a path. Because the upgrade restarts the desk itself, the upgrade must not be the desk's child. It

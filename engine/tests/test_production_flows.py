@@ -18,7 +18,7 @@ from engine.activities import flows as flow_acts
 from engine.factory import deploy_model, runlog
 from engine.models import EmitResult, FlowRef, FlowStepInput
 from engine.readings import Reading, Readings
-from tests.repo_fixture import git
+from tests.repo_fixture import git, read_only_record
 from tests.test_actions import PROJECT, Base, Engine
 from tests.test_production import Record
 
@@ -89,8 +89,8 @@ class EnvironmentFlowsTest(WithRecord):
         self.assertEqual(self.flows(settings)["Restart"].last_result, "failed")
 
     def test_a_record_that_cant_do_what_an_action_needs_refuses_it_in_words(self):
-        found = self.flows(self.settings(record="factory-engine"))
-        self.assertEqual(found["Deploy"].refused, "its deploy record (factory-engine) can't take a deploy request")
+        found = self.flows(self.settings(record=read_only_record(self)))
+        self.assertEqual(found["Deploy"].refused, "its deploy record (read-only) can't take a deploy request")
 
     def test_a_read_that_fails_is_unknown_with_why_never_a_failed_page(self):
         settings = self.settings()

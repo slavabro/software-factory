@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import tempfile
+import unittest
 from pathlib import Path
 
 
@@ -45,3 +46,22 @@ def make_repo(agent_script: str, extra_toml: str = "",
     git("push", "-q", "origin", "main", cwd=repo)
     os.environ["FACTORY_ENGINE_STATE"] = str(state)
     return repo, state, tmp
+
+
+def read_only_record(case: unittest.TestCase) -> str:
+    """Register a deploy record named `read-only` for this test: it takes no request and has no pause. The engine's own
+    record takes requests since D-49, so it is no longer the example of one that does not."""
+    from dataclasses import dataclass
+    from unittest import mock
+
+    from engine.factory import deploy_records
+
+    @dataclass(frozen=True)
+    class ReadOnly(deploy_records.EngineBuilds):
+        name: str = "read-only"
+        can: frozenset[str] = frozenset()
+
+    patch = mock.patch.dict(deploy_records.RECORDS, {"read-only": ReadOnly()})
+    patch.start()
+    case.addCleanup(patch.stop)
+    return "read-only"

@@ -21,7 +21,7 @@ from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import cli, ops, schedules, settings as settings_mod
 from engine.desk import overview, pages
-from engine.factory import enginesource, install, runlog
+from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests import STATE
@@ -41,8 +41,7 @@ class Isolated:
                                     (install, "BUILDS", base / "builds"), (install, "CURRENT", base / "current"),
                                     (install, "DESK_TOKEN", base / "desk.token"), (install, "SOURCE", base / "source"),
                                     (install, "DEPLOY_SOURCE", base / "deploy-source.toml"),
-                                    (install, "DEPLOY_CLONE", base / "deploy-clone"),
-                                    (install, "AUTO_DEPLOY", base / "auto-deploy")):
+                                    (install, "DEPLOY_CLONE", base / "deploy-clone")):
             patch = mock.patch.object(target, name, value)
             patch.start()
             case.addCleanup(patch.stop)
@@ -239,143 +238,16 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertEqual(repo.problem.kind, "engine behind")
         self.assertEqual([s.schedule_id for s in snap.schedules], [SID])  # its schedules stay as they were
 
-    # ---- the engine deploys itself (ops.auto_deploy): the opt-in, the trigger, and every reason it holds ----------
-
-    def auto(self, *, opted=True, behind=False, pick=None, unfit="", plan=None, refresh=None, deploys=(), cfg=None):
-        """Run one pass with the world faked at its edges: the opt-in, the repos, the deploy source, the deploys so far.
-        Returns (result, what start_deploy was asked, how often the source was refreshed)."""
-        wanted = schedules.Wanted()
-        if behind:
-            wanted.unreadable["/r"] = ("local/demo", schedules.behind("a key it predates"))
-        calls = {"started": [], "refreshed": 0}
-
-        class Source:
-            root = Path("/nowhere")
-
-            def refresh(self_):
-                calls["refreshed"] += 1
-                if refresh:
-                    raise refresh
-
-            def unfit(self_):
-                return unfit
-
-        plan = plan if plan is not None else ops.DeployPlan("~/clone", "h2", "main", "b1", "h1", None)
-
-        def start(settings, who="desk", commit=None):
-            calls["started"].append(commit)
-            return ops.DeployRun("d1", "", "running", None, {})
-        with mock.patch.object(install, "auto_deploy_on", lambda: opted), \
-                mock.patch.object(schedules, "desired", lambda s: wanted), \
-                mock.patch.object(install, "deploy_source_config", lambda: cfg or enginesource.Config()), \
-                mock.patch.object(install, "deploy_source", lambda c=None: Source()), \
-                mock.patch.object(ops, "deploy_plan", lambda s: plan), \
-                mock.patch.object(enginesource, "newest", lambda *a, **k: pick or enginesource.Pick()), \
-                mock.patch.object(ops, "recent_deploys", lambda s, limit=5: list(deploys)), \
-                mock.patch.object(ops, "start_deploy", start):
-            return ops.auto_deploy(self.settings), calls["started"], calls["refreshed"]
-
-    def later(self):
-        """An hour on: the pause after a deploy it started is over (the log it is read from is the clock here)."""
-        (self.settings.state / ops.ACTIONS_LOG).unlink(missing_ok=True)
-
-    def said(self):
-        return [c.after for c in ops.read_actions(self.settings) if c.action == "auto-deploy"]
-
-    async def test_a_newer_shippable_merge_is_deployed_by_itself_though_the_engine_can_read_every_repo(self):
-        # The reported case: a merge changes the engine's code, nothing makes a repo unreadable, and still it must ship.
-        result, started, refreshed = self.auto(pick=enginesource.Pick("c" * 40))
-        self.assertEqual((result.started, started, refreshed), ("d1", ["c" * 40], 1))
-        self.assertEqual(self.said(), [{"started": "d1", "commit": "c" * 40}])
-
-    async def test_it_is_off_until_opted_in_and_then_silent_while_there_is_nothing_to_ship(self):
-        self.assertEqual(self.auto(opted=False, pick=enginesource.Pick("c" * 40))[1:], ([], 0))  # never touched
-        result, started, _ = self.auto()
-        self.assertEqual((result, started, self.said()), (ops.AutoDeployResult(), [], []))  # healthy: no word, no log
-
-    async def test_when_behind_a_newer_merge_alone_does_not_deploy_but_a_repo_ahead_does(self):
-        only_behind, newer = enginesource.Config(when="behind"), enginesource.Pick("c" * 40)
-        self.assertEqual(self.auto(cfg=only_behind, pick=newer)[1], [])  # a newer merge, no repo needs it: not asked
-        self.assertEqual(self.auto(cfg=only_behind, pick=newer, behind=True)[1], ["c" * 40])
-
-    async def test_a_repo_ahead_with_nothing_shippable_is_held_with_a_reason_said_once(self):
-        first = self.auto(behind=True)[0]
-        self.assertIn("no merge that may ship", first.held)
-        self.auto(behind=True)
-        self.assertEqual(len(self.said()), 1)  # said once, not every pass
-
-    async def test_a_deploy_that_runs_now_is_waited_for_and_the_source_is_not_touched(self):
-        busy = ops.DeployPlan("~/clone", "h2", "main", "b1", "h1", "a deploy")
-        result, started, refreshed = self.auto(pick=enginesource.Pick("c" * 40), plan=busy)
-        self.assertEqual((started, refreshed), ([], 0))  # the clone's tree is never moved under a running deploy
-        self.assertIn("is running", result.held)
-
-    async def test_a_source_that_cannot_be_reached_is_held_said_once_and_ships_nothing(self):
-        down = enginesource.SourceError("fetching git@example.com:o/r.git failed: offline")
-        for _ in range(3):
-            result, started, _ = self.auto(pick=enginesource.Pick("c" * 40), refresh=down)
-        self.assertEqual((started, "offline" in result.held, len(self.said())), ([], True, 1))
-
-    async def test_a_notable_finding_is_held_but_a_quiet_one_is_not(self):
-        rewritten = enginesource.Pick(why="the running build was made from abc, which main does not contain: deploy once by hand", notable=True)
-        self.assertIn("deploy once by hand", self.auto(pick=rewritten)[0].held)
-        self.assertEqual(self.auto(pick=enginesource.Pick(why="none of the last 15 merges has passed CI yet"))[0],
-                         ops.AutoDeployResult())  # CI still running is normal, said to no one
-
-    async def test_a_commit_that_deployed_before_is_never_started_again_by_itself(self):
-        # A person who rolled back stays rolled back: the next merge ships, this one is not redeployed in 5 minutes.
-        done = ops.DeployRun("d0", "", "done", 0, {"head": "c" * 40})
-        result, started, _ = self.auto(pick=enginesource.Pick("c" * 40), deploys=[done])
-        self.assertEqual((started, "deployed before" in result.held), ([], True))
-
-    async def test_a_commit_whose_deploy_keeps_failing_is_left_to_a_person_after_three_tries(self):
-        failed = [ops.DeployRun(f"d{i}", "", "failed", 1, {"head": "c" * 40}) for i in range(ops.AUTO_DEPLOY_ATTEMPTS)]
-        result, started, _ = self.auto(pick=enginesource.Pick("c" * 40), deploys=failed[:-1])
-        self.assertEqual(started, ["c" * 40])  # fewer than three: tried again (a transient failure heals)
-        self.later()
-        result, started, _ = self.auto(pick=enginesource.Pick("c" * 40), deploys=failed)
-        self.assertEqual((started, "failed 3 times" in result.held), ([], True))
-        self.later()
-        other, started, _ = self.auto(pick=enginesource.Pick("d" * 40), deploys=failed)
-        self.assertEqual(started, ["d" * 40])  # the next merge ships
-
-    async def test_a_deploy_it_started_within_the_hour_that_did_not_cure_it_is_not_followed_by_another(self):
-        self.auto(behind=True, pick=enginesource.Pick("c" * 40))
-        again = self.auto(behind=True, pick=enginesource.Pick("d" * 40))[0]
-        self.assertIn("did not cure", again.held)
-
-    async def test_a_persons_own_checkout_is_not_a_release_unless_a_repo_needs_it(self):
-        topic = "the source checkout is on topic, not main"
-        self.assertEqual(self.auto(pick=enginesource.Pick("c" * 40), unfit=topic)[0], ops.AutoDeployResult())
-        held = self.auto(behind=True, pick=enginesource.Pick("c" * 40), unfit=topic)[0]
-        self.assertIn("is on topic", held.held)
-
-    async def test_what_it_last_said_is_one_line_for_the_desk(self):
-        self.assertEqual(ops.auto_deploy_says(self.settings), "")
-        self.auto(pick=enginesource.Pick("c" * 40))
-        self.assertIn("last deployed by itself", ops.auto_deploy_says(self.settings))
-        self.auto(behind=True)
-        self.assertIn("waiting since", ops.auto_deploy_says(self.settings))
-
     async def test_the_deploy_source_is_one_action_for_every_face(self):
         with mock.patch.object(install, "DEPLOY_SOURCE", Path(tempfile.mkdtemp()) / "deploy-source.toml"):
-            change = ops.set_deploy_source(self.settings, {"ci": "none"}, who="desk")
+            change = ops.set_deploy_source(self.settings, {"from": "checkout"}, who="desk")
             self.assertEqual((change.who, change.action), ("desk", "deploy-source-setting"))
-            self.assertEqual(install.deploy_source_config().ci, "none")
+            self.assertEqual(install.deploy_source_config().source, "checkout")
             with self.assertRaises(ops.OpError):
-                ops.set_deploy_source(self.settings, {"ci": "maybe"})
-            self.assertEqual(install.deploy_source_config().ci, "none")  # a refused change writes nothing
-            ops.set_deploy_source(self.settings, {"ci": "gate"})
+                ops.set_deploy_source(self.settings, {"from": "ftp"})
+            self.assertEqual(install.deploy_source_config().source, "checkout")  # a refused change writes nothing
+            ops.set_deploy_source(self.settings, {"from": "origin"})
             self.assertFalse(install.DEPLOY_SOURCE.exists())  # back to the defaults: no file
-
-    async def test_the_opt_in_is_one_action_for_every_face(self):
-        with mock.patch.object(install, "AUTO_DEPLOY", Path(tempfile.mkdtemp()) / "auto-deploy"):
-            self.assertFalse(install.auto_deploy_on())
-            change = ops.set_auto_deploy(self.settings, True, who="desk")
-            self.assertEqual((change.who, change.action, change.before, change.after), ("desk", "auto-deploy-setting", False, True))
-            self.assertTrue(install.auto_deploy_on())
-            ops.set_auto_deploy(self.settings, False)
-            self.assertFalse(install.auto_deploy_on())
 
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)

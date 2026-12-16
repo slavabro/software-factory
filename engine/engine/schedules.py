@@ -40,7 +40,7 @@ from temporalio.client import (
     ScheduleUpdateInput,
 )
 from temporalio.api.common.v1 import Payload
-from temporalio.service import RPCError
+from temporalio.service import RPCError, RPCStatusCode
 
 from engine.factory import config, deploy_records, events, flow, identity, install, targets
 from engine.models import FlowInput, FlowRef
@@ -332,18 +332,23 @@ async def ensure_test_server_sweep(client: Client) -> str:
                               f"leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min", "")
 
 
-AUTO_DEPLOY_SCHEDULE = "upkeep/auto-deploy"
-AUTO_DEPLOY_EVERY = timedelta(minutes=5)
+# Machine schedules that no longer exist: removed wherever an older engine left them (the engine's release is now a
+# rollout of delivery control, like any product's: docs/designs/engine.md §6), so none keeps starting a workflow this
+# build no longer has.
+REMOVED_SCHEDULES = ("upkeep/auto-deploy",)
+MACHINE_SCHEDULES = (SWEEP_SCHEDULE,)  # the machine's own upkeep: no project's flows
 
 
-async def ensure_auto_deploy(client: Client) -> str:
-    """The engine's own deploy checked every 5 minutes (engine/workflows/upkeep.py); always there, and it does nothing
-    unless the machine opted in (`factory engine auto-deploy on`). It starts no agent session."""
-    return await ensure_every(client, AUTO_DEPLOY_SCHEDULE, "AutoDeploy", AUTO_DEPLOY_EVERY, True,
-                              "the engine deploys itself when a repo is ahead of it (when opted in), checked every 5 min", "")
-
-
-MACHINE_SCHEDULES = (SWEEP_SCHEDULE, AUTO_DEPLOY_SCHEDULE)  # the machine's own upkeep: no project's flows
+async def remove_old_schedules(client: Client) -> list[str]:
+    said = []
+    for sid in REMOVED_SCHEDULES:
+        try:
+            await client.get_schedule_handle(sid).delete()
+            said.append(f"deleted {sid} (the engine's release is a rollout of delivery control now)")
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:
+                raise
+    return said
 
 
 UNKNOWN = "?"  # a schedule whose checkout couldn't be read: never deleted for it
@@ -412,6 +417,5 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
         report.append(made)
     if made := await ensure_test_server_sweep(client):
         report.append(made)
-    if made := await ensure_auto_deploy(client):
-        report.append(made)
+    report += await remove_old_schedules(client)
     return report

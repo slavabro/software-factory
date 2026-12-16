@@ -37,7 +37,7 @@ class EngineInstallTest(unittest.TestCase):
             "CONFIG_DIR": self.tmp / "config", "SHARE": self.tmp / "share", "BUILDS": self.tmp / "share" / "builds",
             "CURRENT": self.tmp / "share" / "current", "ENV_FILE": self.tmp / "config" / "engine.env",
             "SETTINGS": self.tmp / "config" / "engine.toml", "DEPLOY_LOCK": self.tmp / "share" / "deploy.lock",
-            "SOURCE": self.tmp / "share" / "source", "AUTO_DEPLOY": self.tmp / "share" / "auto-deploy", "DEPLOY_SOURCE": self.tmp / "share" / "deploy-source.toml", "DEPLOY_CLONE": self.tmp / "share" / "deploy-clone", "DESK_TOKEN": self.tmp / "config" / "desk.token",
+            "SOURCE": self.tmp / "share" / "source", "DEPLOY_SOURCE": self.tmp / "share" / "deploy-source.toml", "DEPLOY_CLONE": self.tmp / "share" / "deploy-clone", "DESK_TOKEN": self.tmp / "config" / "desk.token",
         }
         real_run = engine._run
 
@@ -662,15 +662,6 @@ class EngineInstallTest(unittest.TestCase):
         with mock.patch.object(engine.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
             self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
 
-    def test_the_auto_deploy_opt_in_is_a_file_beside_the_builds_not_a_key(self):
-        self.assertFalse(engine.auto_deploy_on())
-        self.assertEqual(engine.set_auto_deploy(True), (False, True))
-        self.assertTrue(engine.auto_deploy_on())
-        self.assertEqual(engine.set_auto_deploy(True), (True, True))
-        self.assertEqual(engine.set_auto_deploy(False), (True, False))
-        self.assertFalse(engine.auto_deploy_on())
-        self.assertFalse(engine.SETTINGS.exists())  # engine.toml never learned a key an older build would refuse
-
     def test_the_build_id_of_a_commit_is_what_deploying_it_would_make(self):
         repo = self.checkout()
         head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -687,14 +678,14 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_the_deploy_source_is_one_file_beside_the_builds_and_defaults_to_a_clone_of_origin(self):
         self.assertEqual(engine.deploy_source_config().source, "origin")
-        before, after = engine.set_deploy_source({"ci": "none"})
-        self.assertEqual((before.ci, after.ci), ("gate", "none"))
-        self.assertEqual(engine.DEPLOY_SOURCE.read_text(), 'ci = "none"\n')
+        before, after = engine.set_deploy_source({"from": "checkout"})
+        self.assertEqual((before.source, after.source), ("origin", "checkout"))
+        self.assertEqual(engine.DEPLOY_SOURCE.read_text(), 'from = "checkout"\n')
         self.assertFalse(engine.SETTINGS.exists())  # engine.toml never learned a key an older build would refuse
         with self.assertRaises(engine.enginesource.SourceError):
             engine.set_deploy_source({"from": "ftp"})
-        self.assertEqual(engine.DEPLOY_SOURCE.read_text(), 'ci = "none"\n')  # a refused change writes nothing
-        engine.set_deploy_source({"ci": "gate"})
+        self.assertEqual(engine.DEPLOY_SOURCE.read_text(), 'from = "checkout"\n')  # a refused change writes nothing
+        engine.set_deploy_source({"from": "origin"})
         self.assertFalse(engine.DEPLOY_SOURCE.exists())
 
     def test_the_default_source_clones_the_origin_of_the_checkout_the_engine_came_from(self):

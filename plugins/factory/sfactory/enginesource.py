@@ -1,22 +1,16 @@
-"""Where the engine's code comes from, and which of its commits ships (docs/designs/engine.md §6, "The deploy source").
+"""Where the code a deploy of the engine is built from comes from (docs/designs/engine.md §6, "The deploy source").
 
-The engine is a product like any other (D-35), so it ships the way every product does (docs/designs/deployments.md §4):
-the newest merge to the default branch whose CI gate passed, from a deploy-only clone nobody edits (a product's
-production box deploys from one too: docs/deployment guides of each project). What the person is working on in their
-own checkout never decides what the engine runs, and a merge goes live without anyone pulling it.
+Which commit ships is not decided here: the engine is a product like any other (D-35, D-48), so delivery control
+decides it with the product's own gate (docs/designs/deployments.md §4), and the engine's deploy record asks for it
+(deploy/records.py, enginedeploy.py). This module is only where that commit is built *from*: by default a deploy-only
+clone of origin that nobody edits, the way a product's production box deploys from one, so what the person has checked
+out, edited or committed while working never decides what the engine runs and a merge goes live without anyone pulling
+it.
 
-One machine-wide file beside the builds (`deploy-source.toml`, `engine.DEPLOY_SOURCE`; not a key of engine.toml, which an
-older build still draining would refuse). It names no project: the engine serves every repo it is given, so what it
-runs is one machine setting. Absent: every default.
-
-    from = "origin"      # where the code comes from: origin · checkout
-    url = ""             # origin: what to clone; "" = the `origin` remote of the checkout the engine was installed from
-    branch = ""          # the branch that ships; "" = the repo's default branch
-    path = ""            # the folder: origin: the deploy-only clone, "" = <share>/deploy-clone · checkout: the checkout
-                         # to deploy, "" = the one the engine was last deployed from
-    ci = "gate"          # which merges may ship: gate = CI's gate passed on it · none = any
-    when = "release"     # what deploys it by itself: release = a newer build of a shippable merge · behind = only when
-                         # a repo is merged ahead of the engine (the engine cannot read it)
+One machine-wide file beside the builds (`deploy-source.toml`, `engine.DEPLOY_SOURCE`; not a key of engine.toml, which
+an older build still draining would refuse). It names no project: the engine serves every repo it is given, so where its
+code comes from is one machine setting. Absent: every default. Each setting is declared once in `SETTINGS`, with its
+words, and the file, the CLI, the API and the Desk's form all take it from there.
 
 A new way to get the code is one more class in `SOURCES`; the contract every one keeps is `tests/test_enginesource.py`.
 Standard library only (the engine's workers and the CLI both load it).
@@ -28,7 +22,7 @@ import subprocess
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Protocol
 
 
 
@@ -63,24 +57,12 @@ SETTINGS = (
                "deployed from) is deployed as it stands, and only while it is the default branch's merged code")),
         "origin"),
     Setting("url", "url", "Clone from", "What to clone; empty: the origin of the checkout the engine was installed from"),
-    Setting("branch", "branch", "Branch", "The branch that ships; empty: the repo's default branch"),
     Setting("path", "path", "Folder", "The clone's folder, or the checkout to deploy; empty: "
             "<share>/deploy-clone, or the checkout the engine was last deployed from"),
-    Setting("ci", "ci", "Which merges ship", "Does CI decide what ships?", (
-        Option("gate", "Merges that passed CI", "only a merge whose CI gate passed ships, as for every product"),
-        Option("none", "Any merge", "the branch's newest commit ships whatever CI says")), "gate"),
-    Setting("when", "when", "What deploys it by itself", "When does the engine deploy by itself?", (
-        Option("release", "A newer shippable build", "a commit that passed and is a different build from the running "
-               "one deploys (a merge that changes no worker file deploys nothing)"),
-        Option("behind", "Only a repo ahead of the engine", "it deploys only when a repo is merged ahead of the "
-               "engine, so the engine can't read it")), "release"),
 )
 FROM = tuple(o.value for o in SETTINGS[0].options)
-CI = tuple(o.value for o in SETTINGS[4].options)
-WHEN = tuple(o.value for o in SETTINGS[5].options)
 FETCH_TIMEOUT = 60  # seconds a fetch may take: the desk's button waits on it
 CLONE_TIMEOUT = 240  # the first clone: inside the upkeep activity's five minutes, so a kill never lands mid-clone
-LOOK_BACK = 15  # merges looked at for the newest that passed CI
 
 
 class SourceError(Exception):
@@ -93,19 +75,13 @@ class Config:
 
     source: str = "origin"  # the file's `from`
     url: str = ""
-    branch: str = ""
     path: str = ""
-    ci: str = "gate"
-    when: str = "release"
 
     def words(self) -> str:
         """One line for a page or the CLI."""
-        where = "a deploy-only clone of " + (self.url or "the install's origin") if self.source == "origin" else \
-            "the checkout the engine was installed from"
-        ci = "merges that passed CI" if self.ci == "gate" else "any merge"
-        when = "deploys when a newer build is shippable" if self.when == "release" else \
-            "deploys only when a repo is ahead of the engine"
-        return f"{where}, {self.branch or 'default branch'}: {ci}; {when}"
+        if self.source == "origin":
+            return "a deploy-only clone of " + (self.url or "the install's origin")
+        return "the checkout " + (self.path or "the engine was installed from") + ", as it is"
 
 
 def parse(text: str) -> Config:
@@ -200,7 +176,6 @@ class OriginClone:
 
     root: Path
     url: str
-    wanted_branch: str = ""
 
     @classmethod
     def build(cls, cfg: Config, installed: Path, clone: Path) -> "OriginClone":
@@ -211,7 +186,7 @@ class OriginClone:
         if not url:
             raise SourceError("no origin to clone: set `url` in deploy-source.toml "
                               "(`factory engine deploy-source set url=…`)")
-        return cls(Path(cfg.path).expanduser() if cfg.path else clone, url, cfg.branch)
+        return cls(Path(cfg.path).expanduser() if cfg.path else clone, url)
 
     def _prepare(self) -> None:
         if (self.root / ".git").exists():
@@ -241,7 +216,7 @@ class OriginClone:
         part.rename(self.root)
 
     def branch(self) -> str:
-        return self.wanted_branch or (default_branch(self.root) if self.root.exists() else "main")
+        return default_branch(self.root) if self.root.exists() else "main"
 
     def refresh(self) -> None:
         self._prepare()
@@ -321,61 +296,3 @@ def make(cfg: Config, installed: Path, clone: Path) -> Source:
     """The source `cfg` names. `installed` is the checkout the engine was last deployed from, `clone` the folder a
     deploy-only clone defaults to; SourceError (saying what to set) when it can't be made."""
     return SOURCES[cfg.source].build(cfg, installed, clone)
-
-
-@dataclass(frozen=True)
-class Pick:
-    """What `newest` found: the commit to ship, or none. `why` is said when `notable` (something a person should know:
-    unreadable CI, a rewritten history); a quiet none (up to date, CI still running) says nothing."""
-
-    commit: str | None = None
-    why: str = ""
-    notable: bool = False
-
-
-def newest(source: Source, cfg: Config, running: str | None, running_build: str | None,
-           build_of: Callable[[Path, str], str], releases: Callable[..., list] | None = None,
-           gate: Callable[[Path], str] | None = None) -> Pick:
-    """The newest commit that may ship, never one older than what runs, and only when it is a different build (a merge
-    that changes no file the worker runs deploys nothing).
-
-    `build_of(root, commit)` is the Build ID of a commit (engine.commit_build_id); `releases` and `gate` are
-    deploy/releases.merges and the repo's `[ci] gate`, passed in so this stays free of the network in tests."""
-    head = source.head()
-    if head is None:
-        return Pick(why="git can't read the deploy source's branch", notable=True)
-    if head == running:
-        return Pick()  # already what runs: nothing is asked of GitHub
-    commit = head
-    if cfg.ci == "gate" and cfg.source == "origin":
-        if releases is None or gate is None:
-            return Pick(why="CI's verdict can't be read", notable=True)
-        try:
-            listed = releases(source.root, source.branch(), gate(source.root), LOOK_BACK)
-        except Exception as e:  # noqa: BLE001 — GitHub unreachable or `gh` missing: held, said, tried next time
-            return Pick(why=f"CI's verdict can't be read: {str(e)[:200]}", notable=True)
-        passed = [r.version for r in listed if r.ci == "passed"]
-        if not passed:
-            return Pick(why=f"none of the last {len(listed)} merges has passed CI yet")
-        commit = passed[0]
-    if commit == running:
-        return Pick()
-    if running:
-        if git(source.root, "merge-base", "--is-ancestor", running, commit, timeout=10).returncode == 0:
-            pass  # a descendant: the normal case
-        elif git(source.root, "merge-base", "--is-ancestor", commit, running, timeout=10).returncode == 0:
-            return Pick()  # older than what runs: delivery never goes back, a person rolls back
-        elif git(source.root, "cat-file", "-e", f"{running}^{{commit}}", timeout=10).returncode:
-            return Pick(why=f"the running build's commit {running[:12]} is not in the deploy source (history was "
-                            "rewritten, or it came from another repo): deploy by hand to move on", notable=True)
-        else:
-            return Pick(why=f"the running build was made from {running[:12]}, which {source.branch()} does not contain (an "
-                            "unmerged branch, or a rewritten history): deploy once by hand (the Deploy button, or "
-                            f"`factory engine upgrade`) to move onto {source.branch()}; after that merges ship by themselves",
-                        notable=True)
-    try:
-        if running_build and build_of(source.root, commit) == running_build:
-            return Pick()
-    except (OSError, SourceError, subprocess.SubprocessError):
-        return Pick(why=f"the build of {commit[:12]} can't be worked out", notable=True)
-    return Pick(commit)
