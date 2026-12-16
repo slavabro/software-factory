@@ -232,13 +232,21 @@ async def guarded(start: Callable[[], Awaitable[WorkflowEnvironment]]) -> Workfl
     return env
 
 
+def _binaries() -> str:
+    from factory_runtime.testing import binaries  # here, so `python -m factory_runtime.testing.binaries` imports it once
+
+    return str(binaries.directory())
+
+
 async def local_env(**kwargs: Any) -> WorkflowEnvironment:
     """`WorkflowEnvironment.start_local(**kwargs)`, guarded; the shared data converter unless one is passed."""
     kwargs.setdefault("data_converter", data_converter())
+    kwargs.setdefault("download_dest_dir", _binaries())  # one folder per user: the SDK downloads only what is missing
     return await guarded(lambda: WorkflowEnvironment.start_local(**kwargs))
 
 
 async def time_skipping_env(**kwargs: Any) -> WorkflowEnvironment:
     """`WorkflowEnvironment.start_time_skipping(**kwargs)`, guarded; the shared data converter unless one is passed."""
     kwargs.setdefault("data_converter", data_converter())
+    kwargs.setdefault("download_dest_dir", _binaries())
     return await guarded(lambda: WorkflowEnvironment.start_time_skipping(**kwargs))

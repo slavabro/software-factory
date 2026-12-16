@@ -210,8 +210,31 @@ The fixtures of the stream format are recorded real streams (a refused command, 
   21; the 21st starts a real Temporal dev server and the box refuses its download (`temporal.download`): a host the
   repo's gate needs. Allowing it is a widening of the box and is left for the owner (below).
 
+## Part D (added at build): the Temporal test servers are fetched once, not by the test
+
+Proving part A in the real box showed the next block: a test that starts a real Temporal server downloads its executable,
+and the box has its own temp folder (so the SDK's default cache never hits) and no route to the download host. The
+research (the SDK's source; Temporal's testing guide says nothing on provisioning) gave:
+
+- The SDK has `download_dest_dir` (where it caches and looks first) and `*_existing_path`; with a stable folder it
+  downloads only what is missing. The default is the temp folder, which is not stable: every user, session and box has its own.
+- The time-skipping server is the legacy Java one ("no longer getting new features"); the SDK's `start_time_skipping_v2` is
+  experimental and runs on the one dev server. Moving the tests to it would need one binary instead of two, is a separate
+  task (#307) and is not in this change.
+- So: `runtime/factory_runtime/testing/binaries.py` keeps both executables in one folder per user
+  (`$XDG_CACHE_HOME/factory-runtime/temporal`), `servers.local_env` and `time_skipping_env` give the SDK that folder, `provision`
+  fetches what is missing (nothing, not even a server start, when both are there) and prunes other SDK versions, and `check` is a
+  `must_run` probe: both are there and run from where the test runs. The project's `[worktree] setup` runs `provision` outside
+  the box, which has the network; the box only reads and runs. Outside a box a missing executable still downloads on first use.
+
+Proof in the real box (this repo's own generated settings, no host or folder added): `binaries check` exits 0 (the executables
+run there), and the runtime suite's 118 errors that remain are all the one write below.
+
 ## Open Questions (after the build)
 
-- [ ] Allow `temporal.download` under `[agent.sandbox] extra_domains` for this repo? It is where the Temporal SDK fetches its
-  dev server executable (into `$TMPDIR`). Without it the engine suite's server tests cannot run in the box, whatever else
-  is fixed. Recommended: yes, one host, the same reason `local_binding` was opened for these suites.
+- [ ] The test servers keep a record of each server per user (`~/.local/state/factory-runtime/test-servers`, pid and start time,
+  so a sweep from outside can stop leftovers). The box cannot write there: all 118 remaining errors in the runtime suite in the box
+  are that one write. Two ways, neither made without the owner: (A) add that one folder to `[agent.sandbox] write` (a folder of
+  pid records; a record can only make the sweep stop an SDK test-server binary of this user whose run is gone); (B) point
+  `XDG_STATE_HOME` at the run's own folder for agent runs (no widening; the records are then per run, and a leftover is still
+  swept by the unrecorded-orphan rule). Recommended: A, the smaller and clearer change.
