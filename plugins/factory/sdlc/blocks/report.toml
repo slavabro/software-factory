@@ -1,0 +1,8 @@
+kind = "agent"
+name = "Write the report"
+does = "Writes what the principal reads about the work: the finding, a few plain words, how it works, what is not known and the decision this step's next question asks, into the work's report page (the Desk's Report page). The engine fills the facts itself."
+skill = "report"
+runs_in = ["engine", "session"]
+[defaults]
+model = "sonnet"
+budget_minutes = 15
