@@ -1,0 +1,3 @@
+kind = "agent"
+skill = "compact-design"
+runs_in = ["engine", "session"]

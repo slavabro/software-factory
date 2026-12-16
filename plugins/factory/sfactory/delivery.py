@@ -59,6 +59,26 @@ def _branch(cfg: Config, branch: str) -> str:
 
 # ---- the run's record ---------------------------------------------------------------------------------------------
 
+KEPT_SHOWN = 6  # kept files named per step in the record: a step that kept a folder's worth is said so, not listed
+BODY_LIMIT = 60_000  # a forge refuses a PR body past its limit (GitHub: 65,536 characters); leave room for its own wrapping
+
+
+def fit_body(record: str, extra: str, limit: int = BODY_LIMIT) -> str:
+    """The PR body: the run's record, then `extra` (the review block a merge bar may require). `extra` is kept whole when it fits
+    and the record gives way first, cut at a line with a word saying so; an `extra` that alone is too long is cut last."""
+    extra = extra.strip()
+    tail = ("\n\n" + extra) if extra else ""
+    if len(record) + len(tail) + 1 <= limit:
+        return record.rstrip() + tail + "\n"
+    note = "\n\n_(the run's record is longer than a pull request body may be: the Desk's run page has all of it)_"
+    room = limit - len(tail) - len(note) - 1
+    if room < 2_000:  # the review block alone fills it: keep its start, say so, and give the record no room
+        keep = extra[: limit - len(note) - 200].rsplit("\n", 1)[0]
+        return keep + "\n\n_(cut: the review block is longer than a pull request body may be)_" + note + "\n"
+    cut = record[:room].rsplit("\n", 1)[0]
+    return cut + note + tail + "\n"
+
+
 def record_body(run: runlog.Run) -> str:
     """What the run did, for a reviewer: each step's result and what it left, then every changed file by kind."""
     by_seq = {o["seq"]: o for o in runlog.outputs(run.id)}
@@ -73,7 +93,8 @@ def record_body(run: runlog.Run) -> str:
                         + (f" in {o['commit_sha'][:10]}" if o.get("commit_sha") else ""))
             files.update({f["path"]: f for f in o["files"]})
         if o.get("kept"):
-            left.append("kept " + ", ".join(k["name"] for k in o["kept"]))
+            names = [k["name"] for k in o["kept"]]
+            left.append("kept " + ", ".join(names[:KEPT_SHOWN]) + (f" and {len(names) - KEPT_SHOWN} more" if len(names) > KEPT_SHOWN else ""))
         attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
         rows.append(f"| {s.step}{attempt} | {s.result or 'open'} | {'; '.join(left).replace('|', '/') or '—'} |")
     lines = [f"Run `{run.id}` of **{run.process}**" + (f" for {run.subject}" if run.subject else "") + ".", "",
@@ -96,19 +117,25 @@ def _open_pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[
 
 
 def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str = "", extra: str = "",
-            branch: str = "", draft: bool = False, gh: str = "gh") -> dict[str, Any]:
+            branch: str = "", draft: bool = False, gh: str = "gh", hold: str = "") -> dict[str, Any]:
     """Push the branch (the checkout's own by default) and open its PR on the default branch, or update the body of
-    the one already open. The body is `body`, else the run's record, followed by `extra`."""
+    the one already open. The body is `body`, else the run's record, followed by `extra`. `hold`: a label the PR carries from
+    the moment it exists (the merge gate's hold label), so no window opens in which it is green and free to merge."""
     root = cfg.root
     branch = _branch(cfg, branch)
     if not body and run is None:
         raise DeliveryError("give the PR's body (--body-file): there is no run to describe")
-    text = (body or record_body(run)).rstrip() + ("\n\n" + extra.strip() if extra.strip() else "") + "\n"
-    _must(["git", "push", "--quiet", "-u", "origin", f"{branch}:{branch}"], root)
+    text = fit_body(body or record_body(run), extra)
     found = _open_pr_for(root, branch, gh)
+    if hold and found:  # a PR already open is held before anything new reaches it
+        _run([gh, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2"], root)
+        _must([gh, "pr", "edit", str(found["number"]), "--add-label", hold], root)
+    _must(["git", "push", "--quiet", "-u", "origin", f"{branch}:{branch}"], root)
     body_file = outputs.root() / f"pr-body-{branch.replace('/', '-')}.md"
     body_file.parent.mkdir(parents=True, exist_ok=True)
     body_file.write_text(text)
+    if hold:  # a repository with no such label gets it; one that has it refuses, which is the answer wanted
+        _run([gh, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2"], root)
     try:
         if found:
             _must([gh, "pr", "edit", str(found["number"]), "--body-file", str(body_file),
@@ -118,7 +145,7 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
             title = (f"{run.process}: {run.subject}" if run and run.subject
                      else _must(["git", "log", "-1", "--format=%s", branch], root).strip())
         made = _must([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
-                      "--body-file", str(body_file), *(["--draft"] if draft else [])], root)
+                      "--body-file", str(body_file), *(["--draft"] if draft else []), *(["--label", hold] if hold else [])], root)
     finally:
         body_file.unlink(missing_ok=True)
     url = made.strip().splitlines()[-1]

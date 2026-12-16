@@ -24,6 +24,7 @@ from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
+from engine.factory import sdlc as factory_sdlc
 from engine.factory import targets as factory_targets
 from engine.models import FlowInput, FlowRef
 from engine.settings import EngineSettings
@@ -157,6 +158,8 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             refused = taken
         elif not refused and process is not None and "engine" not in process.get("runs_in", []):
             refused = f"flow `{chosen}` doesn't run in the engine (runs_in)"
+        elif not refused and process is not None and (unmet := factory_sdlc.unmet_needs(project, chosen)):
+            refused = f"flow `{chosen}` cannot start here: " + "; ".join(unmet)
         unknown = sorted(set(given) - {i.name for i in inputs})
         if not refused and unknown:
             refused = f"{spec['name']} doesn't take {', '.join(unknown)}"

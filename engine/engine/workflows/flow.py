@@ -148,7 +148,8 @@ class FlowWorkflow:
             timed_out, problem = False, ""
             try:
                 session = await workflow.execute_activity(
-                    "run_agent_session", StepInput(repo=ref.repo, paths=paths, prompt=nxt.prompt, model=nxt.model),
+                    "run_agent_session",
+                    StepInput(repo=ref.repo, paths=paths, prompt=nxt.prompt, model=nxt.model, edits_rules=nxt.edits_rules),
                     result_type=StepResult, start_to_close_timeout=budget,
                     schedule_to_close_timeout=budget + timedelta(minutes=30), heartbeat_timeout=HEARTBEAT_TIMEOUT,
                     retry_policy=RetryPolicy(maximum_attempts=2, non_retryable_error_types=["AgentFailed",

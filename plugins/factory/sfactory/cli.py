@@ -16,7 +16,7 @@
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
     factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
-    factory step open-pr [--branch B] [--title T] [--body-file F] [--draft]
+    factory step open-pr [--branch B] [--title T] [--body-file F] [--draft] [--hold]
                                            push the branch and open its PR (or update the open one); the body is the
                                            run's record unless given. A flow's Open the PR step
     factory step publish-release [--tag T] [--notes F] [--wait-minutes M]
@@ -41,6 +41,9 @@
                                            the costs page (`factory cost --help`, sfactory/cost.py)
     factory rules [NAME]                   the engineering rules every system the factory builds follows
                                            (plugins/factory/rules/; NAME picks one file, e.g. `engineering`)
+    factory practices [show NAME | --applicable ...]
+                                           best practice per technology (workflows, data layer, LLM, frontend, tests), read by
+                                           builders and reviewers; which apply here (sfactory/practices.py)
 
 Every command takes --repo PATH (default: the git root of the current directory).
 """
@@ -188,7 +191,9 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
                 extra = Path(extra).read_text()
             made = delivery.open_pr(cfg, run, title=args.title or given("title"), body=own, extra=extra,
                                     branch=args.branch or given("branch"),
-                                    draft=args.draft or given("draft").lower() in ("yes", "true", "1"))
+                                    draft=args.draft or given("draft").lower() in ("yes", "true", "1"),
+                                    hold=config_mod.trusted(cfg.root).merge.hold_label
+                                    if args.hold or given("hold").lower() in ("yes", "true", "1") else "")
             summary = f"{'Updated' if made['updated'] else 'Opened'} PR #{made['number']} from {made['branch']}"
             links = [{"label": f"PR #{made['number']}", "url": made["url"]}]
         elif args.action == "publish-release":
@@ -286,6 +291,22 @@ def main(argv: list[str] | None = None) -> int:
         from .ci import cli as ci_cli
 
         return ci_cli.main(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[lead:lead + 1] == ["skillcheck"]:  # the one lint of skills and CLAUDE.md files, through the command every flow already has
+        from skillcheck import cli as skillcheck_cli
+
+        return skillcheck_cli.main(argv[lead + 1:])
+    if argv[lead:lead + 1] == ["verify"]:  # the project's own gate, for this branch's change: what the flow's verify step runs
+        from . import gate
+
+        return gate.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
+    if argv[lead:lead + 1] == ["practices"]:  # the project's practices (best practice read by builders and reviewers)
+        from . import practices
+
+        return practices.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
+    if argv[lead:lead + 1] == ["lenses"]:  # the project's reviewers for a change: its own parser, like pr
+        from . import lenses
+
+        return lenses.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
     if argv[lead:lead + 1] == ["pr"]:  # the merge gate: its own parser, like ci
         from .merge import cli as merge_cli
 
@@ -339,6 +360,10 @@ def main(argv: list[str] | None = None) -> int:
     agp.add_argument("--if-changed", action="store_true",
                      help="no session when the last one proved this same client, version, settings and rules")
     ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
+    sub.add_parser("skillcheck", help="lint the repo's skills, commands, subagents and CLAUDE.md files: factory skillcheck --help")  # parsed by skillcheck.cli above
+    sub.add_parser("verify", help="run the project's own gate for this branch's change ([verify] commands and the tiers it touches): factory verify --help")  # parsed by gate.main above
+    sub.add_parser("practices", help="the practices (best practice for builders and reviewers) and which apply here: factory practices --help")  # parsed by practices.main
+    sub.add_parser("lenses", help="which of the project's reviewers a change or a design calls for: factory lenses --help")  # parsed by lenses.main
     dr = sub.add_parser("doctor", help="does a run work here? prepare a scratch worktree like a run and check it")
     dr.add_argument("--no-agent", action="store_true", help="skip the sandbox probe (it runs one short agent session)")
     dr.add_argument("--model", default="", help="the model tier the probe uses (default: the catalog's cheap_model)")
@@ -362,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     so.add_argument("--title", default="")
     so.add_argument("--body-file", type=Path)
     so.add_argument("--draft", action="store_true")
+    so.add_argument("--hold", action="store_true", help="open it with the merge gate's hold label (`[merge] hold_label`) on")
     sr = st.add_parser("publish-release")
     sr.add_argument("--tag", default="")
     sr.add_argument("--notes", type=Path)
@@ -401,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "config":
         data = asdict(cfg)
         data["root"] = str(cfg.root)
+        data["explicit"] = sorted(cfg.explicit)  # a set is not JSON
         print(json.dumps(data, indent=2))
         return 0
     if args.cmd == "upgrade" and args.action == "scan":

@@ -17,7 +17,7 @@ The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always 
                                               volume, build, state and config file of the engine is removed (the
                                               machine record and your factory.toml stay)
     factory engine flow run|answer|untrust | inbox | emit | pause | resume | reconcile | status
-                   | spend on|off | repo add|remove PATH | set-current | drained | build-id | desk [--open]
+                   | spend on|off | auto-deploy on|off | repo add|remove PATH | set-current | drained | build-id | desk [--open]
                                               the engine's own commands (engine/engine/cli.py, on engine/ops.py)
 
 engine.toml has one writer, the functions under "settings" below (install, the engine's CLI and the desk call
@@ -55,6 +55,8 @@ CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/softwar
 SHARE = Path(os.environ.get("FACTORY_ENGINE_HOME", "~/.local/share/software-factory/engine")).expanduser()
 BUILDS = SHARE / "builds"
 CURRENT = SHARE / "current"
+AUTO_DEPLOY = SHARE / "auto-deploy"  # present: the engine deploys itself when a repo moves ahead of it (a file here, not a
+# key of engine.toml: an older build still draining would refuse a key it does not know)
 SOURCE = SHARE / "source"  # the checkout the current build was deployed from (`~/…`), the one the desk deploys
 DEPLOY_LOCK = SHARE / "deploy.lock"  # held by whoever deploys, starts or stops: the desk runs upgrade
 ENV_FILE = CONFIG_DIR / "engine.env"
@@ -419,6 +421,80 @@ def source_head() -> tuple[str, str | None, str | None] | None:
         return (out.stdout.strip() or None) if out.returncode == 0 else None
 
     return source, git("rev-parse", "--verify", "HEAD^{commit}"), git("symbolic-ref", "--short", "-q", "HEAD")
+
+
+# What the source checkout's own code makes of a repo's committed settings and flows: run in a process of its own, so
+# it never meets the running build's modules (the checkout's `sfactory` goes first on the path).
+READS_CODE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from sfactory import config, flow
+config.load_ref(sys.argv[2], sys.argv[3])
+with flow.at_ref(sys.argv[2], sys.argv[3]):
+    pass
+"""
+
+
+def newer_reads(root: Path, ref: str, timeout: float = 30) -> bool:
+    """True when the source checkout (what `factory engine upgrade` would deploy) reads `ref` of the repo at `root`
+    without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
+    field this build predates), which is not the repo's mistake and is put right by a deploy. It asks the code, never
+    reads the error's words, so it holds for any change the factory makes to what it reads. False when nothing can be
+    said (no recorded source, no source on disk, a source already at this build's commit, the check failing)."""
+    source = recorded_source()
+    if source is None:
+        return False
+    plugin = Path(source).expanduser() / "plugins" / "factory"
+    if not (plugin / "sfactory").is_dir():
+        return False
+    build = current_build()
+    head = source_head()
+    try:
+        if build and head and head[1] and build_commit(build) == head[1]:
+            return False  # the engine already runs that very commit: a refusal is the repo's own
+    except OSError:
+        pass
+    try:
+        done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), ref],
+                              capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
+def auto_deploy_on() -> bool:
+    return AUTO_DEPLOY.is_file()
+
+
+def set_auto_deploy(on: bool) -> tuple[bool, bool]:
+    """(before, after) of the opt-in for deploying the engine by itself (`factory engine auto-deploy`)."""
+    before = auto_deploy_on()
+    if on:
+        write_atomic(AUTO_DEPLOY, "on\n")
+    else:
+        AUTO_DEPLOY.unlink(missing_ok=True)
+    return before, on
+
+
+def source_unfit(source: str) -> str:
+    """Why the source checkout must not be deployed unasked ("" when it may): only what the default branch already has
+    goes live by itself, never a branch or a commit that is not merged. Local git, never a fetch."""
+    path = Path(source).expanduser()
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, timeout=10)
+
+    try:
+        head = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        default = head.stdout.strip().removeprefix("origin/") if head.returncode == 0 and head.stdout.strip() else "main"
+        branch = git("symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+        if branch != default:
+            return f"the source checkout is on {branch or 'a detached HEAD'}, not {default}"
+        if git("merge-base", "--is-ancestor", "HEAD", f"origin/{default}").returncode:
+            return f"the source checkout has commits origin/{default} does not"
+    except (OSError, subprocess.TimeoutExpired):
+        return "git can't read the source checkout"
+    return ""
 
 
 def build_commit(build: str) -> str:

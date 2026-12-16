@@ -1,0 +1,3 @@
+kind = "agent"
+skill = "review-design"
+runs_in = ["engine", "session"]

@@ -84,13 +84,6 @@ _STATE_DESCRIPTIONS = {
     DecisionStatus.WITHHELD: "withheld (you declined this before)",
 }
 
-# A cancel lets the activity in flight finish and writes CANCELLED last (see `_call`): a run started before it replays
-# without it. Keep the id for ever: `patch_report` says when it can go.
-CANCEL_SETTLE_PATCH = "decision-cancel-settle"
-
-# The refusal check before the first persist: a run started before it replays without it
-REFUSAL_CHECK_PATCH = "decision-refusal-check"
-
 # Persisting the row: ~1 min of retries so a short DB blip does not throw away a plan and its review.
 # create_decision is idempotent on workflow_id, so a retry after a lost reply inserts nothing twice.
 _PERSIST_RETRY = RetryPolicy(
@@ -167,8 +160,7 @@ class DecisionWorkflow:
         # Audit trail
         self._signal_history: List[SignalHistoryEntry] = []
 
-        # Activities in flight, and whether this run lets them finish on a cancel (the patch, decided at its first call)
-        self._settle: Optional[bool] = None
+        # Activities in flight: a cancel lets them finish, then writes CANCELLED last (see `_call`)
         self._inflight: Set[asyncio.Future[Any]] = set()
         self._finished: Dict[str, asyncio.Future[Any]] = {}  # the last run of each activity that ended while settled
 
@@ -184,12 +176,7 @@ class DecisionWorkflow:
         """Run an activity. A decision that is cancelled while one is in flight used to cancel it too, and a cancel that
         meets an activity being scheduled or resolved in the same step is refused by the server (`ACTIVITY_UNKNOWN`): the
         run wedged and recorded nothing. Now the activity is not cancelled: the awaiting code is released at once and the
-        activity runs to its end, then `run()` writes CANCELLED last, so no write is lost and none lands after it.
-        Runs recorded before the patch keep the old behaviour, which is what their history says."""
-        if self._settle is None:
-            self._settle = workflow.patched(CANCEL_SETTLE_PATCH)
-        if not self._settle:
-            return await workflow.execute_activity(name, *args, **kwargs)
+        activity runs to its end, then `run()` writes CANCELLED last, so no write is lost and none lands after it."""
         task: asyncio.Future[Any] = asyncio.ensure_future(workflow.execute_activity(name, *args, **kwargs))
         self._inflight.add(task)
         task.add_done_callback(self._inflight.discard)
@@ -264,9 +251,8 @@ class DecisionWorkflow:
             if not is_cancelled_exception(exc):
                 raise
             workflow.logger.info("Decision workflow cancelled; persisting CANCELLED status")
-            if self._settle:
-                await self._settle_inflight()
-                self._adopt_persist_that_finished_unseen()
+            await self._settle_inflight()
+            self._adopt_persist_that_finished_unseen()
             self._status = DecisionStatus.CANCELLED
             if self._persisted:
                 await asyncio.shield(self._persist_status_update())
@@ -306,9 +292,8 @@ class DecisionWorkflow:
 
         # ── Withhold what a person refused ──
         # Only while no human message has landed: a verdict or chosen option before run() or during the check is
-        # the person's and stands, so it is tested again after the await. `patched` is evaluated last, so a run
-        # with no actions or an early verdict writes no marker (replay-identical to before).
-        if self._actions and not self._signal_history and workflow.patched(REFUSAL_CHECK_PATCH):
+        # the person's and stands, so it is tested again after the await.
+        if self._actions and not self._signal_history:
             refused = await self._call(
                 "find_refusal_activity",
                 RefusalCheckInput(origin=self._input.origin, actions=self._actions),

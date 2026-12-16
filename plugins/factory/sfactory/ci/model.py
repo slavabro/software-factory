@@ -66,6 +66,7 @@ class Health:
     why: str
     online: int = 0  # a pool's runners online
     busy: int = 0
+    refused: bool = False  # down because the CI system refuses to start jobs (billing): waiting does not bring it back, so CI moves at once
 
 
 @dataclass(frozen=True)

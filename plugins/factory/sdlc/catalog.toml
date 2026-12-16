@@ -11,6 +11,8 @@ max_retries = 5                               # a script's on_fail.retries ceili
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
 chain_depth = 3                               # processes starting each other through events stop at this depth
+# Said once, by the engine, to every agent step it runs: a stage's skill has its own branch for this, and this is the rule.
+unattended = "Nobody is here to answer: this run is unattended. Where you would ask a question, write it under 'Open Questions' in the design (or in your report when there is no design) with the answer you recommend, and go on with it."
 
 # What a step may touch, shown with it ("Touches production").
 [resources]
@@ -65,6 +67,12 @@ group = "change"
 name = "Summary"
 made = "written"
 does = "what the run changed and why, in plain words"
+
+[views.documents]
+group = "change"
+name = "Documents"
+made = "fact"
+does = "the documents the run wrote or changed, each titled and one click from reading in full"
 
 [views.mockup]
 group = "change"
@@ -133,7 +141,7 @@ detail = "everything"
 
 [review_sets.design]
 name = "Design review"
-views = ["summary", "mockup", "architecture", "choices", "risks"]
+views = ["summary", "documents", "mockup", "architecture", "choices", "risks"]
 detail = "short"
 
 [review_sets.code]
@@ -143,7 +151,7 @@ detail = "short"
 
 [review_sets.everything]
 name = "Everything"
-views = ["summary", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
+views = ["summary", "documents", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
 detail = "everything"
 
 # The actions every face offers (the Desk, `factory engine act`, `factory task …`, the API), each run as its flow:
@@ -187,10 +195,11 @@ inputs = [
 
 [actions."task.start"]
 name = "Start"
-does = "starts work on the task: runs its kind's flow, the factory's Review until its department sets one"
+does = "starts work on the task: runs its kind's flow, its department's, the factory's Review when neither is set"
 on = "task"
 flow = "review"
 needs = "update"
+by_department = { engineering = "feature-delivery" }  # a project's own binding of a kind (actions.toml) wins
 
 [actions."task.drop"]
 name = "Drop"

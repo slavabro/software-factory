@@ -65,10 +65,11 @@ def with_tools(cfg: Config, worktree: Path, env: dict[str, str]) -> dict[str, st
     return {**env, "PATH": path(cfg, worktree, env.get("PATH", ""))}
 
 
-def _words(command: str) -> list[str]:
-    """The first word of each simple command in a shell line: what has to be found for the line to run at all. Quote-aware
-    (an `&&` inside quotes is text), line by line; `VAR=x tool` is `tool`."""
-    found: list[str] = []
+def _words(command: str) -> list[tuple[str, str]]:
+    """The first word of each simple command in a shell line, with the folder a `cd` before it moved to ("" for the worktree's
+    own): what has to be found for the line to run at all. Quote-aware (an `&&` inside quotes is text), line by line;
+    `VAR=x tool` is `tool`; `cd runtime && ../.venv/bin/python` looks for `../.venv/bin/python` from `runtime`."""
+    found: list[tuple[str, str]] = []
     for line in command.splitlines():
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
@@ -77,25 +78,34 @@ def _words(command: str) -> list[str]:
             tokens = list(lexer)
         except ValueError:
             continue  # a quote the lexer cannot close: leave it to the shell
-        starts = True
+        starts, cwd, after_cd = True, "", False
         for token in tokens:
             if token in SEPARATORS:
                 starts = True
+                after_cd = False
+            elif after_cd:
+                # where the next commands run: a `cd` adds to the one before it, and a `cd` the factory cannot follow (`$VAR`) is not guessed
+                moved = "" if token.startswith(("$", "~", "-")) else os.path.normpath(os.path.join(cwd or ".", token))
+                cwd, after_cd = ("" if moved == "." else moved), False
             elif starts and (ASSIGNMENT.match(token) or token in KEYWORDS):
                 continue  # `VAR=x tool` and `if`/`then`/`do`: the next word is the command
             elif starts:
-                found.append(token)
+                if token == "cd":
+                    after_cd = True
+                else:
+                    found.append((token, cwd))
                 starts = False
     return found
 
 
-def findable(word: str, worktree: Path, env: dict[str, str]) -> bool:
-    """Whether a command word runs here: a builtin, a variable or path the shell resolves, a file in the worktree, or a
-    tool on the run's PATH."""
+def findable(word: str, worktree: Path, env: dict[str, str], cwd: str = "") -> bool:
+    """Whether a command word runs here: a builtin, a variable or path the shell resolves (from `cwd`, a folder of the worktree a
+    `cd` moved to), a file in the worktree, or a tool on the run's PATH."""
     if word in BUILTINS or word.startswith(("$", "{{", "~", "(", "!", "-")) or "$" in word:
         return True
     if "/" in word:
-        return (worktree / word).exists() or Path(word).exists()
+        base = worktree / cwd if cwd and not os.path.isabs(cwd) else (Path(cwd) if cwd else worktree)
+        return (base / word).exists() or (worktree / word).exists() or Path(word).exists()
     return shutil.which(word, path=env.get("PATH", "")) is not None
 
 
@@ -105,8 +115,8 @@ def unresolved(commands: dict[str, list[str]], worktree: Path, env: dict[str, st
     problems = []
     for where, lines in commands.items():
         for line in lines:
-            for word in _words(line):
-                if not findable(word, worktree, env):
+            for word, cwd in _words(line):
+                if not findable(word, worktree, env, cwd):
                     problems.append(f"{where}: `{word}` (in `{line.strip()[:60]}`) is not on the run's PATH")
     return list(dict.fromkeys(problems))
 

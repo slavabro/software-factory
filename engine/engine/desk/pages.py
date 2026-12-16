@@ -220,7 +220,7 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
            "production-retire",
            "production-settings",
-           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "pause", "resume", "add-repo",
+           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "auto-deploy-on", "auto-deploy-off", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "template-override", "ci-use", "ci-tick", "ci-settings",
@@ -466,14 +466,9 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
                                    (titles or {}).get((i["project"], i["subject"]), ""))) if i.get("subject") else ""
         head = (f'<div class="row"><strong>{e(i["step_name"])}</strong> <span class="note">· {e(i["name"])} · '
                 f'{e(project_label(i["project"]))}{on} · waiting {e(since)}</span></div>')
-        shows = f'<p class="note">{e(i["shows"])}</p>' if i.get("shows") else ""
-        shows += "".join(f'<p><strong>{e(g["name"])}:</strong> {e(g["text"])}</p>' for g in i.get("glance", []))
-        made = i.get("outputs") or {}
-        mine = [link(kept_url(i["run"], k["seq"], k["name"]), k["name"]) + f' <span class="note">from {e(k["from"])}</span>'
-                for k in made.get("kept", [])] + [f"<code>{e(d)}</code>" for d in made.get("changed", [])]
-        if made.get("more"):
-            mine.append(f'<span class="note">and {made["more"]} more changed</span>')
-        shows += (f'<p><strong>To approve:</strong> {" · ".join(mine)}</p>' if mine else "")
+        shows = "".join(f'<p><strong>{e(g["name"])}:</strong> {e(g["text"])}</p>' for g in i.get("glance", []))
+        shows += read_list(i["run"], i.get("outputs") or {})
+        shows += f'<p class="note">{e(i["shows"])}</p>' if i.get("shows") and not shows else ""
         brief_link = link(decide_url(i["run"], i["step"]), "Review and approve…" if i.get("boxes") else "Open the brief")
         if i.get("executor") != "engine":
             act = f'<p class="note">This run is in a developer’s session: answer it there. {brief_link}</p>'
@@ -506,6 +501,28 @@ def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str 
 
 
 INBOX = "/inbox"
+
+
+def changed_url(run_id: str, path: str) -> str:
+    return "/changed?" + urlencode({"run": run_id, "path": path})
+
+
+def doc_url(run_id: str, item: dict[str, Any]) -> str:
+    """Where a document the run left opens: a kept file by its record, a file of the change by its path."""
+    return kept_url(run_id, item["seq"], item["name"]) if "seq" in item else changed_url(run_id, item["path"])
+
+
+def read_list(run_id: str, made: dict[str, Any]) -> str:
+    """What to read before deciding, as titles that open: the documents and pages the run wrote, the files its steps
+    kept, and how many other files changed. Never a bare path."""
+    mine = [link(changed_url(run_id, d["path"]), d["title"]) for d in made.get("documents", [])]
+    mine += [link(kept_url(run_id, k["seq"], k["name"]), k["name"]) + f' <span class="note">from {e(k["from"])}</span>'
+             for k in made.get("kept", [])]
+    if not mine:
+        return ""
+    other = made.get("other", 0)
+    tail = f' <span class="note">· {other} other file{"" if other == 1 else "s"} changed</span>' if other else ""
+    return f'<p><strong>Read:</strong> {" · ".join(mine)}{tail}</p>'
 
 
 def answered_html(answered: list[dict[str, Any]], settings: EngineSettings) -> str:
@@ -544,19 +561,24 @@ def _brief_text(text: str) -> str:
 def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting: bool) -> str:
     """A decision, as `factory brief` prints it: the views by group, the kept files in full, the form's answers and
     boxes, then the answers. Approve needs every box ticked (checked again on the server)."""
-    parts, group = [], ""
+    parts, group, skipped = [], "", []
     for v in b["views"]:
+        if not v["applies"] and not v.get("pending"):
+            skipped.append(v["name"])  # said once at the end: a heading each for what isn't there is noise
+            continue
         if v["group_name"] != group:
             group = v["group_name"]
             parts.append(f"<h2>{e(group)}</h2>")
         if v.get("pending"):
             body = f'<p class="note">Not written yet: {e(v["pending"])}</p>'
-        elif not v["applies"]:
-            body = '<p class="note">Doesn’t apply to this run.</p>'
+        elif v.get("items"):
+            body = '<ul class="plain">' + "".join(
+                f'<li>{link(doc_url(b["run"], i), i.get("title") or i["name"])}'
+                + (f' <span class="note">{e(i["path"])}</span>' if i.get("path") and "seq" not in i else
+                   f' <span class="note">from {e(i["from"])}</span>')
+                + "</li>" for i in v["items"]) + "</ul>"
         else:
-            body = _brief_text(v["text"]) + ("<p>" + " · ".join(
-                link(kept_url(b["run"], i["seq"], i["name"]), f'{i["name"]} from {i["from"]}') for i in v["items"])
-                + "</p>" if v.get("items") else "")
+            body = _brief_text(v["text"])
         parts.append(f'<section class="part view"><h3>{e(v["name"])}</h3>{body}</section>')
     for f in b["files"]:
         if f["missing"]:
@@ -590,8 +612,11 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
                f'<div class="actions">{buttons}</div></form>')
     else:
         act = ""
-    head_line = (f'{e(b["set_name"])} · {e(b["detail"])}' + (f' · {e(b["shows"])}' if b["shows"] else "")
-            + (f' · <span class="note">written views: {e(b["written"])}</span>' if b["written"] else ""))
+    head_line = (e(b["shows"][:1].upper() + b["shows"][1:] + ".") if b["shows"] else e(b["step_name"]))
+    if b["written"]:
+        parts.insert(0, f'<p class="note">Some parts could not be written: {e(b["written"])}</p>')
+    if skipped:
+        parts.append(f'<p class="note">Nothing to show for: {e(", ".join(skipped))}.</p>')
     crumbs = (f'<p class="crumbs">{link(INBOX, "Inbox")} › {e(b["name"])} · {e(b["subject"] or b["run"])}</p>')
     body = f'{lede(head_line)}{"".join(parts)}<section class="card confirm">{act}</section>'
     return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, crumbs)

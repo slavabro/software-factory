@@ -37,7 +37,7 @@ class EngineInstallTest(unittest.TestCase):
             "CONFIG_DIR": self.tmp / "config", "SHARE": self.tmp / "share", "BUILDS": self.tmp / "share" / "builds",
             "CURRENT": self.tmp / "share" / "current", "ENV_FILE": self.tmp / "config" / "engine.env",
             "SETTINGS": self.tmp / "config" / "engine.toml", "DEPLOY_LOCK": self.tmp / "share" / "deploy.lock",
-            "SOURCE": self.tmp / "share" / "source", "DESK_TOKEN": self.tmp / "config" / "desk.token",
+            "SOURCE": self.tmp / "share" / "source", "AUTO_DEPLOY": self.tmp / "share" / "auto-deploy", "DESK_TOKEN": self.tmp / "config" / "desk.token",
         }
         real_run = engine._run
 
@@ -342,6 +342,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertIn(f"--setenv=PATH={os.environ['PATH']}", cmd)
         self.assertEqual(cmd[cmd.index("--") + 1:], ["sh", "-c", "true"])
 
+    @unittest.skipIf(isolation.IN_A_RUN, "a flow step's box refuses `ps`: this test reads the process group through it")
     def test_elsewhere_a_deploy_from_the_desk_is_a_session_of_its_own(self):
         log = self.tmp / "d.log"
         with mock.patch.object(hostos, "PLATFORM", "darwin"):
@@ -627,6 +628,63 @@ class EngineInstallTest(unittest.TestCase):
         self.assertFalse([c for c in run.call_args_list if "fetch" in c.args[0]])
         git("checkout", "-q", "--detach", cwd=repo)
         self.assertEqual(engine.source_head(), (engine.home_form(repo), head, None))
+
+    def stub_source(self, reads: bool) -> Path:
+        """A source checkout whose `sfactory` reads any ref (or refuses every one), recorded as the deploy source."""
+        repo = self.checkout()
+        pkg = repo / "plugins" / "factory" / "sfactory"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text("")
+        (pkg / "config.py").write_text("def load_ref(root, ref):\n" + ("    return None\n" if reads else "    raise ValueError('no')\n"))
+        (pkg / "flow.py").write_text("import contextlib\n\n@contextlib.contextmanager\ndef at_ref(root, ref):\n    yield None\n")
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "stub", cwd=repo)
+        engine.record_source(repo)
+        return repo
+
+    def test_a_repo_ahead_of_the_engine_is_told_from_one_that_is_wrong(self):
+        self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # no source recorded: nothing can be said
+        self.stub_source(reads=True)
+        self.assertTrue(engine.newer_reads(self.tmp, "origin/main"))  # the source reads it, the running build did not
+        self.stub_source(reads=False)
+        self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # the source refuses it too: the repo's own
+
+    def test_a_source_at_the_running_commit_is_never_ahead(self):
+        repo = self.stub_source(reads=True)
+        head = engine.source_head()[1]
+        with mock.patch.object(engine, "current_build", lambda: "b1"), \
+                mock.patch.object(engine, "build_commit", lambda build: head):
+            self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
+        self.assertTrue(repo.is_dir())
+
+    def test_a_check_that_cannot_run_says_nothing(self):
+        self.stub_source(reads=True)
+        with mock.patch.object(engine.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+            self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
+
+    def test_the_auto_deploy_opt_in_is_a_file_beside_the_builds_not_a_key(self):
+        self.assertFalse(engine.auto_deploy_on())
+        self.assertEqual(engine.set_auto_deploy(True), (False, True))
+        self.assertTrue(engine.auto_deploy_on())
+        self.assertEqual(engine.set_auto_deploy(True), (True, True))
+        self.assertEqual(engine.set_auto_deploy(False), (True, False))
+        self.assertFalse(engine.auto_deploy_on())
+        self.assertFalse(engine.SETTINGS.exists())  # engine.toml never learned a key an older build would refuse
+
+    def test_only_merged_default_branch_code_is_deployed_unasked(self):
+        repo = self.checkout()
+        remote = self.tmp / "remote.git"
+        git("init", "-q", "--bare", str(remote), cwd=self.tmp)
+        git("remote", "add", "origin", str(remote), cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        git("fetch", "-q", "origin", cwd=repo)
+        self.assertEqual(engine.source_unfit(str(repo)), "")
+        (repo / "x.txt").write_text("x")
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "not pushed", cwd=repo)
+        self.assertIn("has commits origin/main does not", engine.source_unfit(str(repo)))
+        git("checkout", "-q", "-b", "topic", cwd=repo)
+        self.assertIn("is on topic, not main", engine.source_unfit(str(repo)))
 
     def test_a_snapshot_is_the_committed_code_named_by_its_build_id(self):
         repo = self.checkout()

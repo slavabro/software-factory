@@ -3,6 +3,7 @@ name = "Skills reviewer"
 does = "Audits every skill, command, subagent and CLAUDE.md file against the code, scores triggers and token cost, and fixes drift."
 skill = "skills-review"
 runs_in = ["engine", "session"]
+edits_rules = true  # keeping skills true to the code is its job
 [defaults]
 model = "sonnet"
 budget_minutes = 45

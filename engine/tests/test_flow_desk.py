@@ -332,11 +332,14 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn('name="outcome" value="changes"', html)
         self.assertEqual(pages.inbox_html([], settings), "")  # nothing waits: the overview's finding says so
         glanced = pages.inbox_html([dict(item, glance=[{"name": "Summary", "text": "Adds CSV export <b>"}])], settings, "tok")
-        made = dict(item, outputs={"kept": [{"name": "design.md", "from": "design", "seq": 3}], "changed": ["docs/x.md"], "more": 2})
+        made = dict(item, outputs={"kept": [{"name": "design.md", "from": "design", "seq": 3}],
+                                   "documents": [{"path": "docs/x/design.md", "title": "The export design",
+                                                  "kind": "text"}], "other": 2})
         shown = pages.inbox_html([made], settings, "tok")
         self.assertIn('<a href="/kept?run=demo-1&amp;seq=3&amp;name=design.md">design.md</a>', shown)
-        self.assertIn("<code>docs/x.md</code>", shown)
-        self.assertIn("and 2 more changed", shown)
+        self.assertIn('<a href="/changed?run=demo-1&amp;path=docs%2Fx%2Fdesign.md">The export design</a>', shown)
+        self.assertNotIn("<code>docs/x", shown)  # a title that opens, never a bare path
+        self.assertIn("2 other files changed", shown)
         self.assertIn("<strong>Summary:</strong> Adds CSV export &lt;b&gt;", glanced)  # what is asked, in the row
         self.assertIn("Nothing waits for you.", overview.finding(overview.Reads(pages.Live(None, "down")), settings, []))
         self.assertIn("by hand", pages.trigger_words(view()))
@@ -366,13 +369,17 @@ class InboxRenderTest(unittest.TestCase):
                         "text": "Adds <b>export</b>."},
                        {"id": "cost", "name": "Cost", "group_name": "Judgement and money", "applies": False, "text": ""},
                        {"id": "mockup", "name": "Mockup", "group_name": "The change", "applies": True, "text": "x",
-                        "items": [{"name": "m.html", "from": "design", "seq": 1}]}],
+                        "items": [{"name": "m.html", "from": "design", "seq": 1}]},
+                       {"id": "documents", "name": "Documents", "group_name": "The change", "applies": True, "text": "x",
+                        "items": [{"path": "docs/x/design.md", "title": "The export design", "kind": "text"}]}],
              "files": [{"name": "notes.md", "from": "write", "text": "# Notes", "missing": False, "seq": 1}],
              "form": {"template": "pr-review", "sections": [{"title": "Verdict", "answer": "Approve."}],
                       "boxes": ["Tests cover the change"]}}
         page = pages.decide_page(settings, b, "tok", waiting=True)
         self.assertIn("Adds &lt;b&gt;export&lt;/b&gt;.", page)  # an agent's words are text, never markup
-        self.assertIn("Doesn’t apply to this run.", page)
+        self.assertIn("Nothing to show for: Cost.", page)  # said once, not a heading each
+        self.assertNotIn("Doesn’t apply to this run.", page)
+        self.assertIn('<a href="/changed?run=demo-1&amp;path=docs%2Fx%2Fdesign.md">The export design</a>', page)
         self.assertIn('href="/kept?run=demo-1&amp;seq=1&amp;name=m.html"', page)
         self.assertIn('<input type="checkbox" name="box-0"> Tests cover the change', page)
         self.assertIn('name="outcome" value="approved"', page)

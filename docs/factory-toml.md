@@ -12,7 +12,8 @@ schedules, costs and Desk pages (docs/designs/fleet.md). There is no key for it.
 default_branch = "main"
 
 [verify]
-commands = ["make ci"]        # proves the code still works; every upgrade PR must pass them
+commands = ["make ci"]        # proves the code still works; every upgrade PR must pass them. State it: a flow whose block needs it
+                              # (the doctor's gate, a delivery flow's verify) refuses to start here until the file says so
 
 # The slow parts of the gate run when a change touches what they cover, not for every change (a tier CI runs that the
 # gate above skips is otherwise found only after the pull request is approved). `when` globs match the whole repo-relative
@@ -85,6 +86,8 @@ write = []                    # folders writable besides the worktree, the run's
 excluded = [...]              # run outside the box and meet the allow/deny lists one by one (default: gh, git push/fetch/pull/clone)
 hide = [...]                  # unreadable inside the box (default: ~/.ssh, ~/.aws, ~/.gnupg, ~/.netrc, docker/npm/pypi credentials)
 tls_service = true            # macOS: lets `gh ... | jq` (gh stays in the box when piped) verify TLS; false closes that narrow channel
+local_binding = false         # true when the repo's gate starts a test server on this machine (a database, a workflow engine's): the box then
+                              # lets a step listen on a local port, and reach no more hosts than `domains`
 format = "claude"             # whose settings document is written (sfactory/agentsandbox.py FORMATS)
 
 [report]
@@ -116,10 +119,35 @@ dir = "specs"                 # repo-relative folder of <capability>.md files; k
 resolver = "pytest"           # how a cited test is found without running it: pytest node IDs, by AST
 
 [sdlc]                        # the repo's SDLC: processes, gates and own blocks (docs/factory-sdlc.md)
-dir = ".factory"              # repo-relative folder: processes/*.json, gates.json, blocks/*.toml
+dir = ".factory"              # repo-relative folder: processes/*.json, gates.json, blocks/*.toml, guidance/<skill>.md
 skills_dirs = [".claude/skills"]  # where a repo agent block's skill lives
 extra_models = []             # model aliases beyond the factory catalog's
 extra_events = []             # event names this repo's sources deliver, beyond the catalog's
+replace = { "factory:design-task" = "skill:my-design" }  # a factory block the repo's own runs in place of, on purpose; checked, shown
+
+# The reviewers the delivery flow runs on a design and on a diff (docs/designs/delivery-flow.md). The factory ships the general
+# ones (code, architect, designer); an entry of the same `name` replaces the fields it gives, `enabled = false` switches one
+# off, any other name adds the repo's own reviewer after them. A lens is a skill run as a fresh-context reviewer that reports
+# findings and never edits. With no `when*` it runs on every change of its mode; with any, when any of them hits. When what
+# the change touches cannot be known, it runs.
+[[lens]]
+name = "data-access"
+skill = "data-access-layer"   # a skill of the repo, or factory:<skill>
+mode = "both"                 # design, code or both
+when = ["common/data/**", "storage/**"]   # changed paths (code) or paths the design names (design); the one glob dialect of
+                                          # [[verify.tier]]: `**` crosses folders, `*` does not cross `/`
+when_also = ["more/paths/**"]             # path globs ADDED to the lens's own `when` (a shipped lens's or a practice's), so a
+                                          # project adds its places without restating the factory's globs
+when_text = ["schema", "migration"]       # regexes on the design's words (design mode)
+when_added = ["send_notification"]        # regexes on the diff's added lines (code mode)
+
+[practices]                   # best practice the factory ships, read by builders and reviewers (docs/designs/practice-rules.md)
+addendum_lines = 40           # lines a project's addendum (<sdlc dir>/practices/<name>.md) to a shipped practice may have; an area
+                              # only this project has is a practice of its own: a folder <sdlc dir>/practices/<name>/ with a SKILL.md,
+                              # references/checks.md and practice.toml. A practice applies when its markers are in the repository;
+                              # `[[lens]] name = "<practice>" enabled = true|false` adopts or drops one, and re-scopes its triggers. For a design, a practice's
+                              `when_text` needs two of its patterns to hit (one broad word never loads a practice) unless it has one;
+                              a design that names no path is judged by its words.
 
 [files]                       # how a step's changed files are sorted (D-31): globs tried before the factory's defaults
 code = []                     # claims a path back as code, e.g. ["src/**/*.json"]

@@ -33,6 +33,7 @@ class Project(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n")  # a flow that verifies needs the project's own gate
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -84,7 +85,9 @@ class FactoryLayer(unittest.TestCase):
             events = set(project.catalog.events)
             for tid, path in sdlc.starters().items():
                 data = json.loads(path.read_text())
-                self.assertEqual(sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks)), [], tid)
+                found = sdlc.process_problems(data, project, events | sdlc.emitted(data, project.blocks))
+                # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo
+                self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x], [], tid)
 
     def test_a_broken_catalog_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,7 +247,7 @@ class ProjectLayer(Project):
         self.assertProblem("unknown key `tools`")
 
     def test_sdlc_settings_extend_the_catalog(self):
-        self.write(".factory.toml", '[sdlc]\ndir = "ops/factory"\nextra_models = ["local"]\nextra_events = ["deploy.paged"]\n')
+        self.write(".factory.toml", '[verify]\ncommands = ["true"]\n[sdlc]\ndir = "ops/factory"\nextra_models = ["local"]\nextra_events = ["deploy.paged"]\n')
         self.write("ops/factory/processes/sample.json", json.dumps(process(
             triggers=[{"event": "deploy.paged"}], steps=[{"id": "up", "block": "factory:upgrade", "model": "local"}])))
         self.assertEqual(self.errors(), [])
@@ -270,7 +273,7 @@ class Cli(Project):
     def test_block_card_lists_where_it_is_used(self):
         self.proc("sample", process())
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
-        self.assertEqual(json.loads(out)["used_by"], ["sample:verify", "doctor:gate"])  # and the factory's own doctor flow
+        self.assertEqual(json.loads(out)["used_by"], ["sample:verify", "doctor:gate", "feature-delivery:verify"])  # and the factory's own flows
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):
@@ -285,6 +288,53 @@ class Cli(Project):
         with self.assertRaises(sdlc.SdlcError):
             sdlc.write_process(project, "bad", process(steps=[]))
         self.assertFalse((self.root / ".factory/processes/bad.json").exists())
+
+
+class ShowSays(Project):
+    """`show` names, per step, the guidance a project added and the block it put in the factory's place."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("mine", "design-task"):
+            self.write(f".claude/skills/{name}/SKILL.md", f"---\nname: {name}\ndescription: Does {name}.\n---\n")
+
+    def steps(self, text=""):
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n" + text)
+        self.proc("sample", process(runs_in=["session"], steps=[
+            {"id": "design", "block": "skill:design-task"}, {"id": "review", "block": "factory:skills-review"},
+            {"id": "verify", "block": "factory:verify"}]))
+        code, out, _ = self.run_cli("show", "sample", "--json")
+        self.assertEqual(code, 0, out)
+        return {s["id"]: s for s in json.loads(out)["steps"]}
+
+    def test_neither_prints_nothing_new(self):
+        steps = self.steps()
+        self.assertEqual([(s["guidance"], s["replaced_by"]) for s in steps.values()], [("", "")] * 3)
+        text = self.run_cli("show", "sample")[1]
+        self.assertNotIn("guidance", text)
+        self.assertNotIn("replaced by", text)
+
+    def test_guidance_is_named_on_its_step(self):
+        self.write(".factory/guidance/design-task.md", "Keep it short.\n")
+        steps = self.steps()
+        self.assertEqual(steps["design"]["guidance"], ".factory/guidance/design-task.md")
+        self.assertEqual((steps["review"]["guidance"], steps["design"]["replaced_by"]), ("", ""))
+        self.assertIn("guidance .factory/guidance/design-task.md", self.run_cli("show", "sample")[1])
+
+    def test_a_replacement_is_named_on_the_step_that_names_the_factory_block(self):
+        steps = self.steps('[sdlc]\nreplace = { "factory:skills-review" = "skill:mine" }\n')
+        self.assertEqual((steps["review"]["replaced_by"], steps["review"]["guidance"]), ("skill:mine", ""))
+        self.assertEqual(steps["design"]["replaced_by"], "")
+        self.assertIn("replaced by skill:mine", self.run_cli("show", "sample")[1])
+
+    def test_both_name_the_replacements_own_guidance(self):
+        self.write(".factory/guidance/mine.md", "Ours.\n")
+        self.write(".factory/guidance/skills-review.md", "The factory skill's: not what runs.\n")
+        steps = self.steps('[sdlc]\nreplace = { "factory:skills-review" = "skill:mine" }\n')
+        self.assertEqual((steps["review"]["replaced_by"], steps["review"]["guidance"]),
+                         ("skill:mine", ".factory/guidance/mine.md"))
+        text = self.run_cli("show", "sample")[1]
+        self.assertLess(text.index("replaced by skill:mine"), text.index("guidance .factory/guidance/mine.md"))
 
 
 if __name__ == "__main__":

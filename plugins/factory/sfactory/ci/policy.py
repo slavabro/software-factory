@@ -1,7 +1,7 @@
 """Where CI should run, and what is stuck: pure decisions over the model, for any CI system.
 
 **The order.** A project lists its targets in order of preference (`[ci] order`, or a live order set from the Desk).
-CI runs on the first target that is healthy. A target in use that goes down keeps CI for `fail_over` seconds (a pool
+CI runs on the first target that is healthy. A target in use that goes down keeps CI for `fail_over` seconds, unless the CI system refuses it (billing): then at once (a pool
 rebuilding its image, a blip on GitHub's side) before CI moves to the next healthy one; when a target earlier in the
 order is healthy again, CI moves back at once. When none is healthy, CI stays where it is: jobs wait in the queue
 rather than run nowhere.
@@ -18,6 +18,27 @@ from dataclasses import dataclass
 from .model import Health, Job, Pipeline, State, Stuck, Target
 
 MAX_ATTEMPTS = 3  # a run re-run twice and still stuck is left for a person: CI control never loops on it
+
+
+REFUSAL_HOLD = 3 * 3600.0  # a target that refused jobs on billing stays down this long after the last refusal (a person must fix it)
+
+
+def hold_refused(health: dict[str, Health], refused_at: dict[str, float], now: float,
+                 hold: float = REFUSAL_HOLD) -> tuple[dict[str, Health], dict[str, float]]:
+    """Health with a billing refusal remembered. The refusal is read from recent failed runs, and those stop being evidence once CI
+    has moved away and the runs are rescued or age out: the target then looks healthy with nothing having proved it, CI moves
+    back, the next runs are refused, and CI flaps. So a refusal marks the target down for `hold` after the last one seen (one
+    trial per hold instead of one every few minutes). Returns the health and the refusals still remembered."""
+    seen = {name: at for name, at in refused_at.items() if now - at < hold}
+    out = dict(health)
+    for name, h in health.items():
+        if h.refused:
+            seen[name] = now
+        elif name in seen and h.ok:
+            ago, left = round((now - seen[name]) / 60), max(1, round((hold - (now - seen[name])) / 60))
+            out[name] = Health(name, False, f"GitHub refused its runs on billing {ago} min ago (Actions minutes or the spending "
+                                            f"limit); CI tries it again in about {left} min", refused=True)
+    return out, seen
 
 
 @dataclass(frozen=True)
@@ -47,7 +68,9 @@ def choose(order: tuple[str, ...], health: dict[str, Health], current: str, down
     if best and order.index(best) < order.index(current):
         return Decision(best, f"{best} comes first in the order and is healthy; {current} is down ({reason})", True)
     down_for = now - down_since if down_since is not None else 0.0
-    if down_for < fail_over:
+    # the grace is for a blip or a pool rebuilding its image; a target the CI system refuses to start jobs on (billing) is not
+    # coming back by waiting, so CI moves to the next healthy one at once
+    if down_for < fail_over and not (current in health and health[current].refused):
         left = max(1, round((fail_over - down_for) / 60))
         return Decision(current, f"{current} is down ({reason}); CI moves in about {left} min if it stays down", False)
     others = [t for t in healthy if t != current]

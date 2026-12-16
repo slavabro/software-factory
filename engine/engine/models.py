@@ -22,6 +22,7 @@ class StepInput(BaseModel):
     prompt: str = ""
     model: str = ""  # a flow step's model (the agent command's [agent] model_args); "" = the agent's default
     process: str = ""  # the flow the worktree is for: an environment it changes gets its own build (`private_for`)
+    edits_rules: bool = False  # the step's block may edit the repo's own rules (skills folders); every other step may not
 
 
 class StepResult(BaseModel):
@@ -77,6 +78,7 @@ class FlowNext(BaseModel):
     how: str = ""  # conversation | subagent | exec | ask | engine
     prompt: str = ""
     model: str = ""
+    edits_rules: bool = False  # an agent step whose block may edit the repo's skills folders
     budget_minutes: int = 30
     paths: RunPaths | None = None
 
@@ -163,6 +165,13 @@ class SweepResult(BaseModel):
 
     stopped: list[str] = Field(default_factory=list)
     failed: list[str] = Field(default_factory=list)
+
+
+class AutoDeployResult(BaseModel):
+    """What one pass of the engine's own deploy did: the deploy it started, or why it did not (empty: nothing was due)."""
+
+    started: str = ""
+    held: str = ""
 
 
 class RolloutInput(BaseModel):

@@ -1,0 +1,23 @@
+# The reviewers the delivery flow ships (docs/designs/delivery-flow.md, mechanism 4): the general ones, in the same shape as a
+# project's own `[[lens]]` in .factory.toml, which replaces fields of one of these by its `name`, switches one off with
+# `enabled = false`, or adds its own after them. A lens with no `when*` runs on every change of its mode; with any, when
+# any of them hits. A skill is a fresh-context reviewer that reports findings and never edits.
+
+[[lens]]
+name = "code"
+skill = "factory:lens-code"
+mode = "code"
+
+[[lens]]
+name = "architect"
+skill = "factory:lens-architect"
+mode = "both"
+
+[[lens]]
+name = "designer"
+skill = "factory:lens-designer"
+mode = "both"
+# What the person using the product sees: a screen, a page, a style, a message. A project names its own paths and words.
+when = ["**/*.html", "**/*.css", "**/*.scss", "**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte", "**/*.swift", "**/*.xml"]
+when_text = ["\\bUI\\b", "\\bUX\\b", "screen", "\\bpage\\b", "mockup", "layout", "notification", "\\bchart\\b"]
+when_added = ["(?i)notif", "(?i)\\btoast\\b"]

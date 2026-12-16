@@ -59,9 +59,12 @@ class Project(unittest.TestCase):
 
 class CheckTests(Project):
     def test_a_flow_whose_project_lacks_a_needed_setting_is_refused_and_told_where_to_set_it(self):
-        errors = "\n".join(sdlc.check(self.write("")).errors)
-        self.assertIn("block `factory:merge-gate` needs `ci.gate` set in .factory.toml ([ci] gate)", errors)
-        self.assertEqual(sdlc.check(self.write('[ci]\ngate = "CI OK"\n')).errors, [])
+        steps = [{"id": "gate", "block": "factory:verify"}]
+        errors = "\n".join(sdlc.check(self.write("", steps=steps)).errors)
+        self.assertIn("block `factory:verify` needs `verify` set in .factory.toml ([verify] commands)", errors)
+        self.assertEqual(sdlc.check(self.write('[verify]\ncommands = ["true"]\n', steps=steps)).errors, [])
+        # a name for the gate check is only read: a project whose bar is "every check passes" needs none
+        self.assertEqual(sdlc.check(self.write("")).errors, [])
 
     def test_a_block_naming_a_setting_that_does_not_exist_is_refused(self):
         block = ('kind = "script"\nname = "X"\ndoes = "d"\nrun = ["true"]\nruns_in = ["engine"]\n'
@@ -104,12 +107,12 @@ class ShowTests(Project):
     def test_json_carries_the_same(self):
         step = json.loads(self.show("--json"))["steps"][0]
         got = {r["name"]: r for r in step["reads"]}
-        self.assertEqual((got["ci.gate"]["value"], got["ci.gate"]["required"], got["ci.gate"]["where"]), ("CI OK", True, "[ci] gate"))
+        self.assertEqual((got["ci.gate"]["value"], got["ci.gate"]["required"], got["ci.gate"]["where"]), ("CI OK", False, "[ci] gate"))
         self.assertFalse(got["merge.docs_only"]["set"])
 
     def test_the_blocks_card_lists_them_too(self):
         card = sdlc.card(sdlc.load(self.write("")), "factory:merge-gate")
-        self.assertIn("ci.gate", card["needs"])
+        self.assertIn("ci.gate", card["reads"])
         self.assertIn("merge.docs_only", card["reads"])
 
 

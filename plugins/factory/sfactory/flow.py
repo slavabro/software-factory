@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
+from . import lenses
 from . import closed, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
 
@@ -83,7 +84,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         own = values.get("model", (None, ""))[1] in ("step", "block")
         entry.update(skill=invoked(block), runs="subagent" if own else "conversation",
                      model=value.get("model", ""),
-                     instructions=value.get("instructions", ""),
+                     instructions=sdlc.with_guidance(project, block, value.get("instructions", "")),
+                     guidance=sdlc.guidance_path(project, block), edits_rules=block.edits_rules,
                      before=value.get("before", []), after=value.get("after", []))
     elif block.kind == "script":
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
@@ -476,11 +478,39 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         for name, item in entry["inputs"].items():
             what = _ABOUT[sdlc.input_kind(item)](item)
             lines.append(f"- {name}: {values[name]}{what}")
+    if again := reentry(project, run, entry):
+        lines.append(again)
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step.")
     if entry.get("makes"):
         lines.append("This step must save there: " + ", ".join(entry["makes"]) + ".")
     return "\n".join(lines)
+
+
+def reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+    """Why this step is running again, for the agent that is about to run it: what ended after its last run (a step that
+    failed, with its note, or a person who asked for changes), or why its own last attempt failed. "" the first time. A
+    stage whose work is done on paper (every item ticked) would otherwise report done and send the run round again."""
+    rows = [r for r in run.steps if r.ended]
+    mine = [i for i, r in enumerate(rows) if r.step == entry["id"]]
+    if not mine:
+        return ""
+    names = {e["id"]: e["name"] for e in plan(project, run.process)}
+    notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
+    why = []
+    for r in [rows[mine[-1]], *rows[mine[-1] + 1:]]:
+        said = notes.get(r.seq, "")
+        if r.result == "changes":
+            why.append(f"- {names.get(r.step, r.step)}: the person asked for changes. Read what they asked for in the task's and "
+                       "the pull request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
+                       "Questions, then do that.")
+        elif r.result in ("failed", "rejected"):
+            why.append(f"- {names.get(r.step, r.step)} {r.result}" + (f": {said[:700]}" if said else "") + ".")
+    if not why:
+        return ""
+    return "This step runs again. What sent it back:\n" + "\n".join(why[:5]) + (
+        "\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
+        "(`factory verify`), before you report it done.")
 
 
 def _open_outputs(run: runlog.Run, row: runlog.StepRow) -> None:
@@ -684,11 +714,12 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
     input `tiers: all` runs them all)."""
     commands = list(entry["commands"])
     if entry.get("run_from") == "verify" and project.cfg.verify_tiers:
+        from . import gate
+
         every = entry.get("inputs", {}).get("tiers") == "all"  # a step may ask for every tier, change or not (a health check)
-        tiers = project.cfg.verify_tiers if every else config_mod.tiers_for(
-            project.cfg, changed_paths(run.root, project.cfg.default_branch))
-        for tier in tiers:
-            commands += [c for c in tier.commands if c not in commands]
+        # the one owner of the gate's commands; a change git cannot tell about runs every tier
+        got = lenses.diff(Path(run.root), project.cfg.default_branch)
+        return gate.commands(project.cfg, got[0] if got else None, every, base=commands)
     return commands
 
 
@@ -1241,7 +1272,12 @@ def preview(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[dict[st
 def apply(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[Path, list[Done]]:
     """`preview`'s result, written through sdlc's one writer. (file, what changed)"""
     changed, done = preview(project, pid, ops)
-    path = sdlc.write_process(project, pid, changed)
+    base = project.patched.get(pid) or (f"factory:{pid}" if pid in project.factory_flows else "")
+    try:
+        # a flow that extends another, or one the factory ships, changes by a patch: a fork would freeze it at today's version
+        path = sdlc.write_patch_flow(project, pid, base, changed) if base else sdlc.write_process(project, pid, changed)
+    except sdlc.SdlcError as e:
+        raise FlowError(str(e)) from None
     project.processes[pid] = changed
     return path, done
 
@@ -1423,13 +1459,17 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     one writer. Refuses a flow that exists."""
     cfg = config_mod.load(root)
     project = sdlc.load(cfg)
-    if pid in project.processes:
+    if pid in project.processes and pid not in project.factory_flows:  # one the factory ships may be written over by the project's own
         raise FlowError(f"a flow `{pid}` already exists in {project.dir / 'processes'}")
     process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models)
     written = []
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
-        toml.write_text("# Software factory config (reference: docs/factory-toml.md in software-factory).\n")
+        text = "# Software factory config (reference: docs/factory-toml.md in software-factory).\n"
+        if any(step.get("block") == "factory:verify" for step in process["steps"]):
+            # the flow verifies, so the project says how: stated here, never assumed. Change it to what proves a change here.
+            text += '\n[verify]\ncommands = ["make ci"]\n'
+        toml.write_text(text)
         written.append(toml)
     try:
         written.append(sdlc.write_process(sdlc.load(config_mod.load(root)), pid, process))

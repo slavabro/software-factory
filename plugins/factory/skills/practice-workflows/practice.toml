@@ -1,0 +1,23 @@
+markers = [
+  "dep:pip:temporalio",
+  "dep:npm:@temporalio/workflow",
+  "dep:go:go.temporal.io/sdk",
+  "dep:gem:temporalio",
+]
+mode = "both"
+when = ["**/workflows/**", "**/workflow/**", "**/activities/**", "**/*workflow*.py", "**/*workflow*.ts", "**/*workflow*.go"]
+when_text = [
+  "(?i)\\bactivit(y|ies)\\b.{0,80}\\b(retry|timeout|idempoten)",
+  "(?i)\\b(durable|temporal) (workflow|execution)s?\\b",
+  "(?i)\\b(replay|determinis(m|tic)|continue-as-new|signal|update handler)\\b.{0,80}\\bworkflow",
+  "(?i)\\bworkflow (history|worker|versioning|replay)\\b",
+]
+when_added = [
+  "@workflow\\.(defn|run|update|signal|query)",
+  "workflow\\.(execute_activity|start_activity|ExecuteActivity|executeActivity|proxyActivities)",
+  "@activity\\.defn|activity\\.RegisterWithOptions",
+  "(start_to_close|StartToClose)",
+]
+version = "1.0"
+reviewed = "2026-12-15"
+fixed = ["workflows.deterministic", "workflows.effects-in-activities"]

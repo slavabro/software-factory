@@ -140,14 +140,14 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = await COMMANDS["task"](self.client, self.settings, parser().parse_args(
-                    ["task", "act", "--project", PROJECT, "--action", "task.start", "--task", task.key, "--json"]))
+                    ["task", "act", "--project", PROJECT, "--action", "task.start", "--task", task.key, "--flow", "review", "--json"]))
             self.assertEqual(code, 0, out.getvalue())
             waiting = await self.result(json.loads(out.getvalue())["workflow"])
             self.assertEqual(waiting["state"], "waiting", waiting)
             c = self.card(task.key)
             self.assertEqual((c.column, c.waits, c.run.flow_name), ("flow:review:0", True, "Review"))
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "in_progress")
-            again = actions.plan(self.settings, PROJECT, "task.start", task.key)
+            again = actions.plan(self.settings, PROJECT, "task.start", task.key, flow="review")
             self.assertIn("Review is running on", again.refused)  # by its name; the run is linked, never its id
             self.assertEqual(again.running.process, "review")
             # the API's reads and an action's preview: the same service, as JSON
@@ -158,10 +158,10 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             entry, values, _ = api.match("GET", f"/projects/{PROJECT}/tasks/{task.key}")
             self.assertEqual(api.run(entry, ctx, values)["title"], "Feeds push and pull")
             entry, values, preview = api.match("POST", f"/projects/{PROJECT}/act/preview")
-            said = api.run(entry, ctx, values | {"act": "task.start", "task": task.key}, preview)
+            said = api.run(entry, ctx, values | {"act": "task.start", "task": task.key, "flow": "review"}, preview)
             self.assertIn("Review is running on", said["refused"])
             with self.assertRaises(api.Refused):
-                api.perform(api.ACTIONS["act"], ctx, {"project": PROJECT, "act": "task.start", "task": task.key})
+                api.perform(api.ACTIONS["act"], ctx, {"project": PROJECT, "act": "task.start", "task": task.key, "flow": "review"})
             entry, values, _ = api.match("GET", f"/projects/{PROJECT}/settings/tasks")
             self.assertEqual(api.run(entry, ctx, values)["project"], PROJECT)
             # the Desk: the board, its details expanded, Run's confirm page, the new-task form, the settings

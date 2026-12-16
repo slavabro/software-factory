@@ -1,0 +1,13 @@
+markers = [
+  "dep:pip:anthropic", "dep:pip:openai", "dep:pip:litellm", "dep:pip:google-genai", "dep:pip:langchain",
+  "dep:npm:@anthropic-ai/sdk", "dep:npm:openai", "dep:npm:ai",
+  "dep:go:github.com/anthropics/anthropic-sdk-go", "dep:go:github.com/openai/openai-go",
+  "dep:cargo:async-openai", "dep:gem:ruby-openai", "dep:gem:anthropic",
+]
+mode = "both"
+when = ["**/llm/**", "**/prompts/**", "**/agents/**"]
+when_text = ['(?i)\bprompt caching\b|\b(system prompt) (cach|inject|templat)', '(?i)\bLLM\b|\blanguage model\b|\btoken (budget|usage)\b']
+when_added = ['import anthropic', 'openai\.', 'messages\.create', 'model\s*=\s*"(claude|gpt|gemini)']
+version = "1.0"
+reviewed = "2026-12-15"
+fixed = ["llm.no-credentials-untrusted"]

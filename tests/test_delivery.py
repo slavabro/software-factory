@@ -67,6 +67,35 @@ class FakeClock:
         self.now += seconds
 
 
+class ABodyThatFitsTheForge(unittest.TestCase):
+    def test_a_short_body_is_the_record_then_the_review_block_unchanged(self):
+        self.assertEqual(delivery.fit_body("record\n", "## Review gate\nok"), "record\n\n## Review gate\nok\n")
+        self.assertEqual(delivery.fit_body("record\n", ""), "record\n")
+
+    def test_a_record_too_long_gives_way_and_the_review_block_stays_whole(self):
+        record = "".join(f"| step {i} | ok | kept file {i} |\n" for i in range(20_000))
+        gate = "## Review gate\n" + "- a finding\n" * 300
+        body = delivery.fit_body(record, gate, limit=60_000)
+        self.assertLessEqual(len(body), 60_000)
+        self.assertIn(gate.strip(), body)  # what a merge bar reads is never the part that is cut
+        self.assertIn("the Desk's run page has all of it", body)
+        self.assertTrue(body.startswith("| step 0 | ok"))
+
+    def test_a_review_block_that_alone_is_too_long_is_cut_and_says_so(self):
+        body = delivery.fit_body("record\n", "## Review gate\n" + "x\n" * 40_000, limit=10_000)
+        self.assertLessEqual(len(body), 10_000)
+        self.assertTrue(body.startswith("## Review gate"))
+        self.assertIn("the review block is longer than a pull request body may be", body)
+
+    def test_a_step_that_kept_a_folders_worth_is_counted_not_listed(self):
+        run = mock.Mock(id="r", process="p", subject="1", steps=[mock.Mock(seq=1, step="build", attempt=1, result="ok")])
+        kept = [{"name": f"base/f{i}"} for i in range(200)]
+        with mock.patch.object(delivery.runlog, "outputs", return_value=[{"seq": 1, "summary": "", "files": [], "kept": kept}]):
+            body = delivery.record_body(run)
+        self.assertIn("and 194 more", body)
+        self.assertLess(len(body), 1_000)
+
+
 class Delivery(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

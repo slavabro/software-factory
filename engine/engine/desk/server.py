@@ -54,6 +54,7 @@ from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, backlog_pages, ci_pages, overview, pages, repos
 from engine.factory import board as factory_board
+from engine.factory import brief as factory_brief
 from engine.factory import targets as factory_targets
 from engine.readings import Readings
 from engine.factory import agent as factory_agent
@@ -604,6 +605,8 @@ class Desk:
             return self.log(args.get("run", ""), settings)
         if path == "/kept":
             return self.kept(args, settings)
+        if path == "/changed":
+            return self.changed(args, settings)
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
 
     @staticmethod
@@ -854,6 +857,8 @@ class Desk:
         project, process, step = f.get("project", ""), f.get("process", ""), f.get("step", "")
         if action in ("spend-on", "spend-off"):
             return "/?done=spend"
+        if action in ("auto-deploy-on", "auto-deploy-off"):
+            return "/"
         if action in ("pause", "resume"):
             sid = f.get("schedule", "")
             owner = next((p for _, p in ops.ci_projects(settings) if sid.startswith(f"schedule/{p}/flow-")), "")
@@ -1009,15 +1014,31 @@ class Desk:
         path = outputs.kept_file(run.id, int(seq), args.get("name", "")) if run and seq.isdigit() else None
         if run is None or path is None:
             return Response(404, pages.message_page(settings, "Not found", "No such kept file."))
-        data = path.read_bytes()[:KEPT_LIMIT]
-        kind = KEPT_TYPES.get(path.suffix.lower())
+        back = pages.run_url_of(run.project, run.process, run.id)
+        return self.shown_file(settings, run, args.get("name", ""), path.read_bytes(), back)
+
+    def changed(self, args: dict[str, str], settings: EngineSettings) -> Response:
+        """A document, page or picture a run wrote in the repo, as it is at the run's head commit, found from the run's
+        record (a path it lists), never from a client path."""
+        run = runlog.get(args.get("run", "")) if 0 < len(args.get("run", "")) <= 200 else None
+        data = factory_brief.changed_file(run, args.get("path", "")) if run else None
+        if run is None or data is None:
+            return Response(404, pages.message_page(settings, "Not found", "No such file in this run's changes."))
+        return self.shown_file(settings, run, args["path"], data, pages.decide_url(run.id, run.open_step.step)
+                               if run.open_step else pages.run_url_of(run.project, run.process, run.id))
+
+    @staticmethod
+    def shown_file(settings: EngineSettings, run: Any, name: str, whole: bytes, back: str) -> Response:
+        """A file of a run as the Desk shows it: a page or a picture as it is, sandboxed (no script, no form, no
+        network); text as a page of text with a way back."""
+        data = whole[:KEPT_LIMIT]
+        kind = KEPT_TYPES.get(Path(name).suffix.lower())
         if kind:
             return Response(200, data, kind, {"Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; "
                                                                          "style-src 'unsafe-inline'"})
-        back = pages.run_url_of(run.project, run.process, run.id)
-        note = f"The first {KEPT_LIMIT // 1024} KB." if path.stat().st_size > KEPT_LIMIT else ""
-        return Response(200, pages.text_page(settings, f"{run.process} · {args.get('name', '')}", back,
-                                             data.decode(errors="replace"), note))
+        note = f"The first {KEPT_LIMIT // 1024} KB." if len(whole) > KEPT_LIMIT else ""
+        return Response(200, pages.text_page(settings, f"{run.process} · {name}", back, data.decode(errors="replace"),
+                                             note))
 
     def log(self, run_id: str, settings: EngineSettings) -> Response:
         """An engine flow run's agent log, found from its run in the run log, never from a client path."""

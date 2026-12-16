@@ -23,7 +23,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
-from engine.factory import agentresult, config, outputs, runner
+from engine.factory import agentresult, config, outputs, rulesguard, runner
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
@@ -68,12 +68,17 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     if not worktree.is_dir():
         raise ApplicationError(f"no worktree at {worktree}", type="WorktreeMissing")
 
+    main = _repo_config(inp.repo)
+    # the fence, the lenses and the replacements are what the default branch says, and which branch that is the project's word
+    # (its main checkout), never the branch the agent works on
+    wcfg = await asyncio.to_thread(config.trusted, worktree, main.default_branch)
+
     def resolve() -> tuple[list[str], dict[str, str]] | None:
-        cfg = _repo_config(inp.repo)
-        wcfg = config.load(worktree)
+        cfg = main
         result: tuple[list[str], dict[str, str]] | None = runner.agent_invocation(
             wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name), inp.model,
             dirs=(str(outputs.root() / Path(inp.paths.log).stem),),  # where the step is told to save its files
+            edits_rules=inp.edits_rules,  # the project's rules are not writable; a block that keeps skills true may write those
         )
         return result
 
@@ -89,6 +94,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     started = time.time()
     before = await asyncio.to_thread(outputs.snapshot, worktree)  # what "the step produced something" is judged against
+    # the rules as they stand as the step begins: what it changes is measured from here, never from how far the branch lags main
+    rules_before = await asyncio.to_thread(rulesguard.snapshot, worktree, wcfg, inp.edits_rules)
     try:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: attempt {activity.info().attempt}"
@@ -126,12 +133,18 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         lock.release()
     if code < 0:  # killed by a signal: a shutdown, a reboot, a stop — not the agent's own failure, worth a retry
         raise ApplicationError(f"the agent was stopped by signal {-code}; output {out_path}", type="AgentInterrupted")
-    result = await asyncio.to_thread(runner.settle_agent_output, config.load(worktree), Path(inp.paths.log))
+    result = await asyncio.to_thread(runner.settle_agent_output, wcfg, Path(inp.paths.log))
     if code != 0:
         raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(Path(inp.paths.log))}",
                                type="AgentFailed", non_retryable=True)
+    changed = await asyncio.to_thread(
+        lambda: rulesguard.violations(worktree, wcfg, rules_before, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch)))
+    if changed:  # by any route: a tool, git plumbing, a ref moved: what judges the work is not the step's to change
+        said = "the step changed the project's rules, which no step may: " + ", ".join(changed)
+        with open(inp.paths.log, "a") as log:
+            log.write(f"\nfactory engine: {said}\n")
+        return StepResult(ok=False, message=said)
     if result.denials:
-        wcfg = config.load(worktree)
         said = agentresult.blocked(result.denials, wcfg.agent_allowed_tools)
         folder = outputs.root() / Path(inp.paths.log).stem
         worked = await asyncio.to_thread(runner.did_work, worktree, before, [folder], started)

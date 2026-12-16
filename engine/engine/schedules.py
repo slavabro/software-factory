@@ -42,7 +42,7 @@ from temporalio.client import (
 from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError
 
-from engine.factory import config, deploy_records, events, flow, identity, targets
+from engine.factory import config, deploy_records, events, flow, identity, install, targets
 from engine.models import FlowInput, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
 
@@ -82,7 +82,8 @@ def fetch_default(root: Path) -> None:
 class Problem:
     """Why a repo's setup as merged can't be read, in the reader's words, and what puts it right. `kind`: "checkout"
     (its folder or default branch is not there), "not opted in" (no .factory.toml), "settings" (.factory.toml is
-    refused) or "flows" (its SDLC folder is refused)."""
+    refused), "flows" (its SDLC folder is refused) or "engine behind" (the factory this engine was built from reads
+    them, this build does not: deploy)."""
     kind: str
     what: str  # a few words: "its settings are refused"
     detail: str  # what the reader said, naming the file and the key
@@ -132,6 +133,17 @@ def read_committed(root: Path) -> Committed:
     return read
 
 
+BEHIND = "engine behind"
+
+
+def behind(detail: str) -> Problem:
+    """The repo is merged with something this build predates: the factory it was built from reads it."""
+    return Problem(
+        BEHIND, "the engine is older than the factory it was built from", detail[:400],
+        "Deploy the engine (the Engine page's Deploy button, or `factory engine upgrade` in its source checkout): the "
+        "repo's merged settings are fine for it. Until then its flows are not read and its schedules stay as they are.")
+
+
 def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
     if missing:
         return Committed(root, name, ref, problem=Problem(
@@ -145,6 +157,8 @@ def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
     try:
         cfg = config.load_ref(root, ref)
     except Exception as e:  # noqa: BLE001 — a refused key, a TOML syntax error: the reader's own words
+        if install.newer_reads(root, ref):
+            return Committed(root, name, ref, problem=behind(str(e)))
         return Committed(root, name, ref, problem=Problem(
             "settings", "its settings are refused", str(e)[:400],
             f"Fix {config.CONFIG_NAME} on its default branch in a PR to {name}: `factory config` in its checkout "
@@ -154,6 +168,8 @@ def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
         with flow.at_ref(root, ref) as project:
             processes = dict(project.processes)
     except Exception as e:  # noqa: BLE001 — a broken SDLC folder
+        if install.newer_reads(root, ref):
+            return Committed(root, cfg.project, ref, problem=behind(str(e)))
         return Committed(root, cfg.project, ref, problem=Problem(
             "flows", "its flows can't be read", str(e)[:400],
             f"Fix {cfg.sdlc.dir}/ on its default branch in a PR to {cfg.project}: `factory sdlc check` in its checkout "
@@ -316,6 +332,20 @@ async def ensure_test_server_sweep(client: Client) -> str:
                               f"leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min", "")
 
 
+AUTO_DEPLOY_SCHEDULE = "upkeep/auto-deploy"
+AUTO_DEPLOY_EVERY = timedelta(minutes=5)
+
+
+async def ensure_auto_deploy(client: Client) -> str:
+    """The engine's own deploy checked every 5 minutes (engine/workflows/upkeep.py); always there, and it does nothing
+    unless the machine opted in (`factory engine auto-deploy on`). It starts no agent session."""
+    return await ensure_every(client, AUTO_DEPLOY_SCHEDULE, "AutoDeploy", AUTO_DEPLOY_EVERY, True,
+                              "the engine deploys itself when a repo is ahead of it (when opted in), checked every 5 min", "")
+
+
+MACHINE_SCHEDULES = (SWEEP_SCHEDULE, AUTO_DEPLOY_SCHEDULE)  # the machine's own upkeep: no project's flows
+
+
 UNKNOWN = "?"  # a schedule whose checkout couldn't be read: never deleted for it
 
 
@@ -381,5 +411,7 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     if made := await ensure_delivery_control(client, True if want.delivery else None if want.unreadable else False):
         report.append(made)
     if made := await ensure_test_server_sweep(client):
+        report.append(made)
+    if made := await ensure_auto_deploy(client):
         report.append(made)
     return report

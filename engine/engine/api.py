@@ -419,6 +419,12 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("spend-off", "/engine/spend/off",
            "turn unattended agent runs off: runs wait at their next agent step until it is on",
            _spend(False)),
+    Action("auto-deploy-on", "/engine/auto-deploy/on",
+           "the engine deploys itself when a repo is merged ahead of it (only merged default-branch code, never twice "
+           "within an hour)", lambda ctx, f: ops.set_auto_deploy(ctx.settings, True, who=ctx.who)),
+    Action("auto-deploy-off", "/engine/auto-deploy/off",
+           "the engine no longer deploys itself: a repo ahead of it is shown with a Deploy button",
+           lambda ctx, f: ops.set_auto_deploy(ctx.settings, False, who=ctx.who)),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
