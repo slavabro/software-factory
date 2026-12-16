@@ -8,7 +8,9 @@ import io
 import json
 import os
 import time
+from pathlib import Path
 import unittest
+from unittest import mock
 
 from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
@@ -120,6 +122,43 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         status, _, out = self.call("POST", "/api/v1/machines/set", self.act, {"machine": "nowhere", "label": "x"})
         self.assertEqual(status, 400)
         self.assertIn("no machine", out["error"]["message"])
+
+    def test_the_deploy_source_is_set_through_the_one_action_and_a_bad_value_changes_nothing(self):
+        path = "/api/v1/engine/deploy-source"
+        status, _, out = self.call("POST", path + "/preview", self.read, {"ci": "none"})
+        self.assertEqual((status, "any merge" in out["data"]["deploy source"]["after"]), (200, True))
+        self.assertFalse(install.DEPLOY_SOURCE.exists())  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, {"ci": "none", "when": "behind"})
+        self.assertEqual((status, out["data"]["action"], out["data"]["who"]), (200, "deploy-source-setting", "token:script"))
+        self.assertEqual((install.deploy_source_config().ci, install.deploy_source_config().when), ("none", "behind"))
+        status, _, out = self.call("POST", path, self.act, {"ci": "maybe"})
+        self.assertEqual(status, 400)
+        self.assertIn("one of gate, none", out["error"]["message"])
+        self.assertEqual(install.deploy_source_config().ci, "none")  # refused: nothing written
+        self.assertEqual(self.call("POST", path, self.act, {})[0], 400)  # asking for nothing is a mistake
+        self.call("POST", path, self.act, {"ci": "", "when": ""})  # empty: back to the defaults
+        self.assertFalse(install.DEPLOY_SOURCE.exists())
+
+    def test_another_machine_manages_the_engines_deploy_source_through_the_api_alone(self):
+        # The engine runs on one machine; a person on another uses `factory fleet do …`, which is only the API with their
+        # token. Nothing connects in, and nothing here is special-cased: any action in the table works this way.
+        import tempfile
+        from sfactory import agent
+        url = f"http://localhost:{self.port}"
+        install.SETTINGS.write_text(f'repos = []\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n'
+                                    f'control_plane_url = "{url}"\n')
+        token = Path(tempfile.mkdtemp()) / "api.token"
+        token.write_text(self.act + "\n")
+        with mock.patch.object(agent, "API_TOKEN", token):
+            shown = agent.remote("do", "deploy-source-set", ["ci=none", "when=behind"], preview=True)
+            self.assertIn("any merge", shown["deploy source"]["after"])
+            self.assertFalse(install.DEPLOY_SOURCE.exists())  # a preview writes nothing, from anywhere
+            done = agent.remote("do", "deploy-source-set", ["ci=none", "when=behind"])
+            self.assertEqual((done["action"], done["who"]), ("deploy-source-setting", "token:script"))
+            with self.assertRaises(agent.AgentError) as caught:
+                agent.remote("do", "deploy-source-set", ["ci=maybe"])
+            self.assertIn("one of gate, none", str(caught.exception))
+        self.assertEqual((install.deploy_source_config().ci, install.deploy_source_config().when), ("none", "behind"))
 
     def test_only_get_and_post_and_a_retry_with_another_body_is_refused(self):
         status, headers, out = self.call("DELETE", "/api/v1/projects/remove", self.act)

@@ -10,6 +10,8 @@ The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always 
     factory engine upgrade                    deploy this checkout's build if it is new; move the engine's upkeep
                                               onto it; retire drained builds and the server's records of them;
                                               delete old stores' files
+    factory engine deploy-source [set K=V …]  where the engine's code comes from and when it ships by itself
+                                              (enginesource.py): by default a clone of origin, never your checkout
     factory engine start | stop               the containers, the workers and the desk
     factory engine backup [--to DIR]          one archive: Temporal's databases, the state, engine.toml
     factory engine uninstall [--dry-run] [--to DIR] [--no-backup]
@@ -48,7 +50,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
-from . import hostos
+from . import enginesource, hostos
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/software-factory")).expanduser()
@@ -58,6 +60,8 @@ CURRENT = SHARE / "current"
 AUTO_DEPLOY = SHARE / "auto-deploy"  # present: the engine deploys itself when a repo moves ahead of it (a file here, not a
 # key of engine.toml: an older build still draining would refuse a key it does not know)
 SOURCE = SHARE / "source"  # the checkout the current build was deployed from (`~/…`), the one the desk deploys
+DEPLOY_SOURCE = SHARE / "deploy-source.toml"  # where the engine's code comes from and what ships (enginesource.py)
+DEPLOY_CLONE = SHARE / "deploy-clone"  # the deploy-only clone of origin the default source deploys from
 DEPLOY_LOCK = SHARE / "deploy.lock"  # held by whoever deploys, starts or stops: the desk runs upgrade
 ENV_FILE = CONFIG_DIR / "engine.env"
 DESK_TOKEN = CONFIG_DIR / "desk.token"  # the Factory Desk's access token (0600); `factory engine desk` prints the sign-in link
@@ -350,6 +354,25 @@ def port_taken(port: int) -> bool:
 
 # ---- builds ------------------------------------------------------------------------------------------------------
 
+def _archive(source: Path, commit: str, into: Path) -> None:
+    """The commit's files a build needs (SNAPSHOT) unpacked into `into`."""
+    with tempfile.NamedTemporaryFile(suffix=".tar") as tar:
+        archive = subprocess.run(["git", "-C", str(source), "archive", "--format=tar", "-o", tar.name, commit, *SNAPSHOT],
+                                 capture_output=True, text=True)
+        if archive.returncode:
+            raise SystemExit(f"factory engine: git archive failed: {archive.stderr}")
+        untar = subprocess.run(["tar", "-xf", tar.name, "-C", str(into)], capture_output=True, text=True)
+        if untar.returncode:
+            raise SystemExit(f"factory engine: unpacking the build failed: {untar.stderr}")
+
+
+def commit_build_id(source: Path, commit: str) -> str:
+    """The Build ID a commit of `source` would be deployed as, without deploying it."""
+    with tempfile.TemporaryDirectory(prefix="build-id-") as tmp:
+        _archive(source, commit, Path(tmp))
+        return build_id(Path(tmp))
+
+
 def snapshot(source: Path = FACTORY) -> tuple[str, Path]:
     """Copy the checkout's committed engine code (HEAD, not uncommitted edits) to a fresh build dir."""
     head = subprocess.run(["git", "-C", str(source), "rev-parse", "--verify", "HEAD^{commit}"], capture_output=True,
@@ -359,16 +382,11 @@ def snapshot(source: Path = FACTORY) -> tuple[str, Path]:
     commit = head.stdout.strip()  # resolved once, so the archive and COMMIT are the same commit
     SHARE.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix="staging-", dir=SHARE))
-    with tempfile.NamedTemporaryFile(suffix=".tar") as tar:
-        archive = subprocess.run(["git", "-C", str(source), "archive", "--format=tar", "-o", tar.name, commit, *SNAPSHOT],
-                                 capture_output=True, text=True)
-        if archive.returncode:
-            shutil.rmtree(staging)
-            raise SystemExit(f"factory engine: git archive failed: {archive.stderr}")
-        untar = subprocess.run(["tar", "-xf", tar.name, "-C", str(staging)], capture_output=True, text=True)
-        if untar.returncode:
-            shutil.rmtree(staging)
-            raise SystemExit(f"factory engine: unpacking the build failed: {untar.stderr}")
+    try:
+        _archive(source, commit, staging)
+    except SystemExit:
+        shutil.rmtree(staging)
+        raise
     build = build_id(staging)
     target = BUILDS / build
     # The latest commit this build was taken from: a later commit that changes no versioned file is the same build.
@@ -479,22 +497,29 @@ def set_auto_deploy(on: bool) -> tuple[bool, bool]:
 def source_unfit(source: str) -> str:
     """Why the source checkout must not be deployed unasked ("" when it may): only what the default branch already has
     goes live by itself, never a branch or a commit that is not merged. Local git, never a fetch."""
-    path = Path(source).expanduser()
+    return enginesource.Checkout(Path(source).expanduser()).unfit()
 
-    def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, timeout=10)
 
-    try:
-        head = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-        default = head.stdout.strip().removeprefix("origin/") if head.returncode == 0 and head.stdout.strip() else "main"
-        branch = git("symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
-        if branch != default:
-            return f"the source checkout is on {branch or 'a detached HEAD'}, not {default}"
-        if git("merge-base", "--is-ancestor", "HEAD", f"origin/{default}").returncode:
-            return f"the source checkout has commits origin/{default} does not"
-    except (OSError, subprocess.TimeoutExpired):
-        return "git can't read the source checkout"
-    return ""
+def deploy_source_config() -> enginesource.Config:
+    """The deploy source as `deploy-source.toml` sets it; SourceError (with the fix) when the file is refused."""
+    return enginesource.load(DEPLOY_SOURCE)
+
+
+def set_deploy_source(changes: dict[str, str]) -> tuple[enginesource.Config, enginesource.Config]:
+    """(before, after) of the deploy source after setting the file's keys (`factory engine deploy-source set`)."""
+    before = deploy_source_config()
+    after = enginesource.with_changes(before, changes)
+    text = enginesource.render(after)
+    if text:
+        write_atomic(DEPLOY_SOURCE, text)
+    else:
+        DEPLOY_SOURCE.unlink(missing_ok=True)
+    return before, after
+
+
+def deploy_source(cfg: enginesource.Config | None = None) -> enginesource.Source:
+    """The place the engine's code comes from, as configured (enginesource.make); SourceError says what to set."""
+    return enginesource.make(cfg or deploy_source_config(), Path(recorded_source() or FACTORY).expanduser(), DEPLOY_CLONE)
 
 
 def build_commit(build: str) -> str:

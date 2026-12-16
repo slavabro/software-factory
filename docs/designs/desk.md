@@ -21,7 +21,7 @@ the Desk listens and which Host it accepts.)*
 | Projects | each repo in `engine.toml`: why it can't be read, first, when it can't; its flows ("none yet" when it has none, "not read" while it can't be read); main's CI; open factory PRs; its flows' schedules (paused, or the next run; kept and shown while it can't be read) | open a flow; add a flow; add a repo; remove a repo |
 | Flow (per process) | the process as its building blocks; a block opens on one sentence (what runs, on what, for how long), then parts that each show one fact closed: settings (open), the skill (its whole SKILL.md on its own page), what it's asked, the checks around it, spend, recent runs. Flow settings closed to one line: schedules, cost cap, time budget, where it runs, what its agents may use | any setting a person controls (`ops.step_fields`, `ops.flow_fields`): model, context, time budget, instructions, name; a check's failure handling; how a human step asks; add or remove a check; the flow's schedule, cost cap, time budget and where it runs. Every change goes into the flow's draft: settings, checks, and its structure (**Add a step** from a grouped, filterable picker; move a step earlier, later or to another stage; remove it; rename, start or join stages). The page shows the draft applied, with each change marked and undoable; **Review and open the PR…** shows before → after and opens one PR (`ops.add_to_draft`, `publish_draft`; drafts are lists of `sfactory/flow.py` ops in `<state>/drafts/`, replayed on what is merged). Stop trusting and pause / resume act at once |
 | Runs | every project's flow runs from the run log: task, flow, result as a word and a shape, where it ran and what started it; each run's steps, spend and log | — |
-| Engine | server, workers per build (current, draining), time zone, the running build's commit next to the source checkout's HEAD; upkeep: leftover test servers the engine stopped in the last day, or could not stop (shape and word) | deploy the checkout's HEAD |
+| Engine | server, workers per build (current, draining), time zone, the running build's commit next to the deploy source's newest commit; upkeep: leftover test servers the engine stopped in the last day, or could not stop (shape and word) | deploy the newest commit |
 | Costs | — (F-33 owns it) | link to `factory cost page` |
 
 Semantics the page states where the button is:
@@ -240,10 +240,12 @@ onto them, so the desk and the CLI share one owner per action:
 - `deploy()` records **`source`** next to `current` in the share dir (`~/.local/share/software-factory/engine/source`)
   once the new build is current: the main worktree of the checkout it ran from (never a linked worktree such as an
   agent's). Every build also records the commit it was made from (a `COMMIT` file written by `snapshot()`).
-- The Engine panel shows "running build X from commit A; source checkout `~/Dev/software-factory` at B (branch b)".
-  When they differ, it offers **Deploy**. The desk never pulls or switches branches in the checkout: that checkout
-  belongs to the principal, and the desk deploys exactly what the CLI would.
-- Deploy runs `<source>/home/bin/factory engine upgrade` as a detached process (its own session, stdin closed) with
+- The Engine panel shows "running build X from commit A; deploy source `<clone>` at B (branch b)". By default the
+  source is the engine's own deploy-only clone of origin, fetched by the engine's upkeep (engine.md §6, "The deploy
+  source"), so it shows the newest merged code without anyone pulling. When they differ, it offers **Deploy**. The
+  desk never pulls or switches branches in a checkout of the principal's: with `from = "checkout"` that checkout is
+  deployed exactly as the CLI would.
+- Deploy runs `<tree at the commit>/home/bin/factory engine upgrade` (the clone, put at the commit) as a detached process (its own session, stdin closed) with
   its output in `state/deploys/<time>.log`, then redirects to a page that shows that log by its ID (the UTC start
   time), never a path. Because the upgrade restarts the desk itself, the upgrade must not be the desk's child. It
   runs under `sh`, which appends the upgrade's exit status to the log, so a desk started after the restart still

@@ -133,12 +133,10 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
   built from" and the fix is a deploy. It asks the code, never the error's words, so it holds for any key, section or flow
   field the factory adds; with no recorded source, or a source at the running commit, the refusal stays the repo's.
   **Auto-deploy** (`factory engine auto-deploy on|off`, or the Desk's Quick actions; off by default): the engine's own
-  upkeep (`upkeep/auto-deploy`, every 5 minutes, always scheduled, a no-op until opted in) deploys the source checkout
-  when any repo's problem is "engine behind", exactly as the Deploy button does. It is one machine-wide setting, so it
-  covers every project present and future, and names none. Held, with its reason said once in the action log, while
-  a deploy runs, when the source checkout is not on the default branch or has commits `origin/<default>` lacks (only
-  merged code goes live unasked), and for an hour after one it started that did not cure it (no loop). The opt-in is a
-  file beside the builds (`install.AUTO_DEPLOY`), not a key of engine.toml, which an older build would refuse. An
+  upkeep (`upkeep/auto-deploy`, every 5 minutes, always scheduled, a no-op until opted in) deploys the engine's code
+  from its **deploy source** (§6) when there is a build to ship, exactly as the Deploy button does. It is one
+  machine-wide setting, so it covers every project present and future, and names none. The opt-in is a file beside
+  the builds (`install.AUTO_DEPLOY`), not a key of engine.toml, which an older build would refuse. An
   unchanged schedule is left alone and not reported: the server keeps a cron as calendars, so each schedule carries
   a digest of what reconcile built in its action's memo, and only a differing digest (or a drifted field) is updated.
 - **Overlap policy `SKIP`:** a schedule never starts a second run while its last one is open.
@@ -192,12 +190,63 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   nothing.
 - **Each build is frozen:** its committed code is copied to `~/.local/share/software-factory/engine/builds/<build>`
   with its own virtualenv and its own worker service, so restarting a worker never runs another build's code.
-- **Upgrade** (`factory engine upgrade`, run by the self-update when the Build ID changes), in this order: start a
+- **Upgrade** (`factory engine upgrade`, run by auto-deploy when a new Build ID is shippable, or by hand), in this order: start a
   worker on the new Build ID next to the old one; set it **Current** in Worker Deployment `factory-engine`; restart
   the desk's service onto it (so no build is deleted from under the desk); reconcile, which moves the engine's upkeep
   onto it (below); retire each old build nothing open is pinned to; delete the server's records of old builds
   (below); delete the old stores' files (below). This is the rainbow deployment Worker Versioning requires (rolling
   replacement isn't supported).
+- **The deploy source** (`sfactory/enginesource.py`; `factory engine deploy-source`; the Desk's API action
+  `deploy-source-set`): where the code a deploy builds comes from, and which commit ships. The engine is a product like
+  any other (D-35, D-48), so it ships the way every product does (deployments.md §4): **the newest merge to the default
+  branch whose CI gate passed, from a deploy-only clone nobody edits**; what the principal has checked out, edited or
+  committed while working never decides what the engine runs, and a merge goes live without anyone pulling it. One
+  machine-wide file beside the builds, `deploy-source.toml` (absent: every default; not a key of engine.toml, which an
+  older build would refuse; it names no project, so it holds for every repo the engine serves):
+
+  | Key | Options | What it decides |
+  |---|---|---|
+  | `from` | `origin` (default) · `checkout` | `origin`: a clone of `url` (default: the `origin` of the checkout the engine was installed from) at `path` (default `<share>/deploy-clone`), fetched every pass; `checkout`: the checkout at `path` (default: the one the engine was last deployed from) exactly as it is, as before |
+  | `url`, `branch`, `path` | text | what to clone, which branch ships (default: the repo's default branch), the folder |
+  | `ci` | `gate` (default) · `none` | `gate`: only a merge whose CI gate (`[ci] gate` of the repo, else every check) passed ships, read through the same release source as every product (`deploy/releases.py`); `none`: the branch's newest commit |
+  | `when` | `release` (default) · `behind` | `release`: a shippable commit that is a different **build** from the running one deploys (a merge that changes no worker file deploys nothing); `behind`: only when a repo is merged ahead of the engine (its problem is "engine behind") |
+
+  A new way to get the code is one class in `enginesource.SOURCES` keeping the contract in `tests/test_enginesource.py`
+  (`Source`: `refresh`, `branch`, `head`, `unfit`, `place`, `follow`); a new key or option is one entry in the file's
+  reader, so the CLI, the API action and the Desk's line all say it. What keeps it safe:
+
+  - **Only merged code, and only the branch's.** The clone's tree is always a detached checkout of a commit of
+    `origin/<branch>`; `place` refuses any other commit (a local-only or unmerged one), and a folder that is not that
+    clone, or is the clone of another origin, is refused and never overwritten. A person's own checkout (`from =
+    checkout`) is deployed only while it is the default branch's merged code, and for `when = release` it is silent
+    otherwise: a working checkout is not a release.
+  - **Atomic and quiet.** The first clone is made beside the folder and renamed (a kill leaves nothing a later pass would
+    take for a clone); every timeout is inside the upkeep activity's five minutes. When the branch is what runs, GitHub is
+    not asked anything. Offline, unreachable CI, an unreadable file: held with the reason, said **once** in the action
+    log, never raised, retried next pass.
+  - **Never back, never twice, never in a loop.** A commit older than the running one is ignored (a person rolls back);
+    a history that was rewritten (the running commit is not in the branch) is held for a person; a commit that deployed
+    once is not started again by itself, so a rollback stays rolled back until the next merge; one whose deploy failed
+    gets three tries, an hour apart (the pause after a deploy it started that did not cure it), then waits for a newer
+    merge or a person's Deploy. Nothing touches the clone while a deploy runs from it.
+  - **One deploy at a time, with the same steps.** It starts the same detached `home/bin/factory engine upgrade` the
+    button does, from the clone at the commit (`start_deploy(commit=…)`), under the deploy lock; the upgrade below does
+    the rest (new build next to the old, current, retire what is drained), so a build that does not come up leaves the
+    old one current.
+  - **Said and changed on the Desk, the CLI and the API: one action.** The Production page's "How releases reach
+    production", for the factory's own product (record `factory-engine`), shows every setting in words (from the one
+    registry, `enginesource.SETTINGS`), whether the engine updates itself, and what it last said ("last deployed by
+    itself …" or "waiting since …: why"); **Change…** reviews before → after, then applies. The same change is
+    `factory engine deploy-source set K=V` and the API action `deploy-source-set` (`POST /api/v1/engine/deploy-source`,
+    with `/preview`), logged as who made it. Because the API is the only door (fleet.md §2), it is managed the same way
+    from any machine: `factory fleet do deploy-source-set ci=none` on a joined machine reaches the control plane's
+    engine with that person's token, and so does any HTTP client with an `act` token; nothing connects in to a machine.
+  - **What this does not reach.** The engine is the control plane's: one per fleet. A machine that only runs the agent
+    or a CI runner has no engine to deploy; keeping *its* factory install current is "work its agent pulls" (fleet.md
+    §5), which is not built (it is #140's other half: the laptop's skills and hooks follow `main`). A product's own
+    production on another machine is already managed from the Desk through its record and delivery policy
+    (deployments.md §4), not through this.
+
 - **Retire:** a build may stop once it isn't Current, stopped being Current at least `VISIBILITY_GRACE` ago (3
   minutes, from its version's routing change: the server's visibility can lag a run just started on it), and no open
   run is pinned to it, counted at that moment from the server's visibility in every open status (Running, Paused,

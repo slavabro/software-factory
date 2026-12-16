@@ -29,7 +29,8 @@ class TestServerSweep:
 
 @workflow.defn(name="AutoDeploy", versioning_behavior=VersioningBehavior.PINNED)
 class AutoDeploy:
-    """Every 5 minutes (`upkeep/auto-deploy`): deploy the engine when it is behind a repo and the machine opted in."""
+    """Every 5 minutes (`upkeep/auto-deploy`): when the machine opted in, deploy the engine from its deploy source if there is
+    a build to ship (sfactory/enginesource.py); a no-op otherwise."""
 
     @workflow.run
     async def run(self) -> AutoDeployResult:

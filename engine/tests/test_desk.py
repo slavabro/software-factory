@@ -294,7 +294,7 @@ class Isolated:
         base = Path(tmp.name)
         for name, value in (("DESK_TOKEN", base / "desk.token"), ("SETTINGS", base / "engine.toml"),
                             ("BUILDS", base / "builds"), ("CURRENT", base / "current"), ("SOURCE", base / "source"),
-                            ("DEPLOY_LOCK", base / "deploy.lock")):
+                            ("DEPLOY_SOURCE", base / "deploy-source.toml"), ("DEPLOY_LOCK", base / "deploy.lock")):
             patch = mock.patch.object(install, name, value)
             patch.start()
             case.addCleanup(patch.stop)
@@ -588,6 +588,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         git("add", ".", cwd=checkout)
         git("commit", "-qm", "init", cwd=checkout)
         install.SOURCE.write_text(str(checkout) + "\n")
+        install.DEPLOY_SOURCE.write_text('from = "checkout"\n')  # these are about a checkout; engine/tests/test_deploy_source.py about origin
         (install.BUILDS / "b1").mkdir(parents=True)
         (install.BUILDS / "b1" / install.COMMIT).write_text("0ld\n")
         install.CURRENT.write_text("b1")
@@ -688,6 +689,26 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.post("spend-off", origin="null")[0], 403)
         self.assertEqual(self.post("spend-off")[0], 303)
 
+    def test_the_deploy_source_is_changed_from_the_desk_after_a_review_and_logged_as_the_desks(self):
+        self.sign_in()
+        status, headers, _ = self.post("deploy-source-set", ci="none", when="behind", url="", branch="", path="", **{"from": "origin"})
+        self.assertEqual(status, 303)  # a change asks first
+        self.assertTrue(headers["location"].startswith("/confirm?action=deploy-source-set"))
+        confirm = self.get(headers["location"])[2]
+        self.assertIn("Change where the engine deploys from?", confirm)
+        self.assertIn("any merge", confirm)  # the after, in words
+        self.assertFalse(install.DEPLOY_SOURCE.exists())  # nothing yet
+        status, headers, _ = self.post("deploy-source-set", confirmed="yes", ci="none", when="behind", url="", branch="",
+                                       path="", **{"from": "origin"})
+        self.assertEqual((status, headers["location"]), (303, "/production?done=deploy-source"))
+        self.assertEqual((install.deploy_source_config().ci, install.deploy_source_config().when), ("none", "behind"))
+        (change,) = [c for c in ops.read_actions(self.settings) if c.action == "deploy-source-setting"]
+        self.assertEqual(change.who, "desk")
+        status, _, body = self.post("deploy-source-set", confirmed="yes", ci="maybe")
+        self.assertEqual(status, 409)  # a refused value says what is allowed and writes nothing
+        self.assertIn("one of gate, none", body)
+        self.assertEqual(install.deploy_source_config().ci, "none")
+
     def test_nothing_to_deploy_when_the_build_is_the_checkouts_head(self):
         self.sign_in()
         checkout = self.source_checkout("true\n")
@@ -696,7 +717,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertIn("nothing to deploy", self.get("/engine")[2])
         status, _, body = self.post("deploy", confirmed="yes")
         self.assertEqual(status, 409)
-        self.assertIn("already the source checkout", body)
+        self.assertIn("already the deploy source", body)
 
     def test_a_runs_log_is_served_by_its_run_only(self):
         from engine.activities.flows import flow_paths
@@ -908,6 +929,7 @@ class DeskRestartTest(unittest.TestCase, Served):
         (share / "builds" / "b1" / "COMMIT").write_text("0ld\n")
         (share / "current").write_text("b1")
         (share / "source").write_text(f"{checkout}\n")
+        (share / "deploy-source.toml").write_text('from = "checkout"\n')  # this one is about a person's checkout
         self.cookie = ""
 
     def start_desk(self) -> subprocess.Popen[bytes]:
