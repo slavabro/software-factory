@@ -3,19 +3,20 @@ already holds the words and the decision (block `factory:report`, skill `report`
 
 from __future__ import annotations
 
-import json
+import sys
 import unittest
 from pathlib import Path
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
-FLOWS = Path(__file__).resolve().parents[1] / "plugins" / "factory" / "sdlc" / "flows"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+from sfactory import sdlc  # noqa: E402
 DELIVERS = {"factory:design-task", "factory:implement-feature"}
 
 
 class ReportSteps(unittest.TestCase):
     def flows(self):
-        return {p.stem: json.loads(p.read_text()) for p in sorted(FLOWS.glob("*.json"))}
+        return {pid: sdlc.shipped(pid) for pid in sdlc.action_flows()}  # whole: a variant is a patch
 
     def test_every_approval_of_a_task_flow_has_a_report_written_since_the_last_approval(self):
         checked = 0

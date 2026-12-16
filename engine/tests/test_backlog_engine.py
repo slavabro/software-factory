@@ -63,7 +63,7 @@ def make_backlog_repo(base: Path) -> Path:
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
         "name": "Triage", "extends": "feature-delivery", "patch": {
             "skip": ["design", "review", "compact", "build", "docs", "verify", "complete", "gate", "open-pr",
-                     "name-in-pr", "approve-merge", "release", "merge-gate", "merge", "watch"],
+                     "name-in-pr", "report", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
     (repo / ".factory/tasks.toml").write_text(f'''
 [tracker]
