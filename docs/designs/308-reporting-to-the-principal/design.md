@@ -1,13 +1,14 @@
 # #308: reporting to the principal, one visual page per piece of work, a template is one file
 
-**Design:** v3, reviewed twice (architect and designer lenses, on v1 and on v2) and revised; for approval. Nothing is built.
+**Design:** v4, reviewed twice (architect and designer lenses, on v1 and on v2), then simplified at the principal's request; for approval. The v4 changes (short starter, free language, fold, ask for more) are not re-reviewed yet. Nothing is built.
 Mockup: [mockup.html](mockup.html), also a private page.
 
 ## In one paragraph
 
 Everything the factory tells the principal about a piece of work lives on **one page**, filled in as the work moves, opened by
-one link from the Desk, the terminal or a chat. The page is mostly **diagrams**: the stage rail, the parts of the work as a
-mechanism, the steps against time with their usual, proof as bars, the decision as option cards. A **template is one HTML or
+one link from the Desk, the terminal or a chat. The page is **short on purpose**: a finding, a few plain sentences, and the decision, then everything else behind one line each
+that opens when needed (the stage rail, the mechanism, the steps against time with their usual, proof as bars), and a box to ask for
+more, in your own words. A **template is one HTML or
 Markdown file** with a few placeholders; dropping a file in the project's reports folder (or adding it from the Desk, the API or
 the CLI, each a reviewed pull request) is all it takes to add or change one. The factory ships one starter template; which file a
 piece of work gets is decided by **file name**. A template lays out; it never decides what the principal sees: the open decision,
@@ -41,8 +42,10 @@ Runs are inputs that update it (`runs`, newest first). Every block is optional (
 | `parts` | `{claim, nodes[{name, note, state, role: change\|outcome, col, row}], edges[{from, to, label}]}`: the mechanism | an assistant, from the design |
 | `timeline` | `{claim, rows[{step, start, duration, usual \| null, flag}]}`; `usual` is the median of earlier runs and the block says how many; null reads "no usual yet" | the engine |
 | `proof` | `bars[{label, ok, bad, total, note}]`, `facts[]`, `unknown[]` | the engine; an assistant for `unknown` |
-| `decisions` | `asks[{id, question, status, options[{key, label, time, reversible, effect, careful?, later?, recommended}], answer}]` | an assistant |
+| `decisions` | `asks[{id, question, status, options[{key, label, time, reversible, effect, careful?, later?, recommended}], answer}]`; every ask also offers **"Something else"**, answered in the principal's own words (`answer.words`), which an assistant reads and acts on or asks back | an assistant |
 | `details` | key/value pairs for the folded "Technical details" | the engine |
+| `words` | **free language**: a few plain sentences, no format (plain text with paragraphs and `-` lists) | an assistant; asked to reword at any time |
+| `extra:<key>` | a block added **because the principal asked** (see "Ask for more"), any registered block kind, shown under "More you asked for" | an assistant |
 | `write:<key>` | text an assistant writes into a `{{ write key "…" }}` spot, **keyed by a stable key**, so rewording the instructions never orphans it | an assistant |
 
 - **`unknown[]` can never hold a measured failure** (the check refuses a number there): not known means no one has looked; a known
@@ -60,21 +63,33 @@ Runs are inputs that update it (`runs`, newest first). Every block is optional (
 
 ### 2. A template is one file
 
-`default.html`, the starter:
+`default.html`, the starter, short on purpose (say it, decide, open what you need):
 
 ```html
 <main class="report">
   <h1>{{ finding }}</h1>
-  {{ figures }}
-  {{ stages "Where it is" }}
-  {{ parts "How it works" }}              <!-- draws nothing, heading included, when there are no parts -->
-  {{ timeline "Where the time went" }}    <!-- draws nothing, heading included, when no steps ran -->
-  {{ proof "Proof" }}
-  {{ decisions "Your decision" }}
+  {{ words }}                              <!-- a few plain sentences, free language -->
+  {{ decisions "Your decision" }}          <!-- option cards, and "Something else" in your own words -->
+
+  {{ stages "Where it is" fold }}          <!-- fold: one line to read, opens for the rest -->
+  {{ parts "How it works" fold }}          <!-- draws nothing, heading included, when there are no parts -->
+  {{ timeline "Where the time went" fold }}
+  {{ proof "Proof" fold }}
   {{ details }}
+  {{ ask }}                                <!-- ask for more, in your own words -->
 </main>
 ```
 
+- **`fold`** after a block's heading shows one line (the block's own summary, computed from its data: "Build · failed here (step Complete)",
+  "Complete took 40 minutes ▲ usually 6", "439 of 439 pass · 2 not known") and opens for the rest. A block spec therefore also carries a
+  `summary`. The summaries carry the numbers and their comparison, so the starter needs no figures strip (the `figures` block still
+  exists for a template that wants one). The decision sits right under the plain words, so on a phone it is on the first screen.
+- **Free language, two ways:** `{{ words }}` is the factory's few sentences and any template can add `{{ write key "…" }}` spots; and
+  the principal answers in their own words through **"Something else"** on every decision.
+- **Ask for more:** `{{ ask }}` is a box with a few suggested questions ("Show me the code change", "Why did this happen?", "What
+  would it cost?") and free text. It starts the action `report.ask` (a flow); an assistant answers by adding an `extra:<key>` block
+  (any registered block kind, or plain words) that appears under "More you asked for", so the page grows only when the principal wants
+  more data, and stays simple to decide from until then.
 - **A placeholder carries its own heading** and draws it only when the block has something to show, so there are no empty headings and
   one file serves every stage. `{{ write what-happened "instructions" }}` marks a spot an assistant writes into; the key is
   required, unique in the file and stable.
@@ -220,6 +235,7 @@ Tiers: unit (`tests/`), engine (`engine/tests/`). No model call in CI.
 | Fact registry | unit | every entry returns its shape or `None`; the brief imports it and its tests pass unchanged; a block missing a face fails at import |
 | Filling | engine | run events update the engine blocks and re-choose the file by name; the file is the source and the projection follows a CLI `write`; an unwritten assistant block renders "not written yet, owed by …" |
 | Faces agree | engine | the Desk page, the API read and `factory report show` give the same blocks for the same subject |
+| Fold, words, ask | unit, engine | `fold` renders one summary line from the block's data and the full block inside; a block's summary names its comparison; `words` is escaped plain text; `report.ask` starts a flow and an `extra:` block appears under "More you asked for"; "Something else" records `answer.words` and is read back in the principal's words |
 | Decisions | engine | nothing is pre-selected; Confirm answers once, reads back the option by name; Undo within its window; "Not now" leaves it open; a second answer is refused with who answered; `report.answer` signals the waiting run |
 | Change through a flow | engine | `settings.change` (kind `reports`) previews, then opens a PR changing `<sdlc dir>/reports/<name>`; no face writes the file itself; a file that fails the check is refused before the PR |
 | The real thing | deploy-time | open the page for a real run; add a Markdown file from the Desk, open it on a phone, see the page change after the merge |
@@ -253,5 +269,5 @@ Tiers: unit (`tests/`), engine (`engine/tests/`). No model call in CI.
 3. Add and edit a template from the Desk, from the API and from the CLI; each opens a reviewed pull request and, once merged, the next page uses it.
 4. A template with a script, a form, an outside load or a `javascript:` link is refused, in HTML and in Markdown; a template that fails the check never breaks a page.
 5. A report that names an item without its title fails the check; every state shows a shape and a word; a decision needs a confirm; an open decision is always visible.
-6. The starter draws all mockup samples, in the Desk's own look, at 390 px with no sideways page scroll, diagram text at least 12 px.
+6. The starter's decision is on the first screen at 390 px, and every other block is one line until opened; it draws all mockup samples, in the Desk's own look, at 390 px with no sideways page scroll, diagram text at least 12 px.
 7. The Reports page works at 390 px: edit, see the live check and the preview, open the pull request, see "Change waiting for review".

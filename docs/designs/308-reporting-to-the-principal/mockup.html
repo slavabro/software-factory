@@ -158,7 +158,20 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
 .states > div { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 .states h4 { font: 600 15px var(--sans); margin: 0 0 4px; } .states p { margin: 0; color: var(--muted); font-size: 14px; }
 .chrome { font-size: 13px; color: var(--muted); border: 1px dashed var(--muted); border-radius: 6px; padding: 6px 10px; margin: 10px 0; }
+details.fold { border-top: 1px solid var(--line); }
+details.fold > summary { display: grid; grid-template-columns: 190px minmax(0, 1fr) 24px; gap: 4px 12px; align-items: center; cursor: pointer; padding: 10px 0; min-height: 48px; list-style: none; }
+details.fold > summary::-webkit-details-marker { display: none; } details.fold > summary::before { content: none; }
+details.fold > summary::after { content: "+"; font: 500 18px var(--mono); color: var(--accent); text-align: center; grid-column: 3; grid-row: 1; }
+details.fold[open] > summary::after { content: "−"; }
+.fold .hd { font: 600 13px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.fold .sm { font-size: 15px; min-width: 0; } .fold .body { padding: 2px 0 14px; }
+.words { font: 500 18px/1.5 var(--serif); max-width: 62ch; margin: 12px 0 4px; }
+.free { display: grid; gap: 8px; margin-top: 8px; } .free textarea { min-height: 96px; }
+.askrow { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.askrow button { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 0 12px; min-height: 44px; cursor: pointer; }
+.asked { margin-top: 10px; padding: 10px 12px; border: 1.5px dashed var(--muted); border-radius: 6px; }
 @media (max-width: 760px) {
+  details.fold > summary { grid-template-columns: minmax(0, 1fr) 24px; } .fold .sm { grid-column: 1; grid-row: 2; } details.fold > summary::after { grid-row: 1; grid-column: 2; }
   .rail2 { flex-direction: column; gap: 6px; } .rail2::before { display: none; }
   .rail2 li { display: flex; gap: 10px; align-items: center; text-align: left; } .rail2 .sh { margin: 0; flex: none; }
   .tr2 { grid-template-columns: minmax(0, 1fr); } .axis { display: none; }
@@ -196,7 +209,10 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
     <h3 style="margin-top:18px">The placeholders</h3>
     <div class="scroll"><table class="t"><thead><tr><th>Placeholder</th><th>Draws</th><th>Filled by</th></tr></thead><tbody>
       <tr><td><code>{{ finding }}</code></td><td>The title sentence</td><td>an assistant, once per change</td></tr>
-      <tr><td><code>{{ figures }}</code></td><td>The strip of key figures</td><td>automatic</td></tr>
+      <tr><td><code>{{ words }}</code></td><td>Free language: a few plain sentences, no format</td><td>an assistant; you can ask it to reword</td></tr>
+      <tr><td><code>{{ ask }}</code></td><td>Ask for more, in your own words. The answer is added to the page as a new block</td><td>you, then an assistant</td></tr>
+      <tr><td><code>{{ figures }}</code></td><td>A strip of key figures, each with its comparison (optional; the starter leaves it out)</td><td>automatic</td></tr>
+      <tr><td><code>… fold</code></td><td>Add the word <code>fold</code> after a block’s heading: it shows one line and opens for the rest</td><td>any block</td></tr>
       <tr><td><code>{{ stages "Where it is" }}</code></td><td>The stage rail, with where you are</td><td>automatic</td></tr>
       <tr><td><code>{{ parts "How it works" }}</code></td><td>The parts of the work as a mechanism</td><td>an assistant, from the design</td></tr>
       <tr><td><code>{{ timeline "Where the time went" }}</code></td><td>Steps against time, with their usual</td><td>automatic</td></tr>
@@ -230,13 +246,15 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
       <div><label for="md"><b>failed.md</b> (Markdown: edit it and the preview follows)</label>
         <textarea id="md" spellcheck="false"># {{ finding }}
 
-{{ stages "Where it stopped" }}
+{{ words }}
+
+{{ decisions "What now" }}
+
+{{ timeline "Where the time went" fold }}
 
 {{ write what-happened "Say what happened, the likely cause marked as inferred, and what was kept." }}
 
-{{ timeline "Time" }}
-
-{{ decisions "What now" }}</textarea></div>
+{{ ask }}</textarea></div>
       <div><b>Preview, drawn with the real blocks</b><div class="prev" id="prev" aria-live="polite"></div></div>
     </div>
     <div id="check" style="margin-top:10px"></div>
@@ -321,6 +339,7 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
       details: [["Design file", "docs/designs/306-agent-box-and-kept-output"], ["Reviewers", "architect, testing, workflows"], ["Mockup", "none (no screens)"]]
     }
   };
+  Object.keys(DATA).forEach(function (k) { DATA[k].key = k; });
   var STATE_CASES = [
     ["Nothing has run yet", "The page says so, names the next step and who starts it.", ""],
     ["No task with that key", "The page says so and links to the Backlog.", ""],
@@ -394,22 +413,36 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
   function chip(icon, text) { return '<span class="chip"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">' + ({ clock: '<circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.5V8l2.5 1.5" fill="none" stroke="currentColor" stroke-width="1.5"/>', undo: '<path d="M4 6h6a3.5 3.5 0 010 7H6M4 6l2.5-2.5M4 6l2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5"/>', lock: '<rect x="3" y="7" width="10" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2" fill="none" stroke="currentColor" stroke-width="1.5"/>' }[icon]) + "</svg>" + esc(text) + "</span>"; }
   function decisionsHtml(d, live) {
     var cards = d.opts.map(function (o) { return '<button class="card" role="radio" aria-checked="false" tabindex="0" data-k="' + o.k + '" data-t="' + esc(o.t) + '" data-later="' + (o.later ? 1 : 0) + '" data-c="' + esc(o.c) + '"' + (live ? "" : " disabled") + '><span class="h"><span class="k">' + o.k + "</span><b>" + esc(o.t) + "</b>" + (o.rec ? '<span class="rec">recommended</span>' : "") + '</span><span class="chips">' + chip("clock", o.time) + chip("undo", o.rev) + chip("lock", o.wid) + (o.careful ? '<span class="chip" style="border-color:var(--attn);color:var(--attn);font-weight:600">▲ careful: ' + esc(o.careful) + "</span>" : "") + "</span></button>"; }).join("");
+    cards += '<button class="card" role="radio" aria-checked="false" tabindex="0" data-k="•" data-t="Something else" data-free="1" data-later="0" data-c="Say it in your own words. The assistant reads it and acts on it, or asks you back."' + (live ? "" : " disabled") + '><span class="h"><span class="k">…</span><b>Something else</b></span><span class="chips"><span class="chip">in your own words</span></span></button>';
     return '<p class="claim">' + esc(d.q) + '</p><div class="cards" role="radiogroup" aria-label="' + esc(d.q) + '">' + cards + "</div>";
   }
   function figuresHtml(f) { return '<div class="strip" style="grid-template-columns:repeat(' + f.length + ',minmax(0,1fr))">' + f.map(function (x) { return '<div><div class="l">' + esc(x[0]) + '</div><div class="f">' + esc(x[1]) + '</div><div class="n">' + esc(x[2].t) + "</div></div>"; }).join("") + "</div>"; }
   function detailsHtml(d) { return '<details class="tech"><summary>Technical details</summary><dl>' + d.map(function (r) { return "<dt>" + esc(r[0]) + "</dt><dd>" + esc(r[1]) + "</dd>"; }).join("") + "</dl></details>"; }
 
+  function summaryOf(name, d) {
+    if (name === "stages") { var s2 = d.stages; return s2.items[s2.at] + " · " + (s2.failed ? "failed here (" + s2.note + ")" : "you are here"); }
+    if (name === "parts") return d.parts.claim;
+    if (name === "timeline") { var sl = d.timeline.rows.filter(function (r) { return r[4] === "slow"; })[0]; return sl ? sl[0] + " took " + Math.round(sl[2]) + " minutes ▲ usually " + sl[3] : "On time"; }
+    if (name === "proof") { var p = d.proof, k = p.bars.length ? p.bars[p.bars.length - 1] : null; return (k ? k[4] : (p.facts[0] || "")) + " · " + p.unknown.length + " not known"; }
+    return "";
+  }
+  var WORDS = { live: "The fix is in and running. Agents can now run the project’s tests inside their sandbox, and when the sandbox blocks something they say so once, with the fix. The one thing left for you: the earlier run of “Backlog page alignment” failed before these fixes, so it needs a restart.",
+    failed: "The fix itself was built and passed the project’s full checks. The last step, which saves the result, ran for 40 minutes instead of about 6 and was stopped, so nothing was pushed. The causes are now fixed, so starting it again should work.",
+    design: "This design changes three things so agents can run the project’s tests safely. It has been reviewed three times and every finding is applied. Approving starts the build; you approve again before anything is merged." };
+  function fold(name, head, inner, d, open) { return '<details class="fold"' + (open ? " open" : "") + '><summary><span class="hd">' + esc(head) + '</span><span class="sm">' + esc(summaryOf(name, d)) + '</span></summary><div class="body">' + inner + "</div></details>"; }
   var BLOCKS = {
     finding: function (d) { return '<h1 class="find">' + esc(d.title) + "</h1>"; },
     figures: function (d) { return d.figures ? figuresHtml(d.figures) : ""; },
-    stages: function (d, h) { return d.stages ? sect(h, stagesHtml(d.stages)) : ""; },
-    parts: function (d, h) { return d.parts ? sect(h, partsHtml(d.parts)) : ""; },
-    timeline: function (d, h) { return d.timeline ? sect(h, timelineHtml(d.timeline)) : ""; },
-    proof: function (d, h) { return d.proof ? sect(h, proofHtml(d.proof)) : ""; },
+    words: function (d, h) { return WORDS[d.key] ? '<p class="words">' + esc(WORDS[d.key]) + "</p>" : ""; },
+    stages: function (d, h, live, f) { return d.stages ? (f ? fold("stages", h, stagesHtml(d.stages), d) : sect(h, stagesHtml(d.stages))) : ""; },
+    parts: function (d, h, live, f) { return d.parts ? (f ? fold("parts", h, partsHtml(d.parts), d) : sect(h, partsHtml(d.parts))) : ""; },
+    timeline: function (d, h, live, f) { return d.timeline ? (f ? fold("timeline", h, timelineHtml(d.timeline), d, d.key === "failed") : sect(h, timelineHtml(d.timeline))) : ""; },
+    proof: function (d, h, live, f) { return d.proof ? (f ? fold("proof", h, proofHtml(d.proof), d) : sect(h, proofHtml(d.proof))) : ""; },
+    ask: function () { return '<section class="blk" id="askbox"><h2>Ask for more</h2><div class="askrow"><button data-q="Show me the code change">Show me the code change</button><button data-q="Why did this happen?">Why did this happen?</button><button data-q="What would it cost?">What would it cost?</button></div><div class="free"><label for="askt" class="sw">Or ask in your own words. The assistant adds the answer to this page.</label><textarea id="askt" placeholder="Ask anything about this work"></textarea><div><button class="btn" id="asksend">Ask</button></div></div><div id="asked" aria-live="polite"></div></section>'; },
     decisions: function (d, h, live) { return d.decisions ? '<section class="blk" id="dec">' + (h ? "<h2>" + esc(h) + "</h2>" : "") + decisionsHtml(d.decisions, live) + "</section>" : ""; },
     details: function (d) { return d.details ? detailsHtml(d.details) : ""; }
   };
-  var STARTER = ["finding", "figures", ["stages", "Where it is"], ["parts", "How it works"], ["timeline", "Where the time went"], ["proof", "Proof"], ["decisions", "Your decision"], "details"];
+  var STARTER = ["finding", "words", ["decisions", "Your decision"], ["stages", "Where it is", 1], ["parts", "How it works", 1], ["timeline", "Where the time went", 1], ["proof", "Proof", 1], "details", "ask"];
 
   function chrome(d, key) {
     var pre = '<div class="crumbs">' + d.crumbs.map(function (c) { return "<span>" + esc(c) + "</span>"; }).join("") + "</div>";
@@ -417,7 +450,7 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
     var v = d.decisions ? '<p class="verdict"><b>◆ 1 decision waits for you:</b> <span>' + esc(d.decisions.q) + '</span> <button class="link" data-jump="dec">Go to it</button></p>' : "";
     return [pre, sub, v];
   }
-  function renderTemplate(d, parts, live) { return parts.map(function (p) { var name = Array.isArray(p) ? p[0] : p, head = Array.isArray(p) ? p[1] : ""; return BLOCKS[name](d, head, live); }).join(""); }
+  function renderTemplate(d, parts, live) { return parts.map(function (p) { var name = Array.isArray(p) ? p[0] : p, head = Array.isArray(p) ? p[1] : "", f = Array.isArray(p) ? p[2] : 0; return BLOCKS[name](d, head, live, f); }).join(""); }
   function render(key) {
     var el = document.getElementById("page");
     if (key === "states") {
@@ -428,10 +461,15 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
     var d = DATA[key], c = chrome(d, key);
     var body = renderTemplate(d, STARTER, true);
     var foot = '<div class="pfoot"><span>Drawn by <code>' + d.file + "</code>, " + d.fileWho + ' version' + (key === "design" ? " (no <code>design.html</code> is shipped, so the starter drew this)" : "") + '</span><button class="link" data-go="add">Change this template</button></div>';
-    el.innerHTML = c[0] + c[1] + c[2] + body + foot;
+    var at = body.indexOf("</h1>"), after = c[1] + c[2];  /* the page puts its notice and the decision line right under the title, wherever the file puts the title */
+    body = at < 0 ? after + body : body.slice(0, at + 5) + after + body.slice(at + 5);
+    el.innerHTML = c[0] + body + foot;
     el.querySelectorAll("[data-go]").forEach(function (b) { b.addEventListener("click", function () { try { location.hash = "add"; } catch (e) {} show("add"); }); });
     el.querySelectorAll("[data-jump]").forEach(function (b) { b.addEventListener("click", function () { var t = el.querySelector("#dec"); if (t) { t.scrollIntoView({ behavior: "smooth", block: "start" }); var f = t.querySelector(".card"); if (f) f.focus({ preventScroll: true }); } }); });
     var sec = el.querySelector("#dec"); if (sec) wire(sec);
+    var ab = el.querySelector("#asksend"), at = el.querySelector("#askt"), out = el.querySelector("#asked");
+    function ask(q) { if (!q.trim()) return; out.innerHTML = '<div class="asked"><span class="st">○ Asked</span> “' + esc(q) + '”<br>The assistant adds the answer here, under “More you asked for”. Until then this stays marked as waiting.</div>'; }
+    if (ab) { ab.addEventListener("click", function () { ask(at.value); }); el.querySelectorAll(".askrow button").forEach(function (b) { b.addEventListener("click", function () { ask(b.getAttribute("data-q")); }); }); }
   }
   function wire(sec) {
     var cards = sec.querySelectorAll(".card"), box = null, live = document.createElement("div"); live.setAttribute("aria-live", "polite"); sec.appendChild(live);
@@ -442,13 +480,15 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
         if (sec.getAttribute("data-done")) return; clear(); c.setAttribute("aria-checked", "true");
         box = document.createElement("div"); box.className = "confirm";
         var t = document.createElement("div"); t.textContent = c.getAttribute("data-c");
+        var free = c.getAttribute("data-free") === "1", ta = null;
+        if (free) { ta = document.createElement("textarea"); ta.setAttribute("aria-label", "Your own words"); ta.placeholder = "For example: start it, but only after the review step is fixed"; ta.style.marginTop = "8px"; t.appendChild(ta); }
         var a = document.createElement("div"); a.className = "acts";
-        var ok = document.createElement("button"); ok.className = "btn primary"; ok.textContent = "Confirm: " + c.getAttribute("data-t");
+        var ok = document.createElement("button"); ok.className = "btn primary"; ok.textContent = free ? "Send my words" : "Confirm: " + c.getAttribute("data-t");
         var no = document.createElement("button"); no.className = "btn quiet"; no.textContent = "Cancel";
         a.appendChild(ok); a.appendChild(no); box.appendChild(t); box.appendChild(a); sec.insertBefore(box, live); ok.focus();
         no.addEventListener("click", clear);
         ok.addEventListener("click", function () {
-          var name = c.getAttribute("data-t"), later = c.getAttribute("data-later") === "1"; box.remove(); box = null;
+          var name = free ? "your own words" + (ta && ta.value.trim() ? ": “" + ta.value.trim() + "”" : "") : c.getAttribute("data-t"), later = c.getAttribute("data-later") === "1"; box.remove(); box = null;
           if (later) { cards.forEach(function (x) { x.setAttribute("aria-checked", "false"); }); live.innerHTML = '<div class="confirm" style="border-color:var(--muted)"><span class="st">○ Left open</span> “' + esc(name) + '”: the question stays open and you can decide later.</div>'; return; }
           sec.setAttribute("data-done", "1"); cards.forEach(function (x) { x.disabled = true; });
           live.innerHTML = '<div class="answered"><span class="st st-done">✓ Answered</span> ' + esc(name) + ", by you, just now. <button class='link' id='undo'>Undo</button> (for a short time, while it can still be taken back). In the real page this starts the flow that applies it.</div>";
@@ -461,11 +501,11 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
     document.querySelectorAll("[data-d]").forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); }); render(b.getAttribute("data-d")); }); });
 
   /* ---- the file tab ---- */
-  var SRC = '<!-- default.html : the factory\'s starter template -->\n<main class="report">\n  <h1>{{ finding }}</h1>\n  {{ figures }}\n  {{ stages "Where it is" }}\n  {{ parts "How it works" }}              <!-- draws nothing, heading included, when there are no parts -->\n  {{ timeline "Where the time went" }}    <!-- draws nothing, heading included, when no steps ran -->\n  {{ proof "Proof" }}\n  {{ decisions "Your decision" }}\n  {{ details }}\n</main>';
+  var SRC = '<!-- default.html : the factory\'s starter template. Short on purpose: say it, decide, open what you need. -->\n<main class="report">\n  <h1>{{ finding }}</h1>\n  {{ words }}                              <!-- a few plain sentences, free language -->\n  {{ decisions "Your decision" }}          <!-- option cards, and "Something else" in your own words -->\n\n  {{ stages "Where it is" fold }}          <!-- fold: one line to read, opens for the rest -->\n  {{ parts "How it works" fold }}          <!-- draws nothing, heading included, when there are no parts -->\n  {{ timeline "Where the time went" fold }}\n  {{ proof "Proof" fold }}\n  {{ details }}\n  {{ ask }}                                <!-- ask for more, in your own words -->\n</main>';
   document.getElementById("src").innerHTML = esc(SRC).replace(/\{\{[^}]*\}\}/g, function (m) { return '<span class="ph">' + m + "</span>"; });
 
   /* ---- the add tab: a Markdown file, checked, and drawn with the real blocks ---- */
-  var KNOWN = ["finding", "figures", "stages", "parts", "timeline", "proof", "decisions", "details", "write"], sample = "failed";
+  var KNOWN = ["finding", "words", "ask", "figures", "stages", "parts", "timeline", "proof", "decisions", "details", "write"], sample = "failed";
   function lev(a, b) { var m = [], i, j; for (i = 0; i <= a.length; i++) m[i] = [i]; for (j = 0; j <= b.length; j++) m[0][j] = j;
     for (i = 1; i <= a.length; i++) for (j = 1; j <= b.length; j++) m[i][j] = Math.min(m[i - 1][j] + 1, m[i][j - 1] + 1, m[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return m[a.length][b.length]; }
   function near(w) { var best = "", bd = 99; KNOWN.forEach(function (k) { var x = lev(w, k); if (x < bd) { bd = x; best = k; } }); return bd <= 3 ? best : ""; }
@@ -473,13 +513,13 @@ textarea { width: 100%; min-height: 240px; font: 16px/1.5 var(--mono); color: va
     var src = document.getElementById("md").value, out = "", problems = [], keys = {}, d = DATA[sample];
     src.split("\n").forEach(function (line) {
       if (/^#\s+\{\{\s*finding\s*\}\}\s*$/.test(line)) { out += BLOCKS.finding(d); return; }
-      var m = line.match(/^\s*\{\{\s*([a-z]+)\s*(?:([a-z-]+)\s+)?(?:"([^"]*)")?\s*\}\}\s*$/);
+      var m = line.match(/^\s*\{\{\s*([a-z]+)\s*(?:([a-z-]+)\s+)?(?:"([^"]*)")?\s*(fold)?\s*\}\}\s*$/);
       if (m) {
         var name = m[1];
         if (KNOWN.indexOf(name) < 0) { problems.push("{{ " + name + " }} is not a placeholder." + (near(name) ? " Did you mean {{ " + near(name) + " }}?" : "")); out += '<div class="err">✕ {{ ' + esc(name) + " }} is not a placeholder</div>"; return; }
         if (name === "write") { var k = m[2]; if (!k) problems.push("{{ write }} needs a key, as in {{ write what-happened \"…\" }}."); else if (keys[k]) problems.push("The key " + k + " is used twice."); keys[k] = 1;
           out += '<div class="ph2">an assistant writes here (key ' + esc(k || "?") + "): “" + esc(m[3] || "") + "”</div>"; return; }
-        var head = m[3] || (m[2] && !/^[a-z-]+$/.test(m[2]) ? "" : ""); out += BLOCKS[name](d, m[3] || "", false); return; }
+        out += BLOCKS[name](d, m[3] || "", false, m[4] ? 1 : 0); return; }
       if (/\{\{/.test(line)) { problems.push("A placeholder must stand on a line of its own."); out += '<div class="err">✕ ' + esc(line) + "</div>"; return; }
       if (/^# /.test(line)) out += '<h4>' + esc(line.slice(2)) + "</h4>"; else if (/^- /.test(line)) out += "<ul><li>" + esc(line.slice(2)) + "</li></ul>"; else if (line.trim()) out += "<p>" + esc(line) + "</p>";
     });
