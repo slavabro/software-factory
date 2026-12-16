@@ -53,11 +53,28 @@
       "budget_minutes": 20
     },
     {
+      "id": "report",
+      "block": "factory:report",
+      "description": "Write the report",
+      "model": "sonnet",
+      "budget_minutes": 15,
+      "instructions": "Write the report page for this task before the principal's approval: what is proposed (finding), plain words, the parts and how they connect, what is not known, the terms they may not know, how it is built, and the approval asked next as a decision with options and a recommendation. The subject is task-$FACTORY_SUBJECT.",
+      "after": [
+        {
+          "name": "the report holds its contract",
+          "run": "factory report check \"task-$FACTORY_SUBJECT\" > /dev/null"
+        }
+      ]
+    },
+    {
       "id": "approve",
       "block": "factory:approve",
       "description": "Approve the design",
       "asks": "always",
-      "shows": "the design, its plain-language review and any mockup; your answer is the record of the approval, and Build needs it", "review": {"set": "design"},
+      "shows": "the design, its plain-language review and any mockup; your answer is the record of the approval, and Build needs it",
+      "review": {
+        "set": "design"
+      },
       "exits": {
         "changes": "design",
         "rejected": "end"
@@ -145,11 +162,28 @@
       "description": "Name the task in the PR: merging closes it"
     },
     {
+      "id": "report-merge",
+      "block": "factory:report",
+      "description": "Write the report",
+      "model": "sonnet",
+      "budget_minutes": 15,
+      "instructions": "Write the report page for this task before the principal's yes to the merge: what was built (finding), plain words, the parts, what is proven by the checks and reviews and what is not known, the terms, how it is built, and the merge as a decision with options and a recommendation. The subject is task-$FACTORY_SUBJECT.",
+      "after": [
+        {
+          "name": "the report holds its contract",
+          "run": "factory report check \"task-$FACTORY_SUBJECT\" > /dev/null"
+        }
+      ]
+    },
+    {
       "id": "approve-merge",
       "block": "factory:approve",
       "description": "Approve the merge",
       "asks": "always",
-      "shows": "the change, its checks and its review; approving is for the work as it is now, and lets the merge gate merge it", "review": {"set": "code"},
+      "shows": "the change, its checks and its review; approving is for the work as it is now, and lets the merge gate merge it",
+      "review": {
+        "set": "code"
+      },
       "exits": {
         "changes": "build",
         "rejected": "end"
