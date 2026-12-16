@@ -219,6 +219,23 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertIn("demo: its settings are refused: ", str(caught.exception))
         self.assertEqual(await ops.flow_schedule_ids(self.client, str(self.repo), "qa"), [SID])  # still pausable
 
+    async def test_a_repo_ahead_of_the_engine_says_deploy_not_fix_the_repo(self):
+        await ops.reconcile(self.client, self.settings)
+        toml = self.repo / ".factory.toml"
+        toml.write_text(toml.read_text() + '\n[land]\nwith = "skill:land"\n')  # refused by this build
+        git("commit", "-qam", "a key this build predates", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        with mock.patch.object(schedules.install, "newer_reads", lambda root, ref: True):  # the source reads it
+            report = await ops.reconcile(self.client, self.settings)
+            snap = await ops.snapshot(self.client, self.settings)
+        said = next(line for line in report if line.startswith("needs you: local/demo — the engine is older"))
+        self.assertIn("Deploy the engine", said)
+        self.assertNotIn("Fix .factory.toml", said)  # the repo is not at fault
+        (repo,) = snap.repos
+        assert repo.problem is not None
+        self.assertEqual(repo.problem.kind, "engine behind")
+        self.assertEqual([s.schedule_id for s in snap.schedules], [SID])  # its schedules stay as they were
+
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)
         run = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1", executor="engine")

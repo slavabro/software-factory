@@ -421,6 +421,45 @@ def source_head() -> tuple[str, str | None, str | None] | None:
     return source, git("rev-parse", "--verify", "HEAD^{commit}"), git("symbolic-ref", "--short", "-q", "HEAD")
 
 
+# What the source checkout's own code makes of a repo's committed settings and flows: run in a process of its own, so
+# it never meets the running build's modules (the checkout's `sfactory` goes first on the path).
+READS_CODE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from sfactory import config, flow
+config.load_ref(sys.argv[2], sys.argv[3])
+with flow.at_ref(sys.argv[2], sys.argv[3]):
+    pass
+"""
+
+
+def newer_reads(root: Path, ref: str, timeout: float = 30) -> bool:
+    """True when the source checkout (what `factory engine upgrade` would deploy) reads `ref` of the repo at `root`
+    without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
+    field this build predates), which is not the repo's mistake and is put right by a deploy. It asks the code, never
+    reads the error's words, so it holds for any change the factory makes to what it reads. False when nothing can be
+    said (no recorded source, no source on disk, a source already at this build's commit, the check failing)."""
+    source = recorded_source()
+    if source is None:
+        return False
+    plugin = Path(source).expanduser() / "plugins" / "factory"
+    if not (plugin / "sfactory").is_dir():
+        return False
+    build = current_build()
+    head = source_head()
+    try:
+        if build and head and head[1] and build_commit(build) == head[1]:
+            return False  # the engine already runs that very commit: a refusal is the repo's own
+    except OSError:
+        pass
+    try:
+        done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), ref],
+                              capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
 def build_commit(build: str) -> str:
     """The commit an installed build was last snapshotted from."""
     return (BUILDS / build / COMMIT).read_text().strip()

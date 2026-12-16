@@ -629,6 +629,39 @@ class EngineInstallTest(unittest.TestCase):
         git("checkout", "-q", "--detach", cwd=repo)
         self.assertEqual(engine.source_head(), (engine.home_form(repo), head, None))
 
+    def stub_source(self, reads: bool) -> Path:
+        """A source checkout whose `sfactory` reads any ref (or refuses every one), recorded as the deploy source."""
+        repo = self.checkout()
+        pkg = repo / "plugins" / "factory" / "sfactory"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text("")
+        (pkg / "config.py").write_text("def load_ref(root, ref):\n" + ("    return None\n" if reads else "    raise ValueError('no')\n"))
+        (pkg / "flow.py").write_text("import contextlib\n\n@contextlib.contextmanager\ndef at_ref(root, ref):\n    yield None\n")
+        git("add", "-A", cwd=repo)
+        git("commit", "-qm", "stub", cwd=repo)
+        engine.record_source(repo)
+        return repo
+
+    def test_a_repo_ahead_of_the_engine_is_told_from_one_that_is_wrong(self):
+        self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # no source recorded: nothing can be said
+        self.stub_source(reads=True)
+        self.assertTrue(engine.newer_reads(self.tmp, "origin/main"))  # the source reads it, the running build did not
+        self.stub_source(reads=False)
+        self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # the source refuses it too: the repo's own
+
+    def test_a_source_at_the_running_commit_is_never_ahead(self):
+        repo = self.stub_source(reads=True)
+        head = engine.source_head()[1]
+        with mock.patch.object(engine, "current_build", lambda: "b1"), \
+                mock.patch.object(engine, "build_commit", lambda build: head):
+            self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
+        self.assertTrue(repo.is_dir())
+
+    def test_a_check_that_cannot_run_says_nothing(self):
+        self.stub_source(reads=True)
+        with mock.patch.object(engine.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+            self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
+
     def test_a_snapshot_is_the_committed_code_named_by_its_build_id(self):
         repo = self.checkout()
         (repo / "engine/engine/a.py").write_text("x = 'uncommitted'\n")  # not in HEAD: not in the build

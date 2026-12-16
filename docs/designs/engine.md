@@ -127,7 +127,11 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
   in, its `.factory.toml` or flows refused by this build) keeps its schedules untouched and needs a person: the one
   read of a repo as merged (`schedules.read_committed`) says what is wrong and what to do, and reconcile, `factory
   engine status` and the Desk's Needs you all say it in those words. A key a newer factory removed is the usual
-  cause: the repo's CI checks it at its own factory pin, the engine at the build it runs. An
+  cause: the repo's CI checks it at its own factory pin, the engine at the build it runs. When a
+  refusal is that gap, not the repo's mistake, it says so (`install.newer_reads`): the source checkout's own code, run in a
+  process of its own, reads the same ref without a refusal, so the problem is "the engine is older than the factory it was
+  built from" and the fix is a deploy. It asks the code, never the error's words, so it holds for any key, section or flow
+  field the factory adds; with no recorded source, or a source at the running commit, the refusal stays the repo's. An
   unchanged schedule is left alone and not reported: the server keeps a cron as calendars, so each schedule carries
   a digest of what reconcile built in its action's memo, and only a differing digest (or a drifted field) is updated.
 - **Overlap policy `SKIP`:** a schedule never starts a second run while its last one is open.
