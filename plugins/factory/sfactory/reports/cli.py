@@ -26,9 +26,9 @@ def _project_dir(cfg: Config) -> Path:
     return cfg.root / cfg.sdlc.dir
 
 
-def _load(subject: str) -> tuple[Path, dict]:
+def _load(cfg: Config, subject: str) -> tuple[Path, dict]:
     kind, key = model.parse_subject(subject)
-    path = model.path_of(kind, key)
+    path = model.path_of(cfg.project, kind, key)
     report = model.read(path)
     if report is None:
         raise model.ReportError(f"no report for {subject} (looked at {path})")
@@ -74,11 +74,11 @@ def main(argv: list[str], cfg: Config) -> int:
 
 def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
     if args.cmd == "show":
-        _, report = _load(args.subject)
+        _, report = _load(cfg, args.subject)
         print(json.dumps(report, indent=1, ensure_ascii=False) if args.json else text.render(report), end="" if not args.json else "\n")
         return 0
     if args.cmd == "render":
-        _, report = _load(args.subject)
+        _, report = _load(cfg, args.subject)
         if args.template:
             found = layout.available(project).get(args.template)
             if found is None:
@@ -98,7 +98,7 @@ def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
         return 0
     if args.cmd == "check":
         if args.subject:
-            _, report = _load(args.subject)
+            _, report = _load(cfg, args.subject)
             problems = model.check(report)
             names = [n for n in layout.names_for(report)]
             used, skipped = layout.usable(project, report)
@@ -122,7 +122,7 @@ def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
         except ValueError:
             value = raw.strip()  # plain words
         create = (kind, key, args.create) if args.create else None
-        model.set_block(model.path_of(kind, key), "assistant", args.block, value, create=create)
+        model.set_block(model.path_of(cfg.project, kind, key), "assistant", args.block, value, create=create)
         print(f"{args.subject}: wrote {args.block}")
         return 0
     return _template(args, project)

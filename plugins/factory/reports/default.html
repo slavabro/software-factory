@@ -4,9 +4,9 @@
      Short on purpose: the finding, a few plain words, the decision; everything else one line until opened. -->
 <title>Report</title>
 <style>
-:root { --bg:#fff; --fg:#15202b; --muted:#566879; --line:#d3dbe4; --soft:#e8edf3; --accent:#1f5fbf; --ok:#0e6b5e; --attn:#a85200; --fail:#7f2796;
+:root { --bg:#fff; --fg:#15202b; --muted:#566879; --line:#d3dbe4; --soft:#e8edf3; --accent:#1f5fbf; --ok:#566879; --attn:#1f5fbf; --fail:#15202b; /* three colours: ink, grey, one blue; state is a shape, a word and a border weight */
   --serif: "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif; --sans: system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; --mono: ui-monospace,SFMono-Regular,Menlo,monospace; }
-@media (prefers-color-scheme: dark) { :root { --bg:#0f161d; --fg:#e6edf3; --muted:#93a4b5; --line:#2a3846; --soft:#1d2a36; --accent:#7db1ff; --ok:#5cc9b4; --attn:#f2a04d; --fail:#d9a3ec; color-scheme: dark; } }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f161d; --fg:#e6edf3; --muted:#93a4b5; --line:#2a3846; --soft:#1d2a36; --accent:#7db1ff; --ok:#93a4b5; --attn:#7db1ff; --fail:#e6edf3; color-scheme: dark; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 var(--sans); padding: 8px 16px 32px; max-width: 1000px; margin-inline: auto; }
 h1 { font: 600 28px/1.2 var(--serif); margin: 8px 0 4px; max-width: 26ch; text-wrap: balance; }
@@ -16,6 +16,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .btn { min-height: 44px; padding: 0 14px; border: 1.5px solid var(--accent); background: var(--accent); color: var(--bg); border-radius: 6px; font-weight: 600; }
 .btn.quiet { background: var(--bg); color: var(--fg); border-color: var(--line); font-weight: 500; }
 .chip { display: inline-flex; gap: 5px; align-items: center; font-size: 13px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; }
+.st.failed, .st.stopped, .st.over { border-width: 3px; font-weight: 700; } .st.waiting { border-width: 2px; }
 .st { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; font-weight: 600; border: 1.5px solid currentColor; border-radius: 4px; padding: 1px 8px; margin: 0 6px 6px 0; }
 .st.done, .st.passed { color: var(--ok); } .st.waiting, .st.blocked, .st.paused { color: var(--attn); } .st.failed, .st.stopped, .st.over { color: var(--fail); }
 .st.planned, .st.unknown { color: var(--muted); border-style: dashed; }

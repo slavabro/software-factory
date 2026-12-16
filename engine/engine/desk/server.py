@@ -49,12 +49,13 @@ from urllib.parse import unquote, parse_qs, urlencode, urlsplit
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import actions, api, backlog, ops, production, registry, schedules, tokens
+from engine import actions, api, backlog, ops, production, registry, reports, schedules, tokens
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, backlog_pages, ci_pages, overview, pages, repos
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
+from engine.factory import report_page as factory_report_page
 from engine.factory import targets as factory_targets
 from engine.readings import Readings
 from engine.factory import agent as factory_agent
@@ -465,6 +466,13 @@ class Desk:
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice))
+        if path == "/report":
+            try:
+                body = reports.page(settings, args.get("project", ""), args.get("subject", ""))
+            except ops.OpError as e:
+                return Response(404, pages.error_page(settings, "Report", str(e), pages.INBOX))
+            # the page sets its own policy: the template's script runs in a locked frame inside it (reports/page.py)
+            return Response(200, body, headers={"Content-Security-Policy": factory_report_page.HOST_CSP})
         if path == "/decide":
             run_id, step = args.get("run", ""), args.get("step", "")
             try:

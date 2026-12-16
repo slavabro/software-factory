@@ -419,6 +419,15 @@ an assistant writing its own output, not a change to the project), and `template
 reports folder for you to commit; changing a template for the project as a reviewed pull request, and answering a decision, are the
 Desk's and the API's flows, with the engine (the rules of an answer are in `reports/model.py`, called only by those flows).
 
+**The engine keeps the report current, and the Desk only reads it.** After every change to a run (`activities/flows.py` `report_current`),
+the engine writes the facts of that run into its subject's report (`reports/fill.py`): the state, the stage, the steps against their
+usual (recorded as steps finish, per step: the median of the last twelve once there are three), the proof counts. There is one report
+per subject *of a project* (`<outputs>/reports/<project>/<kind>-<key>.json`), so two projects with a task 300 never share one. Nothing is
+searched for or worked out when a page is opened: the Desk's `/report?project=…&subject=task-300` and the API's
+`GET /projects/{project}/reports/{subject}` read that one file, and say so when there is none yet (the engine's first run on the work
+makes it; a run in a developer's own session never passes through the engine, so it has none). The Backlog's task panel and the Inbox
+link to a report only where the file exists.
+
 **Document templates** say what a document must contain, never where it lives. A template is Markdown:
 - a paragraph before the first section says who it is for;
 - each `##` heading is a section to answer, with guidance under it, and `(optional)` marks one that may say

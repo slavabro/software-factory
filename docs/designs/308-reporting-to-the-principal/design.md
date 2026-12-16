@@ -1,7 +1,7 @@
 # #308: reporting to the principal, one page per piece of work, a template is one HTML file
 
-**Design:** v5, simplified at the principal's steer (a template is just an HTML file; flexible, nice, structured). Built in two
-pull requests: **PR 1 (this one)** is the pure foundation and the commands; **PR 2** is the engine, the Desk page and the actions.
+**Design:** v5, simplified at the principal's steer (a template is just an HTML file; flexible, nice, structured). Built so far in two
+pull requests: **part 1** (the foundation and the commands) and **part 2a** (the engine keeps reports current, the Desk page, the links).
 Mockup: [mockup.html](mockup.html); the starter template is `plugins/factory/reports/default.html`.
 
 ## In one paragraph
@@ -91,13 +91,17 @@ So the most a template can do is draw its own page badly: it cannot hide a decis
 `plugins/factory/reports/default.html`, `plugins/factory/skills/report/SKILL.md`, `sfactory/cli.py` (the command), tests
 (`tests/test_overlay.py`, `tests/test_reports.py`, `tests/fixtures/reports/`), docs.
 
-## PR 2 (not in this change)
+## Part 2
 
-The thin engine activity that fills the engine blocks at each step end and state change and keeps a read projection; the Desk page
-(the host document served with the Desk's headers, the bridge that answers through the actions); the generic `settings.change`
-action and flow for templates; `report.answer` and `report.ask` as flows (the run-answer signal must be checked to carry free
-text); a snapshot with its own CSP; the cap on asks per subject and per hour. Moving the brief's fact functions into a shared
-registry is a refactor of its own, not required by this design.
+**2a (built, with this design's last change):** the engine writes the engine blocks of the run that just changed (`reports/fill.py`, called
+from `activities/flows.py`), one report per subject of a project; the Desk serves the same page at `/report` with its own policy, linked from
+the Backlog's task panel and the Inbox; the API reads it. Nothing is looked up or worked out when a page opens, and a step's usual is
+recorded as steps finish. The starter uses three colours (ink, grey, one blue); a state is a shape, a word and a border weight.
+
+**Not built, in the backlog:** answering a decision and asking for more as flows with a confirm (*Answer a decision and ask for more from
+the report page, as flows*); changing a template from the Desk and the API as a reviewed pull request, on one generic settings-change flow
+(*Change a report template from the Desk or the API*); reports for work that is not a task; one registry of facts shared with the brief;
+and the decision on an assistant inside the Desk.
 
 ## Open questions
 

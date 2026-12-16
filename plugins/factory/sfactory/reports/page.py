@@ -76,13 +76,14 @@ HOST_CSS = """
 body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans)}
 .chrome{max-width:1000px;margin:0 auto;padding:var(--space-m) var(--space-m) 0}
 .crumbs{font-size:var(--size-note);color:var(--muted)}
-.notice{margin:var(--space-s) 0;padding:var(--space-s) var(--space-m);border:1px dashed var(--warn);border-radius:var(--radius-s);color:var(--warn);font-size:var(--size-note);font-weight:600}
-.waits{display:flex;flex-wrap:wrap;gap:var(--space-xs) var(--space-m);align-items:center;margin:var(--space-s) 0;padding:var(--space-s) var(--space-m);border:1.5px solid var(--warn);border-radius:var(--radius-s)}
-.waits b{color:var(--warn)}
+.crumbs a{color:var(--ink)}
+.notice{margin:var(--space-s) 0;padding:var(--space-s) var(--space-m);border:1px dashed var(--muted);border-radius:var(--radius-s);color:var(--fg);font-size:var(--size-note);font-weight:600}
+.waits{display:flex;flex-wrap:wrap;gap:var(--space-xs) var(--space-m);align-items:center;margin:var(--space-s) 0;padding:var(--space-s) var(--space-m);border:2px solid var(--ink);border-radius:var(--radius-s)}
+.waits b{color:var(--ink)}
 button{font:inherit;min-height:var(--tap);padding:0 var(--space-m);border-radius:var(--radius-s);border:1.5px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer;font-weight:600}
 button.quiet{background:var(--bg);color:var(--fg);border-color:var(--border);font-weight:500}
 iframe{display:block;width:100%;max-width:1000px;margin:0 auto;border:0;min-height:320px;background:transparent}
-#confirm{max-width:968px;margin:var(--space-s) auto;padding:var(--space-m);border:1.5px solid var(--warn);border-radius:var(--radius-s);background:var(--card)}
+#confirm{max-width:968px;margin:var(--space-s) auto;padding:var(--space-m);border:2px solid var(--ink);border-radius:var(--radius-s);background:var(--card)}
 #confirm .acts{display:flex;gap:var(--space-s);margin-top:var(--space-s)}
 .quote{white-space:pre-wrap;border-left:3px solid var(--border);padding-left:var(--space-s)}
 .note{color:var(--muted);font-size:var(--size-note)}
@@ -124,7 +125,7 @@ def _frame_document(data: dict[str, Any], template: str) -> str:
 
 
 def render(report: dict[str, Any], template: str, *, file: str = "default.html", source: str = "the factory's",
-           skipped: list[str] | None = None, mode: str = "standalone") -> str:
+           skipped: list[str] | None = None, mode: str = "standalone", back: tuple[str, str] | None = None) -> str:
     """The whole page. Refuses a report that breaks the contract and a template that fails the lint: the caller chooses
     what to draw instead (layout.usable does, and says which file it skipped)."""
     if problems := model.check(report):
@@ -136,7 +137,8 @@ def render(report: dict[str, Any], template: str, *, file: str = "default.html",
     e = html.escape
     subject = report["subject"]
     waiting = _waiting(report)
-    parts = [f'<div class="crumbs">Reports › {e(subject["kind"].capitalize())}s › {e(subject["title"])}</div>']
+    home = f'<a href="{e(back[0])}">{e(back[1])}</a> › ' if back else ""
+    parts = [f'<div class="crumbs">{home}Reports › {e(subject["kind"].capitalize())}s › {e(subject["title"])}</div>']
     if report.get("stale"):
         parts.append(f'<div class="notice" role="status">◌ {e(str(report["stale"]))}</div>')
     for note in skipped or []:

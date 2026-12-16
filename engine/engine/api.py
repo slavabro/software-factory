@@ -117,6 +117,16 @@ class Read:
     scope: Scope = "read"
 
 
+def _work_report(ctx: Ctx, p: dict[str, str]) -> Any:
+    from engine import reports
+
+    try:
+        data = reports.report(ctx.settings, p["project"], p["subject"])
+    except ops.OpError as e:
+        raise Refused(str(e), 404, "not-found") from None
+    return {"report": data}
+
+
 def _need(fields: dict[str, str], *names: str) -> list[str]:
     missing = [n for n in names if not fields.get(n, "").strip()]
     if missing:
@@ -625,6 +635,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
+    Read("report", "/projects/{project}/reports/{subject}", "one piece of work's report: where it stands, what is proven, what waits",
+         lambda ctx, p: _work_report(ctx, p)),
     Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs", _flow),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p))),
