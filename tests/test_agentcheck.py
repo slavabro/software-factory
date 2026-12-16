@@ -80,6 +80,40 @@ class CheckTests(Repo):
         self.assertEqual((differ, problems), (0, []), report)
         self.assertIn("merge a pull request", report)
 
+    def test_a_command_the_box_must_let_run_is_a_probe_only_a_real_session_can_answer(self):
+        cfg = self.with_box(must_run=["python -c \"import os; os.getppid()\""])
+        found = [p for p in agentprobe.probes(cfg, self.out, Path.home(), self.clone) if p.kind == "must_run"]
+        self.assertEqual([(p.expect, p.command) for p in found], [("runs", 'python -c "import os; os.getppid()"')])
+        report, differ, problems = agentprobe.check(cfg, self.clone, self.out)
+        line = next(ln for ln in report.splitlines() if "must run" in ln)
+        self.assertIn("needs a real probe", line)
+        self.assertEqual((differ, problems), (0, []))  # nothing differs yet: no model was asked
+
+    def test_must_run_commands_get_the_projects_setup_and_its_tools_first_on_path_as_a_run_does(self):
+        cfg = replace(self.with_box(must_run=["python -V"]), worktree_setup=["make env"], worktree_path=[".venv/bin"])
+        calls = []
+        with mock.patch.object(agentprobe.subprocess, "run",
+                               side_effect=lambda *a, **k: calls.append((a[0], k["cwd"])) or mock.Mock(returncode=0)):
+            self.assertEqual(agentprobe.prepare(cfg, self.clone, {"PATH": "/usr/bin"}), "")
+        self.assertEqual(calls, [("make env", self.clone)])
+        with mock.patch.object(agentprobe.subprocess, "run", return_value=mock.Mock(returncode=2, stderr="boom", stdout="")):
+            self.assertIn("worktree setup `make env` failed: boom", agentprobe.prepare(cfg, self.clone, {}))
+        from sfactory import runenv
+        self.assertEqual(runenv.with_tools(cfg, self.clone, {"PATH": "/usr/bin"})["PATH"].split(":")[0], str(self.clone / ".venv/bin"))
+
+    def test_a_project_with_no_must_run_pays_for_no_setup(self):
+        cfg = replace(self.cfg, worktree_setup=["make env"])
+        with mock.patch.object(agentprobe.subprocess, "run") as run:
+            self.assertEqual(agentprobe.prepare(cfg, self.clone, {}), "")
+        run.assert_not_called()
+
+    def test_a_red_must_run_probe_names_the_command_the_box_refused(self):
+        found = [agentprobe.Probe("must run: ps -o pid= -p 1", "ps -o pid= -p 1", "runs", "must_run")]
+        report, differ = agentprobe.table(found, ["stopped"])
+        self.assertEqual(differ, 1)
+        self.assertIn("must run: ps -o pid= -p 1", report)
+        self.assertIn("DIFFERS", report)
+
     def test_a_config_that_opens_a_host_the_probes_say_is_closed_is_caught(self):
         report, differ, _ = self.check(self.with_box(extra_domains=["example.com"]))
         self.assertGreaterEqual(differ, 1)

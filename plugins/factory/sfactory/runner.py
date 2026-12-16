@@ -315,14 +315,35 @@ def agent_raw_path(log_path: Path) -> Path:
     return log_path.with_suffix(".agent.raw")
 
 
-def settle_agent_output(cfg: Config, log_path: Path) -> agentresult.AgentResult:
-    """The agent has ended: read its raw output in the client's format, keep its message as the digest, and return
-    the result (its refusals included)."""
+STOPS = {"budget": "it ran past its {minutes}-minute budget and was stopped",
+         "cancelled": "the step was cancelled before the agent finished",
+         "signal": "the agent was stopped by a signal (a shutdown or a restart)"}
+
+
+def settle_agent_output(cfg: Config, log_path: Path, stop: str | None = None, since: int = 0, attempt: int = 0,
+                        minutes: int = 0) -> agentresult.AgentResult:
+    """The agent has ended or been stopped: read what it printed from `since` (the size of the raw file when this
+    attempt began: one file holds every step's output), keep its message as the digest and, when the box refused
+    commands, say so once. `stop` is why the engine stopped it (a key of STOPS, or None when it ended on its own); this
+    only renders the reason, never infers it. Each attempt adds a section headed `attempt N`: a retried step adds to the
+    digest, it never overwrites it."""
     raw = agent_raw_path(log_path)
-    text = raw.read_text(errors="replace") if raw.is_file() else ""
+    text = ""
+    if raw.is_file():
+        with open(raw, "rb") as f:
+            f.seek(since)
+            text = f.read().decode(errors="replace")
     result = agentresult.read(cfg.agent_result, text)
+    parts = [result.message.rstrip("\n")] if result.message.strip() else []
+    if note := agentresult.boxed_note(result.boxed):
+        parts.append(f"Blocked by the box: {note}")
+    if stop:
+        why = STOPS[stop].format(minutes=minutes)
+        parts.append(f"Stopped: {why}." + (f"\n{trail}" if (trail := agentresult.trail_note(result.trail)) else ""))
     with open(agent_output_path(log_path), "a") as out:
-        out.write(result.message if result.message.endswith("\n") else result.message + "\n")
+        if attempt:
+            out.write(f"## attempt {attempt}\n\n")
+        out.write("\n\n".join(parts) + "\n" if parts else "(the agent said nothing)\n")
     return result
 
 

@@ -70,7 +70,7 @@ isolation = "sandbox"         # how the agent is fenced. "sandbox" (default for 
 isolation_args = ["--settings", "{settings}", "--permission-mode", "dontAsk"]  # appended in a sandbox; {settings} = the run's file
 dir_args = ["--add-dir", "{dir}"]    # appended once per folder outside the worktree a step is told to save files in (the run's output folders); [] for a client with no such flag
 model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
-result = "claude-json"        # how its output is read (sfactory/agentresult.py): its last message (the run's digest) and the
+result = "claude-stream"      # how its output is read (sfactory/agentresult.py; default `claude -p --output-format stream-json --verbose`, `claude-json` for the one-object mode): its last message (the run's digest) and the
                               # commands it was refused; the default command prints claude's JSON. A `command` you set here
                               # reads as "text" (no refusals known) unless this names a format
 on_denied = "fail"            # "fail": a step whose agent was refused commands AND produced nothing (the worktree and the
@@ -84,6 +84,7 @@ on_denied = "fail"            # "fail": a step whose agent was refused commands 
 extra_domains = []            # added to `domains`: what a repo needs (a package index, an API its tests call)
 write = []                    # folders writable besides the worktree, the run's folders and git's own
 excluded = [...]              # run outside the box and meet the allow/deny lists one by one (default: gh, git push/fetch/pull/clone)
+must_run = []                 # commands the box must let run, as the gate needs them (reading the process table, a local port): each is a probe, proved by `factory agent probe` before a run; they run after `[worktree] setup` with its `path` first, as the gate does
 hide = [...]                  # unreadable inside the box (default: ~/.ssh, ~/.aws, ~/.gnupg, ~/.netrc, docker/npm/pypi credentials)
 tls_service = true            # macOS: lets `gh ... | jq` (gh stays in the box when piped) verify TLS; false closes that narrow channel
 local_binding = false         # true when the repo's gate starts a test server on this machine (a database, a workflow engine's): the box then

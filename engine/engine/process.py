@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import IO
 
+from factory_runtime import host
+
 from engine.factory import hostos, runner
 
 KILL_GRACE = 30.0
@@ -25,9 +27,9 @@ LOCKFILE = STATE_DIR / "agent.lock"
 
 
 def started_at(pid: int) -> str | None:
-    """The process's start time as `ps` reports it, or None when no such process is running."""
-    out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
-    return out.stdout.strip() or None
+    """The process's identity (its start, fixed for its life: `host.process_start`), or None when no such process is
+    running."""
+    return host.process_start(pid)
 
 
 def group_alive(pgid: int) -> bool:

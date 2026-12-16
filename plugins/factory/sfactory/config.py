@@ -81,6 +81,9 @@ class Sandbox:
     # refuses that unless the project says its gate needs it. Local only: no host beyond `domains` is reachable by it.
     local_binding: bool = False
     hide: list[str] = field(default_factory=lambda: list(SANDBOX_HIDDEN))  # unreadable inside the box (`~` = the home folder)
+    # commands the box must let run, as the project's own gate needs them (reading the process table, binding a port): each
+    # is a probe, so `factory agent probe` says a command is blocked before a run spends an hour finding out
+    must_run: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -226,12 +229,12 @@ class Config:
     agent_command: list[str] = field(
         default_factory=lambda: [
             "claude", "-p", "{prompt}", "--allowedTools", "{allowed_tools}", "--disallowedTools", "{disallowed_tools}",
-            "--output-format", "json",
+            "--output-format", "stream-json", "--verbose",
         ]
     )
     # How the client's output is read (sfactory/agentresult.py FORMATS): its final message and the commands it was
     # refused. The default command prints claude's JSON; a command a repo sets itself reads as `text` unless it says.
-    agent_result: str = "claude-json"
+    agent_result: str = "claude-stream"
     # What a refusal means: "fail" ends the step failed, naming the commands to allow; "note" records them only.
     agent_on_denied: str = "fail"
     agent_allowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS))
@@ -352,7 +355,7 @@ def _check(raw: dict, path: Path) -> None:
     _check_efficiency(raw.get("efficiency", {}), path)
 
 
-SANDBOX_KEYS = {"format", "domains", "extra_domains", "write", "excluded", "hide", "tls_service", "local_binding"}
+SANDBOX_KEYS = {"format", "domains", "extra_domains", "write", "excluded", "hide", "tls_service", "local_binding", "must_run"}
 
 
 def _sandbox(raw: object, path: Path) -> Sandbox:
@@ -373,7 +376,7 @@ def _sandbox(raw: object, path: Path) -> Sandbox:
     if not isinstance(raw.get("local_binding", False), bool):
         raise ConfigError(f"{path}: agent.sandbox.local_binding must be true or false")
     box.local_binding = bool(raw.get("local_binding", box.local_binding))
-    for key in ("domains", "extra_domains", "write", "excluded", "hide"):
+    for key in ("domains", "extra_domains", "write", "excluded", "hide", "must_run"):
         value = raw.get(key, getattr(box, key))
         if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
             raise ConfigError(f"{path}: agent.sandbox.{key} must be a list of non-empty strings")

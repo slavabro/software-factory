@@ -26,7 +26,9 @@ exists, say so and stop.
 ## 2. Check it is done
 
 Read the design's acceptance criteria (the task body when it has no design). Check each one against the code and the
-tests on this branch, and tick it in the design. If one is not met, say which and stop: the step fails and the run waits for a person.
+tests on this branch, and tick it in the design. Read the proof that exists (the Build step's `build.md`, the gate's result in the
+run); do not run the project's suites yourself: the gate step ran them outside the box, and a suite that needs more than your
+box allows cannot finish here. Run one named test only when a criterion names it and no result shows it. If one is not met, say which and stop: the step fails and the run waits for a person.
 A criterion you cannot verify is not met: say why.
 
 Nothing here marks the task done: the merge of the pull request does.

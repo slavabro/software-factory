@@ -70,6 +70,124 @@ class ClaudeJsonTest(unittest.TestCase):
         self.assertEqual(said.count("Bash(tool0 run now *)"), 1)
 
 
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def event(kind: str, *items: dict, **top) -> str:
+    return json.dumps({"type": kind, "message": {"content": list(items)}, **top})
+
+
+def shell(call: str, command: str) -> str:
+    return event("assistant", {"type": "tool_use", "id": call, "name": "Bash", "input": {"command": command}})
+
+
+def answer(call: str, text: str, error: bool) -> str:
+    return event("user", {"type": "tool_result", "tool_use_id": call, "content": text, "is_error": error})
+
+
+class ClaudeStreamTest(unittest.TestCase):
+    """`claude -p --output-format stream-json --verbose`, from recorded streams and built ones."""
+
+    def read(self, *lines: str) -> agentresult.AgentResult:
+        return agentresult.read("claude-stream", "\n".join(lines) + "\n")
+
+    def test_a_recorded_session_where_the_box_refused_a_command(self):
+        got = agentresult.read("claude-stream", (FIXTURES / "stream-box.jsonl").read_text())
+        self.assertEqual([(b.command, "operation not permitted" in b.line) for b in got.boxed],
+                         [("ps -o pid= -p 1", True)])
+        self.assertEqual((got.trail, got.denials, got.failed), (("ps -o pid= -p 1",), (), False))
+        self.assertIn("sandbox", got.message)
+        note = agentresult.boxed_note(got.boxed)
+        self.assertEqual(note.count("`ps -o pid= -p 1`"), 1)
+        self.assertIn("must_run", note)
+
+    def test_a_recorded_ordinary_session_has_no_refusal_and_its_trail(self):
+        got = agentresult.read("claude-stream", (FIXTURES / "stream-ok.jsonl").read_text())
+        self.assertEqual((got.boxed, got.trail, got.failed), ((), ("sleep 6", "echo done"), False))
+        self.assertTrue(got.message.startswith("ok"))
+
+    def test_the_final_event_gives_what_claude_json_gives(self):
+        final = {"type": "result", **REPLY}
+        stream = self.read(shell("1", "make ci"), json.dumps(final))
+        old = agentresult.read("claude-json", json.dumps(REPLY))
+        self.assertEqual((stream.message, stream.denials, stream.failed), (old.message, old.denials, old.failed))
+        self.assertTrue(self.read(json.dumps({"type": "result", "result": "x", "is_error": True})).failed)
+
+    def test_the_same_words_where_they_are_not_a_box_refusal_are_not_one(self):
+        said = "Operation not permitted: ps"
+        for lines in (
+            [shell("1", "echo hi"), answer("1", said, False)],  # a passing command printed it
+            [event("assistant", {"type": "text", "text": said})],  # the agent's own words
+            [shell("1", "cat expected.txt"), answer("1", "fine", False)],
+            [event("assistant", {"type": "tool_use", "id": "9", "name": "Read", "input": {}}), answer("9", said, True)],
+        ):
+            with self.subTest(lines=lines[0][:60]):
+                self.assertEqual(self.read(*lines).boxed, ())
+
+    def test_a_failed_test_run_that_printed_the_refusal_many_times_is_one_note(self):
+        noisy = "\n".join(f"PermissionError: [Errno 1] Operation not permitted: 'ps' ({n})" for n in range(80))
+        got = self.read(shell("1", "python -m unittest"), answer("1", noisy, True))
+        self.assertEqual(len(got.boxed), 1)
+        self.assertEqual(agentresult.boxed_note(got.boxed).count("python -m unittest"), 1)
+
+    def test_a_killed_agent_leaves_its_last_words_and_its_trail(self):
+        got = self.read(shell("1", "make build"), event("assistant", {"type": "text", "text": "Running the build now."}),
+                        '{"type": "assistant", "message": {"content": [{"type": "tex')  # cut mid-line
+        self.assertEqual((got.message, got.trail), ("Running the build now.", ("make build",)))
+        self.assertIn("make build", agentresult.trail_note(got.trail))
+
+    def test_the_trail_keeps_the_last_commands(self):
+        note = agentresult.trail_note(tuple(f"cmd {n}" for n in range(30)), limit=20)
+        self.assertIn("last 20 commands", note)
+        self.assertIn("cmd 29", note)
+        self.assertNotIn("cmd 9`", note)
+
+
+class SettleTest(unittest.TestCase):
+    """runner.settle_agent_output: the digest a stopped or finished step leaves, from the one raw file every step shares."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log = Path(tmp.name) / "run.log"
+        self.raw = self.log.with_suffix(".agent.raw")
+        self.digest = self.log.with_suffix(".agent.md")
+        self.cfg = config.Config.__new__(config.Config)
+        self.cfg.agent_result = "claude-stream"
+
+    def settle(self, **kw):
+        from sfactory import runner
+        return runner.settle_agent_output(self.cfg, self.log, **kw)
+
+    def test_only_this_attempts_output_is_read_not_the_steps_before_it(self):
+        earlier = json.dumps({"type": "result", "result": "the earlier step's answer", "is_error": False}) + "\n"
+        self.raw.write_text(earlier)
+        mine = event("assistant", {"type": "text", "text": "Halfway through."}) + "\n"
+        with open(self.raw, "a") as f:
+            f.write(mine)
+        got = self.settle(stop="budget", since=len(earlier), attempt=1, minutes=20)
+        self.assertEqual(got.message, "Halfway through.")  # not the earlier step's final answer
+        self.assertNotIn("earlier step", self.digest.read_text())
+
+    def test_a_retried_step_adds_an_attempt_section_and_never_overwrites_or_doubles(self):
+        self.raw.write_text(shell("1", "make a") + "\n")
+        self.settle(stop="signal", since=0, attempt=1)
+        size = self.raw.stat().st_size
+        with open(self.raw, "a") as f:
+            f.write(shell("2", "make b") + "\n")
+        self.settle(stop=None, since=size, attempt=2)
+        text = self.digest.read_text()
+        self.assertEqual((text.count("## attempt 1"), text.count("## attempt 2")), (1, 1))
+        self.assertLess(text.index("make a"), text.index("## attempt 2"))
+        self.assertIn("stopped by a signal", text)
+
+    def test_every_stop_has_its_words_and_an_agent_that_said_nothing_is_still_a_digest(self):
+        from sfactory import runner
+        self.assertEqual(sorted(runner.STOPS), ["budget", "cancelled", "signal"])
+        self.settle(stop="cancelled", attempt=1)
+        self.assertIn("Stopped: the step was cancelled", self.digest.read_text())
+
+
 class PartsTest(unittest.TestCase):
     ALLOWED = ["Read", "Bash(grep *)", "Bash(mkdir *)", "Bash(cp *)", "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(sed *)"]
 
@@ -150,8 +268,8 @@ class ConfigTest(unittest.TestCase):
 
     def test_the_default_agent_prints_json_and_is_read_as_json(self):
         cfg = self.load("")
-        self.assertEqual(cfg.agent_command[-2:], ["--output-format", "json"])
-        self.assertEqual((cfg.agent_result, cfg.agent_on_denied), ("claude-json", "fail"))
+        self.assertEqual(cfg.agent_command[-3:], ["--output-format", "stream-json", "--verbose"])
+        self.assertEqual((cfg.agent_result, cfg.agent_on_denied), ("claude-stream", "fail"))
 
     def test_a_command_a_repo_sets_is_read_as_text_unless_it_says_otherwise(self):
         self.assertEqual(self.load('[agent]\ncommand = ["x"]\n').agent_result, "text")

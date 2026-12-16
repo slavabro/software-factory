@@ -13,7 +13,7 @@ commands = [
 ]
 
 [worktree]                 # each run gets its own venv: an upgrade installs into it
-setup = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1"]
+setup = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1 && .venv/bin/python -m factory_runtime.testing.binaries provision"]
 path = [".venv/bin"]
 
 [agent]                    # what an unattended run may also run: exactly this repo's own checks (its venv, its tests)
@@ -29,6 +29,15 @@ extra_allowed_tools = [
 
 [agent.sandbox]
 local_binding = true   # the gate's engine tests start a Temporal test server on a local port
+# the one folder outside the worktree the gate's tests write: a record per test server (pid and start time), so a sweep from
+# outside can stop one whose test run is gone; the principal chose this over per-run state (#306)
+write = ["~/.local/state/factory-runtime/test-servers"]
+# what the gate's tests need from the box: the process table (read through the OS: the box refuses `ps`) and the Temporal test
+# servers' executables, fetched once by the worktree setup (outside the box, which has no route to the download host)
+must_run = [
+  "python -c \"import os; from factory_runtime import host; assert host.process_start(os.getpid())\"",
+  "python -m factory_runtime.testing.binaries check",   # the Temporal test servers' executables are there and run from the box
+]
 
 [upgrade]                  # when it runs is the flow .factory/processes/upgrade.json
 risky = ["postgres", "temporalio/server", "temporalio/admin-tools"]   # data and workflow servers carry migrations
