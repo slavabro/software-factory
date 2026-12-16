@@ -138,6 +138,24 @@ class Contract(unittest.TestCase):
         r["extra"] = [{"key": f"q{i}", "kind": "words", "title": "t", "data": "x"} for i in range(9)]
         self.assertTrue(any("at most" in p for p in model.check(r)))
 
+    def test_context_is_what_a_reader_needs_to_follow_without_remembering_anything(self):
+        r = fixture("live")
+        self.assertEqual(model.check(r), [])
+        for mutate, said in ((lambda c: c.update(about=""), "context.about"), (lambda c: c.update(terms=[{"term": "x"}]), "context.terms"),
+                             (lambda c: c.update(terms=[{"term": "a", "meaning": "b"}] * 41), "context.terms"),
+                             (lambda c: c["built"].update(pieces=[{"name": "x"}]), "context.built"), (lambda c: c.update(extra=1), "{about, terms, built}")):
+            broken = fixture("live")
+            mutate(broken["context"])
+            with self.subTest(said):
+                self.assertTrue(any(said in p for p in model.check(broken)), model.check(broken))
+        r["context"]["about"] = "See #300 for the history."
+        self.assertTrue(any("bare number" in p for p in model.check(r)))
+        r = fixture("live")
+        r["context"]["built"]["pieces"][0]["where"] = "docs/designs/308-reporting/design.md f8e51bc41abf"  # a place may hold paths and hashes
+        self.assertEqual(model.check(r), [])
+        r["decisions"][0]["why"] = "x" * 1501
+        self.assertTrue(any("`why`" in p for p in model.check(r)))
+
     def test_the_size_limits_and_unknown_blocks_are_refused(self):
         r = fixture("live")
         r["words"] = "x" * (model.LIMITS["words"] + 1)
@@ -631,6 +649,12 @@ class Terminal(unittest.TestCase):
             with self.subTest(minutes):
                 self.assertIn(said, text.render(r))
 
+    def test_the_context_is_in_the_text_so_nothing_has_to_be_remembered(self):
+        out = text.render(fixture("live"))
+        for said in ("What this is:", "The words used here:", "Sandbox: The locked box", "How it is built:", "runtime/factory_runtime/host.py",
+                     "Starting it again runs the same flow"):
+            self.assertIn(said, out)
+
     def test_every_sample_renders(self):
         for name in ("live", "failed", "design"):
             self.assertIn("Decision:", text.render(fixture(name)))
@@ -758,7 +782,7 @@ const click = (data) => app.listeners.click({ target: { closest: () => ({ datase
 click({ ask: "x", opt: "A" }); click({ q: "Why?" });
 console.log(JSON.stringify({ h1: (h.match(/<h1>([^<]*)<\/h1>/) || [])[1], cards: (h.match(/class="card"/g) || []).length, folds: (h.match(/class="fold"/g) || []).length,
   rail: h.includes('class="rail"'), tl: h.includes('class="tl"'), svgs: (h.match(/<svg/g) || []).length, bad: /undefined|NaN|Infinity|\[object/.test(h),
-  summaries: [...h.matchAll(/class="sm">([^<]*)</g)].map(m => m[1]), sent }));
+  summaries: [...h.matchAll(/class="sm">([^<]*)</g)].map(m => m[1]), why: h.includes('class="why"'), sent }));
 """
 
     def run_node(self, name, mutate=None):
@@ -784,6 +808,14 @@ console.log(JSON.stringify({ h1: (h.match(/<h1>([^<]*)<\/h1>/) || [])[1], cards:
         for r in (live, failed, design):
             self.assertFalse(r["bad"])
             self.assertEqual(r["sent"], [["answer", "x", "A", ""], ["ask", "Why?"]])  # a click reaches the host only as a message
+
+    def test_the_context_folds_appear_only_when_there_is_context_and_say_what_is_inside_them(self):
+        live, failed = self.run_node("live"), self.run_node("failed")
+        said = " ".join(live["summaries"])
+        self.assertIn("2 words explained", said)
+        self.assertIn("2 pieces", said)
+        self.assertNotIn("words explained", " ".join(failed["summaries"]))
+        self.assertTrue(live["why"] and not failed["why"])
 
     def test_every_fold_has_a_one_line_summary_and_none_says_a_missing_usual_is_fine(self):
         failed = self.run_node("failed")

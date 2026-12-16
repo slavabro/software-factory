@@ -31,11 +31,12 @@ One JSON per subject (`<outputs>/reports/<kind>-<key>.json`), the source. Blocks
 | Owner | Blocks |
 |---|---|
 | the engine (facts) | `states`, `stages`, `timeline`, `proof`, `figures`, `details` |
-| an assistant (words) | `finding`, `words`, `parts`, `unknown`, `decisions` (the asks), `extra` |
+| an assistant (words) | `finding`, `words`, `context`, `parts`, `unknown`, `decisions` (the asks, each with its own `why`), `extra` |
 | the principal | an answer to a decision, a question for more: only through `apply_answer` / `add_question` (PR 2 starts them as flows), never through a block writer |
 
 - **A writer changes only its own blocks**, atomically under a per-report lock, so the engine's refresh and an assistant's write
   both land; a change that breaks the contract writes nothing.
+- **Context is part of the contract, so nothing has to be remembered:** `context` carries what the work is (`about`), every term the page uses explained in plain words (`terms`), and how it is built (`built`: a summary and each piece with what it does and where it is), and each decision carries a `why`. The starter folds them ("What this is", "How it is built") with a one-line summary each. (Added after the principal asked to see the implementation and not to be assumed to know a term.)
 - **State words are the factory's one vocabulary** (`sfactory/status.py`): every state arrives at a template with its shape and word.
 - **Checks that keep the page honest:** a bare number or hash in text is refused (an item is named, its number is a tag; the folded
   `details` are exempt); `unknown` may never hold a measured failure; a figure with a number says compared to what; a missing usual is

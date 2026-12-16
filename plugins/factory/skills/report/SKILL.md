@@ -19,6 +19,7 @@ restate them. How the page is drawn is the template's (`factory report template 
 |---|---|
 | `finding` | one sentence that says what is true, not what it is about |
 | `words` | two or three plain sentences, free language: what happened and what is left for them |
+| `context` | what a reader needs to follow the page **without remembering anything**: `about` (what this work is and why), `terms` (every word the page uses that a reader may not know, in plain words: assume nothing), `built` (a short overview of how it is built, then each piece: name, what it does, where it is, so the principal can comment on the implementation) |
 | `parts` | the mechanism: nodes with a state, labelled arrows between them, one claim that the arrows actually show |
 | `unknown` | what no one has looked at. A failure you measured is known: it goes in the engine's proof bars, never here |
 | `decisions` | each ask: the question, options (time, reversibility, effect, one recommended), a `later` option for "not now" |
@@ -31,6 +32,7 @@ factory report write task-300 decisions --file asks.json
 
 ## How to write it
 
+- **Assume nothing.** The principal does not remember a term, an earlier decision or what a number was. Explain each term in `context.terms`; give each decision its own `why` (the full reason, in words); put the implementation in `context.built`. These are folded on the page, never missing.
 - **Plain words, the reader's words.** Name a thing by what it is called to them; no internal jargon as the main label.
 - **Every item named before its number.** A task, a pull request, a build: its title first, the number only as a tag. A bare
   `#300` or hash in text is refused; the folded `details` are where IDs live.
