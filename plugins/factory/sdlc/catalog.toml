@@ -149,6 +149,11 @@ name = "Code review"
 views = ["summary", "blast_radius", "code_diff", "tests_ci", "stored_data", "risks", "cost"]
 detail = "short"
 
+[review_sets.draft]
+name = "Draft"
+views = []
+detail = "short"
+
 [review_sets.everything]
 name = "Everything"
 views = ["summary", "documents", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
@@ -179,6 +184,16 @@ inputs = [
   { name = "parent", label = "Part of", type = "text", help = "the key of the task this is a part of" },
 ]
 
+[actions."task.capture"]
+name = "New task from your words"
+does = "drafts a task from what you write, checks it against the backlog, and adds it once you approve"
+on = "project"
+flow = "task-intake"
+needs = "create"
+inputs = [
+  { name = "ask", label = "What do you want?", type = "long", required = true, help = "in your own words; you approve the drafted task before it is made" },
+]
+
 [actions."task.update"]
 name = "Change"
 does = "changes a task's title, plan or ask"
@@ -191,6 +206,7 @@ inputs = [
   { name = "bucket", label = "Bucket", type = "choice", of = "buckets" },
   { name = "priority", label = "Priority", type = "choice", of = "priorities" },
   { name = "size", label = "Size", type = "choice", of = "sizes" },
+  { name = "body", label = "The ask", type = "long" },
 ]
 
 [actions."task.start"]

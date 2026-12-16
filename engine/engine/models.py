@@ -61,6 +61,7 @@ class FlowInput(BaseModel):
     depth: int = 0  # flows started by events from flows: stops at the catalog's chain_depth
     answer_step: str = ""  # with trigger "answer": the human step answered, and how
     answer: str = ""
+    answer_note: str = ""  # what the person said with it, for the step that runs again
 
 
 class FlowStart(BaseModel):
@@ -90,6 +91,7 @@ class FlowStepInput(BaseModel):
     step: str = ""
     result: str = ""  # an agent step's ok / failed
     outcome: str = ""  # a human step's answer
+    note: str = ""  # with an answer: the person's words
     who: str = ""  # with an answer: who gave it, and whether a person did
     person: bool = False
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)

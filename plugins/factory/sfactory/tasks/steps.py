@@ -7,6 +7,9 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
     settle       the run's task moved by the run's last decision (approved → done, changes → open,
                  rejected → dropped, no answer → open)
     name-in-pr   the tracker's closing reference for the task added to the run's open PR
+    intake-context, intake-check, intake-create
+                 a task from the person's words (FACTORY_DATA_ASK; tasks/intake.py): what the drafting agent reads,
+                 the check of its draft, and the task made from the approved one
 
 The settings are read as the default branch has them (a run follows what is merged, D-14). Each step writes what the
 tracker returned into the projection at once, and leaves the `task.*` event its change makes in its result file for
@@ -23,8 +26,9 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .. import config as config_mod
-from .. import identity, outputs, runlog
+from .. import identity, outputs, runlog, targets
 from ..engine import SETTINGS as ENGINE_SETTINGS
+from . import intake
 from .model import CHANGEABLE, Change, Draft, Task
 from .port import Tracker, TrackerError, open_tracker
 from .settings import SettingsError, TaskSettings, load
@@ -199,9 +203,86 @@ def move(env: Mapping[str, str], cwd: Path) -> str:
     return _moving(env, cwd, dry_run=False)
 
 
+def _choices(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Tracker, list[Task], list[str], list[str]]:
+    """The run, its tracker, the tracker's tasks, and the kinds and plans a new task may name."""
+    run, root, _, tracker = context(env, cwd)
+    cfg = config_mod.load(root, run.project)
+    try:
+        kinds, buckets = ([v for v, _ in targets.CHOICE_BY_OF[of].options(cfg, "")] for of in ("kinds", "buckets"))
+    except targets.TargetError as e:
+        raise StepError(str(e)) from None
+    return run, tracker, list(tracker.tasks()), kinds, buckets
+
+
+def _keep(env: Mapping[str, str], files: Mapping[str, str], summary: str) -> str:
+    out = env.get("FACTORY_OUT")
+    if not out:
+        raise StepError("this step runs inside a flow run (no FACTORY_OUT)")
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (Path(out) / name).write_text(text)
+    if result := env.get("FACTORY_RESULT"):
+        Path(result).write_text(json.dumps({"summary": summary}))
+    return summary
+
+
+def _open_prs(cwd: Path, gh: str) -> str:
+    """The open pull requests and the files each changes; why they are missing, when they can't be read (a draft
+    that says so is better than none)."""
+    try:
+        got = subprocess.run([gh, "pr", "list", "--state", "open", "--limit", "30", "--json", "number,title,files"],
+                             cwd=cwd, capture_output=True, text=True, timeout=60)
+        if got.returncode:
+            return f"(could not be read: {got.stderr.strip()[:200]})"
+        rows = json.loads(got.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return f"(could not be read: {e})"
+    return "\n".join(f"- PR {r['number']}: {r['title']}\n  changes: "
+                     + ", ".join(f["path"] for f in r.get("files", [])[:25]) for r in rows)
+
+
+def intake_context(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
+    ask = data(env).get("ask", "").strip()
+    if not ask:
+        raise StepError("say what the task is (the action's input `ask`)")
+    run, _, tasks, kinds, buckets = _choices(env, cwd)
+    waiting = [r.data.get("ask", "") for r in runlog.open_runs()
+               if r.project == run.project and r.process == run.process and r.id != run.id]
+    text = intake.backlog_text(ask, tasks, kinds, buckets, _open_prs(cwd, gh), waiting)
+    return _keep(env, {"backlog.md": text}, f"{sum(not t.is_closed for t in tasks)} open tasks to compare with")
+
+
+def _draft(env: Mapping[str, str]) -> dict[str, object]:
+    path = env.get("FACTORY_IN_DRAFT", "")
+    try:
+        return intake.read(Path(path).read_text()) if path else intake.read("")
+    except (OSError, ValueError) as e:
+        raise StepError(str(e)) from None
+
+
+def intake_check(env: Mapping[str, str], cwd: Path) -> str:
+    draft = _draft(env)
+    _, _, tasks, kinds, buckets = _choices(env, cwd)
+    if problems := intake.check(draft, tasks, kinds, buckets):
+        raise StepError("the draft: " + "; ".join(problems))
+    said = f"{draft['title']} · {len(draft.get('duplicates', []))} possible duplicates, " \
+           f"{len(draft.get('conflicts', []))} conflicts"
+    return _keep(env, {"draft.json": json.dumps(draft, indent=2), "draft.md": intake.page(draft, tasks)}, said)
+
+
+def intake_create(env: Mapping[str, str], cwd: Path) -> str:
+    """The approved draft, made as a task: the run is about that task from here on."""
+    run, _, _, tracker = context(env, cwd)
+    task = tracker.create(draft_from(intake.fields(_draft(env))))
+    runlog.set_subject(run.id, "task", task.key)
+    record(run, tracker, task, env)
+    return f"{task.key} {task.title}: created"
+
+
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
 STEPS = {"apply": apply, "start": start, "name-in-pr": name_in_pr, "move-check": move_check,
-         "move": move}
+         "move": move, "intake-context": intake_context, "intake-check": intake_check,
+         "intake-create": intake_create}
 
 
 def main(name: str, env: Mapping[str, str] | None = None, cwd: Path | None = None) -> int:

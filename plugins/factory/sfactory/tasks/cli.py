@@ -166,7 +166,9 @@ def parser() -> argparse.ArgumentParser:
     sh.add_argument("key")
     sh.add_argument("--json", action="store_true")
     nw = sub.add_parser("new", help="a new task (runs task.create's flow)")
-    nw.add_argument("--title", required=True)
+    words = nw.add_mutually_exclusive_group(required=True)
+    words.add_argument("--title", default="")
+    words.add_argument("--ask", default="", help="in your own words: an agent drafts the task, you approve it")
     for name in ("kind", "bucket", "priority", "size"):
         nw.add_argument(f"--{name}", default="")
     nw.add_argument("--parent", default="", help="the key of the task this is a part of")
@@ -254,6 +256,8 @@ def main(argv: list[str], cfg: Config) -> int:
             return 1
     if a.cmd == "sync":
         return _engine(["sync", "--project", cfg.project, *(["--full"] if a.full else [])])
+    if a.cmd == "new" and a.ask:
+        return _act(cfg, "task.capture", "", {"ask": a.ask}, preview=a.preview, as_json=a.json)
     if a.cmd == "new":
         body = a.body_file.read_text() if a.body_file else ""
         return _act(cfg, "task.create", "", {"title": a.title, "kind": a.kind, "bucket": a.bucket,

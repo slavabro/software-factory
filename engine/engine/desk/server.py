@@ -61,7 +61,7 @@ from engine.readings import Readings
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
 from engine.factory import install, outputs, runlog
-from engine.models import FlowRef
+from engine.models import FlowRef, FlowResult
 from engine.settings import EngineSettings
 
 T = TypeVar("T")
@@ -69,7 +69,8 @@ T = TypeVar("T")
 CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
-BODY_LIMIT = 16 * 1024  # bytes a form may have
+LIGHT_RUN_WAIT = 15.0  # seconds a light run (no checkout needed, nothing spent) is waited for before the next page
+BODY_LIMIT = 512 * 1024  # bytes a form may have (a task's description, url-encoded, with what it was)
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
 TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
 KEPT_LIMIT = 8 * 1024 * 1024  # a kept file shows at most this many bytes
@@ -214,6 +215,16 @@ def refused(status: int, text: str) -> Response:
 def _short(error: BaseException) -> str:
     text = str(error).strip() or type(error).__name__
     return text.splitlines()[0][:300]
+
+
+def changed_only(fields: dict[str, str]) -> dict[str, str]:
+    """An action's form as it is sent on: a box still holding what the page was filled with (`was.<name>`) is left
+    out, so a change writes only what you changed and never writes back a value someone else has moved on since. A
+    browser sends a textarea's lines with CRLF; they are compared and kept with LF."""
+    lf = {k: v.replace("\r\n", "\n") for k, v in fields.items()}
+    was = {k.removeprefix("was."): v.replace("\r\n", "\n") for k, v in lf.items() if k.startswith("was.")}
+    return {k: v for k, v in lf.items()
+            if not k.startswith("was.") and not (k.startswith("in.") and was.get(k[3:]) == v)}
 
 
 class Desk:
@@ -658,7 +669,8 @@ class Desk:
             if path == "/backlog/new":
                 made = actions.plan(settings, project_id, "task.create", given={
                     k[3:]: v for k, v in args.items() if k.startswith("in.")})
-                return Response(200, backlog_pages.new_task_page(settings, made, form))
+                words = actions.plan(settings, project_id, "task.capture")
+                return Response(200, backlog_pages.new_task_page(settings, made, form, words))
             if path == "/backlog":
                 shown = backlog.board(settings, project_id, factory_board.Filters.parse(args))
                 return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form))
@@ -811,6 +823,22 @@ class Desk:
             return Response(200, pages.confirm_deploy(settings, plan, form))
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such change."))
 
+    def finished(self, settings: EngineSettings, workflow_id: str) -> FlowResult | None:
+        """How a light run ended, waited for briefly, so the page shown next holds what it did; None while it is still
+        going (a step that waits for a person ends the workflow as `waiting`)."""
+        from engine.workflows.flow import FlowWorkflow
+
+        async def wait(client: Client) -> FlowResult | None:
+            handle = client.get_workflow_handle_for(FlowWorkflow.run, workflow_id)
+            try:
+                return await asyncio.wait_for(handle.result(), LIGHT_RUN_WAIT)
+            except Exception:  # noqa: BLE001 — still going, or unreadable: the change was started all the same
+                return None
+        try:
+            return self.on_engine(settings, wait, LIGHT_RUN_WAIT + CONNECT_TIMEOUT)
+        except (EngineDown, TimeoutError):
+            return None
+
     def post(self, path: str, form: dict[str, str], settings: EngineSettings, back: str = "/") -> Response:
         """A change, then a redirect to the page that reads it back (post-redirect-get). A refusal or an engine that
         can't be reached is a page with the reason and a way back to the page it was sent from, never a
@@ -857,7 +885,7 @@ class Desk:
         entry = api.ACTIONS.get(action)
         if entry is None:
             raise ops.OpError(f"no such change: {action}")
-        given = dict(fields)
+        given = changed_only(fields) if action == "act" else dict(fields)
         ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op))
         try:
             result = api.perform(entry, ctx, given)
@@ -916,7 +944,17 @@ class Desk:
             p = result.plan
             back = act_pages.act_back(p, f.get("back", ""))
             what = p.action_name + (f" {factory_targets.BY_KEY[p.target].display(p.subject)}" if p.subject else "")
-            return act_pages.with_query(back, {"done": "act", "flow_name": p.flow_name, "what": what})
+            done = {"done": "act", "flow_name": p.flow_name, "what": what} | ({"asks": "1"} if p.spends else {})
+            if p.light and not p.spends and (ended := self.finished(settings, result.workflow_id)) is not None:
+                if ended.state == "failed":
+                    raise ops.OpError(f"{p.flow_name} failed: {ended.summary or 'see its run'}")
+                if ended.state == "ok":
+                    done["finished"] = "1"
+                    run = runlog.get(ended.run_id)
+                    if run is not None and run.target == "task" and not p.subject:  # the task this run made: open it
+                        done |= {"task": run.subject,
+                                 "what": f"{p.action_name} {factory_targets.BY_KEY['task'].display(run.subject)}"}
+            return act_pages.with_query(back, done)
         if action == "task-sync":
             back = backlog_pages.settings_url(project) if f.get("full") else backlog_pages.backlog_url(project)
             return back + "&" + urlencode({"done": "task-sync"})

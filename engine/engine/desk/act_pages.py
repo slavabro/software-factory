@@ -93,14 +93,16 @@ def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
     nav, _ = act_page(p)
     title = f"{p.action_name}: {subject_words(p)}?"
     lead = plan_words(p)
-    if p.refused:
+    if p.refused and not p.fillable:
         return layout(title, nav, settings, None,
                       f'<section class="card confirm">{lead}<p class="alert">{mark("failed", "Can’t run")} '
                       f'{e(p.refused)}</p>{actions(link(back, "Back"))}</section>')
     subject = {factory_targets.BY_KEY[p.target].data: p.subject} if p.subject else {}
     fields = {"project": p.project, "act": p.action, **subject, "flow": p.flow,
               "back": back, "form": form, "confirmed": "yes"}
-    inputs = "".join(input_html(i, p.given.get(i.name, "")) for i in p.inputs)  # blank: left as it is
+    # each box holds what the subject has now; `was.<name>` says so, and only what you change is sent
+    inputs = "".join(input_html(i, p.given.get(i.name, i.value)) for i in p.inputs)
+    fields |= {f"was.{i.name}": i.value for i in p.inputs if i.value}
     label = f"{p.action_name} · {p.flow_name}"
     go = (f'<form method="post" action="/act/act" class="act-form">{hidden(fields)}'
           + (f'<div class="settings act-inputs">{inputs}</div>' if inputs else "")

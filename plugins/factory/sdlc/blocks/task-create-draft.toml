@@ -1,0 +1,5 @@
+kind = "script"
+name = "Create the task"
+does = "Makes the approved draft as a task in the project's tracker."
+run = ["factory task step intake-create"]
+runs_in = ["session", "engine"]
