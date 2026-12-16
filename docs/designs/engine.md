@@ -217,7 +217,13 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   function. So the Production page shows the engine's health, a rollout of the engine ends only once its health has
   held for the soak (a build that does not come up healthy stops the rollout, and that release is held: never
   retried by itself), and a change in it is sent as an event for flows that listen (`production.down`, so the
-  incident flow). There is no automatic rollback: asking for the older release (the Production page) is it. A rollout is pinned to the build it started on,
+  incident flow). There is no automatic rollback: asking for the older release (the Production page) is it.
+  **A product ahead of the engine** (it merged a setting this build predates, so this build refuses its config and
+  delivery cannot read what to ship) is the one case delivery cannot handle alone: the `delivery` feed ships the engine
+  to it first (`feedkinds.rescue`): the deploy source's newest commit whose checks all passed (the repo's own CI gate
+  cannot be read by this build), once per commit, never back, never while a deploy runs. "Ahead" is decided against
+  the deploy source's code (`install.newer_reads`: does the code a deploy would build read it?), kept per commit of
+  the repo and of the source. A rollout is pinned to the build it started on,
   so the old build is retired by the first upgrade after the rollout ends. A product's `[ci] gate` decides which merges
   count as releases, so no engine setting says it.
 - **The deploy source** (`sfactory/enginesource.py`; `factory engine deploy-source`; the API action

@@ -249,6 +249,97 @@ class FeedSettingsTest(unittest.TestCase):
             self.assertNotIn(secret.decode(), again.getvalue())  # and never again
 
 
+class RescueTest(unittest.TestCase):
+    """A repo merged ahead of the engine is one delivery cannot read: the engine ships itself to it, once, and only safely."""
+
+    NEWER, RUNNING = "b" * 40, "a" * 40
+
+    def setUp(self):
+        from engine import schedules
+        self.schedules = schedules
+        self.started: list[str] = []
+        self.logged: list[Any] = []
+        self.refreshed = 0
+        self.tried: list[Any] = []
+        self.behind = True
+        self.head: str | None = self.NEWER
+        self.ci = [mock.Mock(version=self.NEWER, ci="passed"), mock.Mock(version=self.RUNNING, ci="passed")]
+        self.descends = True
+        case = self
+
+        class Source:
+            root = Path("/clone")
+
+            def refresh(self_) -> None:
+                case.refreshed += 1
+
+            def head(self_) -> str | None:
+                return case.head
+
+            def branch(self_) -> str:
+                return "main"
+
+        def desired(settings: Any) -> Any:
+            want = schedules.Wanted()
+            if case.behind:
+                want.unreadable["/r"] = ("x/y", schedules.behind("a key it predates"))
+            else:
+                want.unreadable["/r"] = ("x/y", schedules.Problem("settings", "refused", "bad", "fix it"))
+            return want
+
+        def start(state: Any, commit: Any = None, wait: float = 0.0) -> Any:
+            case.started.append(commit)
+            return mock.Mock(deploy_id="20261216T200000Z", meta={"source": "~/clone", "commit": self.RUNNING})
+
+        patches = [
+            mock.patch.object(schedules, "desired", desired),
+            mock.patch.object(feedkinds.install, "deploy_source", lambda cfg=None: Source()),
+            mock.patch.object(feedkinds.install, "current_build", lambda: "b1"),
+            mock.patch.object(feedkinds.install, "build_commit", lambda build: case.RUNNING),
+            mock.patch.object(feedkinds.deploy_releases, "merges", lambda root, branch, gate, limit: case.ci),
+            mock.patch.object(feedkinds.enginedeploy, "recent", lambda state, limit=5: case.tried),
+            mock.patch.object(feedkinds.enginedeploy, "start", start),
+            mock.patch.object(feedkinds.ops, "log_action", lambda *a: case.logged.append(a)),
+            mock.patch.object(feedkinds.enginesource, "git",
+                              lambda root, *a, **k: mock.Mock(returncode=0 if case.descends else 1)),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.settings = EngineSettings(state=Path(tempfile.mkdtemp()))
+
+    def test_a_product_ahead_of_the_engine_gets_the_newest_commit_that_passed_every_check_once(self):
+        said = feedkinds.rescue(self.settings)
+        self.assertEqual((self.started, len(said), "x/y is ahead of the engine" in said[0]), ([self.NEWER], 1, True))
+        self.assertEqual((self.refreshed, self.logged[0][2]), (1, "deploy"))  # fetched first; logged as the engine's own
+        self.tried = [mock.Mock(commit=self.NEWER)]  # that deploy exists now: whatever came of it, a person decides
+        self.assertEqual(feedkinds.rescue(self.settings), [])
+        self.assertEqual(self.started, [self.NEWER])
+
+    def test_it_does_nothing_while_no_repo_is_ahead_and_a_repo_that_is_merely_wrong_is_left_to_its_owner(self):
+        self.behind = False  # unreadable, but the deploy source refuses it too: the repo's own mistake
+        self.assertEqual(feedkinds.rescue(self.settings), [])
+        self.assertEqual((self.started, self.refreshed), ([], 0))  # not even a fetch: nothing asked for newer code
+
+    def test_it_waits_for_checks_and_never_ships_what_runs_or_goes_back(self):
+        self.ci = [mock.Mock(version=self.NEWER, ci="running"), mock.Mock(version=self.RUNNING, ci="passed")]
+        self.assertEqual(feedkinds.rescue(self.settings), [])  # the newest has not passed: the one that runs is no news
+        self.ci = [mock.Mock(version=self.NEWER, ci="passed")]
+        self.head = self.RUNNING
+        self.assertEqual(feedkinds.rescue(self.settings), [])  # the source is what runs
+        self.head = self.NEWER
+        self.descends = False
+        self.assertEqual(feedkinds.rescue(self.settings), [])  # the running commit is not in its history: not guessed at
+        self.assertEqual(self.started, [])
+
+    def test_a_source_or_github_that_cannot_be_reached_or_a_deploy_already_running_changes_nothing(self):
+        with mock.patch.object(feedkinds.deploy_releases, "merges", side_effect=RuntimeError("gh: not logged in")):
+            self.assertEqual(feedkinds.rescue(self.settings), [])
+        with mock.patch.object(feedkinds.enginedeploy, "start", side_effect=feedkinds.enginedeploy.DeployError("busy")):
+            self.assertEqual(feedkinds.rescue(self.settings), [])
+        self.assertEqual(self.logged, [])  # nothing started, nothing said
+
+
 if __name__ == "__main__":
     unittest.main()
 

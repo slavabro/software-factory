@@ -484,22 +484,30 @@ with flow.at_ref(sys.argv[2], sys.argv[3]):
 """
 
 
+def deploy_source_commit() -> str:
+    """The newest commit of the deploy source, as last fetched ("" when it can't be read): what "newer code" is."""
+    try:
+        return deploy_source().head() or ""
+    except enginesource.SourceError:
+        return ""
+
+
 def newer_reads(root: Path, ref: str, timeout: float = 30) -> bool:
-    """True when the source checkout (what `factory engine upgrade` would deploy) reads `ref` of the repo at `root`
-    without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
-    field this build predates), which is not the repo's mistake and is put right by a deploy. It asks the code, never
-    reads the error's words, so it holds for any change the factory makes to what it reads. False when nothing can be
-    said (no recorded source, no source on disk, a source already at this build's commit, the check failing)."""
-    source = recorded_source()
-    if source is None:
+    """True when the deploy source's code (what a deploy would build) reads `ref` of the repo at `root` without a
+    refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow field this
+    build predates), which is not the repo's mistake and is put right by a deploy. It asks the code, never reads the
+    error's words, so it holds for any change the factory makes to what it reads. False when nothing can be said (no
+    deploy source, none on disk, a source already at this build's commit, the check failing)."""
+    try:
+        source = deploy_source()
+    except enginesource.SourceError:
         return False
-    plugin = Path(source).expanduser() / "plugins" / "factory"
+    plugin = source.root / "plugins" / "factory"
     if not (plugin / "sfactory").is_dir():
         return False
     build = current_build()
-    head = source_head()
     try:
-        if build and head and head[1] and build_commit(build) == head[1]:
+        if build and build_commit(build) == source.head():
             return False  # the engine already runs that very commit: a refusal is the repo's own
     except OSError:
         pass

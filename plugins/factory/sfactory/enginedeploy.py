@@ -84,9 +84,10 @@ class Run:
 
     @property
     def says(self) -> str:
-        """Its last words, for a page: the log's last line that is not the exit mark."""
+        """Its words for a page: the line that says which build it made, else the log's last line (never the exit mark)."""
         lines = [x for x in self.log.rstrip("\n").splitlines() if x.strip() and not x.startswith(EXIT_MARK)]
-        return lines[-1][:200] if lines else ""
+        made = next((x for x in lines if "current build:" in x), "")  # what it did, rather than its tidying after
+        return (made or (lines[-1] if lines else "")).removeprefix("factory engine: ")[:200]
 
 
 def folder(state: Path) -> Path:
