@@ -120,6 +120,14 @@ class EngineRecordTest(unittest.TestCase):
         self.build("b1", "aaa", current=True)  # a person ran `factory engine upgrade` themselves
         self.assertEqual(self.outcomes(), [("aaa", "deployed")])
 
+    def test_a_deploy_says_which_build_it_made_not_how_it_tidied_up_after(self):
+        text = ("factory engine: worker for build b9: launchd x\nfactory engine: current build: b9 (was b8)\n"
+                "factory engine: retired build b8 (drained)\nfactory engine: deleted 2 old build version(s) from the server: x\n"
+                f"{enginedeploy.EXIT_MARK}0\n")
+        run = enginedeploy.Run("20261216T200000Z", text, "done", 0, {"head": "ccc"})
+        self.assertEqual(run.says, "current build: b9 (was b8)")
+        self.assertEqual(enginedeploy.Run("20261216T200001Z", "deploying ccc\n", "running", None, {}).says, "deploying ccc")
+
     def test_a_request_starts_the_deploy_of_that_commit_and_answers_with_the_deploys_own_id(self):
         run = enginedeploy.Run("20261216T200000Z", "", "running", None, {"head": "ccc"})
         with mock.patch.object(enginedeploy, "start", return_value=run) as start:

@@ -640,10 +640,11 @@ class EngineInstallTest(unittest.TestCase):
         git("add", "-A", cwd=repo)
         git("commit", "-qm", "stub", cwd=repo)
         engine.record_source(repo)
+        engine.set_deploy_source({"from": "checkout", "path": str(repo)})  # what a deploy would build: this tree
         return repo
 
     def test_a_repo_ahead_of_the_engine_is_told_from_one_that_is_wrong(self):
-        self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # no source recorded: nothing can be said
+        self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # no source on disk: nothing can be said
         self.stub_source(reads=True)
         self.assertTrue(engine.newer_reads(self.tmp, "origin/main"))  # the source reads it, the running build did not
         self.stub_source(reads=False)
