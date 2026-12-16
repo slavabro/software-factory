@@ -89,7 +89,7 @@ def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
         if found is None:
             raise model.ReportError("no template: the factory's default is missing")
         source = {"factory": "the factory's", "overridden": "your project's", "project": "your project's"}[found.source]
-        out = page.render(report, found.path.read_text(), file=found.path.name, source=source, skipped=skipped)
+        out = page.render(report, found.path.read_text(errors="replace"), file=found.path.name, source=source, skipped=skipped)
         if args.output:
             Path(args.output).write_text(out)
             print(f"{args.output}: {found.path.name} ({source}), {len(out) // 1000} KB")
@@ -107,7 +107,7 @@ def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
             return 1 if problems else 0
         bad = 0
         for name, found in layout.available(project).items():
-            problems = layout.lint(found.path.read_text())
+            problems = layout.lint(found.path.read_text(errors="replace"))
             bad += bool(problems)
             print(f"{found.path.name} ({found.source}): " + ("fine" if not problems else "; ".join(problems)))
         for line in layout.name_problems(project):
@@ -139,14 +139,14 @@ def _template(args: argparse.Namespace, project: Path) -> int:
         found = layout.available(project).get(args.name)
         if found is None:
             raise model.ReportError(f"no template `{args.name}`")
-        print(found.path.read_text(), end="")
+        print(found.path.read_text(errors="replace"), end="")
         return 0
     if args.action == "add":
         source = Path(args.file)
         name = args.name or source.stem
         if not overlay.NAME.fullmatch(name):
             raise model.ReportError(f"`{name}` is not a template name (lowercase letters, digits, dashes)")
-        body = source.read_text()
+        body = source.read_text(errors="replace")
         if problems := layout.lint(body):
             raise model.ReportError(f"{source.name} cannot be a template: " + "; ".join(problems))
         folder.mkdir(parents=True, exist_ok=True)

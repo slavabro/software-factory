@@ -18,9 +18,9 @@ from typing import Any
 from .. import overlay, status
 
 FACTORY_REPORTS = Path(__file__).resolve().parents[2] / "reports"
-KIND = overlay.Kind("report template", FACTORY_REPORTS, "reports", (".html",), "<!-- factory report template: {name} sha256:{hash} -->")
-STAGES = ("idea", "design", "build", "review", "merge", "live")  # the stage names the factory's flows use; a project may use others
-URGENCY = ("failed", "stuck", "stopped", "over", "near", "interrupted", "degraded", "blocked", "waiting", "approaching", "paused", "running")
+KIND = overlay.register(overlay.Kind("report template", FACTORY_REPORTS, "reports", (".html",), "<!-- factory report template: {name} sha256:{hash} -->"))
+STAGES = ("idea", "design", "build", "review", "merge", "live")  # the starter's stage names: a report's own `stages.items` are the rest
+TONES = {status.NEGATIVE: 3, status.ATTENTION: 2, status.INFO: 1, status.NEUTRAL: 0}  # rising urgency: sfactory/status.py's tones
 MAX_BYTES = 400_000
 
 # What a template may not contain. The box refuses all of it; saying so here saves an author a blank page.
@@ -30,11 +30,11 @@ REFUSED = [
     (re.compile(r"\b(?:src|srcset|poster|action|formaction)\s*=\s*[\"']?\s*(?:https?:)?//", re.I), "something loaded from an address: embed it in the page"),
     (re.compile(r"url\(\s*[\"']?\s*(?:https?:)?//", re.I), "a style that loads from an address"),
     (re.compile(r"@import\b", re.I), "an @import"),
-    (re.compile(r"\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts)\b"), "a network call ({}): the page has no network"),
+    (re.compile(r"\bfetch\s*\(|\b(?:XMLHttpRequest|WebSocket|EventSource)\b|\bsendBeacon\b|\bimportScripts\s*\("), "a network call ({}): the page has no network"),
     (re.compile(r"\bimport\s*\("), "a dynamic import"),
-    (re.compile(r"\b(?:eval|Function)\s*\("), "eval or Function: code built from text"),
+    (re.compile(r"\beval\s*\(|\bnew\s+Function\s*\(|\bFunction\s*\(\s*[\"'`]"), "eval or Function: code built from text"),
     (re.compile(r"\bdocument\s*\.\s*cookie\b|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b"), "browser storage: the page keeps nothing"),
-    (re.compile(r"\b(?:window\s*\.\s*)?(?:top|parent)\s*\.\s*(?!postMessage)\w|\bwindow\s*\.\s*open\b|\blocation\s*(?:\.\s*(?:href|assign|replace)\s*=|=)"), "a way out of the box"),
+    (re.compile(r"\b(?:window\.)?(?:top|parent)\.(?!postMessage\b)[A-Za-z_$]|\b(?:top|parent)\s*\[|\bwindow\s*\.\s*open\b|\blocation\s*(?:\.\s*(?:href|assign|replace)\s*=|=[^=])"), "a way out of the box"),
 ]
 
 
@@ -47,17 +47,15 @@ def lint(text: str) -> list[str]:
         problems.append("it never reads the report: a template draws itself from `window.REPORT`")
     for pattern, said in REFUSED:
         if found := pattern.search(text):
-            problems.append(f"it has {said.format(found.group().strip().split('(')[0][:30])}")
+            problems.append(f"it has {said.format(found.group().strip().split('(')[0][:30].lower())}")
     return problems
 
 
 def primary_state(report: dict[str, Any]) -> str:
-    """The state that decides the page: the most urgent one the report carries, else the first, else none."""
-    words = [s.get("word", "") for s in report.get("states", []) or [] if isinstance(s, dict)]
-    for key in URGENCY:
-        if key in words:
-            return key
-    return words[0] if words else ""
+    """The state that decides the page: the most urgent one the report carries (by the tone sfactory/status.py gives it), the
+    first of equals, else none."""
+    words = [s.get("word", "") for s in report.get("states", []) or [] if isinstance(s, dict) and s.get("word") in status.STATUSES]
+    return max(words, key=lambda w: TONES[status.status(w).tone], default="") if words else ""
 
 
 def stage_name(report: dict[str, Any]) -> str:
@@ -89,7 +87,7 @@ def usable(project_dir: Path | None, report: dict[str, Any]) -> tuple[overlay.Fo
     for name in names_for(report):
         if name not in found:
             continue
-        bad = lint(found[name].path.read_text())
+        bad = lint(found[name].path.read_text(errors="replace"))
         if not bad:
             return found[name], skipped
         skipped.append(f"{found[name].path.name}: {bad[0]}")
@@ -97,12 +95,24 @@ def usable(project_dir: Path | None, report: dict[str, Any]) -> tuple[overlay.Fo
     return (overlay.Found("default", default, "factory") if default else None), skipped
 
 
-def name_problems(project_dir: Path | None) -> list[str]:
-    """Names that would never be chosen, or that are two things at once; with the nearest name that would work."""
-    known = set(status.STATUSES) | set(STAGES) | {"default"}
+def seen_stages() -> set[str]:
+    """The stage names the reports on this machine actually use, slugged as a file name would be."""
+    from . import model
+
+    found: set[str] = set()
+    for path in sorted(model.reports_dir().glob("*.json")) if model.reports_dir().is_dir() else []:
+        report = model.read(path) or {}
+        found |= {re.sub(r"[^a-z0-9]+", "-", str(n).lower()).strip("-") for n in (report.get("stages") or {}).get("items", [])}
+    return found
+
+
+def name_problems(project_dir: Path | None, stages: set[str] | None = None) -> list[str]:
+    """Names that would never be chosen, or that are two things at once; with the nearest name that would work. A name is a
+    stage when the starter's stages or a stage of a report here (`stages`, by default what `seen_stages` finds) says so."""
+    known = set(status.STATUSES) | set(STAGES) | (seen_stages() if stages is None else stages) | {"default"}
     problems = []
     for name, found in available(project_dir).items():
-        if name in set(status.STATUSES) and name in STAGES:
+        if name in set(status.STATUSES) and name in (set(STAGES) | (stages or set())):
             problems.append(f"{found.path.name}: `{name}` is both a state and a stage")
         if name not in known and found.source != "factory":
             near = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.6)

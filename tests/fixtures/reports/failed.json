@@ -118,7 +118,8 @@
      "time": "about 1 hour",
      "reversible": "stoppable",
      "effect": "causes are fixed",
-     "confirm": "Start “Backlog page alignment” again? The causes are fixed and deployed."
+     "confirm": "Start “Backlog page alignment” again? The causes are fixed and deployed.",
+     "undo": true
     },
     {
      "key": "B",
@@ -127,7 +128,8 @@
      "time": "minutes",
      "reversible": "revert later",
      "effect": "skips the review step",
-     "confirm": "Push the kept work as it is? It skips the review step that did not run."
+     "confirm": "Push the kept work as it is? It skips the review step that did not run.",
+     "undo": false
     },
     {
      "key": "C",
@@ -135,7 +137,8 @@
      "time": "no time",
      "reversible": "reopen later",
      "effect": "page stays unfixed",
-     "confirm": "Drop the task?"
+     "confirm": "Drop the task?",
+     "undo": false
     },
     {
      "key": "D",
@@ -144,7 +147,8 @@
      "time": "no time",
      "reversible": "decide later",
      "effect": "changes nothing",
-     "confirm": "Leave it open for now?"
+     "confirm": "Leave it open for now?",
+     "undo": true
     }
    ]
   }

@@ -26,8 +26,7 @@ from pathlib import Path
 from . import overlay
 
 FACTORY_TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
-NAME = overlay.NAME
-KIND = overlay.Kind("document template", FACTORY_TEMPLATES, "templates", (".md",), "<!-- factory template: {name} sha256:{hash} -->")
+KIND = overlay.register(overlay.Kind("document template", FACTORY_TEMPLATES, "templates", (".md",), "<!-- factory template: {name} sha256:{hash} -->"))
 MARKER = KIND.marker_pattern()
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 OPTIONAL = re.compile(r"\s*\(optional\)\s*", re.I)
@@ -57,7 +56,6 @@ class Template:
     problems: tuple[str, ...] = field(default=())
 
 
-digest = overlay.digest
 
 
 def parse(name: str, path: Path, text: str, source: str) -> Template:

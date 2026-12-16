@@ -414,8 +414,10 @@ then `default`; a project's file of the same name wins, and a file that fails th
 says which file it skipped). The template runs in a locked frame (`sfactory/reports/page.py`): no network, no storage, no forms, no
 way to reach the page around it, and one door out, `window.reportHost`, whose messages the host page reads, confirms and acts on
 itself; the host draws the decision line, the stale notice and the confirm outside the frame, so no template can hide a decision or
-answer for the principal. `factory report show|render|check|write|template ...` (a template added with `template add` is a local
-file to commit; changing one for the project as a reviewed pull request is the Desk's and the API's, with the engine).
+answer for the principal. `factory report show|render|check|write|template ...`: a report is a *kept output* like the brief (`write` is
+an assistant writing its own output, not a change to the project), and `template add|override` put a checked file in the project's
+reports folder for you to commit; changing a template for the project as a reviewed pull request, and answering a decision, are the
+Desk's and the API's flows, with the engine (the rules of an answer are in `reports/model.py`, called only by those flows).
 
 **Document templates** say what a document must contain, never where it lives. A template is Markdown:
 - a paragraph before the first section says who it is for;

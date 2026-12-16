@@ -40,6 +40,10 @@ One JSON per subject (`<outputs>/reports/<kind>-<key>.json`), the source. Blocks
 - **Checks that keep the page honest:** a bare number or hash in text is refused (an item is named, its number is a tag; the folded
   `details` are exempt); `unknown` may never hold a measured failure; a figure with a number says compared to what; a missing usual is
   `null`, never 0; an assistant's `extra` block is `words`, `parts` or `list`, never an engine fact or a decision; size limits.
+- **An answered decision is fixed**: an assistant may not reword its question or options, nor remove it (the answer belongs to *that*
+  question); it may still change or withdraw an ask that is open. An option says in words how it can be undone (`reversible`) and, as
+  a true or false, whether an answer by it may be taken back (`undo`, default false). The principal's own words are theirs: the
+  bare-reference rule does not apply to them.
 - **A decision** has a status (`open`, `answered`, `left-open`, `withdrawn`, `answered-elsewhere`); one answer only (a second is
   refused, naming who gave the first); "not now" leaves it open; an answer by option can be taken back for two minutes if the option
   is reversible; an answer in the principal's **own words** is kept apart (`answer.words`), capped, and cannot be taken back (an

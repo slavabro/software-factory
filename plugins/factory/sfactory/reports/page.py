@@ -17,7 +17,7 @@ import html
 import json
 from typing import Any
 
-from .. import status
+from .. import overlay, status
 from ..ui import tokens
 from . import layout, model
 
@@ -34,7 +34,7 @@ window.reportHost = {
   answer: function (ask, option, words) { this.send({ type: "answer", ask: String(ask), option: String(option || ""), words: String(words || "") }); },
   ask: function (text) { this.send({ type: "ask", text: String(text) }); }
 };
-(function () { function h() { window.reportHost.send({ type: "height", value: document.documentElement.scrollHeight }); }
+(function () { function h() { window.reportHost.send({ type: "height", value: Math.ceil(document.documentElement.getBoundingClientRect().height) }); }
   window.addEventListener("load", h); window.addEventListener("resize", h);
   if (window.ResizeObserver) new ResizeObserver(h).observe(document.documentElement); })();
 </script>"""
@@ -48,19 +48,22 @@ HOST_JS = """<script>
   function say(parts) { box.textContent = ""; box.hidden = false; parts.forEach(function (p) { var e = document.createElement(p.tag || "p"); e.textContent = p.text; if (p.cls) e.className = p.cls; box.appendChild(e); }); }
   function buttons(onOk) { var row = document.createElement("div"), ok = document.createElement("button"), no = document.createElement("button");
     row.className = "acts"; ok.textContent = "Confirm"; no.textContent = "Cancel"; no.className = "quiet";
-    ok.addEventListener("click", function () { box.hidden = true; onOk(); }); no.addEventListener("click", function () { box.hidden = true; });
+    function done() { box.hidden = true; frame.focus(); }
+    ok.addEventListener("click", function () { done(); onOk(); }); no.addEventListener("click", done);
     row.appendChild(ok); row.appendChild(no); box.appendChild(row); ok.focus(); }
   function standalone() { say([{ text: "This page is a copy: it cannot act. Open it in the Desk to answer.", cls: "note" }]); }
   window.addEventListener("message", function (ev) {
     var m = ev.data;
     if (ev.source !== frame.contentWindow || !m || m.source !== "report") return;
+    if (!box.hidden && m.type !== "height") return;  // while a confirm is showing, the frame cannot change what is being confirmed
     if (m.type === "height") { var v = Number(m.value); if (v > 200 && v < 20000) frame.style.height = Math.ceil(v) + "px"; return; }
     if (m.type === "answer") {
-      var ask = find(m.ask), opt = ask && (ask.options || []).filter(function (o) { return o.key === m.option; })[0];
-      if (!ask || (m.option && !opt) || (!m.option && !String(m.words).trim())) return;
-      say([{ text: opt ? (opt.confirm || opt.label) : "Send your own words?" }].concat(m.option ? [] : [{ text: String(m.words).slice(0, 2000), cls: "quote" }]));
+      var ask = find(m.ask), words = m.words == null ? "" : String(m.words).slice(0, 2000), option = m.option == null ? "" : String(m.option),
+          opt = ask && (ask.options || []).filter(function (o) { return o.key === option; })[0];
+      if (!ask || (option && !opt) || (!option && !words.trim())) return;
+      say([{ text: opt ? (opt.confirm || opt.label) : "Send your own words?" }].concat(option ? [] : [{ text: words, cls: "quote" }]));
       if (mode === "standalone") { box.appendChild(Object.assign(document.createElement("p"), { className: "note", textContent: "This page is a copy: it cannot act. Open it in the Desk to answer." })); return; }
-      buttons(function () { parent.postMessage({ source: "report-host", type: "answer", ask: m.ask, option: m.option, words: String(m.words).slice(0, 2000) }, "*"); });
+      buttons(function () { parent.postMessage({ source: "report-host", type: "answer", ask: m.ask, option: option, words: option ? "" : words }, "*"); });
     }
     if (m.type === "ask") { var t = String(m.text).trim().slice(0, 2000); if (!t) return; say([{ text: "Ask for more?" }, { text: t, cls: "quote" }]);
       if (mode === "standalone") { standalone(); return; } buttons(function () { parent.postMessage({ source: "report-host", type: "ask", text: t }, "*"); }); }
@@ -126,6 +129,7 @@ def render(report: dict[str, Any], template: str, *, file: str = "default.html",
     what to draw instead (layout.usable does, and says which file it skipped)."""
     if problems := model.check(report):
         raise model.ReportError("; ".join(problems[:4]))
+    _, template = overlay.split_marker(layout.KIND, template)  # an override's marker is not part of the page
     if problems := layout.lint(template):
         raise model.ReportError(f"the template {file}: " + "; ".join(problems[:3]))
     data = enrich(report, mode=mode, file=file)
@@ -149,5 +153,5 @@ def render(report: dict[str, Any], template: str, *, file: str = "default.html",
             f'<meta http-equiv="Content-Security-Policy" content="{html.escape(HOST_CSP)}"><title>{e(subject["title"])}</title>'
             f'<style>{tokens.css_vars()}{HOST_CSS}</style></head><body>{chrome}'
             f'<iframe id="frame" title="{e(subject["title"])}" sandbox="allow-scripts" srcdoc="{html.escape(frame_doc, quote=True)}"></iframe>'
-            f'<div id="confirm" role="alertdialog" aria-live="polite" hidden></div>{foot}'
+            f'<div id="confirm" role="alertdialog" aria-label="Confirm your answer" aria-live="polite" hidden></div>{foot}'
             f'<script type="application/json" id="host-data">{_json(data)}</script>{HOST_JS}</body></html>')

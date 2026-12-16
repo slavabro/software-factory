@@ -142,7 +142,8 @@
      "time": "about 1 hour",
      "reversible": "stoppable",
      "effect": "changes nothing else",
-     "confirm": "Start “Backlog page alignment” now? About an hour; the same flow, with the fixes."
+     "confirm": "Start “Backlog page alignment” now? About an hour; the same flow, with the fixes.",
+     "undo": true
     },
     {
      "key": "B",
@@ -151,7 +152,8 @@
      "time": "no time",
      "reversible": "decide later",
      "effect": "changes nothing",
-     "confirm": "Leave it open for now?"
+     "confirm": "Leave it open for now?",
+     "undo": true
     }
    ]
   }

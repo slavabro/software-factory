@@ -92,7 +92,8 @@
      "time": "build, then checks",
      "reversible": "stoppable",
      "effect": "changes nothing yet",
-     "confirm": "Approve the design and start the build?"
+     "confirm": "Approve the design and start the build?",
+     "undo": true
     },
     {
      "key": "B",
@@ -100,7 +101,8 @@
      "time": "design reviews again",
      "reversible": "any time",
      "effect": "changes nothing",
-     "confirm": "Ask for changes?"
+     "confirm": "Ask for changes?",
+     "undo": true
     },
     {
      "key": "C",
@@ -108,7 +110,8 @@
      "time": "no time",
      "reversible": "reopen later",
      "effect": "nothing spent",
-     "confirm": "Reject the design?"
+     "confirm": "Reject the design?",
+     "undo": false
     }
    ]
   }

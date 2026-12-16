@@ -77,14 +77,32 @@ class Contract:
         self.assertEqual({f.source for f in overlay.files(self.kind, None).values()}, {"factory"})
 
 
-class DocumentTemplates(Contract, unittest.TestCase):
-    kind = templates.KIND
-    name = "design-doc"
+def _contract_for(kind: overlay.Kind) -> type:
+    """One run of the contract per registered kind: a kind registered anywhere is tested, with no test written for it."""
+    return type(f"Contract_{kind.label.replace(' ', '_')}", (Contract, unittest.TestCase),
+                {"kind": kind, "name": sorted(overlay.factory_files(kind))[0]})
 
 
-class ReportTemplates(Contract, unittest.TestCase):
-    kind = layout.KIND
-    name = "default"
+for _kind in overlay.KINDS:
+    globals()[f"Registered{len(globals())}"] = _contract_for(_kind)
+
+
+class Registry(unittest.TestCase):
+    def test_both_shipped_kinds_are_registered_and_so_under_the_contract(self):
+        self.assertIn(templates.KIND, overlay.KINDS)
+        self.assertIn(layout.KIND, overlay.KINDS)
+
+    def test_a_kind_defined_in_the_factory_and_not_registered_is_found(self):
+        """Every `Kind` held by a factory module is registered: a new kind cannot skip the contract by forgetting to."""
+        import sfactory.templates, sfactory.reports.layout  # noqa: F401 — import what the factory defines
+        loose = [f"{name}.{attr}" for name, mod in sys.modules.items() if name.startswith("sfactory")
+                 for attr, value in vars(mod).items() if isinstance(value, overlay.Kind) and value not in overlay.KINDS]
+        self.assertEqual(loose, [])
+
+    def test_a_marker_without_its_name_and_hash_is_refused_at_once(self):
+        for marker in ("<!-- x -->", "<!-- {name} -->", "<!-- {hash} -->"):
+            with self.assertRaisesRegex(ValueError, "needs {name} and {hash}"):
+                overlay.Kind("bad", Path("."), "x", (".md",), marker)
 
 
 class SuffixOrder(unittest.TestCase):

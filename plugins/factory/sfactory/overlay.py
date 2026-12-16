@@ -10,7 +10,8 @@ was copied from, so a page can say when the factory's has moved on. The hash is 
     override_text(kind, name) -> str               the factory's file with the marker, for a project to commit
     split_marker(kind, text) -> (hash, text)       an override's marker and the text without it
 
-A new kind is one `Kind` and one run of tests/test_overlay.py's contract suite over it.
+A new kind is one `Kind`, registered with `register`; tests/test_overlay.py runs the contract suite once per registered kind
+and fails on a `Kind` that nobody registered, so a kind cannot skip it.
 """
 
 from __future__ import annotations
@@ -31,9 +32,22 @@ class Kind:
     suffixes: tuple[str, ...]  # in preference order when one project holds the same name twice
     marker: str  # the line an override starts with: {name} and {hash}
 
+    def __post_init__(self) -> None:
+        if "{name}" not in self.marker or "{hash}" not in self.marker:
+            raise ValueError(f"the marker of {self.label} needs {{name}} and {{hash}}: {self.marker!r}")
+
     def marker_pattern(self) -> re.Pattern[str]:
         escaped = re.escape(self.marker).replace(re.escape("{name}"), r"([a-z][a-z0-9-]*)").replace(re.escape("{hash}"), r"([0-9a-f]{12})")
         return re.compile(r"\A" + escaped + r"\n?")
+
+
+KINDS: list[Kind] = []
+
+
+def register(kind: Kind) -> Kind:
+    """Put a kind under the shared contract suite; returns it, so a definition reads `KIND = overlay.register(Kind(...))`."""
+    KINDS.append(kind)
+    return kind
 
 
 @dataclass(frozen=True)
@@ -81,8 +95,8 @@ def files(kind: Kind, project_dir: Path | None) -> dict[str, Found]:
     out = {name: Found(name, path, "factory") for name, path in shipped.items()}
     for name, path in (_by_name(project_folder(kind, project_dir), kind) if project_dir else {}).items():
         source = "overridden" if name in shipped else "project"
-        copied, _ = split_marker(kind, path.read_text())
-        changed = source == "overridden" and bool(copied) and copied != digest(shipped[name].read_text())
+        copied, _ = split_marker(kind, path.read_text(errors="replace"))
+        changed = source == "overridden" and bool(copied) and copied != digest(shipped[name].read_text(errors="replace"))
         out[name] = Found(name, path, source, copied if source == "overridden" else "", changed)
     return dict(sorted(out.items()))
 

@@ -10,6 +10,12 @@ with one owner, and a writer may change only the blocks it owns:
                                                                         into text an assistant produced
 
 A report is checked on write and on render; a part that fails is refused with the reason, never drawn half.
+
+Why writing here is not a change of factory state (CLAUDE.md rule 9): a report is a *kept output*, like the brief and a step's
+files: what an assistant or the engine wrote about the work, read by every face. `set_block` is that write. The four functions
+for the principal's side (`apply_answer`, `undo_answer`, `add_question`, `answer_question`) are the *rules* of an answer, kept
+here as pure functions with their tests; a face never calls them: the flows `report.answer` and `report.ask` (the engine, with
+the Desk) do, and tests/test_reports.py holds that nothing else in `sfactory/` imports them.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ from .. import outputs, status
 SCHEMA = 1
 SUBJECT_KIND = re.compile(r"[a-z][a-z0-9]*")
 SUBJECT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+ASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 
 OWNER = {"states": "engine", "stages": "engine", "timeline": "engine", "proof": "engine", "figures": "engine",
          "details": "engine", "finding": "assistant", "words": "assistant", "parts": "assistant", "unknown": "assistant",
@@ -83,7 +90,7 @@ def _texts(value: Any, where: str) -> list[tuple[str, str]]:
     if isinstance(value, list):
         return [t for i, v in enumerate(value) for t in _texts(v, f"{where}[{i}]")]
     if isinstance(value, dict):
-        return [t for k, v in value.items() if k not in ("tag", "kind", "id", "key", "word", "from", "to", "role", "flag", "state")
+        return [t for k, v in value.items() if k not in ("tag", "kind", "id", "key", "word", "from", "to", "role", "flag", "state", "answer", "undo")
                 for t in _texts(v, f"{where}.{k}")]
     return []
 
@@ -136,8 +143,8 @@ def check(report: Any) -> list[str]:
                     break
     if (tl := report.get("timeline")) is not None:
         rows = tl.get("rows") if isinstance(tl, dict) else None
-        if not (isinstance(rows, list) and len(rows) <= LIMITS["rows"] and _num(tl.get("total"))):
-            problems.append("timeline: {claim, total, rows: [{step, start, duration, usual (a number, or null when there is none yet), flag}]}")
+        if not (isinstance(rows, list) and len(rows) <= LIMITS["rows"] and _num(tl.get("total")) and tl["total"] > 0):
+            problems.append("timeline: {claim, total (more than 0), rows: [{step, start, duration, usual (a number, or null when there is none yet), flag}]}")
         else:
             for r in rows:
                 if not (isinstance(r, dict) and isinstance(r.get("step"), str) and _num(r.get("start")) and _num(r.get("duration"))
@@ -180,8 +187,9 @@ def _check_decisions(asks: Any) -> list[str]:
     problems, seen = [], set()
     for i, ask in enumerate(asks):
         where = f"decisions[{i}]"
-        if not (isinstance(ask, dict) and isinstance(ask.get("id"), str) and isinstance(ask.get("question"), str) and ask.get("status") in ASK_STATUS):
-            problems.append(f"{where}: {{id, question, status ({', '.join(ASK_STATUS)}), options}}")
+        if not (isinstance(ask, dict) and isinstance(ask.get("id"), str) and ASK_ID.fullmatch(ask["id"]) and isinstance(ask.get("question"), str)
+                and ask.get("status") in ASK_STATUS):
+            problems.append(f"{where}: {{id (letters, digits, dashes), question, status ({', '.join(ASK_STATUS)}), options}}")
             continue
         if ask["id"] in seen:
             problems.append(f"{where}: the id {ask['id']} is used twice")
@@ -192,6 +200,8 @@ def _check_decisions(asks: Any) -> list[str]:
             problems.append(f"{where}: options with unique keys")
         if ask["status"] == "answered" and not (isinstance(ask.get("answer"), dict) and (ask["answer"].get("option") in keys or ask["answer"].get("words"))):
             problems.append(f"{where}: answered needs the option chosen or the principal's words")
+        if any(not isinstance(o.get("undo", False), bool) for o in options or [] if isinstance(o, dict)):
+            problems.append(f"{where}: `undo` is true or false (whether an answer by this option can be taken back); `reversible` is only its words")
         if sum(1 for o in options or [] if isinstance(o, dict) and o.get("recommended")) > 1:
             problems.append(f"{where}: at most one option is recommended")
     return problems
@@ -208,6 +218,7 @@ def _now() -> str:
 
 
 def read(path: Path) -> dict[str, Any] | None:
+    """The report, or None when there is none (or it cannot be read: `update` tells those apart)."""
     try:
         return json.loads(path.read_text())
     except (OSError, ValueError):
@@ -232,6 +243,8 @@ def update(path: Path, change: Callable[[dict[str, Any]], None], *, create: tupl
     with _locked(path):
         report = read(path)
         if report is None:
+            if path.exists():  # present but not readable: never replaced with an empty one, the answers in it are the principal's
+                raise ReportError(f"{path} exists but cannot be read; fix or move it, it is not overwritten")
             if create is None:
                 raise ReportError(f"no report at {path}")
             report = _empty(*create)
@@ -260,17 +273,38 @@ def set_block(path: Path, owner: str, block: str, value: Any, *, create: tuple[s
         raise ReportError(f"{block} is written by the {OWNER[block]}, not by the {owner}")
 
     def change(report: dict[str, Any]) -> None:
-        if block == "decisions":  # an assistant writes the asks; it never writes what was answered
-            old = {a["id"]: a for a in report.get("decisions", []) if isinstance(a, dict)}
-            for ask in value if isinstance(value, list) else []:
-                kept = old.get(ask.get("id") if isinstance(ask, dict) else None)
-                if isinstance(ask, dict) and kept:
-                    ask["status"], ask["answer"] = kept.get("status", ask.get("status")), kept.get("answer")
-                elif isinstance(ask, dict) and (ask.get("answer") or ask.get("status") not in ("open", None)):
-                    raise ReportError("decisions: a new ask is open and has no answer; only an answer records one")
+        if block == "decisions":
+            _keep_answers(report.get("decisions") or [], value)
         report[block] = value
 
     return update(path, change, create=create)
+
+
+def _shape(ask: dict[str, Any]) -> tuple[Any, tuple[tuple[Any, Any], ...]]:
+    return ask.get("question"), tuple((o.get("key"), o.get("label")) for o in ask.get("options", []) if isinstance(o, dict))
+
+
+def _keep_answers(old: list[Any], new: Any) -> None:
+    """An assistant writes the asks; it never writes what was answered. An ask that has an answer (or was left open on purpose)
+    stays exactly as it was asked: the answer belongs to *that* question and *those* options, so rewording either, or dropping
+    the ask, is refused (a new question is a new ask). An ask that is still open may be changed freely."""
+    if not isinstance(new, list):
+        return
+    kept = {a["id"]: a for a in old if isinstance(a, dict) and a.get("status") in ("answered", "left-open", "answered-elsewhere", "withdrawn")}
+    seen = set()
+    for ask in new:
+        if not isinstance(ask, dict):
+            continue
+        before = kept.get(ask.get("id"))
+        if before is not None:
+            seen.add(before["id"])
+            if _shape(before) != _shape(ask):
+                raise ReportError(f"decisions: {before['id']} was answered; it cannot be reworded, add a new ask")
+            ask["status"], ask["answer"] = before["status"], before.get("answer")
+        elif ask.get("answer") or ask.get("status") not in ("open", "withdrawn", None):  # an assistant may withdraw an ask that is no longer needed
+            raise ReportError("decisions: a new ask is open (or withdrawn) and has no answer; only an answer records one")
+    if gone := sorted(set(kept) - seen):
+        raise ReportError(f"decisions: {', '.join(gone)} was answered; it cannot be removed")
 
 
 # ---- the principal's words: the only way an answer or a question enters ------------------------------------------
@@ -300,7 +334,23 @@ def apply_answer(path: Path, ask_id: str, *, option: str = "", words: str = "", 
             return
         ask["status"] = "answered"
         ask["answer"] = {"option": option, "words": words, "who": who, "at": moment,
-                         "reversible": bool(chosen and chosen.get("reversible", True))}
+                         "undo": bool(chosen and chosen.get("undo", False))}  # words may already be acted on: no undo
+
+    return update(path, change)
+
+
+def record_answered_elsewhere(path: Path, ask_id: str, *, option: str, who: str, now: float | None = None) -> dict[str, Any]:
+    """A decision answered by someone else or by a flow: kept as its own status, with who and when, so the page shows it and
+    no button is left for the principal."""
+    moment = time.time() if now is None else now
+
+    def change(report: dict[str, Any]) -> None:
+        ask = next((a for a in report.get("decisions", []) if a.get("id") == ask_id), None)
+        if ask is None:
+            raise ReportError(f"no decision {ask_id}")
+        if ask["status"] in ("answered", "answered-elsewhere"):
+            raise ReportError(f"already answered by {(ask.get('answer') or {}).get('who', 'someone')}")
+        ask["status"], ask["answer"] = "answered-elsewhere", {"option": option, "words": "", "who": who, "at": moment, "undo": False}
 
     return update(path, change)
 
@@ -314,7 +364,7 @@ def undo_answer(path: Path, ask_id: str, *, now: float | None = None) -> dict[st
         if ask is None or ask["status"] != "answered":
             raise ReportError("nothing to take back")
         answer = ask["answer"]
-        if not answer.get("reversible", True):
+        if not answer.get("undo", False):
             raise ReportError("that answer cannot be taken back")
         if moment - float(answer.get("at", 0)) > UNDO_SECONDS:
             raise ReportError(f"too late: an answer can be taken back for {UNDO_SECONDS} seconds")
@@ -332,8 +382,8 @@ def add_question(path: Path, text: str, *, who: str = "you") -> dict[str, Any]:
 
     def change(report: dict[str, Any]) -> None:
         asked = report.setdefault("asks_for_more", [])
-        if len(asked) >= LIMITS["extra_blocks"] * 2:
-            raise ReportError("too many open questions on this page")
+        if len(asked) >= LIMITS["extra_blocks"]:
+            raise ReportError(f"at most {LIMITS['extra_blocks']} questions on one page: each is answered with one block")
         asked.append({"id": f"q{len(asked) + 1}", "text": text, "who": who, "at": time.time(), "status": "open"})
 
     return update(path, change)
