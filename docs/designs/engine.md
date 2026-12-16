@@ -196,7 +196,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   (below); delete the old stores' files (below). This is the rainbow deployment Worker Versioning requires (rolling
   replacement isn't supported).
 - **How the engine ships.** The factory declares itself a product (`[deploy] record = "factory-engine"`), so its
-  release is the one CD flow every product has (deployments.md §4): delivery control (`delivery/control`) takes the
+  release is the one CD flow every product has (deployments.md §4): delivery control (the machine's `delivery` feed) takes the
   newest merge to the default branch whose CI gate passed, and, when the environment's **gate** is `auto` (the default:
   it ships by itself) or after a person's yes (`ask`, in the Inbox), starts a **rollout** (`RolloutWorkflow`: ask the
   record, wait until the build runs, soak, stop on a pause or a rollback). All of it is workflows behind the Production
@@ -262,7 +262,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   Upgrade's output names the versions deleted.
 - **Upkeep moves to the new build.** The engine's own upkeep is never a person's run nor a flow's, so it never keeps
   an old build alive. `engine/workflows/__init__.py` owns the list (`UPKEEP`): the feeds (`FeedWorkflow`) and the
-  scheduled passes (`CiControl`, `DeliveryControl`, `EventPoll`, `TestServerSweep`). An entity that runs on (a
+  scheduled passes (`CiControl`, `EventPoll`, `TestServerSweep`). An entity that runs on (a
   feed) takes the `move` signal from reconcile (`ops.move_upkeep`, on every deploy and every `reconcile`) and
   continues as new after the read in flight; its next run's first task goes to the Current build and is pinned there,
   so its history is never replayed by other code and nothing is lost (it carries its intervals and its last full

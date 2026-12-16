@@ -24,7 +24,7 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import actions, api, backlog, ops
+from engine import feeds, actions, api, backlog, ops
 from engine.cli import COMMANDS, parser
 from engine.factory import report_model, report_page
 from engine.factory import board as factory_board
@@ -269,14 +269,19 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         key = tracker("create", {"draft": {"title": "Made outside", "status": "open"}})["key"]
         async with self.worker:
             await self.current()
-            self.assertEqual(await backlog.ensure_feeds(self.client, self.settings), [f"feed {PROJECT}: started"])
-            self.assertEqual(await backlog.ensure_feeds(self.client, self.settings), [])  # running: left running
+            self.assertEqual(await feeds.ensure(self.client, self.settings), [f"feed {PROJECT}/tasks: started"])
+            self.assertEqual(await feeds.ensure(self.client, self.settings), [])  # running: left running
             store = tasks_store.TaskStore()
             for _ in range(100):
                 if store.get(PROJECT, key):
                     break
                 await asyncio.sleep(0.2)
             self.assertEqual(store.get(PROJECT, key).title, "Made outside")
+            [view] = await ops.feed_views(self.client, self.settings)  # the feed says what it is and how it learns of change
+            self.assertEqual((view.kind, view.subject, view.ok), ("tasks", PROJECT, True))
+            self.assertFalse(view.push)
+            self.assertIn("secret", view.why_not_push)  # pull only, and why: no webhook secret yet
+            self.assertIsNotNone(view.read_at)
             tracker("update", {"key": key, "change": {"status": "done"}})
             await backlog.poke(self.client, self.settings, PROJECT)
             for _ in range(100):

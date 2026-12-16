@@ -6,7 +6,7 @@ Every change is a flow run (CLAUDE.md rule 9): an action on a task, or a new one
 started by engine/actions.py like an action on any target. Reads come from the projection feeds keep current
 (sfactory/board.py composes them); a page never waits on a tracker.
 
-Feeds (backlog.md §6): one FeedWorkflow per project with a tracker, kept running like the schedules (`ensure_feeds`),
+Feeds (backlog.md §6): one FeedWorkflow per project with a tracker (engine/feeds.py, kind `tasks`, engine/feedkinds.py),
 poked when a change should show at once (`poke`).
 """
 
@@ -18,11 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from temporalio.client import Client, WorkflowExecutionStatus
-from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
-from temporalio.service import RPCError, RPCStatusCode
+from temporalio.client import Client
 
-from engine import ops
+from engine import feeds, ops
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
@@ -30,8 +28,8 @@ from engine.factory import org as factory_org
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import tasks_port, tasks_settings, tasks_store
-from engine.models import FeedRef, FeedState, FlowRef
-from engine.settings import TASK_QUEUE, EngineSettings
+from engine.models import FlowRef
+from engine.settings import EngineSettings
 
 Who = ops.Who
 
@@ -150,7 +148,7 @@ def settings_view(settings: EngineSettings, project_id: str) -> SettingsView:
                 where, link, can = tracker.where(), tracker.link(), tracker.can
             except tasks_port.TrackerError as e:
                 problems += (str(e),)
-    pull, reconcile = feed_intervals(settings, project_id)
+    pull, reconcile = feeds.intervals(settings, feeds.kinds()["tasks"], project_id)
     return SettingsView(project_id, path, ts is not None, tuple(k for k in tasks_port.kinds() if k != "memory"), ts,
                         where, link, can, problems, store.feed(project_id), pull, reconcile, bindings=bindings,
                         start_flow=start, **data)
@@ -338,58 +336,14 @@ def settings_save(settings: EngineSettings, project_id: str, form: dict[str, str
 
 # ---- feeds ------------------------------------------------------------------------------------------------------
 
-def feed_intervals(settings: EngineSettings, project_id: str) -> tuple[int, int]:
-    """(pull, reconcile) seconds for the project's feed: engine.toml [feeds."<project>"], else the defaults."""
-    own = settings.feeds.get(project_id, {})
-    return int(own.get("pull_seconds", settings.feed_pull_seconds)), int(
-        own.get("reconcile_seconds", settings.feed_reconcile_seconds))
-
-
-def feed_ref(settings: EngineSettings, root: Path, project_id: str) -> FeedRef:
-    pull, reconcile = feed_intervals(settings, project_id)
-    return FeedRef(repo=str(root), project_id=project_id, pull_seconds=pull, reconcile_seconds=reconcile)
-
-
-async def ensure_feeds(client: Client, settings: EngineSettings) -> list[str]:
-    """A FeedWorkflow running for every project whose default branch has a tracker; one that runs is left running
-    and told its intervals (a changed setting reaches it). Says what it started."""
-    from engine.workflows.feed import FeedWorkflow
-
-    said = []
-    for root, project_id in flow_acts.repo_refs(settings):
-        if not await asyncio.to_thread(has_tracker, settings, project_id):
-            continue
-        ref = feed_ref(settings, root, project_id)
-        handle = client.get_workflow_handle(ref.workflow_id)
-        try:
-            described = await handle.describe()
-            if described.status == WorkflowExecutionStatus.RUNNING:
-                await handle.signal(FeedWorkflow.configure, ref)
-                continue
-        except RPCError as e:
-            if e.status != RPCStatusCode.NOT_FOUND:
-                raise
-        await client.start_workflow(FeedWorkflow.run, FeedState(ref=ref), id=ref.workflow_id, task_queue=TASK_QUEUE,
-                                    id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
-                                    id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING)
-        said.append(f"feed {project_id}: started")
-    return said
-
-
 async def poke(client: Client, settings: EngineSettings, project_id: str, full: bool = False, who: Who = "cli") -> str:
     """Ask the project's feed to read its tracker now (a full read with `full`)."""
-    from engine.workflows.feed import FeedWorkflow
+    from engine import feeds
 
-    root, _ = _project(settings, project_id)
-    ref = feed_ref(settings, root, project_id)
-    handle = client.get_workflow_handle(ref.workflow_id)
-    try:
-        await handle.signal(FeedWorkflow.reconcile if full else FeedWorkflow.poke)
-    except RPCError as e:
-        if e.status != RPCStatusCode.NOT_FOUND:
-            raise
-        started = await ensure_feeds(client, settings)
-        if not started:
+    _project(settings, project_id)  # a project the engine serves
+    if not await feeds.poke(client, settings, "tasks", project_id, full):
+        started = await feeds.ensure(client, settings)  # not running yet: started, and it reads at once
+        if not any(line.startswith(f"feed {project_id}/tasks") for line in started):
             raise ops.OpError(f"{project_id} has no feed: its default branch keeps no tasks in a tracker") from None
     ops.log_action(settings, who, "feed-read", project_id, None, "full" if full else "changes")
     return f"{project_id}: reading {'everything' if full else 'what changed'} now"

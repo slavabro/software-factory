@@ -1,0 +1,126 @@
+"""The kinds of feed (engine/feeds.py): each is declared here, once, with what it keeps current and which webhook
+events concern it. A new one is one `register(Kind(...))`.
+
+- **tasks**: a project's tracker, read into the tasks' projection, firing `task.*` events for the flows that follow
+  them (docs/designs/backlog.md §6). One per project that keeps its tasks in a tracker.
+- **delivery**: what ships next into every product's environments, and the production events seen meanwhile
+  (engine/delivery.py, engine/watch.py). One for the machine; the product's merge, CI and deployment events push it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from engine import backlog, delivery, schedules, watch
+from engine.activities.flows import merged, repo_refs
+from engine.factory import tasks_port, tasks_settings, tasks_store
+from engine.feeds import Context, Kind, Subject, register
+from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FlowRef
+from engine.settings import EngineSettings
+
+MAX_EVENTS = 50  # events one read fires; more is a bulk change (a move job), which flows don't follow one by one
+
+
+def _served(settings: EngineSettings) -> dict[str, str]:
+    """Each repo the engine serves by its project id, lowercased (a webhook names its repo as GitHub does)."""
+    return {name.lower(): name for _, name in repo_refs(settings)}
+
+
+# ---- tasks ---------------------------------------------------------------------------------------------------------
+
+async def _tasks_subjects(settings: EngineSettings) -> list[Subject]:
+    def found() -> list[Subject]:
+        return [Subject(project_id, str(root)) for root, project_id in repo_refs(settings)
+                if backlog.has_tracker(settings, project_id)]
+    return await asyncio.to_thread(found)
+
+
+async def _tasks_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:
+    def read() -> tuple[FeedResult, list[tuple[str, str]]]:
+        with merged(FlowRef(repo=ref.repo, project_id=ref.project_id, process="")) as project:
+            try:
+                settings = tasks_settings.load(project.cfg)
+            except tasks_settings.SettingsError as e:
+                return FeedResult(ok=False, message=str(e)), []
+            if settings is None:
+                return FeedResult(ok=False, message="no tasks.toml on the default branch: no tracker"), []
+            root = project.cfg.root
+        store = tasks_store.TaskStore()
+        where = settings.tracker_kind
+        try:
+            tracker = tasks_port.open_tracker(settings, root, ref.project_id)
+            where = tracker.where()
+            feed = store.feed(ref.project_id)
+            first = feed is None or not feed.read_at
+            if feed is not None and feed.source != where:  # another tracker now: start the copy again
+                store.forget(ref.project_id)
+                first, feed = True, None
+            if full_read or first or "changes" not in tracker.can or not (feed and feed.cursor):
+                found, cursor = tracker.changes("") if "changes" in tracker.can else (tracker.tasks(), "")
+                moved = store.apply(ref.project_id, where, found, cursor, full=True, buckets=tracker.buckets())
+            else:
+                found, cursor = tracker.changes(feed.cursor)
+                moved = store.apply(ref.project_id, where, found, cursor)
+        except tasks_port.TrackerError as e:
+            store.failed(ref.project_id, where, str(e))
+            return FeedResult(ok=False, message=str(e)), []
+        events = [] if first else [(m.event, m.task.key) for m in moved if m.event][:MAX_EVENTS]
+        return FeedResult(ok=True, changed=len(moved), events=[e for e, _ in events],
+                          message=f"{len(found)} read, {len(moved)} changed"), events
+
+    result, events = await asyncio.to_thread(read)
+    return result, [EmitInput(event=event, repo=ref.repo, data={"task": key}) for event, key in events]
+
+
+def _tasks_hook(settings: EngineSettings, event: str, payload: dict[str, Any]) -> list[str]:
+    """GitHub: an issue, its comments and its labels are a GitHub Issues tracker's changes: the project's tasks are read."""
+    if event not in ("issues", "issue_comment", "label"):
+        return []
+    name = str((payload.get("repository") or {}).get("full_name", "")).lower()
+    served = _served(settings)
+    return [served[name]] if name in served else []
+
+
+register(Kind("tasks", "a project's tasks, from its tracker", pull=60, reconcile=3600, subjects=_tasks_subjects,
+              read=_tasks_read, hooks={"github": _tasks_hook}))
+
+
+# ---- delivery ------------------------------------------------------------------------------------------------------
+
+async def _delivery_subjects(settings: EngineSettings) -> list[Subject]:
+    """The machine's, while some project's [deploy] takes requests or some flow listens for a production event (and
+    while a repo can't be read: it may be one of them)."""
+    want = await asyncio.to_thread(schedules.desired, settings)
+    return [Subject(MACHINE)] if want.delivery or want.unreadable else []
+
+
+async def _delivery_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:
+    """Each environment whose next release ships by itself starts its rollout, then production's changes are sent as
+    events (watch.py). A pull, a push and a full read are the same read: what each product is now."""
+    said = await delivery.deliver(ctx.client, ctx.settings, ctx.readings)
+    said += await watch.watch(ctx.client, ctx.settings, ctx.readings)
+    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3])), []
+
+
+DELIVERY_PUSH = ("push", "check_suite", "workflow_run", "deployment_status", "status")
+
+
+def _delivery_hook(settings: EngineSettings, event: str, payload: dict[str, Any]) -> list[str]:
+    """GitHub: a merge to a served repo's default branch, a CI run or check suite that finished, a deployment's status:
+    each can make a release shippable or tell how a rollout went, so delivery reads now."""
+    if event not in DELIVERY_PUSH:
+        return []
+    repo = payload.get("repository") or {}
+    if str(repo.get("full_name", "")).lower() not in _served(settings):
+        return []
+    if event == "push" and payload.get("ref") != f"refs/heads/{repo.get('default_branch', 'main')}":
+        return []
+    if event in ("check_suite", "workflow_run") and payload.get("action") != "completed":
+        return []
+    return [MACHINE]
+
+
+register(Kind("delivery", "what ships next into each product's environments, and production's changes",
+              pull=60, reconcile=3600, subjects=_delivery_subjects, read=_delivery_read,
+              hooks={"github": _delivery_hook}))

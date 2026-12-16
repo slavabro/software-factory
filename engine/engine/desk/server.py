@@ -49,7 +49,7 @@ from urllib.parse import unquote, parse_qs, urlencode, urlsplit
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import actions, api, backlog, ops, production, registry, reports, schedules, tokens
+from engine import actions, api, backlog, hooks, ops, production, registry, reports, schedules, tokens
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, backlog_pages, ci_pages, overview, pages, repos
@@ -168,6 +168,7 @@ class Request:
     authorization: str | None = None  # the API's bearer token
     idempotency_key: str | None = None  # the API: a retried action answers what it answered
     referer: str | None = None  # the Desk page a change was sent from (sent same-origin only: Referrer-Policy)
+    headers: dict[str, str] = field(default_factory=dict)  # every header, names lowercased (a webhook's signature, event)
 
 
 API_ROOT = "/api/v1"
@@ -600,8 +601,12 @@ class Desk:
             return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS)))
         if path == "/engine":
             live = self.live(settings)
+            try:
+                running = self.on_engine(settings, lambda c: ops.feed_views(c, settings), READ_TIMEOUT, "read")
+            except (EngineDown, TimeoutError):
+                running = None  # the page says the engine is down; no feed table to show
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),
-                                                   ops.recent_deploys(settings), form))
+                                                   ops.recent_deploys(settings), form, running))
         if path == "/deploy":
             run = ops.read_deploy(settings, args.get("id", ""))
             if run is None:
@@ -938,6 +943,15 @@ class Desk:
             return answer(e.status, api.error_json(e))
 
         parts = urlsplit(req.target)
+        if req.method == "POST" and parts.path.startswith(f"{API_ROOT}/hooks/"):  # the signature is its proof
+            try:
+                got = self.on_engine(settings, lambda client: hooks.receive(
+                    client, settings, parts.path.removeprefix(f"{API_ROOT}/hooks/").strip("/"), req.headers, req.body))
+            except (EngineDown, TimeoutError) as e:  # not an answer a provider should take as delivered: it retries
+                return refused_json(api.Refused(str(e) or "the engine took too long to answer", 503, "engine-down"))
+            if "data" in got.body:
+                return answer(got.status, api.body_json(got.body["data"]))
+            return refused_json(api.Refused(got.body["error"]["message"], got.status, got.body["error"]["code"]))
         if req.method == "POST" and parts.path.rstrip("/") == f"{API_ROOT}/machines/join":  # the code is its proof
             try:
                 asked = json.loads(req.body or b"{}")
@@ -1088,7 +1102,8 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length) if length else b""
             req = Request(self.command, self.path, self.headers.get("Host"), self.headers.get("Cookie"), port,
                           self.headers.get("Origin"), body, self.headers.get("Authorization"),
-                          self.headers.get("Idempotency-Key"), self.headers.get("Referer"))
+                          self.headers.get("Idempotency-Key"), self.headers.get("Referer"),
+                          {k.lower(): v for k, v in self.headers.items()})
             try:
                 resp = self.desk.handle(req)
             except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server

@@ -118,19 +118,32 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
 | **reconcile** | a full read on a slower interval, which corrects whatever push and pull missed |
 | **delivery** | every change has a stable id; applying one twice changes nothing; events fire once (as `sfactory/events.py` does today) |
 
-- **Configurable, in one place:** each provider's reader declares its defaults (GitHub Issues: pull every 60 s with
-  conditional requests, so an unchanged answer costs no rate limit; reconcile hourly; push when available). The
-  control plane's settings override them per provider or per project; they are shown and changed on the Desk, the
-  CLI and the API like any setting, and logged. A project's repo never holds them: how often to look is the
-  installation's concern, not the rulebook's.
+- **Configurable, in one place:** each kind of feed declares its defaults (tasks from GitHub Issues: pull every 60 s
+  with conditional requests, so an unchanged answer costs no rate limit; reconcile hourly; delivery: pull every 60 s).
+  The control plane's settings override them per feed (`[feeds."<subject>/<kind>"]`) or for all of a subject's feeds
+  (`[feeds."<subject>"]`), key by key; they are shown and changed on the Desk, the CLI (`factory engine feeds`) and
+  the API (`feeds`, `feed-set`, `feed-read`) like any setting, and logged. A project's repo never holds them: how
+  often to look is the installation's concern, not the rulebook's.
+- **Built (`engine/feeds.py`, `feedkinds.py`, `hooks.py`):** one `FeedWorkflow` per feed, `feed/<subject>/<kind>`
+  (a subject is a project, or the machine), whatever it keeps. A **kind** is declared once with its words, defaults,
+  the subjects it exists for, how it reads and which webhook events concern it; a new source of change is one
+  `register(Kind(...))`, and every face already knows it. Kinds today: `tasks` (a project's tracker) and `delivery`
+  (the machine's: what ships next into every product, and production's changes). **Push** is the signed route
+  `POST /api/v1/hooks/<provider>` (GitHub first; the proof is the signature, constant-time, never a token): it only
+  tells the feeds the event concerns to read now, so a forged, replayed or reordered delivery can at worst cause a
+  read that was due anyway. It is on only when a secret exists (`factory engine hooks new-secret`) and `public_url` is
+  an address a provider can reach; otherwise the route answers 404 and every feed is pull only, with the reason on the
+  Desk (D-36).
 - **Run in Temporal:** a feed is a `FeedWorkflow`, one per project and source (an entity workflow that waits for a
   push signal or its pull timer, writes the projection and the cursor in one transaction, and continues as new to
   keep its history small), so it is durable, visible and retried like every flow, without a workflow per reading.
   Designed with the backlog ([backlog.md](backlog.md) §6).
-- **Seen on the Desk:** each feed's mode (push and pull, or pull only, and why), its last change and its lag, through
-  `ui.reading`.
-- **One mechanism for all:** GitHub's PR and CI events (`sfactory/events.py`, poll only today) move onto the same
-  feeds, so a flow's `event:` triggers and the board learn of changes the same way.
+- **Seen on the Desk:** each feed's mode (push and pull, or pull only, and why), its intervals, its last read and its
+  age: the Engine page's Feeds part, and `factory engine feeds`.
+- **One mechanism for all:** a project's tasks and delivery are feeds. GitHub's PR and CI events
+  (`sfactory/events.py`, poll only today) move onto the same feeds, so a flow's `event:` triggers learn of changes the
+  same way. Delivery is one feed for the machine that reads every product in one turn; one per product is the same
+  mechanism with more subjects, and needs only `subjects` to list them.
 
 **On the Desk:**
 

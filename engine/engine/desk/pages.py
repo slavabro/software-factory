@@ -811,8 +811,34 @@ def sweeps_html(sweeps: ops.TestServerSweeps, settings: EngineSettings) -> str:
     return "None in the last day" + why
 
 
+def feeds_html(views: list[Any]) -> str:
+    """Every running feed (engine/feeds.py): what it keeps current, how it learns of change (push and pull, or pull only
+    with the reason), its intervals and what it last read. Changed with `factory engine feeds set`, or the API's
+    `feed-set`, from any machine."""
+    if not views:
+        return '<p class="note">No feed is running yet: `factory engine reconcile` starts them.</p>'
+    rows = []
+    for v in views:
+        how = (mark("active", "Push and pull") if v.push
+               else mark("paused", "Pull only") + f'<div class="note">{e(v.why_not_push)}</div>')
+        if v.ok is None:
+            last = '<span class="note">not read yet</span>'
+        else:
+            last = (mark("done", "Read") if v.ok else mark("failed", "Failed")) + (
+                f' <span class="note">{ago(time.time() - v.read_at)} ago</span>' if v.read_at else "")
+            last += f'<div class="note">{e(v.message)}</div>' if v.message else ""
+        rows.append([f"<code>{e(v.subject)}/{e(v.kind)}</code><div class=\"note\">{e(v.says)}</div>", how,
+                     f"{v.pull_seconds} s · {v.reconcile_seconds} s", last])
+    return (table([Col("Feed"), Col("Learns of change"), Col("Pull · full read"), Col("Last read")], rows)
+            + '<p class="note">A feed reads when its source says something changed (push, when the control plane has a '
+              'public address and a webhook secret: <code>factory engine hooks</code>), on its pull interval, and in full '
+              'on the slower one, which catches what the others miss. Change the intervals: <code>factory engine feeds '
+              'set &lt;subject&gt;/&lt;kind&gt; pull_seconds=N</code>, or the API action <code>feed-set</code>, from any '
+              'machine.</p>')
+
+
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
-                form: str = "") -> str:
+                form: str = "", feeds: list[Any] | None = None) -> str:
     reachable = (mark("running", "Reachable") if live.reachable
                  else mark("stopped", "Not answering") + f' <span class="note">{e(live.error)}</span>')
     key, word, why = health(live)
@@ -844,6 +870,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
     ])
     upkeep = facts([("Leftover test servers", sweeps_html(ops.test_server_sweeps(settings), settings))])
     body = (lede(finding) + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+            + (part("Feeds", feeds_html(feeds)) if feeds is not None else "")
             + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
     return layout("Engine", "/engine", settings, live, body)
 

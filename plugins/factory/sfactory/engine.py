@@ -194,10 +194,32 @@ def write_atomic(path: Path, text: str, mode: int = 0o644) -> None:
 
 
 def dump_settings(data: dict) -> str:
-    """engine.toml's text: `repos` first, then the other keys in their order. Machine-written, so no comments (the
-    keys' reference is engine/engine/settings.py)."""
+    """engine.toml's text: `repos` first, then the other keys in their order, then each table (`[feeds."owner/repo"]`).
+    Machine-written, so no comments (the keys' reference is engine/engine/settings.py)."""
     keys = (["repos"] if "repos" in data else []) + [k for k in data if k != "repos"]
-    return "".join(f"{k} = {repr_toml(data[k])}\n" for k in keys)
+    out = "".join(f"{k} = {repr_toml(data[k])}\n" for k in keys if not isinstance(data[k], dict))
+    for k in keys:
+        if isinstance(data[k], dict):
+            out += _tables(k, data[k])
+    return out
+
+
+def _bare(key: str) -> str:
+    """A key as TOML writes it: bare when it can be, else quoted."""
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
+
+
+def _tables(name: str, table: dict) -> str:
+    """`[name]` with its plain values, then each nested table as `[name."sub"]`: a key may hold anything (a project id has
+    slashes), so each sub-name is quoted."""
+    out = ""
+    plain = {k: v for k, v in table.items() if not isinstance(v, dict)}
+    if plain:
+        out += f"\n[{name}]\n" + "".join(f"{_bare(k)} = {repr_toml(v)}\n" for k, v in plain.items())
+    for k, v in table.items():
+        if isinstance(v, dict):
+            out += _tables(f"{name}.{json.dumps(k)}", v)
+    return out
 
 
 def edit_settings(change: Callable[[dict], None], path: Path | None = None) -> tuple[dict, dict]:
