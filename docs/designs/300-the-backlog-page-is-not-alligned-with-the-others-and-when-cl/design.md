@@ -111,14 +111,14 @@ add that a page stylesheet that sets the frame's width or margin fails.
 
 ## Implementation Checklist
 
-1. [ ] Add `FRAME` and `test_every_page_has_the_one_frame` to `tests/test_design_system.py`; see it fail.
-2. [ ] Add `PAGE_WIDTH` and `--page-width` in `plugins/factory/sfactory/ui/tokens.py`.
-3. [ ] Add the scrollbar and `.wrap` rules to `plugins/factory/sfactory/ui/html.py`.
-4. [ ] Delete the `.wrap` rule in `engine/engine/desk/pages.py`.
-5. [ ] Delete the three rules in `engine/engine/desk/backlog_pages.py`.
-6. [ ] Move `plugins/factory/sfactory/costpage.py` onto `.wrap`.
-7. [ ] Update `docs/designs/design-system.md`.
-8. [ ] Run `factory verify` and fix what it reports.
+1. [x] Add `FRAME` and `test_every_page_has_the_one_frame` to `tests/test_design_system.py`; see it fail.
+2. [x] Add `PAGE_WIDTH` and `--page-width` in `plugins/factory/sfactory/ui/tokens.py`.
+3. [x] Add the scrollbar and `.wrap` rules to `plugins/factory/sfactory/ui/html.py`.
+4. [x] Delete the `.wrap` rule in `engine/engine/desk/pages.py`.
+5. [x] Delete the three rules in `engine/engine/desk/backlog_pages.py`.
+6. [x] Move `plugins/factory/sfactory/costpage.py` onto `.wrap`.
+7. [x] Update `docs/designs/design-system.md`.
+8. [x] Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 

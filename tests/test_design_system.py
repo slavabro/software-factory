@@ -26,6 +26,7 @@ CARD_SECTION = re.compile(r'<section class="card(?! confirm)')  # a confirm page
 SIZE = re.compile(r"(?:font-size|border-radius):(?!999px)\d+(?:\.\d+)?px"  # 999px: fully round, a shape
                   r"|font:[^;}\"]*?\b\d+(?:\.\d+)?px")  # a size inside the font shorthand
 STYLESHEET = re.compile(r'^(?:STYLE|CSS|MARK_CSS)(?:: str)? = [^\n]*"""(.*?)"""', re.S | re.M)
+FRAME = re.compile(r"(?:\.wrap|\bmain)\b[^{}]*\{[^}]*\b(?:max-width|min-width|width|margin)\s*:")
 UI = ROOT / "plugins" / "factory" / "sfactory" / "ui" / "html.py"
 
 
@@ -95,6 +96,18 @@ class DesignSystemTest(unittest.TestCase):
             for css in stylesheets(path):
                 again = [sel for ctx, sel in rules(css) if (ctx, sel) in owned]
                 self.assertEqual(again, [], f"{path.name}: sfactory/ui owns these rules; change them there")
+
+    def test_every_page_has_the_one_frame(self):
+        self.assertIn(".wrap{max-width:var(--page-width);margin:0 auto;", ui.CSS)
+        self.assertIn(f"--page-width:{tokens.PAGE_WIDTH}", ui.CSS)
+        self.assertIn("html{scrollbar-gutter:stable}", ui.CSS)
+        for path in PAGES:
+            for css in stylesheets(path):
+                self.assertEqual(FRAME.findall(css), [], f"{path.name}: the page frame belongs to sfactory/ui")
+        desk = (ROOT / "engine" / "engine" / "desk" / "pages.py").read_text()
+        costs = (ROOT / "plugins" / "factory" / "sfactory" / "costpage.py").read_text()
+        self.assertIn('<main class="wrap">', desk)
+        self.assertIn('<main class="wrap">', costs)
 
     def test_every_token_reaches_the_stylesheet_in_both_themes(self):
         css = ui.CSS

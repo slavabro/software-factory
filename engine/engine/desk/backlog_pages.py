@@ -938,8 +938,6 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
 
 MAX_COLUMNS = 24
 STYLE = """
-body:has(.bview) .wrap{max-width:min(1760px,calc(100vw - 48px))}
-body:has(.pgrid) .wrap{max-width:min(1440px,calc(100vw - 48px))}
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin-top:8px;
 align-items:start}
 .pcard{display:grid;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;
@@ -1063,7 +1061,6 @@ details.runmenu>ul a:hover,details.runmenu>ul a:focus-visible{background:var(--t
 p.sorts a{color:var(--ink)}
 p.sorts a[aria-current]{font-weight:600;color:var(--fg)}
 table.plan td a{font-variant-numeric:tabular-nums}
-.view-plan{max-width:1100px}
 .drawer.is-open{visibility:visible;pointer-events:auto}
 .drawer.is-open .scrim{opacity:1}
 .drawer.is-open .drawer-panel{transform:none}
