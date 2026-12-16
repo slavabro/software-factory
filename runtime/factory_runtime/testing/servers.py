@@ -101,20 +101,11 @@ def records_dir() -> Path:
 
 
 def processes() -> dict[int, Proc]:
-    """Every live process, by pid; a zombie (already dead, waiting to be reaped) is not one. `lstart` is five
-    words, so each line is split into exactly nine fields."""
-    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "stat=", "-o",
-                          "lstart=", "-o", "command="], capture_output=True, text=True, check=True,
-                         env={**os.environ, "LC_ALL": "C"}).stdout
-    found = {}
-    for line in out.splitlines():
-        parts = line.split(None, 9)
-        if len(parts) < 10 or not parts[0].isdigit() or parts[3].startswith("Z"):
-            continue
-        pid, ppid, uid, since = int(parts[0]), int(parts[1]), int(parts[2]), " ".join(parts[4:9])
-        started = host.process_start(pid) or since
-        found[pid] = Proc(pid, ppid, uid, started, parts[9], since)
-    return found
+    """Every live process, by pid; a zombie (already dead, waiting to be reaped) is not one. Read through the OS
+    (`host.process_table`), never by running `ps`, so it works inside an agent's sandbox."""
+    return {pid: Proc(pid, p.ppid, p.uid, p.start, p.command,
+                      time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(p.epoch)))
+            for pid, p in host.process_table().items() if not p.zombie}
 
 
 def leftovers(procs: dict[int, Proc], records: Iterable[Record], uid: int) -> tuple[list[tuple[Proc, str]], list[Record]]:

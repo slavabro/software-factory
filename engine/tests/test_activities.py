@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
+import itertools
 import json
 import signal
 import subprocess
@@ -180,6 +181,67 @@ class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
         shut = settings["sandbox"]["filesystem"]["denyWrite"]
         self.assertIn(str(worktree.resolve() / ".factory.toml"), shut)  # the skills are open to it, the config is not
         self.assertNotIn(str(worktree.resolve() / ".claude/skills"), shut)
+
+    STREAM = ('''command = ["sh", "-c", ''\'
+printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Bash","input":{"command":"make build"}}]}}'
+printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Building now."}]}}'
+{ending}
+''\']
+result = "claude-stream"
+''')
+
+    async def streaming(self, ending: str):
+        """An agent that prints two stream events, then `ending`; the digest is read back from the run's log."""
+        self.repo, self.state, tmp = make_repo("", agent_toml=self.STREAM.replace("{ending}", ending))
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        self.env = ActivityEnvironment()
+        plan = Plan(self.repo, "qa-20261113-stream")
+        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt, budget_minutes=1)
+        await self.env.run(repo_acts.prepare_worktree, self.step)
+        return Path(plan.paths.log).with_suffix(".agent.md")
+
+    async def test_an_agent_past_its_budget_is_stopped_once_and_keeps_what_it_did(self):
+        digest = await self.streaming("sleep 60")
+        clock = itertools.chain([0.0], itertools.repeat(10_000.0))  # the budget is spent at the first check: no test sleeps
+        began = time.monotonic()
+        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.3), mock.patch.object(agent, "CLOCK", lambda: next(clock)):
+            with self.assertRaises(ApplicationError) as caught:
+                await self.env.run(agent.run_agent_session, self.step)
+        self.assertLess(time.monotonic() - began, 10)  # the stop lands within a heartbeat of the budget, not a minute later
+        self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentOverBudget", True))
+        self.assertIn("1-minute budget", str(caught.exception))
+        text = digest.read_text()
+        self.assertTrue(text.startswith("## attempt 1"), text)
+        for want in ("Building now.", "Stopped: it ran past its 1-minute budget and was stopped.", "`make build`"):
+            self.assertIn(want, text)
+
+    async def test_a_cancelled_step_keeps_what_it_did_and_says_it_was_cancelled(self):
+        digest = await self.streaming("sleep 60")
+        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.2), mock.patch.object(process, "KILL_GRACE", 2.0):
+            task = asyncio.create_task(self.env.run(agent.run_agent_session, self.step))
+            for _ in range(100):
+                await asyncio.sleep(0.1)
+                if digest.parent.exists() and Path(self.step.paths.log).with_suffix(".agent.raw").exists() \
+                        and "Building now" in Path(self.step.paths.log).with_suffix(".agent.raw").read_text():
+                    break
+            self.env.cancel()
+            with self.assertRaises(BaseException):
+                await task
+        text = digest.read_text()
+        for want in ("Building now.", "Stopped: the step was cancelled", "`make build`"):
+            self.assertIn(want, text)
+
+    async def test_an_agent_that_finishes_leaves_no_stop_and_the_box_refusal_is_named_once(self):
+        digest = await self.streaming(
+            'printf \'%s\\n\' \'{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1",'
+            '"content":"Operation not permitted: ps","is_error":true}]}}\'; '
+            'printf \'%s\\n\' \'{"type":"result","result":"Done, with ps blocked.","is_error":false}\'')
+        self.assertTrue((await self.env.run(agent.run_agent_session, self.step)).ok)
+        text = digest.read_text()
+        self.assertIn("Done, with ps blocked.", text)
+        self.assertEqual(text.count("Blocked by the box"), 1)
+        self.assertNotIn("Stopped:", text)
 
     async def test_an_agent_stopped_by_a_signal_is_retried_not_failed(self):
         await self.setup_repo("kill -TERM $$")

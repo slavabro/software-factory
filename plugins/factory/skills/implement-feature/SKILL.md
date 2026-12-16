@@ -127,13 +127,16 @@ passed, or every failure of it is the box's doing (below). The flow needs that f
 the run waits for a person. When you cannot proceed (no design, a blocker, a failing gate), write nothing and say why in
 your answer.
 
-**Failures that are the box's, not the change's.** Your box refuses things a project's own tests may need (a port, a process
-list, a folder outside the worktree, a cache). The flow's own gate step runs after yours, outside the box, and is the authority:
-it sends the run back here if the change is wrong. So a failure counts as the box's only when you have shown it: run the
-failing test again on the base commit in the same box (a clean copy: `git worktree add --detach .factory-run/base origin/<default branch>`,
-the default branch `factory config` names, removed again with `git worktree remove --force .factory-run/base`; `.factory-run` is your run's own scratch folder: git-excluded and never kept as output), and it fails the same way there. Put in `build.md`, for each such test: its
-name, the base commit you ran it on, and the one line of how it failed. A test that passes on the base and fails with your change
-is yours: fix it. When you cannot run it on the base, you have not shown it: write no `build.md`.
+**Failures that are the box's, not the change's.** Your box refuses things a project's own tests may need (a port, a folder
+outside the worktree, a cache). The flow's own gate step runs after yours, outside the box, and is the authority: it sends the
+run back here if the change is wrong. A failure is the box's when its output says the OS refused it (`Operation not permitted`,
+a denied exec): the run's digest names such commands once, and the project lists the ones its gate needs under
+`[agent.sandbox] must_run`. Put each in `build.md` as "blocked by the box": the command and the one line it printed. Do not
+re-run a suite to prove it, and do not run on the base what the box refused. Any other failure is yours: fix it. A test that
+fails for another reason in the box, and that you cannot tell is the box's, you run again on the base commit in the same box
+(a clean copy: `git worktree add --detach .factory-run/base origin/<default branch>`, removed again with
+`git worktree remove --force .factory-run/base`); it failing the same way there is shown, and goes in `build.md` with the base
+commit.
 
 ## Result
 

@@ -23,6 +23,7 @@ class StepInput(BaseModel):
     model: str = ""  # a flow step's model (the agent command's [agent] model_args); "" = the agent's default
     process: str = ""  # the flow the worktree is for: an environment it changes gets its own build (`private_for`)
     edits_rules: bool = False  # the step's block may edit the repo's own rules (skills folders); every other step may not
+    budget_minutes: int = 0  # the flow's budget for the step: the activity stops the agent there (0: no deadline of its own)
 
 
 class StepResult(BaseModel):

@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
-from temporalio.exceptions import ActivityError, TimeoutError
+from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import (
@@ -43,6 +44,29 @@ with workflow.unsafe.imports_passed_through():
 SHORT = RetryPolicy(maximum_attempts=3)
 PATIENT = RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=5), backoff_coefficient=2)
 HEARTBEAT_TIMEOUT = timedelta(minutes=3)
+SETTLE_GRACE = timedelta(minutes=2)  # past a step's budget, for the activity to stop the agent and keep what it did
+INTERRUPT_RETRY = timedelta(minutes=30)  # how long an interrupted agent step (a restart, a signal) may still be retried
+
+
+def agent_options(budget: timedelta) -> dict[str, Any]:
+    """How an agent step is scheduled, from its budget alone: the one place the numbers meet. The activity stops the agent at
+    `budget`; Temporal's own timeout is one grace later, the backstop for a worker that died; an interrupted step may be retried
+    only inside the retry window after that."""
+    return {
+        "start_to_close_timeout": budget + SETTLE_GRACE,
+        "schedule_to_close_timeout": budget + SETTLE_GRACE + INTERRUPT_RETRY,
+        "heartbeat_timeout": HEARTBEAT_TIMEOUT,
+        "retry_policy": RetryPolicy(maximum_attempts=2, non_retryable_error_types=["AgentFailed", "AgentMissing",
+                                                                                   "AgentOverBudget"]),
+        "cancellation_type": workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+    }
+
+
+def over_budget(e: ActivityError) -> bool:
+    """The agent step ran past its budget: stopped by its own activity (`AgentOverBudget`), or, with no worker left to
+    do it, by Temporal's timeout one grace later. One test, so a step has one route to `timed_out`."""
+    cause = e.cause
+    return isinstance(cause, TimeoutError) or (isinstance(cause, ApplicationError) and cause.type == "AgentOverBudget")
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
 COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
@@ -149,17 +173,14 @@ class FlowWorkflow:
             try:
                 session = await workflow.execute_activity(
                     "run_agent_session",
-                    StepInput(repo=ref.repo, paths=paths, prompt=nxt.prompt, model=nxt.model, edits_rules=nxt.edits_rules),
-                    result_type=StepResult, start_to_close_timeout=budget,
-                    schedule_to_close_timeout=budget + timedelta(minutes=30), heartbeat_timeout=HEARTBEAT_TIMEOUT,
-                    retry_policy=RetryPolicy(maximum_attempts=2, non_retryable_error_types=["AgentFailed",
-                                                                                            "AgentMissing"]),
-                    cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                    StepInput(repo=ref.repo, paths=paths, prompt=nxt.prompt, model=nxt.model, edits_rules=nxt.edits_rules,
+                              budget_minutes=nxt.budget_minutes),
+                    result_type=StepResult, **agent_options(budget),
                     summary=f"agent: {nxt.prompt.splitlines()[0][:80]}")
                 result = "ok" if session.ok else "failed"  # not ok: the agent ran but could not do its work
                 problem = "" if session.ok else session.message
             except ActivityError as e:
-                result, timed_out = "failed", isinstance(e.cause, TimeoutError)
+                result, timed_out = "failed", over_budget(e)
                 problem = str(e.cause or e)[:500]
             await self._state("flow_end", this.model_copy(update={"result": result, "timed_out": timed_out,
                                                                   "problem": problem}), FlowStepResult)

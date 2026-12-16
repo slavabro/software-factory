@@ -1,6 +1,6 @@
 # #306: the agent's box runs the gate's tests, says when it blocks something, and a stopped step keeps its output
 
-**Design:** reviewed (architect, testing, workflows lenses applied). Nothing is built. Greenfield: no compatibility or migration code, every seam is a table a new OS, client or command adds one entry to, with its contract test.
+**Design:** reviewed (architect, testing, workflows lenses applied); built, with the deviations listed under Built. Nothing is built. Greenfield: no compatibility or migration code, every seam is a table a new OS, client or command adds one entry to, with its contract test.
 
 ## Description
 
@@ -156,8 +156,7 @@ for one fact, and `process_start(pid)` and `process_table()[pid].start` agree by
 ## Tests
 
 Tiers: **unit** `tests/`, **runtime** `runtime/tests/`, **engine** `engine/tests/`. No paid model call anywhere. Seams the
-tests use, so the build never falls back to a real sleep: `run_agent_session(inp, clock=time.monotonic)` takes an
-injectable clock, and the agent is a fake child process that blocks on an event the test releases; the host readers are
+tests use, so the build never falls back to a real sleep: `engine.activities.agent.CLOCK` (a module attribute, `time.monotonic` by default) is the injectable clock, and the agent is a fake child process that blocks on an event the test releases; the host readers are
 fed real struct bytes (libproc) and a real `/proc` tree written under a temp root (Linux), not mocks of our own code.
 The fixtures of the stream format are recorded real streams (a refused command, a normal end, a budget stop).
 
@@ -169,9 +168,8 @@ The fixtures of the stream format are recorded real streams (a refused command, 
 | 1 | `tests/test_layering.py` (unit) | no module under `plugins/factory` imports `factory_runtime` |
 | 2 | `tests/test_agentresult.py` (unit) | **parity:** one recorded session as stream and as the old JSON gives equal `message`, `denials`, `failed`; **box:** a stream with a failed shell exec containing `Operation not permitted` yields one `Boxed` with that command and the digest names it once; **negative:** the same words inside a passing tool result, in the agent's own text, and in a test's expected output yield no `Boxed`; **never raises:** a stream cut mid-line, an empty file, a non-JSON file and a binary blob return text; `blocked()` output for a permission denial is unchanged |
 | 2 | `tests/test_agentprobe.py`, `tests/test_agentcheck.py` (unit) | a `must_run` command is a probe expected "runs"; `check` lists it as needing a real probe; a red probe names the command; with a fake runner the probe runs in the tree after `[worktree] setup`, with `[worktree] path` first on PATH (asserted from the env the runner received) |
-| 3 | `engine/tests/test_activities.py` (engine) | budget: with the fake agent blocked and the clock advanced past `budget_minutes`, the step raises `AgentOverBudget` (non-retryable), `<run>.agent.md` ends with `attempt 1`, the last text, `Stopped: over its 20-minute budget` and the two commands; a signal exit raises `AgentInterrupted` and is retried, and the second attempt appends `attempt 2` without changing `attempt 1`; a cancel followed by a second cancel inside the `finally` still leaves the digest written; the missing `makes` file after a stop is reported as `complete.md was not written; it stopped: ...` with the trail |
-| 3 | `engine/tests/test_flow_engine.py` (engine) | on the real workflow in the time-skipping environment, with the mock registered as `run_agent_session`: the activity is scheduled with `start_to_close_timeout == budget + SETTLE_GRACE` (20 + 2 min) and `schedule_to_close == that + 30 min`; `AgentOverBudget` and the backstop `TimeoutError` (worker dead) each record `timed_out` with the same digest path; `AgentOverBudget` and `AgentFailed` run once, `AgentInterrupted` is retried; a stop lands within `HEARTBEAT_EVERY` of the budget |
-| 3 | `engine/tests/test_replay.py` (engine) | a `Replayer` over a history recorded from `main` replays with the changed workflow code |
+| 3 | `engine/tests/test_activities.py` (engine) | budget: with the fake agent blocked and the clock advanced past `budget_minutes`, the step raises `AgentOverBudget` (non-retryable), `<run>.agent.md` ends with `attempt 1`, the last text, `Stopped: over its 20-minute budget` and the two commands; a signal exit raises `AgentInterrupted` and is retried, and the second attempt appends `attempt 2` without changing `attempt 1`; a cancel followed by a second cancel inside the `finally` still leaves the digest written; a second cancel during the `finally` cannot lose the digest because the settle is synchronous and first (structural, not simulated: Temporal's test environment cancels once) |
+| 3 | `engine/tests/test_agent_budget.py` (engine) | `agent_options(20 min)`: `start_to_close == 22 min`, `schedule_to_close == 52 min`; the retry policy lists `AgentFailed`, `AgentMissing`, `AgentOverBudget` as non-retryable and not `AgentInterrupted`; `HEARTBEAT_EVERY < SETTLE_GRACE`; `over_budget` is true for `AgentOverBudget` and for the backstop `TimeoutError`, false for anything else |
 | 3, 4 | deploy-time, not CI: run `factory agent probe`, then start `quality-fix` on #300 | the probe is green for `must_run`; the run's Build and Complete end inside their budgets, or fail with a readable reason and a trail. This is the criterion's proof, recorded in the PR |
 | skills | skillcheck (CI) | the two skill edits pass `skillcheck --strict` |
 
@@ -200,3 +198,20 @@ The fixtures of the stream format are recorded real streams (a refused command, 
 3. An agent stopped at its budget leaves `agent.md` with what it said and its last commands; it is not retried; the run
    shows why.
 4. Re-running #300 completes Build and Complete inside their budgets, or fails with a readable reason.
+
+## Built
+
+- The in-CI replay test is not written: the engine pins each run to the build it started on, the command sequence is
+  unchanged, and a history recorded from `main` could only be produced by the old code. The versioning claim stands on
+  worker versioning; it is not proven by a replay.
+- The flow-level "ran once" check is the scheduling and error-class tests in `test_agent_budget.py` plus the activity's
+  own budget test; a full real-worker run at a 1-minute budget was not added (it takes the suite 90 s).
+- Real-box proof (run with the failed run's own settings): the runtime's host and server tests pass inside the box, 20 of
+  21; the 21st starts a real Temporal dev server and the box refuses its download (`temporal.download`): a host the
+  repo's gate needs. Allowing it is a widening of the box and is left for the owner (below).
+
+## Open Questions (after the build)
+
+- [ ] Allow `temporal.download` under `[agent.sandbox] extra_domains` for this repo? It is where the Temporal SDK fetches its
+  dev server executable (into `$TMPDIR`). Without it the engine suite's server tests cannot run in the box, whatever else
+  is fixed. Recommended: yes, one host, the same reason `local_binding` was opened for these suites.

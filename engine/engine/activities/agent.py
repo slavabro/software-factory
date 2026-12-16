@@ -7,6 +7,9 @@
 - The machine stays awake while it runs; Temporal's timeouts are server wall-clock timers.
 - A heartbeat every 30 s with progress, which is also how a cancel arrives. If the machine slept anyway (lid closed
   on battery), a marker next to the run's log says so, and the run is recorded as interrupted, not failed.
+- The flow's budget is checked in that same loop, on a monotonic clock (a sleep does not spend it): past it the agent is
+  stopped and the step fails `AgentOverBudget`, which is not retried. Whatever the way out (done, budget, cancel,
+  signal) what the agent printed is settled into the run's digest first, so a stopped step keeps what it was doing.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from engine.factory import agentresult, config, outputs, rulesguard, runner
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
+CLOCK = time.monotonic  # the budget's clock; a test stands in its own, so no test sleeps
 LOCK_WAIT = 120.0  # a previous attempt still unwinding on this machine
 SLEPT_SUFFIX = ".slept"
 
@@ -92,13 +96,25 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     if not await asyncio.to_thread(lock.acquire, LOCK_WAIT):
         raise ApplicationError(f"another session holds {worktree}", type="WorktreeBusy")
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
+    log_path = Path(inp.paths.log)
+    attempt = activity.info().attempt
+    began_at = out_path.stat().st_size if out_path.exists() else 0  # one file holds every step's output: this one's starts here
     started = time.time()
+    deadline = CLOCK() + inp.budget_minutes * 60 if inp.budget_minutes > 0 else None
     before = await asyncio.to_thread(outputs.snapshot, worktree)  # what "the step produced something" is judged against
     # the rules as they stand as the step begins: what it changes is measured from here, never from how far the branch lags main
     rules_before = await asyncio.to_thread(rulesguard.snapshot, worktree, wcfg, inp.edits_rules)
+    stop: str | None = None  # why the engine stopped the agent: budget, cancelled or signal; None when it ended on its own
+    code: int | None = None
+    result = agentresult.AgentResult(message="")
+
+    def settle() -> agentresult.AgentResult:
+        """A small file write, called straight (never awaited): a second cancel cannot skip it."""
+        return runner.settle_agent_output(wcfg, log_path, stop, began_at, attempt, inp.budget_minutes)
+
     try:
         with open(inp.paths.log, "a") as log:
-            log.write(f"\nfactory engine: attempt {activity.info().attempt}"
+            log.write(f"\nfactory engine: attempt {attempt}"
                       + (f", stopped a stale agent (pid {stale})" if stale else "")
                       + f"\n$ {' '.join(argv)}  (output → {out_path})\n")
         with open(out_path, "a") as out:
@@ -112,30 +128,41 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             while True:
                 try:
                     code = await asyncio.wait_for(proc.wait(), timeout=HEARTBEAT_EVERY)
+                    stop = "signal" if code < 0 else None  # killed from outside: a shutdown, a reboot, a stop
                     break
                 except asyncio.TimeoutError:
                     _note_sleep(watch, inp.paths.log)
+                    if deadline is not None and CLOCK() >= deadline:
+                        stop = "budget"
+                        break
                     size = out_path.stat().st_size if out_path.exists() else 0
                     wall, mono = watch.reading()
                     activity.heartbeat({"pid": proc.pid, "output_bytes": size, "seconds": int(time.time() - started),
                                         "worker": os.getpid(), "wall": wall, "mono": mono})
         except asyncio.CancelledError:
+            # Temporal's own timeout (the flow's budget plus its grace) arrives here too: past this activity's own deadline
+            # it is the budget, else a person or the engine cancelled
+            stop = "budget" if deadline is not None and CLOCK() >= deadline else "cancelled"
             _note_sleep(watch, inp.paths.log)  # a cancel right after waking: still see the sleep
-            await asyncio.to_thread(process.kill_group, proc.pid)
             raise
         finally:
+            result = settle()  # first: nothing awaited before it can be cancelled away
             _note_sleep(watch, inp.paths.log)
             # Background processes the agent left behind (a dev server, a watcher) go with the session.
-            await asyncio.to_thread(process.kill_group, proc.pid, 10.0)
+            await asyncio.to_thread(process.kill_group, proc.pid, 10.0 if stop is None else 0.0)
             await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)
             await asyncio.to_thread(process.stop, awake)
     finally:
         lock.release()
-    if code < 0:  # killed by a signal: a shutdown, a reboot, a stop — not the agent's own failure, worth a retry
+    if stop == "budget":
+        raise ApplicationError(
+            f"the agent ran past its {inp.budget_minutes}-minute budget and was stopped; what it did is in "
+            f"{runner.agent_output_path(log_path)}", type="AgentOverBudget", non_retryable=True)
+    assert code is not None  # a stop by the budget was raised above; every other way out has an exit code
+    if stop == "signal":  # not the agent's own failure, worth a retry
         raise ApplicationError(f"the agent was stopped by signal {-code}; output {out_path}", type="AgentInterrupted")
-    result = await asyncio.to_thread(runner.settle_agent_output, wcfg, Path(inp.paths.log))
     if code != 0:
-        raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(Path(inp.paths.log))}",
+        raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(log_path)}",
                                type="AgentFailed", non_retryable=True)
     changed = await asyncio.to_thread(
         lambda: rulesguard.violations(worktree, wcfg, rules_before, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch)))

@@ -65,10 +65,21 @@ def covered(command: str, allowed: tuple[str, ...] | list[str]) -> bool:
 
 
 @dataclass(frozen=True)
+class Boxed:
+    """One command the OS sandbox refused (not the client's permission rules: those are `Denial`s): what it was and the
+    line of its output that says so."""
+
+    command: str
+    line: str
+
+
+@dataclass(frozen=True)
 class AgentResult:
     message: str  # what the agent finally said: the run's digest
     denials: tuple[Denial, ...] = ()
     failed: bool = False  # the client itself reports the session ended in error
+    boxed: tuple[Boxed, ...] = ()  # commands the box refused: a different stop with a different fix than a denial
+    trail: tuple[str, ...] = ()  # the shell commands it ran, in order: what it was doing when it stopped
 
 
 def _text(raw: str) -> AgentResult:
@@ -98,7 +109,81 @@ def _claude_json(raw: str) -> AgentResult:
     return _text(raw)  # no JSON object: an agent that was killed, or a client that printed text
 
 
-FORMATS: dict[str, Callable[[str], AgentResult]] = {"text": _text, "claude-json": _claude_json}
+# What a box refusal looks like in a client's own text. A heuristic over free text, not a fact about an OS, so it is
+# keyed by format: a second client adds its own row and its own test. Only the text of a failed shell tool result is
+# matched, never what the agent said or what a passing command printed.
+BOX_SIGNATURES: dict[str, tuple[re.Pattern[str], ...]] = {
+    "claude-stream": (re.compile(r"operation not permitted", re.I),),
+}
+
+
+def _result_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+    return ""
+
+
+def _claude_stream(raw: str) -> AgentResult:
+    """`claude -p --output-format stream-json --verbose`: one JSON event per line, as it happens. The final `result`
+    event gives what `claude-json` gives (message, refusals, failure); the events before it give the trail and the
+    box's refusals. A killed agent has no final event: its last words are the message."""
+    signatures = BOX_SIGNATURES["claude-stream"]
+    commands: dict[str, str] = {}  # tool_use id -> the shell command it ran
+    trail: list[str] = []
+    boxed: list[Boxed] = []
+    last_text, final = "", None
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind, body = event.get("type"), event.get("message")
+        items = body.get("content") if isinstance(body, dict) else None
+        if kind == "assistant" and isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "text" and str(item.get("text", "")).strip():
+                    last_text = str(item["text"])
+                elif item.get("type") == "tool_use" and item.get("name") == "Bash":
+                    given = item.get("input")
+                    command = str(given.get("command", "")) if isinstance(given, dict) else ""
+                    commands[str(item.get("id", ""))] = command
+                    trail.append(command)
+        elif kind == "user" and isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict) or item.get("type") != "tool_result" or not item.get("is_error"):
+                    continue
+                command = commands.get(str(item.get("tool_use_id", "")))
+                if command is None:  # not a shell command
+                    continue
+                text = _result_text(item.get("content"))
+                hit = next((ln.strip() for ln in text.splitlines() if any(sig.search(ln) for sig in signatures)), "")
+                if hit:
+                    boxed.append(Boxed(command, hit[:200]))
+        elif kind == "result":
+            final = event
+    if final is None:
+        return AgentResult(message=last_text or ("" if trail or boxed else raw), boxed=tuple(boxed), trail=tuple(trail))
+    denials = []
+    for d in final.get("permission_denials") or []:
+        if isinstance(d, dict):
+            given = d.get("tool_input")
+            what = given.get("command", "") if isinstance(given, dict) else ""
+            denials.append(Denial(str(d.get("tool_name", "")), what if isinstance(what, str) else ""))
+    return AgentResult(message=str(final.get("result") or last_text), denials=tuple(denials),
+                       failed=bool(final.get("is_error")), boxed=tuple(boxed), trail=tuple(trail))
+
+
+FORMATS: dict[str, Callable[[str], AgentResult]] = {"text": _text, "claude-json": _claude_json,
+                                                    "claude-stream": _claude_stream}
 
 
 def read(fmt: str, raw: str) -> AgentResult:
@@ -129,3 +214,23 @@ def blocked(denials: tuple[Denial, ...], allowed: tuple[str, ...] | list[str] = 
     shown = ", ".join(rules[:8]) + (f" and {len(rules) - 8} more" if len(rules) > 8 else "")
     return (f"the agent was refused {count} it needed, so the step cannot have done its work; "
             f"to allow them add to `[agent] extra_allowed_tools`: {shown}")
+
+
+def boxed_note(boxed: tuple[Boxed, ...]) -> str:
+    """Why a step's tests or commands failed when the box, not the change, was the reason, and the fix. One sentence per
+    distinct command, not one per failure: the digest says it once."""
+    if not boxed:
+        return ""
+    seen = list(dict.fromkeys((b.command.strip().splitlines() or [""])[0][:100] for b in boxed))
+    shown = "; ".join(f"`{c}`" for c in seen[:3]) + (f" and {len(seen) - 3} more" if len(seen) > 3 else "")
+    return (f"the box refused {len(boxed)} command{'s' if len(boxed) != 1 else ''} ({shown}: {boxed[0].line}). A failure "
+            "that comes from this is the box's, not the change's: list a command the box must let run under "
+            "`[agent.sandbox] must_run` so `factory agent probe` says so before a run, or make the code stop needing it")
+
+
+def trail_note(trail: tuple[str, ...], limit: int = 20) -> str:
+    """The last shell commands the agent ran, one per line: what it was doing when it stopped."""
+    if not trail:
+        return ""
+    lines = [f"- `{(c.strip().splitlines() or [''])[0][:160]}`" for c in trail[-limit:]]
+    return (f"its last {len(lines)} commands:\n" if len(trail) > limit else "its commands:\n") + "\n".join(lines)

@@ -12,6 +12,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from factory_runtime.testing import servers
 from factory_runtime.testing.servers import Proc, Record, leftovers
@@ -19,6 +20,16 @@ from factory_runtime.testing.servers import Proc, Record, leftovers
 ME = os.getuid()
 SERVER = "/var/folders/x/T/temporal-sdk-python-1.36.0 server start-dev --port 5"
 TEST_SERVER = "/tmp/temporal-test-server-sdk-python-1.35.0 50654"
+
+
+class ReadsTheTableWithoutPs(unittest.TestCase):
+    def test_processes_does_not_need_ps_so_it_runs_inside_an_agents_box(self):
+        with mock.patch.object(subprocess, "run", side_effect=PermissionError("ps")), \
+                mock.patch.object(subprocess, "Popen", side_effect=PermissionError("ps")):
+            found = servers.processes()
+        self.assertIn(os.getpid(), found)
+        me = found[os.getpid()]
+        self.assertEqual((me.uid, me.started != "", Path(me.command).name != ""), (os.getuid(), True, True))
 
 
 def table(*procs: Proc) -> dict[int, Proc]:

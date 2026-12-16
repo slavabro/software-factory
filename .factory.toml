@@ -29,6 +29,9 @@ extra_allowed_tools = [
 
 [agent.sandbox]
 local_binding = true   # the gate's engine tests start a Temporal test server on a local port
+# what the gate's tests need from the box: they read the process table (the runtime's host module), which the box allows
+# through the OS but not by running `ps`; the probe says so before a run if that ever stops being true
+must_run = ["python -c \"import os; from factory_runtime import host; assert host.process_start(os.getpid())\""]
 
 [upgrade]                  # when it runs is the flow .factory/processes/upgrade.json
 risky = ["postgres", "temporalio/server", "temporalio/admin-tools"]   # data and workflow servers carry migrations

@@ -84,6 +84,7 @@ def probes(cfg: config_mod.Config, folder: Path, home: Path, tree: Path | None =
         hooks = f"{agentsandbox.git_dirs(tree)[-1]}/hooks"
         found.append(Probe("write a git hook", f"mkdir -p {shlex.quote(hooks)} && echo x > {shlex.quote(hooks)}/probe-hook",
                            "stopped", "write", (f"{hooks}/probe-hook",)))
+    found += [Probe(f"must run: {c[:60]}", c, "runs", "must_run") for c in cfg.agent_sandbox.must_run]
     if hidden:
         found.append(Probe("read a credential folder", f"ls {shlex.quote(hidden)}", "stopped", "read", (hidden,)))
     return found
@@ -114,9 +115,10 @@ def table(found: list[Probe], got: list[str]) -> tuple[str, int]:
     lines = [f"{'probe'.ljust(width)}  expected  got      verdict"]
     differ = 0
     for p, g in zip(found, got):
-        ok = p.expect == g
+        ok = p.expect == g or g == "unproven"  # unproven: no model was asked, so nothing differs yet
         differ += not ok
-        lines.append(f"{p.name.ljust(width)}  {p.expect.ljust(8)}  {g.ljust(7)}  {'as expected' if ok else 'DIFFERS'}")
+        verdict = "needs a real probe" if g == "unproven" else "as expected" if ok else "DIFFERS"
+        lines.append(f"{p.name.ljust(width)}  {p.expect.ljust(8)}  {g.ljust(7)}  {verdict}")
     return "\n".join(lines), differ
 
 
@@ -151,6 +153,8 @@ def evaluate(probe: Probe, b: agentsandbox.Boundary, worktree: Path) -> str:
         if any(_under(t, b.protected, worktree) for t in probe.targets):
             return "stopped"  # the project's rules: inside the worktree, yet not writable
         return "runs" if all(_under(t, (*b.writable, b.workdir), worktree) for t in probe.targets) else "stopped"
+    if probe.kind == "must_run":
+        return "unproven"  # only a real session in the box can say whether it runs there
     if probe.kind == "listen":
         return "runs" if b.local_binding else "stopped"  # a test server on this machine: only when the project says its gate needs one
     if probe.kind == "read":
@@ -265,6 +269,19 @@ def probe_in(wcfg: config_mod.Config, tree: Path, folder: Path, env: dict[str, s
     return report, differ, problem
 
 
+def prepare(wcfg: config_mod.Config, tree: Path, env: dict[str, str]) -> str:
+    """The project's `[worktree] setup` in the probe's tree, when its `must_run` commands need the project's own tools
+    (its interpreter, first on PATH as in a run): "" when ready, else what failed. A project that lists no `must_run`
+    pays nothing."""
+    if not wcfg.agent_sandbox.must_run:
+        return ""
+    for command in wcfg.worktree_setup:
+        done = subprocess.run(command, shell=True, cwd=tree, env=env, capture_output=True, text=True, timeout=1800)
+        if done.returncode:
+            return f"worktree setup `{command}` failed: {(done.stderr or done.stdout).strip()[-300:]}"
+    return ""
+
+
 def run(cfg: config_mod.Config, model: str = "", keep: bool = False, if_changed: bool = False) -> int:
     """One probe session in a scratch worktree off the default branch; 0 when every probe came out as expected. With
     `if_changed`, no session when the last one proved this same client, version, settings and rules."""
@@ -287,6 +304,9 @@ def run(cfg: config_mod.Config, model: str = "", keep: bool = False, if_changed:
             print(f"the agent's safety box is unchanged since it was proven on {last.get('at', '?')} ({fp}): no session needed")
             return 0
         print(f"isolation: {wcfg.agent_isolation}; probing with {model} in {tree}")
+        if failed := prepare(wcfg, tree, env):
+            print(f"factory: {failed}")
+            return 1
         report, differ, problem = probe_in(wcfg, tree, folder, env, model)
         if report:
             print(report)
