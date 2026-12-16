@@ -122,11 +122,11 @@ add that a page stylesheet that sets the frame's width or margin fails.
 
 ## Acceptance Criteria
 
-- [ ] `tokens.PAGE_WIDTH` is the only place the page width is written.
-- [ ] `ui.CSS` is the only stylesheet that sets the frame's width and centring.
-- [ ] No rule in `backlog_pages.py` changes `.wrap`.
-- [ ] The costs page file uses `<main class="wrap">`.
-- [ ] `test_every_page_has_the_one_frame` passes.
+- [x] `tokens.PAGE_WIDTH` is the only place the page width is written.
+- [x] `ui.CSS` is the only stylesheet that sets the frame's width and centring.
+- [x] No rule in `backlog_pages.py` changes `.wrap`.
+- [x] The costs page file uses `<main class="wrap">`.
+- [x] `test_every_page_has_the_one_frame` passes.
 
 ## Open Questions
 
