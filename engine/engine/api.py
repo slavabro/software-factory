@@ -27,6 +27,7 @@ from engine.factory import deploy_policy
 from engine.factory import gh as factory_gh
 from engine.readings import Readings
 from engine.factory import identity as factory_identity
+from engine.factory import install
 from engine.factory import targets as factory_targets
 from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
@@ -241,7 +242,7 @@ def _draft_preview(ctx: Ctx, f: dict[str, str]) -> Any:
 def _deploy_preview(ctx: Ctx, f: dict[str, str]) -> Any:
     plan = ops.deploy_plan(ctx.settings)
     if plan is None:
-        raise Refused("the engine has no source checkout to deploy from", 409, "nothing-to-deploy")
+        raise Refused("the engine has no deploy source to read (factory engine deploy-source)", 409, "nothing-to-deploy")
     return plan
 
 
@@ -408,6 +409,28 @@ def _task(ctx: Ctx, p: dict[str, str]) -> Any:
     return factory_board.card_json(card)
 
 
+DEPLOY_SOURCE_KEYS = {st.key: st.question + (f" ({' · '.join(o.value for o in st.options)})" if st.options else "")
+                      for st in install.enginesource.SETTINGS}  # declared once, in enginesource.SETTINGS
+
+
+def _deploy_source_keys(f: dict[str, str]) -> dict[str, str]:
+    """The deploy source's keys the request gives (an empty value puts a key back to its default)."""
+    keys = {k: f[k].strip() for k in DEPLOY_SOURCE_KEYS if k in f}
+    if not keys:
+        raise Refused("give at least one of " + ", ".join(DEPLOY_SOURCE_KEYS))
+    return keys
+
+
+def _deploy_source_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    keys = _deploy_source_keys(f)
+    try:
+        before = install.deploy_source_config()
+        after = install.enginesource.with_changes(before, keys)
+    except install.enginesource.SourceError as e:
+        raise Refused(str(e), 409, "refused") from None
+    return {"deploy source": {"now": before.words(), "after": after.words()}}
+
+
 P = Field("project", "the project's repository id, e.g. owner/repo")
 FLOW = Field("process", "the flow's id, e.g. feature-delivery")
 STEP = Field("step", "the step's id in the flow")
@@ -425,6 +448,11 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("auto-deploy-off", "/engine/auto-deploy/off",
            "the engine no longer deploys itself: a repo ahead of it is shown with a Deploy button",
            lambda ctx, f: ops.set_auto_deploy(ctx.settings, False, who=ctx.who)),
+    Action("deploy-source-set", "/engine/deploy-source",
+           "set where the engine's code comes from and what ships by itself (deploy-source.toml; a key left empty goes "
+           "back to its default)",
+           lambda ctx, f: ops.set_deploy_source(ctx.settings, _deploy_source_keys(f), who=ctx.who),
+           tuple(Field(k, DEPLOY_SOURCE_KEYS[k], False) for k in DEPLOY_SOURCE_KEYS), preview=_deploy_source_preview),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),

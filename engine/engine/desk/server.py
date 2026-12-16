@@ -768,10 +768,10 @@ class Desk:
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
                                                                  form))
-        if action.startswith("production-"):  # its own preview, shown before it is made
+        if action.startswith("production-") or action == "deploy-source-set":  # its own preview, shown first
             prod_action = api.ACTIONS[action]
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
-            back = pages.production_url(fields.get("project", ""))
+            back = pages.production_url(fields["project"]) if fields.get("project") else "/production"
             try:
                 shown = api.perform(prod_action, api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op),
                                                  None, self.readings), fields, preview=True)
@@ -792,7 +792,7 @@ class Desk:
                                                     {"machine": machine.id}, "Remove the machine", form, "/fleet"))
         if action == "deploy":
             plan = ops.deploy_plan(settings)
-            reason = ("no deploy has recorded the source checkout yet" if plan is None else plan.refusal)
+            reason = ("there is no deploy source to read yet (factory engine deploy-source)" if plan is None else plan.refusal)
             if plan is None or reason:
                 return Response(409, pages.error_page(settings, "Deploy", reason, "/engine"))
             return Response(200, pages.confirm_deploy(settings, plan, form))
@@ -859,6 +859,8 @@ class Desk:
             return "/?done=spend"
         if action in ("auto-deploy-on", "auto-deploy-off"):
             return "/"
+        if action == "deploy-source-set":
+            return "/production?" + urlencode({"done": "deploy-source"})
         if action in ("pause", "resume"):
             sid = f.get("schedule", "")
             owner = next((p for _, p in ops.ci_projects(settings) if sid.startswith(f"schedule/{p}/flow-")), "")

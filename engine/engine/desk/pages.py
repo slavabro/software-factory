@@ -23,7 +23,7 @@ from engine import delivery, ops, production, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
-from engine.factory import deploy_policy, identity, install, outputs, runlog, sdlc, status, ui, ui_fmt
+from engine.factory import deploy_policy, enginesource, identity, install, outputs, runlog, sdlc, status, ui, ui_fmt
 from engine.factory import targets as factory_targets
 from engine.settings import NAMESPACE, EngineSettings
 
@@ -220,13 +220,13 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
            "production-retire",
            "production-settings",
-           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "auto-deploy-on", "auto-deploy-off", "pause", "resume", "add-repo",
+           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "auto-deploy-on", "auto-deploy-off", "deploy-source-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
-           "production-resume", "production-settings", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop",
+           "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "tasks-settings")
 
 
@@ -759,21 +759,22 @@ def deploy_url(deploy_id: str) -> str:
 
 def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], form: str) -> str:
     if plan is None:
-        return ('<p class="note">No deploy has recorded its source checkout yet (the next '
-                '<code>factory engine upgrade</code> does).</p>')
-    rows = [("Source checkout", f"<code>{e(plan.source)}</code> at <code>{e(short(plan.head))}</code> "
+        return ('<p class="note">No deploy source to read yet: for a checkout, the next <code>factory engine upgrade</code> '
+                'records it; otherwise see <code>factory engine deploy-source</code>.</p>')
+    rows = [("Deploy source", f"<code>{e(plan.source)}</code> at <code>{e(short(plan.head))}</code> "
                                 f"(branch {e(plan.branch or 'detached')})")]  # the running build: under Builds
     out = facts(rows)
     if plan.busy:
         out += f'<p>{mark("running", "Busy")} {e(plan.busy)} is running.</p>'
     elif plan.head is not None and plan.head == plan.commit:
-        out += '<p class="note">The running build is the checkout\'s HEAD: nothing to deploy.</p>'
+        out += '<p class="note">The running build is the deploy source\'s newest commit: nothing to deploy.</p>'
     elif plan.refusal:
         out += f'<p>{mark("unknown", "Cannot deploy")} {e(plan.refusal)}</p>'
     elif form:
-        out += ('<p class="note">The checkout differs from the running build. Deploy runs '
-                '<code>factory engine upgrade</code> in it, exactly as the CLI would; the desk never pulls or switches '
-                'branches.</p>' + actions(confirm_button("deploy", {}, "Deploy the checkout's HEAD…")))
+        out += ('<p class="note">The deploy source has newer code than the running build. Deploy runs '
+                '<code>factory engine upgrade</code> on it, exactly as the CLI would (a deploy-only clone is fetched '
+                'first; a checkout of yours is never pulled or switched).</p>'
+                + actions(confirm_button("deploy", {}, "Deploy the newest commit…")))
     if deploys:
         items = "".join(f'<li>{deploy_mark(d)} {link(deploy_url(d.deploy_id), d.deploy_id)}</li>' for d in deploys)
         out += f'<h3>Deploys from the desk</h3><ul class="plain">{items}</ul>'
@@ -2119,11 +2120,11 @@ def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: 
 def confirm_deploy(settings: EngineSettings, plan: ops.DeployPlan, form: str) -> str:
     body = (f"<p>Deploy <code>{e(plan.source)}</code> at <code>{e(short(plan.head))}</code> "
             f"(branch {e(plan.branch or 'detached')}) over build <code>{e(plan.build or 'none')}</code> from "
-            f"<code>{e(short(plan.commit))}</code>.</p><p>This runs <code>factory engine upgrade</code> in that "
-            "checkout: a new build and its worker, new runs go to it, drained builds are retired. The desk restarts "
+            f"<code>{e(short(plan.commit))}</code>.</p><p>This runs <code>factory engine upgrade</code> on that "
+            "code: a new build and its worker, new runs go to it, drained builds are retired. The desk restarts "
             "on the new build, so a page may not load for a few seconds. Open runs finish on the build they "
             "started on.</p>")
-    return confirm_page(settings, "Deploy the source checkout?", body, "deploy", {}, "Deploy", form, "/engine")
+    return confirm_page(settings, "Deploy the engine’s newest code?", body, "deploy", {}, "Deploy", form, "/engine")
 
 
 def deploy_page(settings: EngineSettings, run: ops.DeployRun) -> str:
@@ -3089,7 +3090,9 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     for i, env in enumerate(p.deploy.environments):
         before = p.deploy.environments[i - 1] if i else None
         body += part(f"How releases reach {env.name}", (releases_html(p, form) if i == 0 else "")
-                     + delivery_html(p, env, before, form, labels), anchor=f"delivery-{env.name}")
+                     + delivery_html(p, env, before, form, labels, ops.auto_deploy_says(settings)
+                                                       if p.deploy.record == "factory-engine" else ""),
+                     anchor=f"delivery-{env.name}")
     findings = list(p.short) + [
         f"{i.key} is silent: not seen since {(i.seen or i.since)[:16].replace('T', ' ')} UTC, so releases skip it. "
         "Retire it if its machine is gone." for i in p.silent]
@@ -3157,8 +3160,9 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "production-retire": "Retire {instance}?",
     "production-resume": "Resume releases into {where}?",
     "production-settings": "Open a PR for this change?",
+    "deploy-source-set": "Change where the engine deploys from?",
 }
-CONFIRM_LABELS = {"production-settings": "Open the PR"}  # the yes button, when "Yes, do it" says too little
+CONFIRM_LABELS = {"production-settings": "Open the PR", "deploy-source-set": "Change it"}  # the yes button, when "Yes, do it" says too little
 
 
 def confirm_preview(settings: EngineSettings, says: str, action: str, preview: dict[str, Any], fields: dict[str, str],
@@ -3283,9 +3287,49 @@ def releases_html(p: Any, form: str) -> str:
     return facts([(e(s.label), said_html)]) + change
 
 
-def delivery_html(p: Any, env: Any, before: Any, form: str, labels: Labels) -> str:
+def deploy_source_html(cfg: Any, auto: bool, said_: str, form: str) -> str:
+    """The engine's own deploy source (sfactory/enginesource.py): each setting in words from its registry, whether the
+    engine deploys by itself, what it last said, and with `form` a change that is reviewed before it is made. The same
+    settings are `factory engine deploy-source` and the API action `deploy-source-set`, from any machine."""
+    rows = [("Updates itself", (mark("active", "On") if auto else mark("paused", "Off")) + " "
+             + post_form("auto-deploy-off" if auto else "auto-deploy-on", {}, "Turn off" if auto else "Turn on", form,
+                         css="quiet") + (f'<div class="note">{e(said_)}</div>' if said_ else ""))]
+    inputs = []
+    for st in enginesource.SETTINGS:
+        value = getattr(cfg, st.field)
+        if st.options:
+            got = st.option(value)
+            rows.append((e(st.label), f"<strong>{e(got.label if got else value)}</strong>"
+                         + (f'<div class="note">{e(got.means)}</div>' if got else "")))
+            opts = "".join(f'<option value="{e(o.value)}"{" selected" if o.value == value else ""}>{e(o.label)}</option>'
+                           for o in st.options)
+            control = f'<select name="{e(st.key)}" id="ds-{st.key}">{opts}</select>'
+        else:
+            rows.append((e(st.label), f"<code>{e(value)}</code>" if value else '<span class="note">the default</span>'))
+            control = f'<input type="text" name="{e(st.key)}" id="ds-{st.key}" value="{e(value)}" maxlength="300">'
+        inputs.append(f'<div class="setting"><label for="ds-{st.key}">{e(st.label)}</label>{control}'
+                      f'<span class="help">{e(st.question)}</span></div>')
+    change = ""
+    if form:
+        change = details("Change…", (
+            '<form method="get" action="/confirm" class="settings-form">'
+            f'{hidden({"action": "deploy-source-set"})}<div class="settings">{"".join(inputs)}</div>'
+            '<div class="actions"><button type="submit" class="secondary">Review the change…</button></div>'
+            '<p class="note">Nothing changes here: the next page shows before → after. It applies at once, on this '
+            'machine\'s engine. From another machine: <code>factory fleet do deploy-source-set ci=none</code>.</p></form>'))
+    return facts(rows) + change
+
+
+def delivery_html(p: Any, env: Any, before: Any, form: str, labels: Labels, engine_said: str = "") -> str:
     """How releases reach an environment, as its settings say (each from the registry, with what it means) and where
     they come from; with `form`, a change to the settings. What ships next is the environment's strip's."""
+    if p.deploy.record == "factory-engine":  # the factory's own release: the engine ships it from its deploy source
+        try:
+            cfg, auto = install.deploy_source_config(), install.auto_deploy_on()
+        except enginesource.SourceError as err:
+            return f'<p>{mark("failed", "Refused")} {e(str(err))}</p>'
+        return (f"<p>{next_html(next_of(p, env.name), p.project, labels)}</p>"
+                + deploy_source_html(cfg, auto, engine_said, form))
     if p.releases is None:  # its record takes no requests: delivered another way, as delivery says
         return f"<p>{next_html(next_of(p, env.name), p.project, labels)}</p>"
     rows = [("Comes from", (f"<strong>{e(before.name.capitalize())}</strong><div class=\"note\">the release it runs on "

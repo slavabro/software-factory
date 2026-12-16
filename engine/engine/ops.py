@@ -55,6 +55,9 @@ from engine.factory import cost as factory_cost
 from engine.factory import identity as factory_identity
 from engine.factory import usage as factory_usage
 from engine.factory import brief as factory_brief
+from engine.factory import config
+from engine.factory import deploy_releases
+from engine.factory import enginesource
 from engine.factory import flow as factory_flow
 from engine.factory import runlog as factory_runlog
 from engine.factory import closed as factory_closed
@@ -249,35 +252,100 @@ AUTO_DEPLOY_PAUSE = timedelta(hours=1)  # after one it started, no other: a depl
 
 
 def auto_deploy(settings: EngineSettings) -> AutoDeployResult:
-    """The opt-in (`factory engine auto-deploy on`): when any repo the engine runs is merged ahead of this build (its
-    problem is "engine behind", schedules.behind), deploy the source checkout, as the Desk's button does. Held with
-    its reason, never forced, when a deploy runs, the source is not on merged default-branch code, or one started
-    within the hour. Every repo, present or future, is judged the same way; the repo names nothing."""
+    """The opt-in (`factory engine auto-deploy on`): deploy the engine's code from its deploy source (sfactory/
+    enginesource.py, `factory engine deploy-source`) when there is a build to ship: by default the newest merge that
+    passed CI, from a deploy-only clone of origin, whenever it is a different build from the running one (`when =
+    "release"`), or only when a repo is merged ahead of this build (its problem is "engine behind", schedules.behind;
+    `when = "behind"`). The same deploy as the Desk's button. Held with its reason, never forced, when a deploy runs,
+    the source is not merged code, or one started within the hour. Every repo, present or future, is judged the same
+    way; nothing here names one."""
     if not install.auto_deploy_on():
         return AutoDeployResult()
     behind = sorted(project for project, problem in schedules.desired(settings).unreadable.values()
                     if problem.kind == schedules.BEHIND)
-    if not behind:
-        return AutoDeployResult()
-    target = ", ".join(behind)
-    plan = deploy_plan(settings)
-    why = "no deploy recorded the source checkout yet" if plan is None else plan.refusal or install.source_unfit(plan.source)
-    since = (datetime.now(timezone.utc) - AUTO_DEPLOY_PAUSE).isoformat(timespec="seconds")
+    target = ", ".join(behind) or "engine"
     mine = [c for c in read_actions(settings) if c.action == AUTO_DEPLOY_ACTION and isinstance(c.after, dict)]
-    if not why and any(c.time >= since and c.after.get("started") for c in mine):
-        why = "a deploy it started within the hour did not cure it"
-    if why:
+
+    def held(why: str) -> AutoDeployResult:
         if not mine or mine[-1].after.get("held") != why:  # said once, not every pass
             log_action(settings, "engine", AUTO_DEPLOY_ACTION, target, None, {"held": why})
         return AutoDeployResult(held=why)
-    run = start_deploy(settings, "engine")
-    log_action(settings, "engine", AUTO_DEPLOY_ACTION, target, None, {"started": run.deploy_id})
+
+    busy = deploy_plan(settings)
+    if busy is not None and busy.busy:
+        return held(busy.refusal)  # never touch the clone's tree while a deploy runs from it
+    try:
+        cfg = install.deploy_source_config()
+        source = install.deploy_source(cfg)
+        source.refresh()  # the network, every pass: the Desk's "newer code" reads what this fetched
+    except enginesource.SourceError as e:
+        return held(str(e))
+    plan = deploy_plan(settings)
+    pick = enginesource.Pick()
+    if cfg.when == "release" or behind:
+        pick = enginesource.newest(
+            source, cfg, plan.commit if plan else None, plan.build if plan else None, install.commit_build_id,
+            deploy_releases.SOURCES["merges"], lambda root: config.load_committed(root).ci.gate)
+    commit = pick.commit
+    if commit is not None and (gone := _already_deployed(settings, commit)):
+        return held(gone)  # said once per reason: a person's rollback or a poison commit must not loop
+    if commit is None:
+        if pick.notable:
+            return held(pick.why)
+        return held(pick.why or "no merge that may ship is newer than the running build") if behind else AutoDeployResult()
+    unfit = source.unfit()
+    if unfit and not behind:
+        return AutoDeployResult()  # a person's own checkout is not a release: only a repo ahead of the engine asks for it
+    why = "no deploy recorded the source checkout yet" if plan is None else plan.refusal or unfit
+    since = (datetime.now(timezone.utc) - AUTO_DEPLOY_PAUSE).isoformat(timespec="seconds")
+    if not why and any(c.time >= since and c.after.get("started") for c in mine):
+        why = "a deploy it started within the hour did not cure it"
+    if why:
+        return held(why)
+    run = start_deploy(settings, "engine", commit=commit)
+    log_action(settings, "engine", AUTO_DEPLOY_ACTION, target, None, {"started": run.deploy_id, "commit": commit})
     return AutoDeployResult(started=run.deploy_id)
+
+
+AUTO_DEPLOY_ATTEMPTS = 3  # a deploy of one commit that failed is tried again (the hour's pause between), then left to a person
+DEPLOY_HISTORY = 50  # the deploys looked at for what was already tried
+
+
+def _already_deployed(settings: EngineSettings, commit: str) -> str:
+    """Why the engine does not start `commit` by itself ("" when it may): one that deployed before is never started
+    again (a person who rolled back stays rolled back; the next merge ships), and one whose deploy failed gets
+    AUTO_DEPLOY_ATTEMPTS tries. A person's own Deploy is never held by this."""
+    tried = [d for d in recent_deploys(settings, DEPLOY_HISTORY) if d.meta.get("head") == commit]
+    if any(d.state == "done" for d in tried):
+        return f"{commit[:12]} was deployed before; it is not deployed again by itself (rolled back? the next merge ships)"
+    failed = [d for d in tried if d.state in ("failed", "unknown")]
+    if len(failed) >= AUTO_DEPLOY_ATTEMPTS:
+        return f"deploying {commit[:12]} failed {len(failed)} times; it waits for a newer merge or a person's Deploy"
+    return ""
+
+
+def auto_deploy_says(settings: EngineSettings) -> str:
+    """What the engine's own deploy last said, for the Desk: its latest held reason or the deploy it started."""
+    for c in reversed(read_actions(settings)):
+        if c.action == AUTO_DEPLOY_ACTION and isinstance(c.after, dict):
+            if c.after.get("held"):
+                return f"waiting since {c.time[:16].replace('T', ' ')} UTC: {c.after['held']}"
+            return f"last deployed by itself {c.time[:16].replace('T', ' ')} UTC"
+    return ""
 
 
 def set_auto_deploy(settings: EngineSettings, on: bool, who: Who = "cli") -> Change:
     before, after = install.set_auto_deploy(on)
     return log_action(settings, who, "auto-deploy-setting", "engine", before, after)
+
+
+def set_deploy_source(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:
+    """Set keys of `deploy-source.toml` (where the engine's code comes from, and when it ships by itself)."""
+    try:
+        before, after = install.set_deploy_source(changes)
+    except enginesource.SourceError as e:
+        raise OpError(str(e)) from None
+    return log_action(settings, who, "deploy-source-setting", "engine", before.words(), after.words())
 
 
 # ---- repos ----------------------------------------------------------------------------------------------
@@ -699,10 +767,10 @@ DEPLOY_SCRIPT = f'"$1" engine upgrade; code=$?; printf "\\n{EXIT_MARK}%s\\n" "$c
 
 @dataclass(frozen=True)
 class DeployPlan:
-    """What a deploy from the desk would do: the source checkout's HEAD over the running build's commit."""
+    """What a deploy from the desk would do: the deploy source's newest commit over the running build's commit."""
 
-    source: str  # the checkout as recorded (`~/…`)
-    head: str | None  # its HEAD; None when git can't tell
+    source: str  # where the code comes from (`~/…`): the deploy-only clone, or the checkout
+    head: str | None  # its newest commit (the branch as last fetched, or the checkout's HEAD); None when git can't tell
     branch: str | None
     build: str | None  # the running (current) build
     commit: str | None  # the commit it was made from
@@ -714,9 +782,9 @@ class DeployPlan:
         if self.busy:
             return f"{self.busy} is running; deploy when it has finished"
         if self.head is None:
-            return f"git can't read the source checkout {self.source}'s HEAD"
+            return f"git can't read the deploy source {self.source}'s newest commit"
         if self.head == self.commit:
-            return "the running build is already the source checkout's HEAD"
+            return "the running build is already the deploy source's newest commit"
         return ""
 
 
@@ -771,34 +839,56 @@ def recent_deploys(settings: EngineSettings, limit: int = 5) -> list[DeployRun]:
 
 
 def deploy_plan(settings: EngineSettings) -> DeployPlan | None:
-    """None before a deploy recorded the source checkout. Local reads only (git without a fetch, files)."""
-    source = install.source_head()
-    if source is None:
+    """None when the deploy source can't be had (the file is refused, no origin to clone) or, for a checkout, before a
+    deploy recorded one. Local reads only (git without a fetch, files): the upkeep fetches."""
+    try:
+        source = install.deploy_source()
+    except enginesource.SourceError:
         return None
+    if isinstance(source, enginesource.Checkout):
+        recorded = install.source_head()  # the checkout as it is: its HEAD and the branch it is on
+        if recorded is None:
+            return None
+        where, head, branch = recorded
+    else:
+        where, head, branch = install.home_form(source.root), source.head(), source.branch()
     build = install.current_build()
     busy = install.deploy_running()
     if busy is None:  # one the desk started that does not hold the lock yet
         busy = next((f"the deploy started {d.deploy_id}" for d in recent_deploys(settings, 1) if d.state == "running"),
                     None)
-    return DeployPlan(source[0], source[1], source[2], build, install.build_commit(build) if build else None, busy)
+    return DeployPlan(where, head, branch, build, install.build_commit(build) if build else None, busy)
 
 
-def start_deploy(settings: EngineSettings, who: Who = "desk") -> DeployRun:
-    """Deploy the source checkout's HEAD: `<source>/home/bin/factory engine upgrade`, exactly what the CLI runs,
-    detached so it outlives the desk (the upgrade restarts the desk: `install.spawn_detached`), with its output in
-    `<state>/deploys/<ID>.log`. Refused while a deploy runs; the upgrade also takes the deploy lock itself. One at a
-    time in this process, so two requests at once can't both pass the check."""
+def start_deploy(settings: EngineSettings, who: Who = "desk", commit: str | None = None) -> DeployRun:
+    """Deploy the deploy source's `commit` (its newest when none is named): `<tree at it>/home/bin/factory engine
+    upgrade`, exactly what the CLI runs, detached so it outlives the desk (the upgrade restarts the desk:
+    `install.spawn_detached`), with its output in `<state>/deploys/<ID>.log`. A deploy-only clone is fetched first and
+    put at the commit; a person's checkout only deploys its own HEAD. Refused while a deploy runs; the upgrade also takes
+    the deploy lock itself. One at a time in this process, so two requests at once can't both pass the check."""
     with _starting:
-        return _start_deploy(settings, who)
+        return _start_deploy(settings, who, commit)
 
 
-def _start_deploy(settings: EngineSettings, who: Who) -> DeployRun:
+def _start_deploy(settings: EngineSettings, who: Who, commit: str | None) -> DeployRun:
+    busy = deploy_plan(settings)
+    if busy is not None and busy.busy:
+        raise OpError(busy.refusal)  # before anything touches the clone's tree
+    try:
+        source = install.deploy_source()
+        source.refresh()
+    except enginesource.SourceError as e:
+        raise OpError(str(e)) from None
     plan = deploy_plan(settings)
     if plan is None:
         raise OpError("no deploy has recorded the source checkout yet: run `factory engine upgrade` in it once")
     if plan.refusal:
         raise OpError(plan.refusal)
-    checkout = Path(plan.source).expanduser()
+    commit = commit or plan.head or ""
+    try:
+        checkout = source.place(commit)
+    except enginesource.SourceError as e:
+        raise OpError(str(e)) from None
     factory = checkout / "home" / "bin" / "factory"
     if not os.access(factory, os.X_OK):
         raise OpError(f"{factory} is missing or not executable")
@@ -811,9 +901,9 @@ def _start_deploy(settings: EngineSettings, who: Who) -> DeployRun:
         raise OpError("a deploy started this very second; reload the engine page to see it") from None
     log = folder / f"{deploy_id}.log"
     with os.fdopen(fd, "w") as out:
-        out.write(f"factory desk: deploying {plan.source} at {plan.head} (branch {plan.branch or 'detached'}) over "
+        out.write(f"factory desk: deploying {plan.source} at {commit} (branch {plan.branch or 'detached'}) over "
                   f"build {plan.build or 'none'} from commit {plan.commit or 'unknown'}\n")
-    meta: dict[str, Any] = {"source": plan.source, "head": plan.head, "branch": plan.branch, "build": plan.build,
+    meta: dict[str, Any] = {"source": plan.source, "head": commit, "branch": plan.branch, "build": plan.build,
                             "commit": plan.commit, "started": time.time()}
     install.write_atomic(folder / f"{deploy_id}.json", json.dumps(meta) + "\n", mode=0o600)
     argv = ["sh", "-c", DEPLOY_SCRIPT, "factory-deploy", str(factory)]
@@ -824,7 +914,7 @@ def _start_deploy(settings: EngineSettings, who: Who) -> DeployRun:
             out.write(f"\n{EXIT_MARK}127\n")  # it never ran: the page says failed, not running
         raise OpError(f"the upgrade could not be started: {e}") from None
     install.write_atomic(folder / f"{deploy_id}.json", json.dumps(meta) + "\n", mode=0o600)
-    log_action(settings, who, "deploy", plan.source, plan.commit, plan.head)
+    log_action(settings, who, "deploy", plan.source, plan.commit, commit)
     return DeployRun(deploy_id, "", "running", None, meta)
 
 

@@ -37,7 +37,7 @@ class EngineInstallTest(unittest.TestCase):
             "CONFIG_DIR": self.tmp / "config", "SHARE": self.tmp / "share", "BUILDS": self.tmp / "share" / "builds",
             "CURRENT": self.tmp / "share" / "current", "ENV_FILE": self.tmp / "config" / "engine.env",
             "SETTINGS": self.tmp / "config" / "engine.toml", "DEPLOY_LOCK": self.tmp / "share" / "deploy.lock",
-            "SOURCE": self.tmp / "share" / "source", "AUTO_DEPLOY": self.tmp / "share" / "auto-deploy", "DESK_TOKEN": self.tmp / "config" / "desk.token",
+            "SOURCE": self.tmp / "share" / "source", "AUTO_DEPLOY": self.tmp / "share" / "auto-deploy", "DEPLOY_SOURCE": self.tmp / "share" / "deploy-source.toml", "DEPLOY_CLONE": self.tmp / "share" / "deploy-clone", "DESK_TOKEN": self.tmp / "config" / "desk.token",
         }
         real_run = engine._run
 
@@ -670,6 +670,46 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(engine.set_auto_deploy(False), (True, False))
         self.assertFalse(engine.auto_deploy_on())
         self.assertFalse(engine.SETTINGS.exists())  # engine.toml never learned a key an older build would refuse
+
+    def test_the_build_id_of_a_commit_is_what_deploying_it_would_make(self):
+        repo = self.checkout()
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        before = engine.commit_build_id(repo, head)
+        self.assertEqual(before, engine.snapshot(repo)[0])  # the same answer without making a build
+        (repo / "docs" / "d.md").write_text("only docs changed\n")
+        git("commit", "-qam", "docs", cwd=repo)
+        docs = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(engine.commit_build_id(repo, docs), before)  # a merge that changes no worker file: same build
+        (repo / "engine" / "engine" / "a.py").write_text("x = 2\n")
+        git("commit", "-qam", "code", cwd=repo)
+        self.assertNotEqual(engine.commit_build_id(repo, "HEAD"), before)
+        self.assertEqual(list(engine.BUILDS.glob("staging-*")), [])  # asking leaves nothing behind
+
+    def test_the_deploy_source_is_one_file_beside_the_builds_and_defaults_to_a_clone_of_origin(self):
+        self.assertEqual(engine.deploy_source_config().source, "origin")
+        before, after = engine.set_deploy_source({"ci": "none"})
+        self.assertEqual((before.ci, after.ci), ("gate", "none"))
+        self.assertEqual(engine.DEPLOY_SOURCE.read_text(), 'ci = "none"\n')
+        self.assertFalse(engine.SETTINGS.exists())  # engine.toml never learned a key an older build would refuse
+        with self.assertRaises(engine.enginesource.SourceError):
+            engine.set_deploy_source({"from": "ftp"})
+        self.assertEqual(engine.DEPLOY_SOURCE.read_text(), 'ci = "none"\n')  # a refused change writes nothing
+        engine.set_deploy_source({"ci": "gate"})
+        self.assertFalse(engine.DEPLOY_SOURCE.exists())
+
+    def test_the_default_source_clones_the_origin_of_the_checkout_the_engine_came_from(self):
+        repo = self.checkout()
+        remote = self.tmp / "remote.git"
+        git("init", "-q", "--bare", str(remote), cwd=self.tmp)
+        git("remote", "add", "origin", str(remote), cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        engine.record_source(repo)
+        source = engine.deploy_source()
+        self.assertEqual((source.url, source.root), (str(remote), engine.DEPLOY_CLONE))
+        source.refresh()
+        self.assertEqual(source.head(), subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                                                      text=True).stdout.strip())
+        self.assertIsInstance(engine.deploy_source(engine.enginesource.Config(source="checkout")), engine.enginesource.Checkout)
 
     def test_only_merged_default_branch_code_is_deployed_unasked(self):
         repo = self.checkout()
