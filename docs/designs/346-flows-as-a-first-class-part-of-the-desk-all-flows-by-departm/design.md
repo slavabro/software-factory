@@ -51,19 +51,19 @@ factory library (plugins/factory/sdlc/{flows,processes})   one definition, on ev
 a project's own flow (any other id) belongs to that one project
 ```
 
-| Decision | Choice | Rationale |
-|----------|--------|-----------|
-| Where a shared flow lives | The factory's library; a project holds a one-line reference | One definition, no copy to drift; sessions, CI and the engine already resolve `extends: factory:<id>` with no new store. A store on the engine machine would be invisible to them (D-14) |
-| What can be attached | Library flows only | A project's own flow runs that repo's skills and blocks, which another repo lacks. Sharing one means adding it to the library by PR (as D-12 for skills) |
-| Attach and detach | Catalog actions `flow.attach` / `flow.detach`, project target, one light flow `flow-apply`, no `needs` | Every change is a flow run (CLAUDE.md rule 9); CLI (`factory engine act`), API and Desk get both with no code of their own. No outside system decides whether a project can take a flow, so there is no port to check: the choice lists say what is allowed |
-| One project per run | Attaching to three projects is three runs, three PRs | A run and a PR belong to one repo |
-| Which flows an action offers | Choice lists `attachable_flows`, `detachable_flows` | `actions.plan` already refuses a value outside a choice list, so preview and start share the rule |
-| Run twice | Branch `factory/flows/<verb>/<id>/<run id>`; an existing PR for it is returned | `workflows.idempotent-activities`: keyed by the run, not a timestamp |
-| "Sent, not merged" | Open PRs whose branch `flowlib.pending` recognises, read from GitHub | The page says a PR is open and never shows the change as done; no new store. `flowlib` owns the branch format both ways (`branch`, `pending`) |
-| Where the catalogue is read | `ops.flows_view`, per repo through `flow.at_ref` (cached per commit), not inside `schedules.read_committed` | That read feeds reconcile: a fault in a read only one page uses must never freeze a project's schedules, and reconcile must not pay for bindings it doesn't use |
-| Department | The flow's declared `department`; none, or an id the org doesn't have, reads "No department". A project's own flow sets it on its flow page (draft, then PR); a library flow's is the library's (`flowlib.department`), changed by PR to the factory, and a project's patch or copy can't move it | The by-department view follows what the flow says, never a guess from bindings; one department per flow, so the card, the Flows page and the flow's page always agree |
-| What Detach is called | By what the project loses (`flowlib.detach_words`): an attached library flow "Detach…"; a changed or copied action flow "Drop changes…" (back to the library's); a project's own flow "Delete…" (gone from that project) | The one action does three different things; the button and the confirm page's choice say which |
-| Turning a flow off | Not added; schedules pause as today, detach removes | The ask's "managed" is met by see, create, edit, attach, detach, pause |
+| Decision | Choice |
+|----------|--------|
+| Where a shared flow lives | The factory's library; a project holds a one-line reference |
+| What can be attached | Library flows only |
+| Attach and detach | Catalog actions `flow.attach` / `flow.detach`, project target, one light flow `flow-apply`, no `needs` |
+| One project per run | Attaching to three projects is three runs, three PRs |
+| Which flows an action offers | Choice lists `attachable_flows`, `detachable_flows` |
+| Run twice | Branch `factory/flows/<verb>/<id>/<run id>`; an existing PR for it is returned |
+| "Sent, not merged" | Open PRs whose branch `flowlib.pending` recognises, read from GitHub |
+| Where the catalogue is read | `ops.flows_view`, per repo through `flow.at_ref` (cached per commit), not inside `schedules.read_committed` |
+| Department | The flow's declared `department`; none, or an id the org doesn't have, reads "No department". A project's own flow sets it on its flow page (draft, then PR); a library flow's is the library's (`flowlib.department`), changed by PR to the factory, and a project's patch or copy can't move it |
+| What Detach is called | By what the project loses (`flowlib.detach_words`): an attached library flow "Detach…"; a changed or copied action flow "Drop changes…" (back to the library's); a project's own flow "Delete…" (gone from that project) |
+| Turning a flow off | Not added; schedules pause as today, detach removes |
 
 ### Data flow
 
@@ -189,7 +189,7 @@ def detach_problem(project: sdlc.Project, bound: bindings_mod.Bindings, flow_id:
     if flow_id in project.factory_flows:
         return EVERYWHERE
     if flow_id in sdlc.action_flows():
-        return ""  # the factory's takes its place, so nothing that names it breaks
+        return ""
     dependents = sorted(pid for pid, base in project.patched.items()
                         if base == flow_id and pid not in project.factory_flows)
     if dependents:
@@ -322,7 +322,7 @@ def attach_change(flow_id: str) -> Callable[[Path], tuple[list[str], str, str]]:
         path.write_text(json.dumps({"extends": f"factory:{flow_id}"}, indent=2) + "\n")
         after = sdlc.load(cfg)
         problems = [p for p in after.report.errors if p not in before.report.errors]
-        if flow_id in after.processes:  # a need the project has not set is said at preview, and refused at a run's start
+        if flow_id in after.processes:
             problems += [p for p in sdlc.validate_process(after, flow_id, after.processes[flow_id])
                          if sdlc.NEEDS_UNSET not in p]
         if problems:
@@ -474,7 +474,7 @@ def publish_once(cfg: Config, branch: str, change: Any, *, gh: str = "gh") -> di
 PROCESS_SETTINGS = ("limits.budget_usd", "limits.budget_minutes", "runs_in", "department")  # and schedule.<trigger index>
 
 
-# in preview, after `proc = ...` is found (pid is known here, not in _set; `ops` is read twice, so listed first):
+# in preview, after `proc = ...` is found:
     ops = list(ops)
     if pid in sdlc.starters() and any(isinstance(op, Change) and not op.step and op.key == "department" for op in ops):
         raise FlowError("a library flow's department is the library's: change it by a PR to the factory")
@@ -661,7 +661,7 @@ def flows_view(settings: EngineSettings) -> FlowsView:
             unreadable.append(f"{factory_identity.label(repo.project) if repo.project else Path(entry).name}: "
                               f"{repo.problem.what}")
             continue
-        try:  # its own read, apart from reconcile's: a fault here leaves the repo out of this page only
+        try:
             with factory_flow.at_ref(repo.root, repo.ref) as project:
                 found[repo.project] = factory_flowlib.read(project)
         except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
@@ -952,7 +952,7 @@ def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
 # engine/engine/desk/server.py  (in Desk.after, first lines of `if action == "act":`)
             p = result.plan
             if p.action.startswith("flow."):
-                self.github.forget(ops.repo_root(settings, p.project))  # the PR shows on the page it goes back to
+                self.github.forget(ops.repo_root(settings, p.project))
 ```
 
 ## Constraints & Verification
