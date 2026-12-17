@@ -1592,7 +1592,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                f"is plan usage, not a bill{'; billed is charged per call' if billed else ''}. A session counts for a "
                "step from the moment its skill starts; a run through <code>/factory:run</code> or the engine records "
                f"each step exactly. {usd(outside['cost']['plan'] + outside['cost']['billed'])} went to turns outside any "
-               "step (before a step's skill started, or after /clear).</p><p>Read from "
+               "step (before a step's skill started, after /clear, or in a step the flow has since dropped).</p><p>Read from "
                f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(project_label(view.project_id))}; it applies once "
                "you merge it.</p>")
     meta = (f'<div class="meta">{trigger_words(view)} · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}'
