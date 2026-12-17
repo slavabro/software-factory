@@ -27,7 +27,7 @@ from engine.desk.act_pages import input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
-from engine.factory import bindings as factory_bindings
+from engine.factory import bindings as factory_bindings, ui
 from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
 from engine.factory import targets as factory_targets
@@ -509,14 +509,11 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
     kicker = (f'{e(key_text(t.key))} · {mark(key, word)}'
               + (f' · {link(t.url, "Open in the tracker", external=True)}' if t.url else ""))
     width = "Narrow" if expanded else "Expand"
-    return (f'<aside class="drawer is-open{" wide" if expanded else ""}" id="task" aria-label="{e(t.title)}">'
-            f'<a class="scrim" href="{e(close)}" tabindex="-1" aria-hidden="true"></a>'
-            f'<div class="drawer-panel panel" role="dialog" aria-labelledby="task-title">'
-            f'<header class="drawer-head"><span class="kicker">{kicker}</span>'
-            f'<span class="drawer-tools"><a class="widen" href="{e(widen)}" aria-label="{width} the details">'
-            f'{"⇥" if expanded else "⇤"}<span class="sr"> {width}</span></a>'
-            f'<a class="close" href="{e(close)}" aria-label="Close" data-close>×</a></span>'
-            f'<h2 id="task-title">{e(t.title)}</h2></header>{body}</div></aside>')
+    tools = (f'<span class="drawer-tools"><a class="widen" href="{e(widen)}" aria-label="{width} the details">'
+             f'{"⇥" if expanded else "⇤"}<span class="sr"> {width}</span></a>'
+             f'<a class="close" href="{e(close)}" aria-label="Close" data-close>×</a></span>')
+    return str(ui.panel("task", kicker, t.title, body, close=close, opened=True, tools=tools,
+                        cls="wide" if expanded else ""))
 
 
 def done_notice(args: Mapping[str, str], project_id: str) -> str:
@@ -1088,9 +1085,6 @@ details.runmenu>ul a:hover,details.runmenu>ul a:focus-visible{background:var(--t
 p.sorts a{color:var(--ink)}
 p.sorts a[aria-current]{font-weight:600;color:var(--fg)}
 table.plan td a{font-variant-numeric:tabular-nums}
-.drawer.is-open{visibility:visible;pointer-events:auto}
-.drawer.is-open .scrim{opacity:1}
-.drawer.is-open .drawer-panel{transform:none}
 .drawer.wide .drawer-panel{width:min(1080px,100vw)}
 .drawer-tools{grid-column:2;grid-row:1/3;display:flex;align-items:flex-start;gap:2px}
 .drawer-tools a{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;
@@ -1141,17 +1135,12 @@ form.bfilters input[type=search]{min-width:0;flex:1 1 100%;max-width:none}
 
 SCRIPT = r"""(() => {
 document.documentElement.classList.add("js");
-// filters apply as they change; `/` searches; b, l, p switch the view; Esc closes a task's details
+// filters apply as they change; `/` searches; b, l, p switch the view
 document.querySelectorAll("form[data-autosubmit]").forEach((f) => {
   f.addEventListener("change", (ev) => { if (ev.target.type !== "search") f.requestSubmit(); });
 });
 document.addEventListener("keydown", (ev) => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
-  if (ev.key === "Escape") {
-    const close = document.querySelector(".drawer.is-open [data-close]");
-    if (close) { ev.preventDefault(); location.href = close.href; }
-    return;
-  }
   if (typing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === "/") {
     const s = document.querySelector("[data-search-key]");
@@ -1161,7 +1150,6 @@ document.addEventListener("keydown", (ev) => {
   const view = document.querySelector(`nav.views a[data-key="${ev.key}"]`);
   if (view) { ev.preventDefault(); location.href = view.href; }
 });
-document.querySelector(".drawer.is-open [data-close]")?.focus({preventScroll: true});
 // a folded lane stays folded in the link (the URL's `fold`)
 document.querySelectorAll("details.lane").forEach((lane) => {
   lane.addEventListener("toggle", () => {

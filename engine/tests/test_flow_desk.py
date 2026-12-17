@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 
 from engine import ops, schedules
 from engine import settings as settings_mod
-from engine.desk import overview, pages
+from engine.desk import inbox_pages, overview, pages
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
@@ -156,7 +156,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertLess(blocks.index('href="#step-design"'), blocks.index('href="#step-approve"'))
         self.assertLess(blocks.index('href="#step-approve"'), blocks.index('href="#step-build"'))
         self.assertEqual(html.count('<aside class="drawer" id="step-'), 3)  # each opens its panel from the right
-        self.assertIn('<a class="close" href="#" aria-label="Close">×</a><h2 id="step-build-title">Build</h2>', html)
+        self.assertIn('<a class="close" href="#" aria-label="Close" data-close>×</a><h2 id="step-build-title">Build</h2>', html)
         self.assertIn('Tools it would have in the engine', html)  # access, per agent step
         self.assertIn("F-72", html)
         self.assertIn('<details class="info">', html)  # the explanations, behind an ⓘ
@@ -318,39 +318,75 @@ class FlowSettingsTest(unittest.TestCase):
 
 
 class InboxRenderTest(unittest.TestCase):
-    def test_waiting_for_you_is_first_with_one_click_answers(self):
-        settings = settings_mod.EngineSettings(time_zone="UTC")
-        item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "target": "task", "subject": "T-7", "who": "desk",
-                "step": "approve", "step_name": "Approve the design", "shows": "the design and its review",
-                "outcomes": ["approved", "changes", "rejected", "timeout"], "exits": {}, "executor": "engine",
-                "since": "2026-11-29T10:00:00+00:00"}
-        html = pages.inbox_html([item, dict(item, run="demo-2", executor="session")], settings, form="tok")
-        self.assertIn('<a href="/inbox">Waiting for you</a> <span class="count">2</span>', html)
-        self.assertIn("<strong>Approve the design</strong>", html)
-        self.assertEqual(html.count('action="/act/answer"'), 3)  # approve, changes, reject: the engine run only
-        self.assertIn("answer it there", html)
-        self.assertIn('name="outcome" value="changes"', html)
-        self.assertEqual(pages.inbox_html([], settings), "")  # nothing waits: the overview's finding says so
-        glanced = pages.inbox_html([dict(item, glance=[{"name": "Summary", "text": "Adds CSV export <b>"}])], settings, "tok")
-        made = dict(item, outputs={"kept": [{"name": "design.md", "from": "design", "seq": 3}],
-                                   "documents": [{"path": "docs/x/design.md", "title": "The export design",
-                                                  "kind": "text"}], "other": 2})
-        shown = pages.inbox_html([made], settings, "tok")
-        self.assertIn('<a href="/kept?run=demo-1&amp;seq=3&amp;name=design.md">design.md</a>', shown)
-        self.assertIn('<a href="/changed?run=demo-1&amp;path=docs%2Fx%2Fdesign.md">The export design</a>', shown)
-        self.assertNotIn("<code>docs/x", shown)  # a title that opens, never a bare path
-        self.assertIn("2 other files changed", shown)
-        self.assertIn("<strong>Summary:</strong> Adds CSV export &lt;b&gt;", glanced)  # what is asked, in the row
-        self.assertIn("Nothing waits for you.", overview.finding(overview.Reads(pages.Live(None, "down")), settings, []))
+    settings = settings_mod.EngineSettings(time_zone="UTC")
+    item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "target": "task",
+            "subject": "7", "who": "desk", "step": "approve", "step_name": "Approve the design",
+            "shows": "the design and its review", "outcomes": ["approved", "changes", "rejected", "timeout"],
+            "exits": {}, "executor": "engine", "since": "2026-11-29T10:00:00+00:00", "title": "CSV export <b>",
+            "case": {"headline": "Adds a CSV export button", "words": "Nothing is built yet.", "question": "Build it?",
+                     "why": "It changes a page.", "unknown": ["How big a file gets"],
+                     "options": [{"label": "Approve as written", "effect": "Build starts", "reversible": "yes",
+                                  "recommended": True}]}}
+    detail = {"outputs": {"kept": [{"name": "context.json", "from": "report", "seq": 3}],
+                          "documents": [{"path": "docs/x/design.md", "title": "The export design", "kind": "text"}],
+                          "other": 2},
+              "views": [{"name": "Risks", "applies": True, "text": "- a <script> risk"}]}
+
+    def page(self, items, open_="", chosen=None, form="tok"):
+        return inbox_pages.inbox_page(self.settings, items, [], form, "", chosen or {}, open_, self.detail)
+
+    def test_a_row_says_what_is_decided_and_opens_it_and_holds_no_buttons(self):
+        html = self.page([self.item, dict(self.item, run="demo-2", executor="session")])
+        self.assertIn('<span class="count">2</span>', html)
+        self.assertIn('href="/inbox?open=demo-1.approve"', html)
+        self.assertIn('<span class="q-title">CSV export &lt;b&gt;</span>', html)
+        self.assertIn("Adds a CSV export button", html)
+        self.assertIn("answered in a developer’s session", html)
+        self.assertNotIn('action="/act/answer"', html)  # nothing is answered unread
+        self.assertNotIn("context.json", html)
+        self.assertIn('<a href="/inbox">Waiting for you</a>', inbox_pages.inbox_html([self.item]))  # elsewhere
+        self.assertEqual(inbox_pages.inbox_html([]), "")  # nothing waits: the overview's finding says so
+        self.assertIn("Nothing waits for you.", overview.finding(overview.Reads(pages.Live(None, "down")),
+                                                                 self.settings, []))
         self.assertIn("by hand", pages.trigger_words(view()))
-        trusted = dict(item, asks="until-trusted", streak=10, trust_after=10)
-        html = pages.inbox_html([trusted], settings, form="tok")
+
+    def test_the_open_decision_leads_with_the_case_and_folds_the_machines_files(self):
+        html = self.page([self.item, dict(self.item, run="demo-2")], "demo-1.approve")
+        panel = html[html.index('<aside class="drawer is-open" id="decision"'):]
+        order = ["Adds a CSV export button", "Build it?", "Approve as written", "The export design",
+                 "Not known yet", "Risks", "Files the steps kept", "context.json", 'class="panel-foot"']
+        self.assertEqual(sorted(order, key=panel.index), order)
+        self.assertIn("★ Recommended", panel)
+        self.assertIn("a &lt;script&gt; risk", panel)
+        self.assertIn('<a href="/changed?run=demo-1&amp;path=docs%2Fx%2Fdesign.md">The export design</a>', panel)
+        self.assertEqual(panel.count('action="/act/answer"'), 3)  # approve, changes, reject
+        self.assertIn('<textarea required ', panel)
+        self.assertIn("<summary>Reject…</summary>", panel)  # a second press
+        self.assertIn('name="then" value="demo-2.approve"', panel)  # the next one opens after the answer
+        self.assertIn('rel="next" href="/inbox?open=demo-2.approve"', panel)
+        self.assertNotIn('action="/act/answer"', self.page([dict(self.item, executor="session")], "demo-1.approve"))
+
+    def test_a_long_queue_can_be_narrowed_and_searched(self):
+        items = [dict(self.item, run=f"demo-{n}", step_name="Approve the merge" if n % 3 == 0 else "Approve the design")
+                 for n in range(30)]
+        html = self.page(items)
+        self.assertIn('data-filter=".queue li"', html)
+        self.assertIn('href="/inbox?step_name=Approve+the+merge">Approve the merge <span class="note">10</span>', html)
+        self.assertNotIn('aria-label="Project"', html)  # one project: nothing to choose
+        narrow = self.page(items, chosen={"step_name": "Approve the merge"})
+        self.assertEqual(narrow.count('class="queue-row"'), 10)
+        self.assertIn('href="/inbox?step_name=Approve+the+merge&amp;open=demo-0.approve"', narrow)
+        self.assertEqual(self.page(items[:1], chosen={"step_name": "Gone"}).count('class="queue-row"'), 1)
+
+    def test_a_step_that_can_be_trusted_says_so_in_its_panel(self):
+        trusted = dict(self.item, asks="until-trusted", streak=10, trust_after=10)
+        html = self.page([trusted], "demo-1.approve")
         self.assertIn("Approved as is 10 times in a row: it can stop asking", html)
         self.assertIn('name="f.trusted_since"', html)
-        self.assertIn("offers to stop asking after 10", pages.inbox_html([dict(trusted, streak=3)], settings, "tok"))
+        self.assertIn("offers to stop asking after 10", self.page([dict(trusted, streak=3)], "demo-1.approve"))
         lost = {"at": "2026-12-01T09:00:00+00:00", "reason": "run r-9 ended failed after this step approved itself",
                 "run": "r-9"}
-        again = pages.inbox_html([dict(trusted, streak=0, trust_lost=lost)], settings, "tok")
+        again = self.page([dict(trusted, streak=0, trust_lost=lost)], "demo-1.approve")
         self.assertIn("Asks again since 2026-12-01: run r-9 ended failed after this step approved itself.", again)
 
     def test_a_decision_with_a_form_is_approved_on_its_page_with_its_boxes(self):
@@ -358,7 +394,7 @@ class InboxRenderTest(unittest.TestCase):
         item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "target": "task", "subject": "T-7", "who": "desk",
                 "step": "approve", "step_name": "Approve", "outcomes": ["approved", "changes", "rejected"],
                 "executor": "engine", "since": "2026-11-29T10:00:00+00:00", "boxes": ["Tests cover the change"]}
-        html = pages.inbox_html([item], settings, form="tok")
+        html = inbox_pages.inbox_page(settings, [item], [], "tok", open_="demo-1.approve")
         self.assertNotIn('value="approved"', html)  # approved on the decision's page, boxes ticked
         self.assertIn('href="/decide?run=demo-1&amp;step=approve">Review and approve…', html)
         b = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "target": "task", "subject": "T-7", "who": "desk",
@@ -375,7 +411,7 @@ class InboxRenderTest(unittest.TestCase):
              "files": [{"name": "notes.md", "from": "write", "text": "# Notes", "missing": False, "seq": 1}],
              "form": {"template": "pr-review", "sections": [{"title": "Verdict", "answer": "Approve."}],
                       "boxes": ["Tests cover the change"]}}
-        page = pages.decide_page(settings, b, "tok", waiting=True)
+        page = inbox_pages.decide_page(settings, b, "tok", waiting=True)
         self.assertIn("Adds &lt;b&gt;export&lt;/b&gt;.", page)  # an agent's words are text, never markup
         self.assertIn("Nothing to show for: Cost.", page)  # said once, not a heading each
         self.assertNotIn("Doesn’t apply to this run.", page)
@@ -383,9 +419,9 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn('href="/kept?run=demo-1&amp;seq=1&amp;name=m.html"', page)
         self.assertIn('<input type="checkbox" name="box-0"> Tests cover the change', page)
         self.assertIn('name="outcome" value="approved"', page)
-        self.assertIn("This run is in a developer’s session", pages.decide_page(settings, dict(b, executor="session"),
+        self.assertIn("This run is in a developer’s session", inbox_pages.decide_page(settings, dict(b, executor="session"),
                                                                               "tok", waiting=True))
-        self.assertIn("no longer waiting", pages.decide_page(settings, b, "tok", waiting=False))
+        self.assertIn("no longer waiting", inbox_pages.decide_page(settings, b, "tok", waiting=False))
 
     def test_what_a_decision_shows_is_picked_in_its_panel(self):
         v = view()
@@ -630,7 +666,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         runlog.end(run.id, "ok")
         status, _, body = self.get("/kept?" + urlencode({"run": run.id, "seq": 1, "name": "plan.md"}))
         self.assertEqual(status, 200, body)
-        self.assertIn("# Plan &lt;b&gt;bold&lt;/b&gt;", body)  # text shows as text, escaped
+        self.assertIn("<h4>Plan &lt;b&gt;bold&lt;/b&gt;</h4>", body)  # a document reads as one, escaped
         status, headers, body = self.get("/kept?" + urlencode({"run": run.id, "seq": 1, "name": "mockup.html"}))
         self.assertEqual(status, 200)
         self.assertTrue(headers["content-security-policy"].startswith("sandbox"), headers)

@@ -21,7 +21,8 @@ from urllib.parse import urlencode
 from engine import ops, readings, schedules
 from engine.factory import targets as factory_targets
 from engine.desk import pages
-from engine.desk.pages import (Col, actions, anchor, as_of, ci_mark, confirm_button, e, empty, flow_url, inbox_html,
+from engine.desk.inbox_pages import inbox_html
+from engine.desk.pages import (Col, actions, anchor, as_of, ci_mark, confirm_button, e, empty, flow_url,
                                info, layout, lede, link, live_region, mark, part, plural, post_form, prs_html, shown,
                                table, usd, when)
 from engine.desk.repos import RepoGitHub
@@ -634,7 +635,7 @@ def waiting_part(r: Reads, settings: EngineSettings, form: str) -> str:
         return ""
     more = len(r.waiting) - WAITING_SHOWN
     rest = f'<p>{link(pages.INBOX, plural(more, "more decision") + " in the Inbox")}</p>' if more > 0 else ""
-    return inbox_html(r.waiting[:WAITING_SHOWN], settings, form, titles=task_titles(r)) + rest
+    return inbox_html(r.waiting[:WAITING_SHOWN], titles=task_titles(r), total=len(r.waiting)) + rest
 
 
 def needs_html(broken: list[Problem]) -> str:

@@ -444,10 +444,11 @@ class RunCountTest(unittest.TestCase):
                 "since": NOW.isoformat()}
         board = Reading(overview.Tasks({"open": 1}, {"7": "Export the ledger"}), NOW.timestamp())
         html = overview.waiting_part(reads(waiting=[item], backlog={"local/demo": board}), SETTINGS, "f")
-        self.assertIn('· QA · demo · <a href="/backlog?project=local%2Fdemo&amp;task=7">Export the ledger</a>', html)
+        self.assertIn('<span class="q-title">Export the ledger</span>', html)
+        self.assertIn("Approve the design · QA · demo · #7", html)
         self.assertNotIn("local/demo ·", html)
         unread = overview.waiting_part(reads(waiting=[item]), SETTINGS, "f")
-        self.assertIn(">#7</a>", unread)  # the title not read yet: the task as its target names it, still linked
+        self.assertIn("Approve the design: #7", unread)  # the title not read yet: the step and the task's number
 
     def test_a_sections_age_is_taken_at_the_pages_moment_never_from_the_epoch(self):
         html = overview.projects_html(reads(github={"/r/demo": gh("passing")}), SETTINGS)
