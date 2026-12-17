@@ -99,8 +99,8 @@ the Backlog's task panel and the Inbox; the API reads it. Nothing is looked up o
 recorded as steps finish. The starter uses three colours (ink, grey, one blue); a state is a shape, a word and a border weight.
 
 **Not built, in the backlog:** answering a decision and asking for more as flows with a confirm (*Answer a decision and ask for more from
-the report page, as flows*); changing a template from the Desk and the API as a reviewed pull request, on one generic settings-change flow
-(*Change a report template from the Desk or the API*); reports for work that is not a task; one registry of facts shared with the brief;
+the report page, as flows*); changing a template from the Desk and the API as a reviewed pull request, on the generic settings-change flow
+(*Change a report template from the Desk or the API*; the flow exists, `sfactory/settingskinds.py` lists its kinds); reports for work that is not a task; one registry of facts shared with the brief;
 and the decision on an assistant inside the Desk.
 
 ## Open questions
