@@ -376,7 +376,7 @@ def deliver(cfg: Config, report: Path, worktree: Path, env: dict, log_path: Path
         print(f"factory: the run wrote no report ({report})")
         return
     print(f"factory: report {report}")
-    wcfg = config_mod.load(worktree) if (worktree / CONFIG_NAME).is_file() else cfg
+    wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, "")) if (worktree / CONFIG_NAME).is_file() else cfg
     if wcfg.report_with:
         with open(log_path, "a") as log:
             _sh(wcfg.report_with.replace("{file}", shlex.quote(str(report))), cfg.root, env, log, timeout=120)
@@ -412,7 +412,7 @@ def prepare_worktree(
         log.write(f"no {CONFIG_NAME} on origin/{cfg.default_branch}: repo not opted in\n")
         return _NOT_OPTED_IN, None
     try:
-        wcfg = config_mod.load(worktree)
+        wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, ""))
     except config_mod.ConfigError as exc:
         log.write(f"invalid config: {exc}\n")
         return _INVALID_CONFIG, None

@@ -26,12 +26,12 @@ def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
     return steps.run_env(cfg, paths, run_name)
 
 
-def _repo_config(repo: str) -> Any:
+def _repo_config(repo: str, run: str) -> Any:
     root = Path(repo)
     if not (root / ".git").exists():
         raise ApplicationError(f"{repo} is not a git checkout", type="RepoMissing", non_retryable=True)
     try:
-        return config.load_committed(root)  # what is merged, never a stale checkout (D-14)
+        return config.load_committed(root, run)  # what is merged, never a stale checkout (D-14), as the run started
     except config.ConfigError as e:
         raise ApplicationError(str(e), type="ConfigInvalid", non_retryable=True) from None
 
@@ -71,7 +71,7 @@ async def deliver_report(inp: StepInput) -> StepResult:
     """The agent's digest (its report file, else its last message), sent with the repo's `[report] with`."""
 
     def go() -> StepResult:
-        cfg = _repo_config(inp.repo)
+        cfg = _repo_config(inp.repo, Path(inp.paths.worktree).name)
         log, report = Path(inp.paths.log), Path(inp.paths.report)
         runner.collect_report(Path(inp.paths.worktree), log, report)
         if not report.is_file():
@@ -89,7 +89,7 @@ async def remove_worktree(inp: StepInput) -> StepResult:
     missing worktree is success."""
 
     def go() -> StepResult:
-        cfg = _repo_config(inp.repo)
+        cfg = _repo_config(inp.repo, Path(inp.paths.worktree).name)
         stale = process.kill_stale(Path(inp.paths.worktree))
         Path(inp.paths.log).parent.mkdir(parents=True, exist_ok=True)
         with open(inp.paths.log, "a") as log:

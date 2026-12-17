@@ -257,6 +257,14 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         said = ops.resume_preview(self.settings, run.id)
         self.assertEqual(said["after"], "build")
         self.assertIn("runs again", said["then"])
+        broke = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-11", executor="engine")
+        runlog.begin(broke.id, "build", "")
+        runlog.end(broke.id, "failed")
+        runlog.finish(broke.id, "failed")
+        self.assertIn("step `build` runs again", ops.resume_preview(self.settings, broke.id)["then"])
+        with mock.patch.object(factory_flow, "plan", return_value=[{"id": "build", "face": "production"}]):
+            with self.assertRaisesRegex(ops.OpError, "changing production"):  # never a second go at production
+                ops.resume_preview(self.settings, broke.id)
         other = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-10", executor="engine")
         runlog.finish(other.id, "interrupted")  # ended with no step cut short: nothing to go on from
         with self.assertRaisesRegex(ops.OpError, "machine's sleep cut short"):

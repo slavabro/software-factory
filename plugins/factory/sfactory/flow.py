@@ -129,7 +129,7 @@ def session_problems(entries: list[dict[str, Any]]) -> list[str]:
         if e.get("production")]
 
 
-IN_FLOW = "FACTORY_FLOW_RUN"  # set in every flow step's environment (its commands, actions and agent): the run's id
+IN_FLOW = config_mod.FLOW_RUN  # set in every flow step's environment (its commands, actions and agent): the run's id
 
 
 def inside_step() -> str:
@@ -343,7 +343,7 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
     # The run's environment, for a step's command and its before/after actions as for its agent: the repo's own tools
     # (`[worktree] path`, e.g. its virtualenv's bin) come first on PATH.
     try:
-        cfg = config_mod.load(Path(run.root))
+        cfg = config_mod.governing(Path(run.root), run=run.id)
     except (config_mod.ConfigError, ValueError):  # a repo whose config cannot be read keeps the environment it had
         return env
     return runenv.with_tools(cfg, Path(run.root), env)
@@ -1616,7 +1616,7 @@ def _extract(root: Path, commit: str) -> _Tree:
     return _Tree(folder, cfg0.project)
 
 
-PIN = "refs/factory/flows"  # one ref per open run: the commit its flow was read at when it started
+pinned = config_mod.pinned  # the one reader of a run's pin
 
 
 def pin_run(root: Path, run_id: str, ref: str) -> str:
@@ -1626,24 +1626,16 @@ def pin_run(root: Path, run_id: str, ref: str) -> str:
     if found.returncode:
         raise FlowError(f"{ref} is not a commit in {root}")
     sha = found.stdout.strip()
-    done = subprocess.run(["git", "update-ref", f"{PIN}/{run_id}", sha], cwd=root, capture_output=True, text=True)
+    done = subprocess.run(["git", "update-ref", f"{config_mod.PIN}/{run_id}", sha], cwd=root, capture_output=True, text=True)
     if done.returncode:
         raise FlowError(f"could not pin run {run_id}: {done.stderr.strip()}")
     return sha
 
 
-def pinned(root: Path, run_id: str) -> str:
-    """The commit a run is pinned to; empty when it has none (a run from before pinning, or one already closed)."""
-    if not run_id:
-        return ""
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{PIN}/{run_id}^{{commit}}"], cwd=root, capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else ""
-
-
 def unpin_run(root: Path, run_id: str) -> None:
     """The run has ended: its pin goes (never an error: a pin already gone is the same end)."""
     if run_id:
-        subprocess.run(["git", "update-ref", "-d", f"{PIN}/{run_id}"], cwd=root, capture_output=True, text=True)
+        subprocess.run(["git", "update-ref", "-d", f"{config_mod.PIN}/{run_id}"], cwd=root, capture_output=True, text=True)
 
 
 @contextlib.contextmanager

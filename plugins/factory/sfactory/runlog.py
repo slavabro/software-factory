@@ -480,15 +480,20 @@ def why(run: Run) -> str:
 
 
 def resumable(run: Run) -> bool:
-    """A run that ended with no verdict on the work, so it can go on from where it is: one the engine failed between
-    steps, or one whose last step the machine's sleep cut short (that step runs again)."""
+    """A run that can go on from where it is: one that failed (its last step runs again, or the next one if the engine
+    failed it between steps), or one the machine's sleep cut short. A run a person ended starts anew."""
     last = run.steps[-1] if run.steps else None
     if not run.ended:
         return False
     if run.result == "interrupted":
         return last is not None and last.result == "interrupted"
-    return run.result == "failed" and (last is None or last.cause in (ENGINE, RESUMED)
-                                       or last.result not in ("failed", "interrupted"))
+    return run.result == "failed"
+
+
+def reruns(run: Run) -> str:
+    """The step that runs again when `run` is resumed; "" when it goes on with the next one."""
+    last = run.steps[-1] if run.steps else None
+    return last.step if last and (last.result in ("failed", "interrupted") or last.cause == ENGINE) else ""
 
 
 def reopen(run_id: str) -> Run:
@@ -504,7 +509,7 @@ def reopen(run_id: str) -> Run:
         if other := _busy(con, run.project, run.process, run.target, run.subject):
             raise Busy(other)
         con.execute("UPDATE runs SET ended=NULL, result=NULL, says='' WHERE id=?", (run_id,))
-        if run.result == "interrupted":  # the step the sleep cut short runs again, however often it was cut short
+        if reruns(run):  # it runs again, however often it failed or was cut short: a person says its cause is fixed
             con.execute("UPDATE steps SET cause=? WHERE run=? AND seq=?", (RESUMED, run_id, run.steps[-1].seq))
         con.commit()
     finally:
