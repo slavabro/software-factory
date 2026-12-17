@@ -113,6 +113,10 @@ def pipeline_text(v: view_mod.View, gate: str, now: float) -> str:
             pace = f"  ({'▲ slower than ' if slow else ''}{usual})" if usual else ""
             lines.append(f"  {c.name[:40]:<40} {states:<18} {span(c.took(now)):>11}{pace}"
                          + (f"\n    {c.proves}" if c.proves else ""))
+    for run in v.suites:
+        lines.append(f"suite {run.name}: {run.says}")
+        if run.finding:
+            lines.append(f"  ▲ {run.finding}")
     if v.skipped:
         lines.append(f"not run this time: {', '.join(c.name for c in v.skipped)}")
     if v.plumbing:

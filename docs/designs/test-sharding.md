@@ -120,4 +120,4 @@ A discovery that differs between shards, a shard that did not run, a unit assign
 - [x] reusable workflow written by `factory ci init`; `factory ci check` covers suites
 - [x] the engine suite on it, #337 closed
 - [ ] the root and runtime suites on it
-- [ ] CI pages and the finding
+- [x] CI pages and the finding (`view.SuiteRun`: a pipeline shows each suite's shards, its slowest against the budget and the proof; `factory ci pipeline`, the API summary and the Desk's pipeline page)
