@@ -226,7 +226,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   **A product ahead of the engine** (it merged a setting this build predates, so this build refuses its config and
   delivery cannot read what to ship) is the one case delivery cannot handle alone: the `delivery` feed ships the engine
   to it first (`feedkinds.rescue`): the deploy source's newest commit whose checks all passed (the repo's own CI gate
-  cannot be read by this build), once per commit, never back, never while a deploy runs. "Ahead" is decided against
+  cannot be read by this build), once per commit, never back, never while a deploy runs. A source is **fetched first** whenever any repo cannot be read, and the repos are judged again against it: a source that predates the new setting cannot tell "ahead of the engine" from "wrong", so judging before fetching would never ship the first release that adds a setting (it did not, once). "Ahead" is decided against
   the deploy source's code (`install.newer_reads`: does the code a deploy would build read it?), kept per commit of
   the repo and of the source. A rollout is pinned to the build it started on,
   so the old build is retired by the first upgrade after the rollout ends. A product's `[ci] gate` decides which merges
