@@ -530,14 +530,15 @@ def _json_list(body: str) -> list[Any]:
 def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
     """What a decision leads with: {"headline", "words", "question", "why", "options", "unknown"}. A report step
     since the last decision says it in its own files; else the headline is the first thing the written summary
-    says. Anything not there is left empty, never made up."""
+    says, else the title of the first file under review. Anything not there is left empty, never made up."""
     said = _report_files(run)
     ask = next((a for a in _json_list(said.get("asks", "")) if isinstance(a, dict) and a.get("status") == "open"), {})
     summary = next((v["text"] for v in (brief or {}).get("views", [])
                     if v["id"] == "summary" and v["applies"] and not v.get("pending")), "")
     options = ask.get("options")
+    reviewed = next((title_of(f["name"], f["text"]) for f in (brief or {}).get("files", []) if f.get("text")), "")
     return {
-        "headline": first_sentence(said.get("headline", "")) or first_sentence(summary),
+        "headline": first_sentence(said.get("headline", "")) or first_sentence(summary) or reviewed,
         "words": said.get("words", "").strip(),
         "question": str(ask.get("question", "")),
         "why": str(ask.get("why", "")),

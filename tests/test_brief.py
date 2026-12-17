@@ -117,6 +117,11 @@ class Brief(unittest.TestCase):
         long = "Saving opens the pull request itself, which breaks the rule. " + "word " * 100
         self.assertEqual(brief.first_sentence(long), "Saving opens the pull request itself, which breaks the rule.")
 
+    def test_with_no_report_or_summary_the_case_leads_with_the_file_under_review(self):
+        files = [{"name": "draft.md", "text": "# Show all flows\n\nThe task."}]
+        found = brief.case(self.waiting_run(), {"views": [], "files": files})
+        self.assertEqual(found["headline"], "Show all flows")
+
     def test_deliverables_title_the_documents_and_count_the_other_changes(self):
         rec = {"outputs": [], "files": [{"path": f"src/f{i}.py"} for i in range(10)]}
         kept = [{"name": "design.md", "from": "design", "seq": 2, "path": "p"}]

@@ -1,8 +1,8 @@
 """The Inbox: every decision a flow run waits for, as a list to scan and one panel to decide in.
 
 A row says what is decided, in one sentence, and how long it has waited: nothing to click but the row. The panel leads
-with the finding and the question, then what each answer does, what is not known and what to read; the brief and the
-files the run kept are folded. Answering opens the next decision, so a long queue is worked through in one pass."""
+with the finding and the question, then what each answer does and the files under review in full, what is not known and
+what to read; the rest of the brief and the files the run kept are folded. Answering opens the next decision, so a long queue is worked through in one pass."""
 
 from __future__ import annotations
 
@@ -125,6 +125,18 @@ def case_html(case: dict[str, Any], shows: str) -> str:
     return body
 
 
+def _file_html(run: str, f: dict[str, Any]) -> str:
+    """A file the decision's review names, in full: it is what is being decided about, so it is never a link only."""
+    if f["missing"]:
+        body = '<p class="note">Not kept in this run.</p>'
+    elif f["text"] is not None:
+        body = _brief_text(f["text"])
+    else:
+        body = f'<p>{link(kept_url(run, f["seq"], f["name"]), "Open " + f["name"])}</p>'
+    return (f'<section class="part view"><h3>📄 {e(f["name"])} <span class="note">from {e(f["from"])}</span>'
+            f'</h3>{body}</section>')
+
+
 def _read(item: dict[str, Any], made: dict[str, Any]) -> tuple[str, str]:
     """(what to read before deciding, every other file the run left): the documents and pages of the change and the
     report are read; the files a step kept for the machine are folded."""
@@ -181,6 +193,7 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
         on = subject_html(item["project"], item.get("target", ""), item["subject"], words) + " · "
     body = move + f'<p class="note">{on}waiting {e(since_words(item.get("since")))}</p>'
     body += case_html(case, item.get("shows", ""))
+    body += "".join(_file_html(item["run"], f) for f in detail.get("files", []))
     read, files = _read(item, detail.get("outputs", {}))
     if read:
         body += f'<h3>Read</h3><ul class="plain reading-list">{read}</ul>'
@@ -252,15 +265,7 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         else:
             body = _brief_text(v["text"])
         parts.append(f'<section class="part view"><h3>{e(v["name"])}</h3>{body}</section>')
-    for f in b["files"]:
-        if f["missing"]:
-            body = '<p class="note">Not kept in this run.</p>'
-        elif f["text"] is not None:
-            body = _brief_text(f["text"])
-        else:
-            body = f'<p>{link(kept_url(b["run"], f["seq"], f["name"]), "Open " + f["name"])}</p>'
-        parts.append(f'<section class="part view"><h3>📄 {e(f["name"])} <span class="note">from {e(f["from"])}</span>'
-                     f'</h3>{body}</section>')
+    parts += [_file_html(b["run"], f) for f in b["files"]]
     boxes = ""
     if b["form"]:
         answers = "".join(f'<h3>{e(s["title"])}</h3>' + (_brief_text(s["answer"]) or '<p class="note">Not answered.</p>')
