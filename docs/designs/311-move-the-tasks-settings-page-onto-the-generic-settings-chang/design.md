@@ -139,7 +139,7 @@ Acceptance criteria:
 - [x] Saving on the Tasks page (Desk or API) starts a `settings-change` run, and the PR changes only `tasks.toml`.
 - [x] The CI settings, delivery policy and template override saves do the same, each touching only its own files.
 - [x] No code outside `flow.py` and `settingskinds.py` calls `publish_change`.
-- [ ] `factory verify` passes.
+- [x] `factory verify` passes.
 
 ## Open Questions
 
