@@ -4,10 +4,9 @@
 
 ## Description
 
-The Desk has no view of all flows, a flow's page doesn't read as a flow, and one flow can't use another. This adds a
-**Flows** page that holds dozens of flows, **draws every flow as a flow** (live on a run), and makes **calling a flow a
-step**. A flow is given to projects, or taken from them, in **one dropdown of all projects**; a gear beside a project
-opens that project's settings for the flow in a side panel. Each change is a flow run that opens a PR.
+This adds a **Flows** page for dozens of flows, **draws every flow as a flow** (live on a run), and makes **calling
+a flow a step**. A flow is given to or taken from projects in **one dropdown of all projects**, with a gear per project
+opening its settings in a side panel. Each change is a flow run that opens a PR.
 
 ## Files to Create/Modify
 
@@ -67,7 +66,7 @@ a project's own flow (any other id) belongs to that one project
 | Where a shared flow lives | The factory's library; a project holds a one-line reference |
 | What can be attached | Library flows only |
 | Attach and detach | Catalog actions `flow.attach` / `flow.detach`, project target, one light flow `flow-apply`, no `needs` |
-| The control | One dropdown of all projects (`ui.picker`), ticked = has it. No per-project Attach or Detach buttons |
+| The control | `ui.picker`: one dropdown of all projects, ticked = has it |
 | Applying the ticks | One confirm page lists every change (before, after, what it means), then one button. Desk and API action `flow-projects` starts one `flow.attach` / `flow.detach` run per changed project |
 | Settings per project | A gear beside a project that has something to set for this flow (a needed setting, or its own changes); it opens a side panel (`ui.panel`) on the same page |
 | Saving a setting | Catalog action `flow.configure`: a PR that edits `.factory.toml`. The panel can set what `config.WRITABLE_FACTS` lists, `verify` and `ci.gate` (all that shipped flows need); anything else is shown read only |
@@ -107,16 +106,15 @@ Attach ▸ /confirm (actions.plan) ▸ POST /act/act ▸ FlowWorkflow flow-apply
  Save…           ▸ /confirm (flow.configure) ▸ one flow run ▸ PR editing .factory.toml
 ```
 
-- The dropdown is a `<details>` and a GET form; the gear is a link to the panel's `#id`. No script is needed, and
-  opening or closing a panel reloads nothing, so ticks made so far stay.
+- The dropdown is a `<details>` and a GET form; the gear links to the panel's `#id`. No script, no reload, so ticks
+  stay.
 - A row that can't change is disabled and says why: every project has the flow; it is one project's own; it is
   called, extended or bound in `actions.toml`; its PR is already open.
-- A page read a while ago undoes nothing: each ticked row also sends `was.<project>`, and `flowlib.wanted_changes`
-  moves only what the person changed.
+- Each ticked row also sends `was.<project>`; `flowlib.wanted_changes` moves only what the person changed.
 - A needed setting is one a step's block names in `needs`, called flows included (`sdlc.needed_settings`). It can be
   set before or after attaching.
-- `.factory.toml` holds commands that runs execute. A change to it reaches runs only through a merged PR, and the
-  merge gate never treats it as docs-only.
+- `.factory.toml` holds commands that runs execute: a change reaches runs only through a merged PR, and the merge gate
+  never treats it as docs-only.
 
 ### A flow calls a flow
 
@@ -758,8 +756,6 @@ On the pages:
   `view.calls.get(id, id)`. `flow_view` takes `stages` from `sdlc.stages(sdlc.process_steps(project, process,
   project.processes[process])["steps"])`, and the editor's `_edit_ops` groups from the raw process (a call is one step).
 
-The picker is a design-system component: any page that gives a thing to some of a list uses it.
-
 ```python
 # plugins/factory/sfactory/ui/html.py  (new, after `reveal`; `Mapping` joins the collections.abc import)
 @dataclass(frozen=True)
@@ -889,9 +885,9 @@ def flows_of(project: Any, known: frozenset[str]) -> dict[str, FlowInfo]:
     org's department ids, loaded once by the caller (board.load already loads the org; reports/fill.py loads it)."""
 ```
 
-A run waiting at a called step (`land.approve-merge`) is then in its stage's column and marked as waiting for you,
-and the Backlog's Run ▸ list groups a flow under the same department as `/flows`. The board keeps the block's own
-kind (it tests `"human"`), not `step_face`'s drawn face (`gate`).
+A run waiting at a called step (`land.approve-merge`) is in its stage's column, marked as waiting for you, and the
+Backlog's Run ▸ list groups a flow under the same department as `/flows`. The board keeps the block's own kind
+(`"human"`), not `step_face`'s drawn face (`gate`).
 
 ```python
 # plugins/factory/sfactory/config.py  (beside FACT_SOURCES: the one list of where a setting lives and which a form can write)
@@ -2365,8 +2361,6 @@ Every test is red before its change.
 
 ## Open Questions
 
-- [x] How should attach and detach look? Asked at approval: one dropdown of all projects; a gear beside a project that
-  needs configuring, opening a side panel; a design-system rule. Designed as above.
 - [ ] Should ticking apply at once, with no confirm page? Recommended: keep one confirm page for all the ticks, because
   unticking takes a flow away and each change opens a PR.
 - [ ] Should the dropdown also sit on every card of `/flows`? Recommended: no, only on the flow's page, one click from
@@ -2390,6 +2384,9 @@ Every test is red before its change.
   follow-up task, because it renames step ids that projects' changed copies and trust records name.
 - [ ] Should a flow hand inputs to the flow it calls? Recommended: not now; a called flow uses its own steps' outputs
   and the run's data. It is added when a flow needs it.
+- [ ] The panel of a changed or copied action flow holds "Drop changes…" (a `flow.detach`), a button outside the
+  dropdown that the Constraints name as the only way to attach or detach. Keep it? Recommended: yes, because the
+  project keeps the flow and only loses its changes, and that flow's dropdown rows are all disabled.
 - [ ] `sdlc-init` and `draft-publish` change repos without a flow run (CLAUDE.md rule 9, older than this task).
   Recommended: file a task to move the editor onto a catalog action (`flow.edit`, a one-step flow like `flow-apply`),
   named in D-54 as this change's dependency. This task adds no new setting to that path;
