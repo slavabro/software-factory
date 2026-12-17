@@ -4,8 +4,13 @@
 
 ## What This Does
 
-A new Flows page shows every flow in the system by department, says which projects use each, and lets you attach a
-flow to a project or detach it.
+Flows now look and behave like flows: each is drawn as connected steps, one flow can run another as a step, and a
+Flows page shows all of them, even dozens, and lets you attach a flow to a project or detach it.
+
+- A flow's page is a diagram: start to done, a shape and a word per kind of step, loops back drawn on the left and said
+  in words. A run shows the same picture with where it is now.
+- "Run a flow" is a new kind of step. The called flow's steps run inside the same run, and you can open them in place.
+- The Flows page is cards in departments you can fold, each with the flow's shape and what it calls or is called by.
 
 - A flow from the factory's library can be attached to any number of projects; each holds a one-line reference, so
   there is one definition and no copies to drift.
@@ -23,6 +28,12 @@ flow to a project or detach it.
 
 ## New Files
 
+- `plugins/factory/sfactory/callflow.py`, `plugins/factory/sdlc/blocks/flow.toml`
+  The call step and its rules (no recursion, at most three deep, the decisions and safety rules still apply).
+- `plugins/factory/sfactory/flowgraph.py`
+  Lays out the picture; it draws nothing itself.
+- `tests/test_callflow.py`, `tests/test_flowgraph.py`
+  Contract tests of the two.
 - `plugins/factory/sfactory/flowlib.py`
   Lists flows across projects and holds the attach and detach rules, each flow's department and the words for what
   detaching loses; it reads and never writes.
@@ -37,6 +48,8 @@ flow to a project or detach it.
 
 ## Modified Files
 
+- `plugins/factory/sfactory/sdlc.py`, `ui/html.py`
+  Everything that reads a flow's steps now sees the called ones; the diagram and card components.
 - `plugins/factory/sfactory/flow.py`
   A retried step opens one pull request; department becomes a setting of a project's own flow.
 - `plugins/factory/sfactory/targets.py`, `engine/engine/actions.py`
@@ -50,10 +63,13 @@ flow to a project or detach it.
   Flows in the menu; the shorter project card.
 - `tests/test_design_system.py`, `docs/factory-sdlc.md`, `docs/designs/desk.md`, `docs/BACKLOG.md`
 
-Totals: 7 new, 24 modified
+Totals: 12 new, 26 modified
 
 ## Key Decisions
 
+- Why does a called flow run inside the caller's run, not as its own? It shares the code, branch, budget and your
+  decisions, works in a session and the engine alike, and needs no new engine machinery. The cost: it has no separate
+  entry in Runs.
 - Why can only library flows be attached to several projects? A project's own flow runs that repo's own skills, which
   another repo doesn't have. Copying it would give two definitions that drift apart.
 - Why can't a project change a library flow's department? A flow has one department everywhere, so the card and the
@@ -66,8 +82,11 @@ Totals: 7 new, 24 modified
 - Should a project's own flow be attachable elsewhere? Recommended: no; share it by adding it to the library.
 - Should the Desk create new library flows? Recommended: not now; they land by pull request in the factory.
 - Should there be an on/off switch per flow? Recommended: no; pause its schedule or detach it.
-- This is XL. Recommended split: (1) the Flows page, (2) attach and detach, (3) the project card. The design covers all
-  three; no sub-tasks were filed.
+- This is now bigger than one build step may finish. Recommended split: (1) calling a flow, (2) the diagram and the
+  Flows page, (3) attach and detach. Approving as it is builds all three in one run; no sub-tasks were filed.
+- Should feature-delivery's landing steps become a shared "Land a change" flow? Recommended: a follow-up task; it
+  renames steps that changed copies and trust records point at.
+- Should a flow pass inputs to the flow it calls? Recommended: not until a flow needs it.
 - Two older Desk changes (add a flow, publish a draft) open pull requests without a flow run, and the new department
   setting uses the second. Recommended: a separate task, named in the decision record as this change's dependency.
 - Existing copies of a shipped flow will once say "the factory has moved on". Recommended: accept.
