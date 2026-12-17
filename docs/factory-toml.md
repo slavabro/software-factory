@@ -204,7 +204,20 @@ name = "Tests"
 jobs = ["*Tests"]
 [ci.checks]                   # what a job proves, by name (glob)
 "*Tests" = "every test tier passes"
+
+[ci.suites.engine]            # a check that is a test suite, split across parallel jobs by measured time
+check = "Engine (Temporal workflows)"   # the job (check) it is; its shards are its variants ("… (shard 2)")
+kind = "unittest"             # how units are found and some run: unittest (a unit is a test class) or command
+workdir = "engine"            # where it runs, inside the project
+start = "tests"               # unittest: where discovery starts, and the folder imports are relative to (top = ".")
+setup = ["python3 -m pip install -r requirements.lock"]   # what each shard's job installs first
+budget_seconds = 90           # what one shard may take: the shard count is ceil(measured total / this)
+max_shards = 6                # the ceiling (each shard also pays its setup)
+# kind = "command" instead takes list = "<prints one unit per line>" and run = "<runs the units at {units}>"
 ```
+
+A suite is never listed test by test: its units are found each run, a new one is placed by the same plan in every shard,
+and a run that left any unit out, or ran one twice, fails (docs/designs/test-sharding.md).
 
 What runs unattended, and when, is not here: it is the repo's flows (`.factory/processes/*.json`, with `schedule:` and
 `event:` triggers; [factory-sdlc.md](factory-sdlc.md)).
