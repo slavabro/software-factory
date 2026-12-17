@@ -73,7 +73,7 @@ def task(argv: list[str], repo: Path | None) -> int:
     if "--repo" in argv:  # also accepted after the subcommand
         i = argv.index("--repo")
         repo, argv = Path(argv[i + 1]), argv[:i] + argv[i + 2:]
-    cfg = config_mod.load(_root(repo))
+    cfg = (config_mod.governing if argv[:1] == ["step"] else config_mod.load)(_root(repo))  # a flow step: the run's own
     from .tasks import cli as tasks_cli
 
     if argv[:1] == ["step"] or tasks_cli.uses_tracker(cfg):  # the tracker (docs/designs/backlog.md)
@@ -432,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
-    cfg = config_mod.load(_root(args.repo))
+    cfg = (config_mod.governing if args.cmd == "step" else config_mod.load)(_root(args.repo))
     if args.cmd == "config":
         data = asdict(cfg)
         data["root"] = str(cfg.root)

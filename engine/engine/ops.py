@@ -1779,8 +1779,7 @@ def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
 
 
 def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
-    """What resuming a run would do: one the engine failed between steps, or whose last step the machine's sleep cut
-    short, whose worktree is still there."""
+    """What resuming a run would do: one that failed or that the machine's sleep cut short, whose worktree is there."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
@@ -1788,27 +1787,26 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
         raise OpError("this run is in a developer's session: resume it there")
     if not factory_runlog.resumable(run):
         raise OpError(f"run {run_id} {'is still open' if not run.ended else f'ended {run.result} on its own'}: "
-                      "only a run the engine failed between steps, or one the machine's sleep cut short, resumes")
+                      "only a run that failed, or one the machine's sleep cut short, resumes")
     if not Path(run.root).is_dir():
         raise OpError(f"run {run_id}'s worktree is gone: start a new run")
     if holder := factory_runlog.busy(run.project, run.process, run.target, run.subject):
         raise OpError(f"{holder.process} is running on it ({holder.id}): it finishes first")
     last = run.steps[-1].step if run.steps else ""
-    if run.steps and run.steps[-1].cause == factory_runlog.ENGINE:  # that step runs again: never a production one
+    if again := factory_runlog.reruns(run):  # never a production one
         with flow_acts.merged(FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project,
                                       process=run.process), run.id) as project:
-            if any(e["id"] == last and e.get("production") for e in factory_flow.plan(project, run.process)):
-                raise OpError(f"the engine failed while `{last}` was changing production: look at the Production page, "
+            if any(e["id"] == again and e["face"] == "production" for e in factory_flow.plan(project, run.process)):
+                raise OpError(f"the run failed while `{again}` was changing production: look at the Production page, "
                               "then start a new run")
     return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project",
             "after": last or "its start", "why": factory_runlog.why(run),
-            "then": ("it opens again and the step the machine's sleep cut short runs again; the steps done are not"
-                     if run.result == "interrupted" else
-                     "it opens again and goes on with the next step; the steps done are not run again")}
+            "then": (f"it opens again and step `{again}` runs again" if again else
+                     "it opens again and goes on with the next step") + "; the steps done before are not run again"}
 
 
 async def resume_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
-    """Go on with a run the engine failed (`factory engine flow resume`, the run page's Resume…): a new workflow on
+    """Go on with a failed or interrupted run (`factory engine flow resume`, the run page's Resume…): a new workflow on
     the same run, in the same worktree; logged."""
     said = resume_preview(settings, run_id)
     run = factory_runlog.get(run_id)

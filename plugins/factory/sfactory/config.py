@@ -626,9 +626,40 @@ def default_branch(root: Path) -> str:
     return head.stdout.strip().removeprefix("origin/") if head.returncode == 0 and head.stdout.strip() else "main"
 
 
-def load_committed(root: Path) -> Config:
-    """The config as the default branch has it (origin/<default>, as last fetched): what every unattended run uses."""
-    return load_ref(root, f"origin/{default_branch(root.resolve())}")
+PIN = "refs/factory/flows"  # one ref per open flow run: the commit its flow, settings and skills were read at
+FLOW_RUN = "FACTORY_FLOW_RUN"  # set in every flow step's environment: the run's id
+
+
+def pinned(root: Path, run_id: str) -> str:
+    """The commit a run is pinned to in the repo at `root`; empty when it has none there."""
+    if not run_id or not root.is_dir():
+        return ""
+    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{PIN}/{run_id}^{{commit}}"], cwd=root,
+                           capture_output=True, text=True)
+    return found.stdout.strip() if found.returncode == 0 else ""
+
+
+# A run's work is governed by one commit from its start to its end, whoever reads: the engine, a step's command, an
+# agent. The code that reads is the run's build, so reading the branch as it is now would hand old code new settings.
+# `run` names the run for the engine's own process; a step's processes carry it in FLOW_RUN.
+
+def governing_ref(root: Path, branch: str = "", run: str = "") -> str:
+    """What the repo's rules are read at: the run's pin, else the default branch as last fetched."""
+    return pinned(root, run or os.environ.get(FLOW_RUN, "")) or f"origin/{branch or default_branch(root.resolve())}"
+
+
+def governing(root: Path, project: str | None = None, run: str = "") -> Config:
+    """The settings a flow step works by: the run's pin, else (outside a run) the checkout's own. Never for checking
+    a tree (`factory config`, `os check`, a suite): that reads the files being checked (`load`)."""
+    if sha := pinned(root, run or os.environ.get(FLOW_RUN, "")):
+        return parse(root, text_at(root, sha), Path(f"{sha[:12]}:{CONFIG_NAME}"), project)
+    return load(root, project)
+
+
+def load_committed(root: Path, run: str = "") -> Config:
+    """The config as the default branch has it (origin/<default>, as last fetched): what every unattended run uses.
+    For a run, as it was when the run started (`governing_ref`)."""
+    return load_ref(root, governing_ref(root, run=run))
 
 
 def committed(root: Path, ref: str) -> bool:
@@ -756,11 +787,15 @@ def main_checkout(root: Path) -> Path | None:
     return Path(first) if first and Path(first).resolve() != root.resolve() else None
 
 
-def trusted(root: Path, default_branch: str = "") -> "Config":
+def trusted(root: Path, default_branch: str = "", run: str = "") -> "Config":
     """The project's config as its default branch has it: a pull request, and an agent step working on a branch, cannot change
     the gate it is judged by, the fence it runs in or the reviewers that read it. Which branch is the default is never read from
     the branch's own file: it is given (the engine knows its project's), else the clone's `origin/HEAD`, else the main checkout's
-    (for a run's worktree), else this checkout's own word; a checkout with no such branch on the remote reads its own config."""
+    (for a run's worktree), else this checkout's own word; a checkout with no such branch on the remote reads its own config.
+    For a run, it is the commit the run started at."""
+    if sha := pinned(root, run or os.environ.get(FLOW_RUN, "")):
+        if (text := text_at(root, sha)) is not None:
+            return parse(root, text, root / CONFIG_NAME)
     branch = default_branch or origin_head(root)
     if not branch and (main := main_checkout(root)) is not None and (main / CONFIG_NAME).is_file():
         branch = load(main).default_branch  # a run's worktree: the main checkout's file, which the branch cannot write

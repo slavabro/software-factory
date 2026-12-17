@@ -72,10 +72,10 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     if not worktree.is_dir():
         raise ApplicationError(f"no worktree at {worktree}", type="WorktreeMissing")
 
-    main = _repo_config(inp.repo)
+    main = _repo_config(inp.repo, worktree.name)
     # the fence, the lenses and the replacements are what the default branch says, and which branch that is the project's word
     # (its main checkout), never the branch the agent works on
-    wcfg = await asyncio.to_thread(config.trusted, worktree, main.default_branch)
+    wcfg = await asyncio.to_thread(config.trusted, worktree, main.default_branch, worktree.name)
 
     def resolve() -> tuple[list[str], dict[str, str]] | None:
         cfg = main

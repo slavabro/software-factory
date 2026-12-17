@@ -517,7 +517,7 @@ def parser() -> argparse.ArgumentParser:
     fa.add_argument("--note", default="", help="what to change, for the step that runs again")
     fa.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     fs.add_parser("stop", help="end an open run where it is: its session stops, it ends stopped").add_argument("run")
-    fs.add_parser("resume", help="go on with a run the engine failed between steps").add_argument("run")
+    fs.add_parser("resume", help="go on with a failed or interrupted run: the step that failed runs again").add_argument("run")
     fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")
     fu.add_argument("--repo", required=True)
     fu.add_argument("--process", required=True)
