@@ -50,7 +50,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
-from . import enginesource, hostos, locks
+from . import enginesource, hostos, locks, pin
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/software-factory")).expanduser()
@@ -70,7 +70,7 @@ COMPOSE = "engine/infra/docker-compose.yml"
 LABEL = os.environ.get("FACTORY_ENGINE_LABEL", "com.software-factory.engine")
 DESK = "desk"
 DESK_LABEL = f"{LABEL}.{DESK}"  # the Factory Desk's service: one label, always on the current build
-CODE_VAR = "FACTORY_CODE"  # the factory code a process tree runs (a plugins/factory folder); home/bin/factory obeys it
+CODE_VAR = pin.VAR  # the factory code a process tree runs (pin.py)
 # Passed on to every service when set, so the services find the files where this command put them.
 SERVICE_ENV = {"FACTORY_ENGINE_STATE", "FACTORY_ENGINE_HOME", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_LABEL",
                "FACTORY_ENGINE_PROJECT", "SSH_AUTH_SOCK"}

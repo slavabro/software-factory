@@ -243,6 +243,8 @@ class Config:
     # Appended to the agent command when a step names a model ({model} = the catalog alias, e.g. "sonnet"); [] when
     # the agent client takes no model.
     agent_model_args: list[str] = field(default_factory=lambda: ["--model", "{model}"])
+    # Appended in a run pinned to the engine's build; {plugin} = that build's plugin. It replaces the installed copy.
+    agent_plugin_args: list[str] = field(default_factory=lambda: ["--plugin-dir", "{plugin}"])
     # Appended once per folder outside the worktree the agent is told to use (the run's output folders); {dir} = it.
     agent_isolation: str = "sandbox"  # "sandbox": confine it, allow what is inside; "allowlist": the command list is the fence
     # Appended when isolation is "sandbox" ({settings} = the run's settings file); the client then never waits on a prompt.
@@ -277,7 +279,7 @@ SECTIONS = {
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
-              "model_args", "dir_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
+              "model_args", "dir_args", "plugin_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "merge": {f.name for f in fields(Merge)},
@@ -668,6 +670,7 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_model_args = [str(a) for a in agent.get("model_args", cfg.agent_model_args)]
     cfg.agent_dir_args = [str(a) for a in agent.get("dir_args", cfg.agent_dir_args)]
+    cfg.agent_plugin_args = [str(a) for a in agent.get("plugin_args", [] if "command" in agent else cfg.agent_plugin_args)]
     cfg.agent_isolation = str(agent.get("isolation", "allowlist" if "command" in agent else cfg.agent_isolation))
     cfg.agent_isolation_args = [str(a) for a in agent.get("isolation_args", cfg.agent_isolation_args)]
     cfg.agent_sandbox = _sandbox(agent.get("sandbox", {}), path)

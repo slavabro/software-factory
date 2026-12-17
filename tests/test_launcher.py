@@ -15,7 +15,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory import engine, hostos  # noqa: E402
+from sfactory import config, engine, hostos, runner  # noqa: E402
 
 LAUNCHER = ROOT / "home" / "bin" / "factory"
 # The only files that may say how factory code starts, each with why.
@@ -83,6 +83,14 @@ class Pinned(unittest.TestCase):
                 found.add(name)
         self.assertEqual(found - set(OWN_WAY), set(), "start it through plugins/factory/launch")
         self.assertEqual(set(OWN_WAY) - found, set(), "no longer starts code itself: take it off OWN_WAY")
+
+    def test_a_pinned_trees_agent_loads_the_pinned_plugin(self):
+        cfg = config.Config(root=self.build, project="shop")
+        with mock.patch.dict(os.environ, {"FACTORY_CODE": str(self.build)}):
+            argv = runner.agent_argv(cfg, "go")
+        self.assertEqual(argv[argv.index("--plugin-dir") + 1], str(self.build))
+        with mock.patch.dict(os.environ, {"FACTORY_CODE": ""}):
+            self.assertNotIn("--plugin-dir", runner.agent_argv(cfg, "go"))  # a person's session keeps its own
 
     def test_what_is_started_detached_runs_the_code_it_names(self):
         with mock.patch.object(hostos, "spawn_detached", return_value="started") as spawn:
