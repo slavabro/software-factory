@@ -40,6 +40,7 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
 
 - **A runtime module or a framework binding:** the shape in `docs/designs/modules.md` (framework-free core, ports,
   bindings with their conformance suite); the factory supplies it, the product runs it (D-15).
+- **A setting a face saves:** a kind in `plugins/factory/sfactory/settingskinds.py`, saved by the `settings.change` action (`docs/factory-sdlc.md`, "A settings change is a flow run").
 - **A check:** a `RULES` entry + method in `plugins/factory/skillcheck/checks.py`, a test in `tests/test_skillcheck.py`,
   a row in the rules reference with its source.
 - **A skill for every repo:** `plugins/factory/skills/<name>/SKILL.md` (invoked as `/factory:<name>`).
