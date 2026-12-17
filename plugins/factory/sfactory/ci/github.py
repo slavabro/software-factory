@@ -366,9 +366,37 @@ jobs:
 ACTIONS = {
     "checkout": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
     "python": "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0",
+    "cache": "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
     "upload": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
     "download": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
 }
+
+
+def _start(narrow: bool) -> str:
+    """The first steps of each job of the suite workflow: the checkout (only the factory's own files for the jobs that run
+    nothing of the project: `plan` and `verify`), then Python from a cache keyed on the project's `.python-version`. GitHub's
+    hosted images do not carry the interpreter the factory requires, so without the cache every job downloads it first
+    (measured: 19 to 56 s each, for jobs whose own work is 5 s)."""
+    a = ACTIONS
+    sparse = """
+        with:
+          sparse-checkout: |
+            .factory.toml
+            ${{ inputs.factory }}
+            ${{ inputs.python-version-file }}
+          sparse-checkout-cone-mode: false""" if narrow else ""
+    return f"""\
+      - uses: {a['checkout']}{sparse}
+      - id: pyver
+        run: echo "version=$(tr -d '[:space:]' < "${{{{ inputs.python-version-file }}}}")" >> "$GITHUB_OUTPUT"
+      - uses: {a['cache']}
+        with:
+          path: ${{{{ runner.tool_cache }}}}/Python/${{{{ steps.pyver.outputs.version }}}}.*
+          key: toolcache-python-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.pyver.outputs.version }}}}
+      - uses: {a['python']}
+        with:
+          python-version-file: ${{{{ inputs.python-version-file }}}}
+"""
 
 
 def render_suite() -> str:
@@ -431,11 +459,7 @@ jobs:
       matrix: ${{{{ steps.plan.outputs.matrix }}}}
       timings: ${{{{ steps.plan.outputs.timings }}}}
     steps:
-      - uses: {a['checkout']}
-      - uses: {a['python']}
-        with:
-          python-version-file: ${{{{ inputs.python-version-file }}}}
-      - id: plan
+{_start(True)}      - id: plan
         env:
           GH_TOKEN: ${{{{ github.token }}}}
           SUITE: ${{{{ inputs.suite }}}}
@@ -465,11 +489,7 @@ jobs:
       fail-fast: false
       matrix: ${{{{ fromJSON(needs.plan.outputs.matrix) }}}}
     steps:
-      - uses: {a['checkout']}
-      - uses: {a['python']}
-        with:
-          python-version-file: ${{{{ inputs.python-version-file }}}}
-      - name: Set up
+{_start(False)}      - name: Set up
         env:
           SUITE: ${{{{ inputs.suite }}}}
           FACTORY: ${{{{ inputs.factory }}}}
@@ -500,11 +520,7 @@ jobs:
     if: ${{{{ !cancelled() }}}}
     runs-on: ${{{{ fromJSON(inputs.light) }}}}
     steps:
-      - uses: {a['checkout']}
-      - uses: {a['python']}
-        with:
-          python-version-file: ${{{{ inputs.python-version-file }}}}
-      - uses: {a['download']}
+{_start(True)}      - uses: {a['download']}
         continue-on-error: true  # no shard left a file: the next step says so, which is better than this step's words
         with:
           pattern: shard-${{{{ inputs.suite }}}}-*
