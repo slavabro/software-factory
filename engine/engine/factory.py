@@ -1,8 +1,12 @@
 """The factory's standard-library package (`sfactory`, in plugins/factory) from this engine's checkout: the runner
-and the config reader the activities reuse, so an engine run behaves like one in a session."""
+and the config reader the activities reuse, so an engine run behaves like one in a session.
+
+Loading it pins the process tree to this code (`install.CODE_VAR`): what the engine and the desk start (a step's
+command, an agent's `factory`, a plugin hook) runs this build, not whatever clone PATH finds."""
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -22,6 +26,8 @@ from sfactory.reports import fill as report_fill, layout as report_layout, model
 from sfactory.deploy import health as deploy_health, model as deploy_model, records as deploy_records  # noqa: E402
 from sfactory.deploy import policy as deploy_policy, releases as deploy_releases, write as deploy_write  # noqa: E402
 from sfactory.deploy import inventory as deploy_inventory, settings as deploy_settings  # noqa: E402
+
+os.environ[install.CODE_VAR] = str(PLUGIN)
 
 __all__ = ["agent", "agentresult", "bindings", "board", "targets", "org", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_inventory", "deploy_settings", "deploy_policy", "deploy_releases", "deploy_write", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_fmt", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "closed", "config", "enginedeploy", "enginesource", "enginesource", "cost", "events", "flow", "hostos", "identity", "install", "outputs", "rulesguard", "runenv", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status", "stores",
            "templates", "usage", "report_fill", "report_layout", "report_model", "report_page", "report_text"]

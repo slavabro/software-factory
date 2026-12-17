@@ -1,0 +1,17 @@
+#!/bin/sh
+# The one way factory code starts from a shell: launch MODULE [ARGS...]. The `factory` and `skillcheck` commands, the
+# plugin's hooks and the doctor all come through here (tests/test_launcher.py refuses any other way in).
+#
+# Which code runs: $FACTORY_CODE (a folder holding the factory's packages) when the process tree is pinned to one, as
+# everything the engine starts is, to its own build; else the folder this file is in. PATH order and which clone or
+# plugin copy was found never decide it. $FACTORY_PYTHON names the interpreter (default: python3).
+[ $# -gt 0 ] || { echo "usage: launch MODULE [ARGS...]" >&2; exit 2; }
+MODULE=$1
+shift
+if [ -n "${FACTORY_CODE:-}" ]; then
+  CODE=$FACTORY_CODE
+  [ -d "$CODE/sfactory" ] || { echo "factory: FACTORY_CODE=$CODE holds no factory code" >&2; exit 1; }
+else
+  CODE=$(cd "$(dirname "$0")" && pwd -P)
+fi
+PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}" exec "${FACTORY_PYTHON:-python3}" -m "$MODULE" "$@"

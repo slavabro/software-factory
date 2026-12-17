@@ -5,17 +5,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "PYTHONPATH=\"${CLAUDE_PLUGIN_ROOT}\" python3 -m skillcheck --hook 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/launch\" skillcheck --hook 2>/dev/null || true",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "PYTHONPATH=\"${CLAUDE_PLUGIN_ROOT}\" python3 -m sfactory cost hook 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory cost hook 2>/dev/null || true",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "PYTHONPATH=\"${CLAUDE_PLUGIN_ROOT}\" python3 -m sfactory branches tidy --local >/dev/null 2>&1 || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory branches tidy --local >/dev/null 2>&1 || true",
             "timeout": 5
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$FACTORY_RUN\" ] || exit 0; PYTHONPATH=\"${CLAUDE_PLUGIN_ROOT}\" python3 -m sfactory.guard",
+            "command": "[ -n \"$FACTORY_RUN\" ] || exit 0; sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory.guard",
             "timeout": 10
           }
         ]
