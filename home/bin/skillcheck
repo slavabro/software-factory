@@ -1,5 +1,5 @@
 #!/bin/sh
-# skillcheck from this software-factory clone (no pip install needed; Python 3.15).
+# skillcheck from this software-factory clone (no pip install needed; Python 3.15), started as all factory code is
+# (plugins/factory/launch, which says which code runs).
 SELF=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")
-ROOT=$(cd "$(dirname "$SELF")/../.." && pwd)
-PYTHONPATH="$ROOT/plugins/factory${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m skillcheck "$@"
+exec sh "$(dirname "$SELF")/../../plugins/factory/launch" skillcheck "$@"

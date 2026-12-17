@@ -29,7 +29,7 @@ from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import feeds, actions, api, backlog, ops
 from engine.cli import COMMANDS, parser
-from engine.factory import report_model, report_page
+from engine.factory import report_model, report_page, runlog
 from engine.factory import board as factory_board
 from engine.factory import tasks_form, tasks_port
 from engine.factory import install
@@ -79,7 +79,7 @@ def make_backlog_repo(base: Path) -> Path:
     # a light variant of the main flow with a stage of its own: a flow the factory never heard of
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
         "name": "Triage", "extends": "feature-delivery", "patch": {
-            "skip": ["design", "review", "compact", "build", "docs", "verify", "complete", "gate", "open-pr",
+            "skip": ["design", "review", "build", "docs", "verify", "complete", "gate", "open-pr",
                      "name-in-pr", "report", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
     (repo / ".factory/tasks.toml").write_text(f'''
@@ -294,8 +294,9 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, _, page = self.get(f"/report?project={PROJECT}&subject=task-999")  # no run, no report: said, never worked out
             self.assertEqual(status, 404, page)
             self.assertIn("No report for task-999 yet", page)
-            status, _, page = self.get(f"/inbox")
-            self.assertIn("Open the report", page)
+            [waits] = ops.inbox(self.settings)
+            status, _, page = self.get(f"/inbox?open={waits['run']}.{waits['step']}")
+            self.assertIn("The full report", page)
             status, _, page = self.get("/backlog")  # every project at a glance: its figures, where, the way in
             self.assertEqual(status, 200, page)
             self.assertIn("1 waits for you", page)
@@ -341,20 +342,25 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             waiting = await self.result(first.workflow_id)
             self.assertEqual(waiting["state"], "waiting", waiting)
             self.assertEqual(tasks_store.TaskStore().tasks(PROJECT), [])  # nothing is made before your yes
+            # a change returns once it can be read back: the run is on record the moment it is started
+            self.assertEqual([r.workflow for r in runlog.open_runs()], [first.workflow_id])
             # a second draft may wait beside the first
             second = actions.plan(self.settings, PROJECT, "task.capture", given={"ask": "another"})
             self.assertEqual(second.refused, "")
             [item] = ops.inbox(self.settings)
-            self.assertEqual((item["step"], sorted(k["name"] for k in item["outputs"]["kept"])[1:2]),
+            self.assertEqual((item["step"], sorted(k["name"] for k in ops.inbox_detail(item["run"], item["step"])["outputs"]["kept"])[1:2]),
                              ("approve", ["draft.json"]))
             self.serve(self, self.settings)
             self.sign_in()
             page = self.get(f"/decide?run={waiting['run_id']}&step=approve")[2]
             self.assertIn("Possible duplicates: none found", page)  # the draft, read in full where you answer
             self.assertIn('name="note"', page)
-            self.assertIn('name="note"', self.get("/inbox")[2])
+            [waits] = ops.inbox(self.settings)
+            self.assertIn('name="note"', self.get(f"/inbox?open={waits['run']}.{waits['step']}")[2])
             answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "approve", "changes",
                                              note="make it smaller")
+            [asked] = [x for x in runlog.get(waiting["run_id"]).steps if x.step == "approve"][:1]
+            self.assertEqual(asked.result, "changes")  # recorded already: no reload, no wait by the reader
             self.assertEqual((await self.result(answered))["state"], "waiting")
             done = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "approve", "approved",
                                          ticked=True)

@@ -25,6 +25,8 @@ from .. import config as config_mod
 from .. import status as words
 from ..ui import fmt
 from . import control
+from . import shards as shards_mod
+from . import suites as suites_mod
 from . import view as view_mod
 from .model import Job, Pipeline, Snapshot, State
 from .providers import ProviderError, for_project
@@ -111,6 +113,10 @@ def pipeline_text(v: view_mod.View, gate: str, now: float) -> str:
             pace = f"  ({'▲ slower than ' if slow else ''}{usual})" if usual else ""
             lines.append(f"  {c.name[:40]:<40} {states:<18} {span(c.took(now)):>11}{pace}"
                          + (f"\n    {c.proves}" if c.proves else ""))
+    for run in v.suites:
+        lines.append(f"suite {run.name}: {run.says}")
+        if run.finding:
+            lines.append(f"  ▲ {run.finding}")
     if v.skipped:
         lines.append(f"not run this time: {', '.join(c.name for c in v.skipped)}")
     if v.plumbing:
@@ -133,6 +139,24 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     sub.add_parser("tick")
     sub.add_parser("init")
     sub.add_parser("check")
+    sh = sub.add_parser("shard", help="a test suite split across parallel jobs by measured time (docs/designs/test-sharding.md)")
+    what = sh.add_subparsers(dest="what", required=True)
+    cnt = what.add_parser("count", help="how many shards the next run uses, from the last run's timings")
+    cnt.add_argument("suite")
+    cnt.add_argument("--timings", type=Path, help="the last run's merged timings (none: a cold start)")
+    cnt.add_argument("--matrix", action="store_true", help='print {"shard": [1, …]} for a CI matrix')
+    run = what.add_parser("run", help="run shard K of N: discover, take its share, run it, leave its file")
+    run.add_argument("suite")
+    run.add_argument("shard", type=int)
+    run.add_argument("of", type=int)
+    run.add_argument("--timings", type=Path)
+    run.add_argument("--out", type=Path, default=Path("shard-timings"), help="where its file is left")
+    st_ = what.add_parser("setup", help="print what each shard's job installs first, one command per line")
+    st_.add_argument("suite")
+    ver = what.add_parser("verify", help="prove the shards together ran every unit once; merge their timings")
+    ver.add_argument("suite")
+    ver.add_argument("dir", type=Path, help="where the shards' files are")
+    ver.add_argument("--merge", type=Path, help="write the merged timings here, for the next run")
     for p in sub.choices.values():
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
@@ -159,9 +183,11 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             print("\n".join(control.tick(root, who="cli")) or "nothing to change: CI runs where the order says")
             return 0
         cfg = config_mod.load(root)
+        if args.cmd == "shard":
+            return shard_command(args, cfg)
         provider = for_project(cfg.root, cfg.ci)
         if args.cmd == "init":
-            for path, text in provider.router_files().items():
+            for path, text in {**provider.router_files(), **provider.suite_files()}.items():
                 target = cfg.root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 changed = not target.is_file() or target.read_text() != text
@@ -172,7 +198,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             return 0
         if args.cmd == "check":
             files = provider.ci_files(None)
-            problems = provider.router_problems(files)
+            problems = provider.router_problems(files) + provider.suite_problems(files)
             for p in problems:
                 print(p)
             if problems:
@@ -185,6 +211,47 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         print(f"factory ci: {e}", file=sys.stderr)
         return 1
     return 2
+
+
+def shard_command(args: argparse.Namespace, cfg: config_mod.Config) -> int:
+    """`factory ci shard count | run | verify` for a suite declared in `[ci.suites]`."""
+    suite = cfg.ci.suites.get(args.suite)
+    if suite is None:
+        known = ", ".join(cfg.ci.suites) or "none declared"
+        print(f"factory ci: no suite {args.suite} in [ci.suites] ({known})", file=sys.stderr)
+        return 1
+    if args.what == "setup":
+        print("\n".join(suite.setup))
+        return 0
+    if args.what == "count":
+        timings = suites_mod.read_timings(args.timings)
+        n = shards_mod.shard_count(timings, suite.budget_seconds, suite.max_shards)
+        if not timings:
+            print(f"{suite.name}: no timings yet: a cold start takes the ceiling ({n})", file=sys.stderr)
+        print(json.dumps({"shard": list(range(1, n + 1))}) if args.matrix else n)
+        return 0
+    if args.what == "run":
+        n, k = args.of, args.shard
+        if not 1 <= k <= n:
+            print(f"factory ci: shard {k} of {n}: a shard is 1..{n}", file=sys.stderr)
+            return 2
+        adapter = suites_mod.ADAPTERS[suite.kind]
+        every, mine = suites_mod.plan_for(suite, adapter, cfg.root, suites_mod.read_timings(args.timings), k, n)
+        print(f"{suite.name} shard {k} of {n}: {len(mine)} of {len(every)} units", flush=True)
+        outcome = adapter.run(suite, cfg.root, mine)
+        suites_mod.write_shard(args.out / suites_mod.shard_file(suite.name, k), suite.name, k, n, every, mine, outcome.seconds)
+        return outcome.code
+    problems, merged = suites_mod.verify(sorted(args.dir.glob("timings-*.json")), suite.name)
+    for problem in problems:
+        print(f"{suite.name}: {problem}", file=sys.stderr)
+    if problems:
+        print(f"factory ci: {suite.name}'s shards together are not the suite ({len(problems)} problem(s))", file=sys.stderr)
+        return 1
+    if args.merge:
+        suites_mod.merged_file(args.merge, suite.name, merged)
+    print(f"{suite.name}: every unit ran exactly once ({len(merged)} units, {sum(merged.values()):.0f} s of tests; "
+          f"budget {suite.budget_seconds} s a shard)")
+    return 0
 
 
 def _root(repo: Path | None) -> Path:

@@ -303,6 +303,9 @@ def view_summary(v: view_mod.View, gate: str, now: float) -> dict:
             "verdict": view_mod.verdict(v, gate, now), "took": p.took(), "usual": v.usual, "url": p.url,
             "stages": [{"name": st.name, "gate": st.gate, "state": st.state.value,
                         "checks": [check_summary(c, now) for c in st.checks]} for st in v.stages],
+            "suites": [{"name": r.name, "shards": r.shards, "slowest": r.slowest, "budget": r.budget, "ceiling": r.ceiling,
+                        "proof": r.proof.value if r.proof else None, "says": r.says, "finding": r.finding}
+                       for r in v.suites],
             "skipped": [c.name for c in v.skipped], "plumbing": [j.name for j in v.plumbing]}
 
 

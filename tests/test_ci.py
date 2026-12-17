@@ -176,6 +176,52 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual((d.target, d.moved), ("hosted", True))
 
 
+class SuiteRunTest(unittest.TestCase):
+    """A sharded suite as a run shows it: its shards, the slowest against the budget, and whether the shards were proven whole."""
+
+    CHECK = "Engine (Temporal workflows)"
+
+    def run_of(self, shard_seconds, ceiling=3, verify=State.PASSED, budget=90):
+        suites = {"engine": {"check": self.CHECK, "budget_seconds": budget, "max_shards": ceiling}}
+        cfg = settings(suites=suites)
+        jobs = [job(f"{self.CHECK} / plan", started=NOW - 600, finished=NOW - 570)]
+        jobs += [job(f"{self.CHECK} / shard ({k})", started=NOW - 560, finished=NOW - 560 + sec)
+                 for k, sec in enumerate(shard_seconds, 1)]
+        if verify is not None:
+            jobs.append(job(f"{self.CHECK} / verify", state=verify, started=NOW - 400, finished=NOW - 360))
+        return view.build(pipe(jobs=jobs), cfg, ()).suites
+
+    def test_a_suite_is_its_shards_the_slowest_against_the_budget_and_the_proof(self):
+        [run] = self.run_of([70, 66, 88])
+        self.assertEqual((run.name, run.shards, run.slowest, run.proof, run.over), ("engine", 3, 88.0, State.PASSED, False))
+        self.assertEqual(run.finding, "")
+        self.assertIn("3 shards, slowest 1 min 28 s of a 1 min 30 s budget, every unit ran once", run.says)
+
+    def test_a_finding_only_when_only_a_person_can_help_over_budget_with_every_shard_the_ceiling_allows(self):
+        [over] = self.run_of([200, 80, 70], ceiling=3)
+        self.assertTrue(over.over)
+        self.assertIn("raise max_shards in [ci.suites.engine]", over.finding)
+        [room] = self.run_of([200, 80], ceiling=3)  # over budget, but the next run plans more shards by itself
+        self.assertTrue(room.over)
+        self.assertEqual(room.finding, "")
+        [noise] = self.run_of([100, 90, 80], ceiling=3)  # a tenth over is the machines' noise, not a finding
+        self.assertFalse(noise.over)
+
+    def test_a_shard_set_that_was_not_proven_whole_is_said_so(self):
+        [bad] = self.run_of([60, 60], verify=State.FAILED)
+        self.assertIn("NOT the suite", bad.says)
+        [none] = self.run_of([60, 60], verify=None)
+        self.assertNotIn("every unit", none.says)
+
+    def test_a_run_without_the_suites_jobs_shows_none_and_the_summary_carries_them(self):
+        cfg = settings(suites={"engine": {"check": self.CHECK}})
+        self.assertEqual(view.build(pipe(jobs=[job("Tests")]), cfg, ()).suites, [])
+        v = view.build(pipe(jobs=[job(f"{self.CHECK} / shard (1)"), job(f"{self.CHECK} / verify")]), cfg, ())
+        out = control.view_summary(v, "", NOW)
+        self.assertEqual([(r["name"], r["shards"], r["proof"]) for r in out["suites"]], [("engine", 1, "passed")])
+        self.assertIn("suite engine: 1 shard", cli.pipeline_text(v, "", NOW))
+
+
 class StuckTest(unittest.TestCase):
     T = settings().targets
     H = {"pool": up("pool"), "hosted": up("hosted")}

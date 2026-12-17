@@ -116,6 +116,7 @@ class Catalog:
     gated_resources: list[str]
     trust_after: int
     max_retries: int
+    sleep_retries: int
     chain_depth: int
     resources: dict[str, str]
     events: dict[str, str]
@@ -193,7 +194,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     raw = _toml(path)
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources")
     tables = ("resources", "events")
-    ints = ("trust_after", "max_retries", "chain_depth")
+    ints = ("trust_after", "max_retries", "sleep_retries", "chain_depth")
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
@@ -229,7 +230,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
         models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
-        gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], max_retries=raw["max_retries"], chain_depth=raw["chain_depth"],
+        gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], max_retries=raw["max_retries"], sleep_retries=raw["sleep_retries"], chain_depth=raw["chain_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions, unattended=str(raw.get("unattended", "")).strip(),
     )

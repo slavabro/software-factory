@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import agentresult, agentsandbox, envcache, identity, outputs, runenv
+from . import agentresult, agentsandbox, envcache, identity, outputs, pin, runenv
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 from .runenv import REPORT_REL, RUN_DIR, SCRUB
@@ -121,7 +121,8 @@ def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | Non
     """The agent command with its placeholders filled; with a model, `[agent] model_args` appended. `tools`: the
     tools it may use instead of `[agent] allowed_tools` (a narrow agent, as a decision's brief writer), `deny` more it
     may not. FLOW_DENIED is always denied. `dirs`: folders outside the worktree the step is told to use, each given to
-    the agent with `[agent] dir_args`."""
+    the agent with `[agent] dir_args`. In a tree pinned to factory code (pin.py), `[agent] plugin_args` loads that
+    code's plugin, so the session's skills and hooks are the engine's build's, not the installed copy's."""
     fill = {
         "{prompt}": prompt,
         "{allowed_tools}": ",".join(_allowed(cfg, tools, settings is not None)),
@@ -136,6 +137,8 @@ def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | Non
         out += [a.replace("{model}", model) for a in cfg.agent_model_args]
     for folder in dirs:
         out += [a.replace("{dir}", folder) for a in cfg.agent_dir_args]
+    if code := pin.code():
+        out += [a.replace("{plugin}", code) for a in cfg.agent_plugin_args]
     if settings is not None:  # isolation = "sandbox": the client confines itself by the run's settings, and never prompts
         out += [a.replace("{settings}", str(settings)) for a in cfg.agent_isolation_args]
     return out
@@ -373,7 +376,7 @@ def deliver(cfg: Config, report: Path, worktree: Path, env: dict, log_path: Path
         print(f"factory: the run wrote no report ({report})")
         return
     print(f"factory: report {report}")
-    wcfg = config_mod.load(worktree) if (worktree / CONFIG_NAME).is_file() else cfg
+    wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, "")) if (worktree / CONFIG_NAME).is_file() else cfg
     if wcfg.report_with:
         with open(log_path, "a") as log:
             _sh(wcfg.report_with.replace("{file}", shlex.quote(str(report))), cfg.root, env, log, timeout=120)
@@ -409,7 +412,7 @@ def prepare_worktree(
         log.write(f"no {CONFIG_NAME} on origin/{cfg.default_branch}: repo not opted in\n")
         return _NOT_OPTED_IN, None
     try:
-        wcfg = config_mod.load(worktree)
+        wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, ""))
     except config_mod.ConfigError as exc:
         log.write(f"invalid config: {exc}\n")
         return _INVALID_CONFIG, None

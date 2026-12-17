@@ -70,6 +70,7 @@ isolation = "sandbox"         # how the agent is fenced. "sandbox" (default for 
 isolation_args = ["--settings", "{settings}", "--permission-mode", "dontAsk"]  # appended in a sandbox; {settings} = the run's file
 dir_args = ["--add-dir", "{dir}"]    # appended once per folder outside the worktree a step is told to save files in (the run's output folders); [] for a client with no such flag
 model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
+plugin_args = ["--plugin-dir", "{plugin}"]   # appended in an engine run: the engine build's plugin, instead of the installed copy ([] by default with your own `command`)
 result = "claude-stream"      # how its output is read (sfactory/agentresult.py; default `claude -p --output-format stream-json --verbose`, `claude-json` for the one-object mode): its last message (the run's digest) and the
                               # commands it was refused; the default command prints claude's JSON. A `command` you set here
                               # reads as "text" (no refusals known) unless this names a format
@@ -204,7 +205,20 @@ name = "Tests"
 jobs = ["*Tests"]
 [ci.checks]                   # what a job proves, by name (glob)
 "*Tests" = "every test tier passes"
+
+[ci.suites.engine]            # a check that is a test suite, split across parallel jobs by measured time
+check = "Engine (Temporal workflows)"   # the job (check) it is; its shards are its variants ("… (shard 2)")
+kind = "unittest"             # how units are found and some run: unittest (a unit is a test class) or command
+workdir = "engine"            # where it runs, inside the project
+start = "tests"               # unittest: where discovery starts, and the folder imports are relative to (top = ".")
+setup = ["python3 -m pip install -r requirements.lock"]   # what each shard's job installs first
+budget_seconds = 90           # what one shard may take: the shard count is ceil(measured total / this)
+max_shards = 6                # the ceiling (each shard also pays its setup)
+# kind = "command" instead takes list = "<prints one unit per line>" and run = "<runs the units at {units}>"
 ```
+
+A suite is never listed test by test: its units are found each run, a new one is placed by the same plan in every shard,
+and a run that left any unit out, or ran one twice, fails (docs/designs/test-sharding.md).
 
 What runs unattended, and when, is not here: it is the repo's flows (`.factory/processes/*.json`, with `schedule:` and
 `event:` triggers; [factory-sdlc.md](factory-sdlc.md)).
@@ -533,6 +547,10 @@ in the shared usage format (`sfactory/usage.py` `USAGE_FIELDS`: `ts`, `model` re
 `agent`, `process`, `task`, `run_id`, the four token counts, `cost_usd` or null to price from the tokens). `{since}`
 is replaced by the window start (ISO 8601, shell-quoted). The costs page groups it by the product's own departments
 in its **Run** section; it is never added to agent spend. A failing command is reported by its exit code only.
+
+A project whose dependency manifests (`pyproject.toml`, `requirements*.txt`, `package.json`, at the top or one folder
+down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a note on the costs page and in
+`factory cost`: its own model spend is unknown, not zero.
 
 ## Safety model for unattended runs
 

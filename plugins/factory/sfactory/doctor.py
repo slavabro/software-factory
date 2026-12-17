@@ -89,8 +89,9 @@ def _shim(folder: Path) -> Path:
     """A `factory` on PATH that is this very code, so every step of the flow runs the version the doctor runs."""
     folder.mkdir(parents=True, exist_ok=True)
     shim = folder / "factory"
-    shim.write_text(f'#!/bin/sh\nPYTHONPATH="{Path(__file__).resolve().parents[1]}${{PYTHONPATH:+:$PYTHONPATH}}" '
-                    f'exec "{sys.executable}" -m sfactory "$@"\n')
+    code = Path(__file__).resolve().parents[1]
+    shim.write_text(f'#!/bin/sh\nFACTORY_CODE="{code}" FACTORY_PYTHON="{sys.executable}" '
+                    f'exec sh "{code / "launch"}" sfactory "$@"\n')
     shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return folder
 

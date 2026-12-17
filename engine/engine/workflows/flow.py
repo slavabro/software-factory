@@ -70,6 +70,8 @@ def over_budget(e: ActivityError) -> bool:
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
 COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
+BEHIND_RECHECK = timedelta(minutes=2)  # a start the engine's age refused asks again this often
+BEHIND_LIMIT = timedelta(hours=2)  # and gives up (skipped, saying why) after this long: the deploy did not come
 HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
 
 
@@ -100,6 +102,13 @@ class FlowWorkflow:
         if not inp.run_id:
             started = await self._state("flow_start", inp, FlowStart)
             assert isinstance(started, FlowStart)
+            waited = timedelta(0)
+            while started.behind and waited < BEHIND_LIMIT:  # the repo is ahead of this build: wait for the deploy, not fail
+                self.state = "waiting: the engine is catching up with this repo"
+                await workflow.sleep(BEHIND_RECHECK)
+                waited += BEHIND_RECHECK
+                started = await self._state("flow_start", inp, FlowStart)
+                assert isinstance(started, FlowStart)
             if not started.ok or started.paths is None:
                 return FlowResult(state="skipped", summary=started.reason)
             self.run_id = started.run_id
@@ -127,6 +136,8 @@ class FlowWorkflow:
 
     async def _drive(self, inp: FlowInput, step_in: FlowStepInput) -> FlowResult:
         ref = inp.ref
+        if inp.trigger == "resume":
+            await self._state("flow_resume", step_in, FlowStepResult)
         if inp.trigger == "answer" and inp.answer_step:
             await self._state("flow_answer", step_in.model_copy(update={
                 "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person, "note": inp.answer_note}), FlowStepResult)
@@ -136,7 +147,7 @@ class FlowWorkflow:
             nxt = await self._state("flow_next", step_in, FlowNext)
             assert isinstance(nxt, FlowNext)
             paths = nxt.paths or paths
-            this = step_in.model_copy(update={"step": nxt.step})
+            this = step_in.model_copy(update={"step": nxt.step, "attempt": nxt.attempt})
             if nxt.state == "done":
                 self.state = "cleaning"
                 if paths is not None and agents:  # the run's report, once

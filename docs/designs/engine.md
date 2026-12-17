@@ -95,18 +95,22 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 `~/.local/state/software-factory/worktrees/<repo>/flow-<process>/<run id>`, log and report under
 `logs/<repo>/flow-<process>/`. An answer continues in the same worktree.
 
+**The worker keeps the machine awake while it does work** (`engine/awake.py`; `caffeinate -i -w <pid>` on macOS,
+`systemd-inhibit` on Linux): Temporal's timeouts are server wall-clock timers, so a laptop that sleeps mid-run would
+come back to timeouts that already fired. Every activity of every workflow that is not upkeep holds it, so agent
+sessions, script steps and whatever comes next are covered alike, and the hold outlives the last activity by 90 s so
+no gap between steps lets the machine sleep. A run waiting for a person has no activity and holds nothing.
+
 **The agent session is a supervised process,** not model calls inside workflow code. The activity:
 - starts the agent CLI through the existing runner (`sfactory/runner.py`) on the step's model, in **its own process
   group**, with a pidfile and a lock in the worktree, so a worker that died can't leave a second agent writing to
   the same branch;
-- keeps the machine awake while it runs (`caffeinate -i -w <pid>` on macOS, `systemd-inhibit` on Linux): Temporal's
-  timeouts are server wall-clock timers, so a laptop that sleeps mid-run would otherwise come back to timeouts that
-  already fired;
 - heartbeats every 30 s with progress, which is also how a cancel reaches it, and kills the process group on cancel,
   finishing only when it is gone (`WAIT_CANCELLATION_COMPLETED`), so `clean` never removes a worktree under a live
   agent; an agent stopped by a signal (a shutdown) is retried, not failed;
 - a timeout during which the machine slept anyway (lid closed on battery) ends the step **interrupted**: no verdict,
-  and it doesn't count toward the failures that pause a flow. The evidence is a sleep the session noticed
+  and it doesn't count toward the failures that pause a flow. The step runs again (the catalog's `sleep_retries`, 3);
+  past that the run ends `interrupted` and a person resumes it, and the step runs again with the retries restored. The evidence is a sleep the session noticed
   (wall-clock time moved on, the monotonic clock did not) and marked next to the run's log, with the machine awake
   for less than the budget (`slept_in_budget`); any other timeout (a hung or over-budget agent) is a failure.
 
@@ -132,6 +136,13 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
   process of its own, reads the same ref without a refusal, so the problem is "the engine is older than the factory it was
   built from" and the fix is a deploy. It asks the code, never the error's words, so it holds for any key, section or flow
   field the factory adds; with no recorded source, or a source at the running commit, the refusal stays the repo's.
+  **Landing a new setting: reader first.** A new key, section or flow field lands in two merges: the code that reads
+  it, then (once the engine has deployed that merge, which delivery does by itself) the config that uses it. Landing
+  both together leaves a window in which the engine's own build refuses the repo; the rescue (D-52) closes that window
+  faster but cannot remove it. A run that starts in the window **waits, it does not fail**: `flow_start` asks the code
+  (`install.newer_reads`) whether the repo is only ahead of this build, and if so the workflow says "waiting: the
+  engine is catching up with this repo", asks again every 2 minutes, and is skipped with the reason only after 2
+  hours without a deploy. A repo's own mistake still fails at once.
   **The engine's own release is not upkeep:** it is a rollout of delivery control, like any product's (§6, "The deploy
   source" and "How the engine ships"); there is no schedule for it (`reconcile` removes an older engine's
   `upkeep/auto-deploy`). An unchanged schedule is left alone and not reported: the server keeps a cron as calendars, so
@@ -190,7 +201,9 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
 - **A run is pinned to the flow it started with.** `flow_start` pins the default branch's commit to a git ref per open run
   (`refs/factory/flows/<run>`, `sfactory/flow.py` `pin_run`), and every step, answer and page about the run reads the flow,
   the configuration and the skills at that commit, never at the branch as it is now: a step that runs on the build the run began
-  on never meets a configuration written for a later build. The pin goes when the run ends. A failure of an activity outside a
+  on never meets a configuration written for a later build. A step's own commands and agents read the settings there too
+  (`sfactory/config.py` `governing_ref`); only a check of a tree reads the tree's files. The pin goes when the run ends;
+  a resumed run takes a new one, of the branch as merged then, so a fix to the flow or its settings applies. A failure of an activity outside a
   step's own result (`flow_fail`) ends the run `failed` with why, so no run stays open saying Running.
 - **Each build is frozen:** its committed code is copied to `~/.local/share/software-factory/engine/builds/<build>`
   with its own virtualenv and its own worker service, so restarting a worker never runs another build's code.
@@ -226,7 +239,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   **A product ahead of the engine** (it merged a setting this build predates, so this build refuses its config and
   delivery cannot read what to ship) is the one case delivery cannot handle alone: the `delivery` feed ships the engine
   to it first (`feedkinds.rescue`): the deploy source's newest commit whose checks all passed (the repo's own CI gate
-  cannot be read by this build), once per commit, never back, never while a deploy runs. "Ahead" is decided against
+  cannot be read by this build), once per commit, never back, never while a deploy runs. A source is **fetched first** whenever any repo cannot be read, and the repos are judged again against it: a source that predates the new setting cannot tell "ahead of the engine" from "wrong", so judging before fetching would never ship the first release that adds a setting (it did not, once). "Ahead" is decided against
   the deploy source's code (`install.newer_reads`: does the code a deploy would build read it?), kept per commit of
   the repo and of the source. A rollout is pinned to the build it started on,
   so the old build is retired by the first upgrade after the rollout ends. A product's `[ci] gate` decides which merges

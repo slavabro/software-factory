@@ -5,6 +5,7 @@ on:
     branches: [main]
 permissions:
   contents: read
+  actions: read  # the suites' plan job reads the last run's timings (factory-ci-suite.yml)
 jobs:
   # Where every other job runs: the target CI control chose (docs/factory-ci.md); written by `factory ci init`.
   runner:
@@ -42,20 +43,13 @@ jobs:
           cd "$RUNNER_TEMP"
           python3 -c "import factory_runtime, pathlib; p = pathlib.Path(factory_runtime.__file__).parent; assert 'site-packages' in str(p), p; assert (p / 'py.typed').exists()"
           python3 -m unittest discover -s tests -t . -v
+  # The engine's tests: a suite declared in .factory.toml [ci.suites.engine], split across parallel jobs by measured time
+  # (docs/designs/test-sharding.md). Its jobs show as "Engine (Temporal workflows) / plan | shard | verify".
   engine:
     name: Engine (Temporal workflows)
     needs: runner
-    runs-on: ${{ fromJSON(needs.runner.outputs.heavy) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: .python-version
-      - run: python3 -m pip install -r engine/requirements.lock -e runtime -e engine mypy==2.4.1
-      - working-directory: engine
-        run: python3 -m mypy engine
-      - working-directory: engine
-        run: |
-          git config --global user.email ci@example.com
-          git config --global user.name ci
-          python3 -m unittest discover -s tests -t . -v
+    uses: ./.github/workflows/factory-ci-suite.yml
+    with:
+      suite: engine
+      runner: ${{ needs.runner.outputs.heavy }}
+      light: ${{ needs.runner.outputs.light }}

@@ -21,7 +21,8 @@ from urllib.parse import urlencode
 from engine import ops, readings, schedules
 from engine.factory import targets as factory_targets
 from engine.desk import pages
-from engine.desk.pages import (Col, actions, anchor, as_of, ci_mark, confirm_button, e, empty, flow_url, inbox_html,
+from engine.desk.inbox_pages import inbox_html
+from engine.desk.pages import (Col, actions, anchor, as_of, ci_mark, confirm_button, e, empty, flow_url,
                                info, layout, lede, link, live_region, mark, part, plural, post_form, prs_html, shown,
                                table, usd, when)
 from engine.desk.repos import RepoGitHub
@@ -270,6 +271,7 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                                e(f'{m["window"]}: {m["used"]} of {m["limit"]}' + (" · stops runs" if m["hard"]
                                                                                    else ""))))
     if snap is not None:
+        out += failed_runs(r, form)
         for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
             for fs in repo.flows:
                 if not fs.schedule.paused:
@@ -283,6 +285,30 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                                    f'<strong>{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
                                    '</strong>', e("Its schedule starts once the flow has run once and you resume it."
                                                   if new else f"Its note: {fs.schedule.note or 'none'}"), act))
+    return out
+
+
+def failed_runs(r: Reads, form: str) -> list[Problem]:
+    """Work whose latest run failed, with why: it leaves the list while any run on it is open (a new one, or an older
+    one resumed), and when a newer run on it ends otherwise."""
+    def on(run: Any) -> tuple[str, str, str]:
+        return (run.project, run.target, run.subject or run.process)
+
+    seen = {on(run) for run in r.runs if not run.ended}
+    out = []
+    for run in r.runs:  # newest first
+        if run.result == "skipped":
+            continue
+        if on(run) in seen:
+            continue
+        seen.add(on(run))
+        if run.executor != "engine" or run.result != "failed":
+            continue
+        where = link(pages.run_url_of(run.project, run.process, run.id),
+                     f"{pages.project_label(run.project)} · {run.process} {run.about}".strip())
+        act = (actions(confirm_button("flow-resume", {"run": run.id}, "Resume…", quiet=True))
+               if form and runlog.resumable(run) else "<strong>What to do:</strong> open it, then start a new run")
+        out.append(Problem("failed", "Run failed", f"<strong>{where}</strong>", e(runlog.why(run)), act))
     return out
 
 
@@ -634,7 +660,7 @@ def waiting_part(r: Reads, settings: EngineSettings, form: str) -> str:
         return ""
     more = len(r.waiting) - WAITING_SHOWN
     rest = f'<p>{link(pages.INBOX, plural(more, "more decision") + " in the Inbox")}</p>' if more > 0 else ""
-    return inbox_html(r.waiting[:WAITING_SHOWN], settings, form, titles=task_titles(r)) + rest
+    return inbox_html(r.waiting[:WAITING_SHOWN], titles=task_titles(r), total=len(r.waiting), form=form) + rest
 
 
 def needs_html(broken: list[Problem]) -> str:

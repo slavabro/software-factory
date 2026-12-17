@@ -86,7 +86,8 @@ recorded): any flow's on a task, the same flow's on an environment or the projec
 back. An open run stops where it is with `factory engine flow stop RUN` (the run page's Stop…). The run log keeps
 who started a run, what (`trigger`: manual, schedule, event) and whether a person did (a person's API token is
 made `--kind person`). An agent session that times out while the machine
-slept ends the run `interrupted` (no verdict on the step: it neither fails nor counts). A run that had an agent step
+slept has no verdict (it neither fails nor counts): the step runs again, up to the catalog's `sleep_retries` times,
+then the run ends `interrupted` and a person resumes it (`factory engine flow resume`: that step runs again). A `failed` run resumes the same way once its cause is fixed: the step that failed runs again and the steps done before it do not (never a step that changes production). A resumed run follows the flow as merged now: if an edit removed the step it stopped at, it goes on after the last step done that the flow still has. A run that had an agent step
 delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
 schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
 --repo R --flow P`; `pause` likewise). A schedule starts paused until the flow has run once by hand (**Run once
@@ -160,7 +161,7 @@ one in four ways, from the smallest, and none of them is a fork that stops follo
 | To | Write | Where |
 |---|---|---|
 | add its own rules to a stage | a guidance file: `<dir>/guidance/<skill>.md` is appended to the stage's prompt, **read from the default branch** | the repo |
-| change one step, add one, or drop one | a patch flow: `{"extends": "factory:feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["compact"], "insert": [{"after": "docs", "step": {…}}]}}`, made by `factory sdlc new ID --extends factory:ID` and kept by `factory sdlc set` (a change to a shipped flow is always written as a patch). A `null` in `set` removes a setting. A patch that names a step the base lacks fails `check`: step and block ids of shipped flows are a contract, and a rename keeps its old id as an alias for a release | `<dir>/processes/ID.json` |
+| change one step, add one, or drop one | a patch flow: `{"extends": "factory:feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["docs"], "insert": [{"after": "docs", "step": {…}}]}}`, made by `factory sdlc new ID --extends factory:ID` and kept by `factory sdlc set` (a change to a shipped flow is always written as a patch). A `null` in `set` removes a setting. A patch that names a step the base lacks fails `check`: step and block ids of shipped flows are a contract, and a rename keeps its old id as an alias for a release | `<dir>/processes/ID.json` |
 | run its own block where the factory's runs | `[sdlc] replace = { "factory:design-task" = "skill:my-design" }`: explicit, same kind, checked, listed on the block's card and by `check`. A skill that only has the same name as a factory skill replaces nothing | `.factory.toml` |
 | a flow of another shape | `factory sdlc new ID --from STARTER`: a copy that records `copied_from: <id>@<hash>`; `check` warns when the factory's has moved on. `factory sdlc detach ID` turns a patch into such a copy | `<dir>/processes/ID.json` |
 
@@ -182,8 +183,8 @@ factory's.
 
 | Department | Flow | What it changes in the main flow |
 |---|---|---|
-| any other | `feature-delivery` | the main flow: design, review, compact, you approve, build, gate, PR, merge, deploy watch |
-| quality, upkeep | `quality-fix` | a short plan for the design; no design review, compact or deploy watch |
+| any other | `feature-delivery` | the main flow: design, review, you approve, build, gate, PR, merge, deploy watch |
+| quality, upkeep | `quality-fix` | a short plan for the design; no design review or deploy watch |
 | design | `design-to-main` | nothing is built: the design, or a written decision, is what the PR lands |
 
 One flow, and only a merge you approve closes a task: an approval moves it to the next step, and Drop is the explicit
@@ -204,7 +205,7 @@ The vocabularies every other layer uses. Only what an executor runs is here: a k
 | `asks` | how a human step asks: `always`, `until-trusted`, `never` |
 | `executors` | where a process may run: `session`, `engine` |
 | `human_outcomes` | a human step's exits |
-| `trust_after`, `max_retries`, `chain_depth` | defaults and limits |
+| `trust_after`, `max_retries`, `sleep_retries`, `chain_depth` | defaults and limits |
 | `unattended` | one standing note the engine adds to every agent step it runs: nobody is there to answer, so a question goes under *Open Questions* with a recommended answer |
 | `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production": `production` only the factory's production blocks may touch), the events the factory delivers |
 | `[defaults.<kind>]` | settings a step takes when neither it nor its block sets them |
@@ -610,7 +611,7 @@ then changes like any flow of its own:
 | `upgrade` · `efficiency` · `skills-review` | the factory's own capabilities, as flows |
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `feature-delivery` (start → design →
-design review → compact → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
+design review → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
 held → name the task → **you approve the merge** → release → merge gate → merge → watch; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`, `settings-change`.
 

@@ -46,6 +46,7 @@ from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import feeds, registry, schedules
+from engine.recorded import recorded
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
@@ -57,6 +58,7 @@ from engine.factory import cost as factory_cost
 from engine.factory import identity as factory_identity
 from engine.factory import usage as factory_usage
 from engine.factory import brief as factory_brief
+from engine.factory import report_model as factory_report_model
 from engine.factory import config
 from engine.factory import deploy_releases
 from engine.factory import enginedeploy, enginesource
@@ -622,6 +624,7 @@ async def release_held(client: Client) -> list[str]:
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:
                 raise
+    await recorded(lambda: not any(r.held == "spend" and r.id in told for r in factory_runlog.open_runs()))
     return told
 
 
@@ -1588,7 +1591,38 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
                           data=given), f"manual-{uuid.uuid4().hex[:8]}")
     log_action(settings, who, "flow-run", f"{name}/{process}", None,
                {"target": target, "subject": subject, "data": given, "workflow": workflow_id})
+    if refused := await flow_acts.started(client, workflow_id):
+        raise OpError(f"{process} did not start: {refused}")
     return workflow_id
+
+
+def _subject_title(project: str, target: str, subject: str) -> str:
+    """What the work is called, from its report (kept here by the engine); "" when it has none."""
+    if not subject:
+        return ""
+    try:
+        found = factory_report_model.read(factory_report_model.path_of(project, target, subject))
+    except factory_report_model.ReportError:
+        return ""
+    return str((found or {}).get("subject", {}).get("title", ""))
+
+
+def decision_case(run_id: str, brief: dict[str, Any]) -> dict[str, Any]:
+    """What the decision leads with (sfactory/brief.py `case`); empty when the run is no longer on record."""
+    run = factory_runlog.get(run_id)
+    return dict(factory_brief.case(run, brief)) if run else {}
+
+
+def inbox_detail(run_id: str, step: str) -> dict[str, Any]:
+    """What the one decision being read also shows: the files under review, the views of its brief and the files its run
+    left. Read only for
+    the open one, so a list of dozens stays quick."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        raise OpError(f"no run {run_id}")
+    kept = factory_brief.load(run_id, step) or {}
+    return {"outputs": factory_brief.deliverables(run), "views": kept.get("views", []),
+            "files": kept.get("files", [])}
 
 
 def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
@@ -1604,8 +1638,8 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
                 item = factory_flow.waiting(project, run)
                 if item:
                     item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
-                    item["outputs"] = factory_brief.deliverables(run)
-                    item["glance"] = factory_brief.glance(factory_brief.load(run.id, item["step"]))
+                    item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
+                    item["title"] = _subject_title(run.project, run.target, run.subject)
         except Exception:  # noqa: BLE001 — one unreadable run never hides the others
             continue
         if item:
@@ -1694,8 +1728,11 @@ def answered(settings: EngineSettings, days: int = ANSWERED_DAYS) -> list[dict[s
         if len(parts) != 3 or not step:
             continue
         project, process, run_id = parts
+        run = factory_runlog.get(run_id)
+        title = _subject_title(project, run.target, run.subject) if run else ""
         out.append({"time": c.time, "who": c.who, "project": project, "process": process, "run": run_id,
-                    "step": step, "outcome": str(c.after)})
+                    "step": step, "outcome": str(c.after), "title": title,
+                    "subject": run.subject if run else ""})
     return out
 
 
@@ -1730,6 +1767,53 @@ def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
     at = run.open_step.step if run.open_step else ("waits for the spend switch" if run.held else "between steps")
     return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project", "at": at,
             "then": "it ends `stopped`; a session already running is stopped; unpushed work in its worktree is kept"}
+
+
+def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
+    """What resuming a run would do: one that failed or that the machine's sleep cut short, whose worktree is there."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        raise OpError(f"no run {run_id}")
+    if run.executor != "engine":
+        raise OpError("this run is in a developer's session: resume it there")
+    if not factory_runlog.resumable(run):
+        raise OpError(f"run {run_id} {'is still open' if not run.ended else f'ended {run.result} on its own'}: "
+                      "only a run that failed, or one the machine's sleep cut short, resumes")
+    if not Path(run.root).is_dir():
+        raise OpError(f"run {run_id}'s worktree is gone: start a new run")
+    if holder := factory_runlog.busy(run.project, run.process, run.target, run.subject):
+        raise OpError(f"{holder.process} is running on it ({holder.id}): it finishes first")
+    last = run.steps[-1].step if run.steps else ""
+    if again := factory_runlog.reruns(run):  # never a production one
+        with flow_acts.merged(FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project,
+                                      process=run.process), run.id) as project:
+            if any(e["id"] == again and e["face"] == "production" for e in factory_flow.plan(project, run.process)):
+                raise OpError(f"the run failed while `{again}` was changing production: look at the Production page, "
+                              "then start a new run")
+    return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project",
+            "after": last or "its start", "why": factory_runlog.why(run),
+            "then": (f"it opens again and step `{again}` runs again" if again else
+                     "it opens again and goes on with the next step") + "; the steps done before are not run again"}
+
+
+async def resume_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
+    """Go on with a failed or interrupted run (`factory engine flow resume`, the run page's Resume…): a new workflow on
+    the same run, in the same worktree; logged."""
+    said = resume_preview(settings, run_id)
+    run = factory_runlog.get(run_id)
+    assert run is not None
+    ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
+                          trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
+    log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
+
+    def reopened() -> bool:
+        now = factory_runlog.get(run_id)
+        return now is not None and now.workflow == workflow_id
+
+    await recorded(reopened, client, workflow_id)
+    return said
 
 
 async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
@@ -1771,6 +1855,12 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
     return said
 
 
+def _answered(run_id: str, step: str, attempt: int) -> bool:
+    """Whether the run log holds the answer: that attempt of the step has its result."""
+    run = factory_runlog.get(run_id)
+    return run is None or not any(s.step == step and s.attempt == attempt and s.result is None for s in run.steps)
+
+
 async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
                       who: Who = "cli", ticked: set[int] | bool = False, person: bool = True, note: str = "") -> str:
     """Answer a run's waiting human step: a new FlowWorkflow on the same run records it, with who answered and
@@ -1798,6 +1888,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
                           trigger="answer", answer_step=step, answer=outcome, answer_note=note),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
+    await recorded(lambda: _answered(run_id, step, attempt), client, workflow_id)
     return workflow_id
 
 

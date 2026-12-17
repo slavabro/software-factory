@@ -18,6 +18,7 @@ from sfactory.ui import fmt, html as ui, tokens  # noqa: E402
 
 PAGES = [ROOT / "engine" / "engine" / "desk" / "pages.py", ROOT / "engine" / "engine" / "desk" / "ci_pages.py",
          ROOT / "engine" / "engine" / "desk" / "backlog_pages.py", ROOT / "engine" / "engine" / "desk" / "overview.py",
+         ROOT / "engine" / "engine" / "desk" / "inbox_pages.py",
          ROOT / "plugins" / "factory" / "sfactory" / "costpage.py", ROOT / "plugins" / "factory" / "sfactory" / "status.py"]
 COLOUR = re.compile(r"\b(?:hsla?|rgba?)\(|(?<![&\w])#[0-9a-fA-F]{3,8}\b")
 FONT_STACK = re.compile(r"(?:Menlo|Georgia|Palatino|Roboto|Segoe UI|system-ui)")
@@ -61,6 +62,15 @@ def stylesheets(path: Path) -> list[str]:
     return STYLESHEET.findall(path.read_text())
 
 
+class ProseTest(unittest.TestCase):
+    def test_an_agents_markdown_reads_and_never_runs(self):
+        out = ui.prose("## Why\n\n- **one** `two`\n  more\n- <img src=x>\n\n```\n<b>\n```\n[a](javascript:x)")
+        self.assertIn("<h4>Why</h4><ul><li><strong>one</strong> <code>two</code> more</li><li>&lt;img src=x&gt;</li></ul>", out)
+        self.assertIn('<pre class="text">&lt;b&gt;</pre><p>[a](javascript:x)</p>', out)
+        self.assertIn("<td data-label=\"A\">1</td>", ui.prose("| A |\n|---|\n| 1 |"))
+        self.assertEqual(ui.prose("  "), "")
+
+
 class DesignSystemTest(unittest.TestCase):
     def test_colours_and_font_stacks_are_tokens_only(self):
         for path in PAGES:
@@ -96,6 +106,21 @@ class DesignSystemTest(unittest.TestCase):
             for css in stylesheets(path):
                 again = [sel for ctx, sel in rules(css) if (ctx, sel) in owned]
                 self.assertEqual(again, [], f"{path.name}: sfactory/ui owns these rules; change them there")
+
+    def test_panels_and_queues_are_built_only_by_the_design_system(self):
+        for path in PAGES:
+            made = re.findall(r'<aside class="drawer|<ul class="queue|<details class="answer|class="drawer-panel', path.read_text())
+            self.assertEqual(made, [], f"{path.name}: use ui.panel, ui.queue, ui.reveal")
+        row = ui.QueueRow("T <1>", "/x?open=1", "2 h ago", "Ship it?", ("Plan", "demo"))
+        out = ui.queue([row] * 8, "Search what waits")
+        self.assertIn('data-filter=".queue li"', out)
+        self.assertIn("T &lt;1&gt;", out)
+        self.assertNotIn("q-acts", out)
+        self.assertIn('<div class="q-acts"><b>', ui.queue([ui.QueueRow("T", "/x", actions="<b>")]))
+        self.assertNotIn("<input", ui.queue([row], "Search what waits"))
+        opened = ui.panel("d", "k", "Title", "<p>b</p>", close="/x", opened=True)
+        self.assertIn('<aside class="drawer is-open" id="d"', opened)
+        self.assertEqual(opened.count('href="/x"'), 2)  # the backdrop and the ×
 
     def test_every_page_has_the_one_frame(self):
         self.assertIn(".wrap{max-width:var(--page-width);margin:0 auto;", ui.CSS)

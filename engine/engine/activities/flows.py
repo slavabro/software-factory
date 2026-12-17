@@ -15,6 +15,7 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
     flow_close   the run has ended: a run of failures pauses the flow's schedules
+    flow_resume  a run the engine failed between steps opens again and goes on
     flow_fail    the workflow failed outside a step (an unreadable configuration, a lost repo): the run's record ends failed, with why
     emit_event   an event: every flow listening for it starts (to the catalog's chain depth)
 """
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from temporalio import activity
-from temporalio.client import Client
+from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
@@ -38,7 +39,8 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import factory
 from engine.activities.agent import slept_in_budget, slept_marker
 from engine import settings as settings_mod
-from engine.factory import config, identity
+from engine.recorded import recorded
+from engine.factory import config, identity, install
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
@@ -123,6 +125,14 @@ class FlowActivities:
             subprocess.run(["git", "fetch", "--quiet", "origin", branch], cwd=ref.repo, capture_output=True, timeout=120)
             if not config.committed(Path(ref.repo), f"origin/{branch}"):
                 return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {branch}")
+            try:
+                with merged(ref):
+                    pass
+            except Exception as e:  # noqa: BLE001 — a refused key, a flow field: the reader's own words
+                if install.newer_reads(Path(ref.repo), f"origin/{branch}"):
+                    return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build: "
+                                     "it waits for the deploy that puts it right (" + str(e)[:200] + ")")
+                raise
             with merged(ref) as project:
                 if ref.process not in project.processes:
                     return FlowStart(ok=False, reason=f"no flow {ref.process} on {branch}")
@@ -142,8 +152,10 @@ class FlowActivities:
                 # no one is there to turn it on: a run a trigger asks for doesn't start, and says so (D-22). A run a
                 # person started is held at its agent step instead (flow_hold).
                 said = "the spend switch is off, and this flow runs agents: it didn't start"
-                runlog.refused(ref.project_id, ref.process, target=inp.target, subject=inp.subject, who=inp.who,
-                               trigger=inp.trigger, event=inp.event, data=inp.data, says=said, depth=inp.depth)
+                if runlog.started_by(activity.info().workflow_run_id) is None:  # tried again: recorded once
+                    runlog.refused(ref.project_id, ref.process, target=inp.target, subject=inp.subject, who=inp.who,
+                                   trigger=inp.trigger, event=inp.event, data=inp.data, says=said, depth=inp.depth,
+                                   execution=activity.info().workflow_run_id)
                 return FlowStart(ok=False, reason=said)
             over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
             if over:
@@ -194,6 +206,7 @@ class FlowActivities:
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
                 minutes = factory_flow.step_minutes(entry, process)
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
+                            attempt=int(nxt["attempt"]),
                             model=model, edits_rules=bool(entry.get("edits_rules")), budget_minutes=minutes, paths=paths)
 
         return await asyncio.to_thread(go)
@@ -226,7 +239,7 @@ class FlowActivities:
                         runlog.finish(run.id, "budget")
                         return FlowStepResult(ok=False, message=f"the run's cost cap is reached: ${spent:.2f} of ${cap}")
                 try:
-                    began = factory_flow.begin(project, run.id, inp.step, own_session=True)
+                    began = factory_flow.begin(project, run.id, inp.step, own_session=True, attempt=inp.attempt)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             failed = [h for h in began["hooks"] if h["code"] and h["blocking"]]
@@ -249,7 +262,7 @@ class FlowActivities:
                     if slept_in_budget(slept_marker(log), minutes):
                         result = "interrupted"
                 try:
-                    ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem)
+                    ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem, attempt=inp.attempt)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             report_current(inp.ref, inp.run_id)
@@ -298,14 +311,30 @@ class FlowActivities:
             if run is None or run.ended:
                 return
             if run.open_step is not None:
-                runlog.end(run.id, "failed")
+                runlog.end(run.id, "failed", cause=runlog.ENGINE)
             activity.logger.warning("run %s failed outside a step: %s", run.id, inp.problem[:300])
-            runlog.finish(run.id, "failed")
+            runlog.finish(run.id, "failed", says=f"the engine failed this run: {inp.problem[:500]}")
             report_current(inp.ref, inp.run_id)
             factory_flow.unpin_run(Path(inp.ref.repo), inp.run_id)
 
         await asyncio.to_thread(go)
         return FlowStepResult(ok=True, message=inp.problem[:200])
+
+    @activity.defn(name="flow_resume")
+    async def flow_resume(self, inp: FlowStepInput) -> FlowStepResult:
+        """A run the engine failed between steps goes on in this workflow, on the flow as merged now (its pin went
+        when it ended). Tried again, it finds the run open and only says so again."""
+        def go() -> None:
+            try:
+                runlog.reopen(inp.run_id)
+            except runlog.RunLogError as e:
+                raise _flow_error(e) from None
+            runlog.set_workflow(inp.run_id, activity.info().workflow_id)
+            factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, f"origin/{config.default_branch(Path(inp.ref.repo))}")
+            report_current(inp.ref, inp.run_id)
+
+        await asyncio.to_thread(go)
+        return FlowStepResult(ok=True, message="resumed")
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
@@ -330,7 +359,8 @@ class FlowActivities:
         def go() -> dict[str, Any]:
             with merged(inp.ref, inp.run_id) as project:
                 try:
-                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act)
+                    done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act,
+                                                                 attempt=inp.attempt)
                     return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
@@ -346,9 +376,10 @@ class FlowActivities:
         subject = {on.data: run.subject} if on and on.data and run.subject else {}
         events = ([{"event": done["announce"], "data": {"run": run.id, **subject}}] if done.get("announce")
                   else []) + list(done.get("events") or [])
-        for ev in events:
-            started = await emit(self.client, self.settings, EmitInput(
-                event=ev["event"], repo=inp.ref.repo, data={"run": run.id, **ev["data"]}, depth=run.depth + 1))
+        for i, ev in enumerate(events):
+            started = await emit(self.client, self.settings, EmitInput(  # its id: sent again, it starts nothing
+                event=ev["event"], repo=inp.ref.repo, data={"run": run.id, **ev["data"]}, depth=run.depth + 1,
+                id=f"{run.id}/{inp.step}/{inp.attempt}/{i}"))
             message += f"; {ev['event']}: started {len(started.started)}"
         return FlowStepResult(ok=bool(done["ok"]), message=message)
 
@@ -385,7 +416,8 @@ class FlowActivities:
             runlog.set_workflow(inp.run_id, activity.info().workflow_id)  # the run goes on in this workflow now
             with merged(inp.ref, inp.run_id) as project:
                 try:
-                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person, inp.note)
+                    factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person, inp.note,
+                                        again=activity.info().attempt > 1)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             report_current(inp.ref, inp.run_id)
@@ -395,6 +427,9 @@ class FlowActivities:
 
     @activity.defn(name="emit_event")
     async def emit_event(self, inp: EmitInput) -> EmitResult:
+        if not inp.id:  # the same activity tried again is the same event: it starts its listeners once
+            info = activity.info()
+            inp = inp.model_copy(update={"id": f"{info.workflow_run_id}/{info.activity_id}"})
         return await emit(self.client, self.settings, inp)
 
     @activity.defn(name="poll_events")
@@ -453,6 +488,22 @@ async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = Fals
                                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once
                                 else WorkflowIDReusePolicy.ALLOW_DUPLICATE)
     return workflow_id
+
+
+async def started(client: Client, workflow_id: str) -> str:
+    """Wait until the run a face just started is in the run log, so the next read shows it. Returns "" once it is (or
+    when it is still on its way), else why it made no run: the flow refused to start."""
+    from engine.workflows.flow import FlowWorkflow
+
+    handle = client.get_workflow_handle_for(FlowWorkflow.run, workflow_id)
+    execution = (await handle.describe()).run_id
+    if await recorded(lambda: runlog.started_by(execution) is not None, client, workflow_id):
+        return ""
+    described = await handle.describe()
+    if described.status != WorkflowExecutionStatus.COMPLETED:
+        return ""
+    ended = await handle.result()
+    return ended.summary if ended.state in ("skipped", "failed") else ""
 
 
 async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> EmitResult:

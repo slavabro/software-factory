@@ -42,6 +42,14 @@ reading again). No business rule lives in SQL, and no SQL lives outside the stor
 In a system built on a workflow engine (Temporal), no face changes state itself. The service checks and previews a
 change, then starts the workflow bound to that action; the workflow's steps do the work through providers, durably,
 visibly and retried. Reads come from projections that workflows keep current.
+**Read your writes:** a change returns only once it can be read back (the service waits for the record, bounded), so
+what a face shows next is what happened; no face sleeps, polls or asks the person to reload, and a change not yet
+recorded is said to be only sent.
+**A step tried again changes nothing:** an activity runs more than once (a timeout a sleeping machine caused, a
+worker that stopped before it answered), sometimes while the first try still runs. Every write names what it writes
+(the run, the step, its attempt, the event's id), a second try waits for the first and returns what was recorded,
+and each activity says why it is safe to run twice. A failure of the engine's own is recorded as the engine's, with
+why where a person reads it, and the run can go on from there.
 
 The business logic lives in the workflows the organisation defines, per department: agents, code, human decisions
 and the formats each step leaves. Code supplies the parts (step kinds, blocks, providers) and never hard-codes the

@@ -30,6 +30,7 @@ class Reader:
     fresh: float  # seconds: read again behind the page after this long
     stale: float  # seconds: past this age a page calls the value stale (a refresh is failing or slow)
     retry: float = 0.0  # seconds before a failed read is tried again (0: `fresh`)
+    local: bool = False  # read from the factory's own record, quickly: a change makes the next look read it again
 
 
 READERS: dict[str, Reader] = {r.kind: r for r in (
@@ -38,18 +39,18 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("ci.snapshot", "GitHub Actions", fresh=30, stale=300, retry=30),  # a project's CI: targets, runs, runners
     Reader("flow.usage", "the session transcripts", fresh=120, stale=900),  # a flow's spend and runs
     Reader("costs", "the session transcripts", fresh=120, stale=900),  # the costs page
-    Reader("engine.state", "the engine", fresh=60, stale=300),  # its builds, schedules and what waits for you
-    Reader("deploy.record", "the deploy record", fresh=120, stale=900, retry=60),  # an instance's rollouts
-    Reader("rollout.run", "the engine", fresh=15, stale=120, retry=15),  # an environment's rollout, as it goes
+    Reader("engine.state", "the engine", fresh=60, stale=300, local=True),  # its builds, schedules and what waits for you
+    Reader("deploy.record", "the deploy record", fresh=120, stale=900, retry=60, local=True),  # an instance's rollouts
+    Reader("rollout.run", "the engine", fresh=15, stale=120, retry=15, local=True),  # an environment's rollout, as it goes
     Reader("deploy.releases", "GitHub", fresh=60, stale=600, retry=60),  # what can ship, with CI's verdict on each
-    Reader("deploy.paused", "the deploy record", fresh=60, stale=900, retry=60),  # an instance paused, and why
+    Reader("deploy.paused", "the deploy record", fresh=60, stale=900, retry=60, local=True),  # an instance paused, and why
     Reader("deploy.inventory", "the deploy record", fresh=60, stale=900, retry=60),  # the instances that joined
     Reader("instance.health", "its health check", fresh=30, stale=180, retry=30),  # an instance's health, from outside
-    Reader("flow.runs", "the run log", fresh=15, stale=120, retry=15),  # a project's open flow runs, named
+    Reader("flow.runs", "the run log", fresh=15, stale=120, retry=15, local=True),  # a project's open flow runs, named
     Reader("flow.steps", "the project's flows", fresh=300, stale=1800, retry=60),  # each flow's step names, by id
-    Reader("environment.flows", "the project's flows and the run log", fresh=30, stale=300, retry=30),  # Start… on one
+    Reader("environment.flows", "the project's flows and the run log", fresh=30, stale=300, retry=30, local=True),  # Start… on one
     Reader("machine.report", "each machine's own report", fresh=30, stale=300),  # silent past `stale`: said so
-    Reader("backlog.counts", "the tracker", fresh=60, stale=600),  # a project's tasks: open, waiting, blocked
+    Reader("backlog.counts", "the tracker", fresh=60, stale=600, local=True),  # a project's tasks: open, waiting, blocked
     Reader("production", "each product's record and health check", fresh=30, stale=300),  # every product, at once
 )}
 
@@ -108,6 +109,7 @@ class Kept(Generic[T]):
         self._reads: dict[Hashable, Reading[T]] = {}
         self._key_locks: dict[Hashable, threading.Lock] = {}
         self._refreshing: set[Hashable] = set()
+        self._expired: set[Hashable] = set()  # changed since it was read: the next look waits for a new read
 
     def _key_lock(self, key: Hashable) -> threading.Lock:
         with self._lock:
@@ -138,6 +140,10 @@ class Kept(Generic[T]):
     def get(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
         with self._lock:
             have = self._reads.get(key, Reading(reader=self.reader))
+            expired = key in self._expired
+            self._expired.discard(key)
+        if expired:
+            return self.reread(key, fetch)
         now = time.time()
         if have.read_at is not None:
             if now - have.tried_at >= (self.retry if have.error and self.retry else self.fresh):
@@ -187,6 +193,10 @@ class Kept(Generic[T]):
         with self._lock:
             return list(self._reads)
 
+    def expire(self) -> None:
+        with self._lock:
+            self._expired.update(self._reads)
+
     def forget(self, key: Hashable) -> None:
         with self._lock:
             self._reads.pop(key, None)
@@ -197,6 +207,12 @@ class Readings:
 
     def __init__(self, background: bool = True, readers: dict[str, Reader] | None = None) -> None:
         self._kept: dict[str, Kept[Any]] = {k: Kept(r, background) for k, r in (readers or READERS).items()}
+
+    def changed(self) -> None:
+        """A change was made: what is read from the factory's own record is read again before it is next shown."""
+        for kept in self._kept.values():
+            if kept.reader.local:
+                kept.expire()
 
     def of(self, kind: str) -> Kept[Any]:
         return self._kept[kind]

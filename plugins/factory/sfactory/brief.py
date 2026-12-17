@@ -263,7 +263,9 @@ def _prompt(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
                         + "; ".join(f"{s.title}: {s.guidance}" for s in form.sections))
     return (
         "You write the brief a person reads before deciding on a software change. Use only what is below; say "
-        "\"Not applicable\" for anything the change doesn't touch. Plain words, short lines, no colour words.\n\n"
+        "\"Not applicable\" for anything the change doesn't touch. Plain words, short lines, no colour words. Start "
+        "the summary with one sentence that says what is being decided about: no heading, no preamble, no task "
+        "number.\n\n"
         f"Acts on: {run.about or 'the project'} (flow {run.process})\nSteps so far:\n{steps or '- none'}\n"
         f"Files: {outputs.tally_words(rec['files']) or 'none'}\n{diff}{texts}\n\n"
         "Reply with one JSON object and nothing else, with these keys (each value Markdown text):\n"
@@ -472,18 +474,79 @@ def deliverables(run: runlog.Run) -> dict[str, Any]:
     return {"kept": kept, "documents": docs, "other": sum(1 for f in rec["files"] if f["path"] not in shown)}
 
 
-GLANCE_LINES = 3
+# ---- the case: what a list and a panel lead with ------------------------------------------------------------------
+
+CASE_FILES = {"finding.txt": "headline", "words.txt": "words", "decisions.json": "asks", "unknown.json": "unknown"}
+HEADLINE_LIMIT = 280
+_PREAMBLE = re.compile(r"\A(task \S+.*in plain words\.?|not applicable\b.*|summary:?)\Z", re.I)
+_LABEL = re.compile(r"\A(what (the run )?changed|why|status):\s*", re.I)
 
 
-def glance(brief: dict[str, Any] | None) -> list[dict[str, str]]:
-    """What a decision is about, in a few lines for a list: the first line of the views the decision's own review
-    shows (its set, in its order) that were made and apply ({"name", "text"}), the first GLANCE_LINES of them."""
-    out = []
-    for v in (brief or {}).get("views", []):
-        first = next((ln.strip(" #*-") for ln in str(v["text"]).splitlines() if ln.strip(" #*-")), "")
-        if v["applies"] and not v.get("pending") and first:
-            out.append({"name": v["name"], "text": first})
-    return out[:GLANCE_LINES]
+def first_sentence(body: str) -> str:
+    """The first thing a written text actually says: its first line that is prose, past headings, preambles and
+    fences; a long one is cut at a sentence's end."""
+    fenced = False
+    for line in body.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        text = line.strip()
+        if fenced or not text or text.startswith("#"):
+            continue
+        text = _LABEL.sub("", text.lstrip("-*> ").replace("**", "")).strip()
+        if not text or _PREAMBLE.match(text):
+            continue
+        if len(text) > HEADLINE_LIMIT:
+            cut = text[:HEADLINE_LIMIT]
+            end = cut.rfind(". ")
+            return cut[:end + 1] if end > 40 else cut.rsplit(" ", 1)[0] + "…"
+        return text[:1].upper() + text[1:]
+    return ""
+
+
+def _report_files(run: runlog.Run) -> dict[str, str]:
+    """The newest case files the run's steps kept since its last decision: what a report step wrote for this one, and
+    never what was written for an earlier question."""
+    answered = max((s.seq for s in run.steps if (s.who or s.auto) and s.result), default=0)
+    found: dict[str, str] = {}
+    for o in runlog.outputs(run.id):
+        if o["seq"] <= answered:
+            continue
+        for k in o["kept"]:
+            path = outputs.folder(run.id, o["step"], o["attempt"]) / k["name"]
+            if k["name"] in CASE_FILES and path.is_file() and path.stat().st_size <= FILE_LIMIT:
+                found[CASE_FILES[k["name"]]] = path.read_text(errors="replace")
+    return found
+
+
+def _json_list(body: str) -> list[Any]:
+    try:
+        found = json.loads(body) if body else []
+    except ValueError:
+        return []
+    return found if isinstance(found, list) else []
+
+
+def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
+    """What a decision leads with: {"headline", "words", "question", "why", "options", "unknown"}. A report step
+    since the last decision says it in its own files; else the headline is the first thing the written summary
+    says, else the title of the first file under review. Anything not there is left empty, never made up."""
+    said = _report_files(run)
+    ask = next((a for a in _json_list(said.get("asks", "")) if isinstance(a, dict) and a.get("status") == "open"), {})
+    summary = next((v["text"] for v in (brief or {}).get("views", [])
+                    if v["id"] == "summary" and v["applies"] and not v.get("pending")), "")
+    options = ask.get("options")
+    reviewed = next((title_of(f["name"], f["text"]) for f in (brief or {}).get("files", []) if f.get("text")), "")
+    return {
+        "headline": first_sentence(said.get("headline", "")) or first_sentence(summary) or reviewed,
+        "words": said.get("words", "").strip(),
+        "question": str(ask.get("question", "")),
+        "why": str(ask.get("why", "")),
+        "options": [{k: o.get(k, "") for k in ("label", "effect", "reversible", "recommended")}
+                    for o in (options if isinstance(options, list) else [])
+                    if isinstance(o, dict) and not o.get("later")],
+        "unknown": [str(u) for u in _json_list(said.get("unknown", ""))],
+    }
 
 
 def waiting() -> list[dict[str, Any]]:

@@ -64,6 +64,8 @@ def schedule_line(s: ops.ScheduleView) -> str:
 
 
 async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
+    if lost := install.settings_problem(settings_mod.config_path()):
+        print(status.text("failed", "Settings missing") + f" — {lost}")
     snap = await ops.snapshot(client, settings)
     for repo in snap.repos:  # what needs the principal first: a repo the engine can't read, and the fix
         if repo.problem is not None:
@@ -273,6 +275,10 @@ async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespa
     if a.flow_action == "stop":
         said = await ops.stop_run(client, settings, a.run)
         print(f"{said['run']} ({said['flow']} on {said['on']}): stopped at {said['at']}")
+        return 0
+    if a.flow_action == "resume":
+        said = await ops.resume_run(client, settings, a.run)
+        print(f"{said['run']} ({said['flow']} on {said['on']}): resumed after {said['after']}")
         return 0
     if a.flow_action == "untrust":
         ops.stop_trusting(settings, a.repo, a.process, a.step)
@@ -511,6 +517,7 @@ def parser() -> argparse.ArgumentParser:
     fa.add_argument("--note", default="", help="what to change, for the step that runs again")
     fa.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     fs.add_parser("stop", help="end an open run where it is: its session stops, it ends stopped").add_argument("run")
+    fs.add_parser("resume", help="go on with a failed or interrupted run: the step that failed runs again").add_argument("run")
     fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")
     fu.add_argument("--repo", required=True)
     fu.add_argument("--process", required=True)

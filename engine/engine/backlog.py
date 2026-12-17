@@ -26,6 +26,7 @@ from engine.factory import board as factory_board
 from engine.factory import org as factory_org
 from engine.factory import tasks_form, tasks_port, tasks_settings, tasks_store
 from engine.models import FlowRef
+from engine.recorded import recorded
 from engine.settings import EngineSettings
 
 Who = ops.Who
@@ -230,14 +231,22 @@ async def settings_save(client: Client, settings: EngineSettings, project_id: st
 
 # ---- feeds ------------------------------------------------------------------------------------------------------
 
+def _tried(project_id: str) -> tuple[str, str]:
+    """When the project's tracker was last read, and last failed to be: either one moving is a read that ended."""
+    feed = tasks_store.TaskStore().feed(project_id)
+    return (feed.read_at, feed.error_at) if feed else ("", "")
+
+
 async def poke(client: Client, settings: EngineSettings, project_id: str, full: bool = False, who: Who = "cli") -> str:
     """Ask the project's feed to read its tracker now (a full read with `full`)."""
     from engine import feeds
 
     _project(settings, project_id)  # a project the engine serves
+    before = _tried(project_id)
     if not await feeds.poke(client, settings, "tasks", project_id, full):
         started = await feeds.ensure(client, settings)  # not running yet: started, and it reads at once
         if not any(line.startswith(f"feed {project_id}/tasks") for line in started):
             raise ops.OpError(f"{project_id} has no feed: its default branch keeps no tasks in a tracker") from None
     ops.log_action(settings, who, "feed-read", project_id, None, "full" if full else "changes")
-    return f"{project_id}: reading {'everything' if full else 'what changed'} now"
+    done = await recorded(lambda: _tried(project_id) != before)
+    return f"{project_id}: {'read' if done else 'reading'} {'everything' if full else 'what changed'}"

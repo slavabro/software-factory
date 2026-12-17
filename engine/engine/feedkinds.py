@@ -102,18 +102,20 @@ def rescue(settings: EngineSettings) -> list[str]:
     """A repo merged ahead of the engine is one delivery can't read: this build refuses its config (a key it predates), so
     it can't tell what to ship, though the deploy source's code can. That is the one thing delivery can't do alone, and
     waiting for a person would stop the engine updating itself at every new setting. So the engine's own release goes out
-    here: the deploy source's newest commit whose checks all passed (the repo's own CI gate can't be read by this
+    here (after fetching the source, since a source that predates the key cannot tell "ahead" from "wrong"): the deploy source's newest commit whose checks all passed (the repo's own CI gate can't be read by this
     build), once per commit, never back, never while a deploy runs. Anything else (a fetch that fails, CI still running,
     a commit already tried) is left for the next read or for a person: said by the Desk's "engine is older" finding."""
-    want = schedules.desired(settings)
-    behind = sorted(project for project, problem in want.unreadable.values() if problem.kind == schedules.BEHIND)
-    if not behind:
-        return []
+    if not schedules.desired(settings).unreadable:
+        return []  # every repo reads: none is ahead of the engine, and nothing is fetched for nothing
     try:
         source = install.deploy_source()
-        source.refresh()  # the newest code, so that "behind" is read against what a deploy would build
+        source.refresh()  # a repo refused because it is ahead is only seen as such by a source that has the newer code
     except enginesource.SourceError:
         return []
+    want = schedules.desired(settings)  # judged again against what the source has now (a read is kept per source commit)
+    behind = sorted(project for project, problem in want.unreadable.values() if problem.kind == schedules.BEHIND)
+    if not behind:
+        return []  # refused by the source's code too: the repo's own mistake, said by the Desk's finding
     head, build = source.head(), install.current_build()
     running = install.build_commit(build) if build else None
     if head is None or head == running:

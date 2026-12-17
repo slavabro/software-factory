@@ -25,7 +25,7 @@ from engine import readings
 from engine.readings import Reading
 from engine.factory import deploy_policy, enginesource, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_fmt
 from engine.factory import targets as factory_targets
-from engine.settings import NAMESPACE, EngineSettings
+from engine.settings import NAMESPACE, EngineSettings, config_path
 
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
@@ -210,10 +210,10 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "template-override", "ci-use", "ci-tick", "ci-settings",
+           "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
-           "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop",
+           "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "tasks-settings")
 
 
@@ -283,6 +283,8 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
     current = ' aria-current="page"'
     nav = "".join(f'<a href="{href}"{current if href == here else ""}>{e(name)}</a>' for href, name in NAV)
     top = ""
+    if lost := install.settings_problem(config_path()):
+        body = f'<p class="alert">{mark("failed", "Settings missing")} {e(lost)}</p>' + body
     if live is not None:
         key, word, why = health(live)
         top = f'<div class="health"><a href="/engine">{mark(key, word)}</a></div>'
@@ -452,59 +454,7 @@ def subject_html(project: str, target: str, subject: str, title: str = "") -> st
 def note_field(key: str) -> str:
     """The person's words with their answer, for the step that runs again."""
     return (f'<label class="help" for="note-{e(key)}">What to change (sent with “Ask for changes”)</label>'
-            f'<textarea id="note-{e(key)}" name="note" rows="2"></textarea>')
-
-
-def inbox_html(items: list[dict[str, Any]], settings: EngineSettings, form: str = "", linked: bool = True,
-               titles: dict[tuple[str, str], str] | None = None) -> str:
-    """Waiting for you: every decision a flow run waits for, oldest first, each with what it takes to decide and its
-    answers as buttons (one click; the run goes on at once). A run in a developer's session is answered there.
-    `titles`: (project, task key) → the task's title, where the page has read them."""
-    if not items:
-        return ""  # the page's finding says nothing waits
-    rows = ""
-    for i in items:
-        since = since_words(i.get("since"))
-        on = (" · " + subject_html(i["project"], i.get("target", ""), i["subject"],
-                                   (titles or {}).get((i["project"], i["subject"]), ""))) if i.get("subject") else ""
-        head = (f'<div class="row"><strong>{e(i["step_name"])}</strong> <span class="note">· {e(i["name"])} · '
-                f'{e(project_label(i["project"]))}{on} · waiting {e(since)}</span></div>')
-        shows = "".join(f'<p><strong>{e(g["name"])}:</strong> {e(g["text"])}</p>' for g in i.get("glance", []))
-        shows += read_list(i["run"], i.get("outputs") or {})
-        shows += f'<p class="note">{e(i["shows"])}</p>' if i.get("shows") and not shows else ""
-        brief_link = link(decide_url(i["run"], i["step"]), "Review and approve…" if i.get("boxes") else "Open the brief")
-        if i.get("executor") != "engine":
-            act = f'<p class="note">This run is in a developer’s session: answer it there. {brief_link}</p>'
-        elif form:
-            outcomes = [o for o in ("approved", "changes", "rejected") if o in i.get("outcomes", [])
-                        and not (o == "approved" and i.get("boxes"))]  # a form's boxes are ticked on its page
-            act = actions(*(post_form("answer", {"run": i["run"], "step": i["step"], "outcome": o},
-                                      OUTCOME_LABELS.get(o, o), form,
-                                      inputs=note_field(i["run"]) if o == "changes" else "") for o in outcomes),
-                          brief_link)
-        else:
-            act = f'<p class="note">{brief_link}</p>'
-        link_html = link(f'/run?project={quote(i["project"])}&process={quote(i["process"])}&id={quote(i["run"])}',
-                         "Open the run")
-        if i.get("subject") and i.get("target") and has_report(i["project"], i["target"], i["subject"]):
-            link_html += " · " + link(report_url(i["project"], i["target"], i["subject"]), "Open the report")
-        trust = f'<p class="note">{trust_words(i.get("trust_lost"))}</p>' if i.get("trust_lost") else ""
-        if i.get("asks") == "until-trusted":
-            streak, after = int(i.get("streak") or 0), int(i.get("trust_after") or 10)
-            trust += f'<p class="note">Approved as is {streak} time{"" if streak == 1 else "s"} in a row'
-            if streak >= after and form:
-                today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-                trust += (": it can stop asking (D-7). "
-                          + confirm_button("flow-change", {"project": i["project"], "process": i["process"],
-                                                           "step": i["step"], "f.trusted_since": today}, "Trust it…",
-                                           quiet=True))
-            else:
-                trust += f" (it offers to stop asking after {after})"
-            trust += "</p>"
-        rows += f'<li>{head}{shows}{act}{trust}<p class="note">{link_html}</p></li>'
-    title = link(INBOX, "Waiting for you") if linked else "Waiting for you"  # elsewhere than the Inbox: its link
-    return (f'<section class="inbox"><h2>{title} <span class="count">{len(items)}</span></h2>'
-            f'<ul class="plain needs">{rows}</ul></section>')
+            f'<textarea id="note-{e(key)}" name="note" rows="3"></textarea>')
 
 
 INBOX = "/inbox"
@@ -519,41 +469,18 @@ def doc_url(run_id: str, item: dict[str, Any]) -> str:
     return kept_url(run_id, item["seq"], item["name"]) if "seq" in item else changed_url(run_id, item["path"])
 
 
-def read_list(run_id: str, made: dict[str, Any]) -> str:
-    """What to read before deciding, as titles that open: the documents and pages the run wrote, the files its steps
-    kept, and how many other files changed. Never a bare path."""
-    mine = [link(changed_url(run_id, d["path"]), d["title"]) for d in made.get("documents", [])]
-    mine += [link(kept_url(run_id, k["seq"], k["name"]), k["name"]) + f' <span class="note">from {e(k["from"])}</span>'
-             for k in made.get("kept", [])]
-    if not mine:
-        return ""
-    other = made.get("other", 0)
-    tail = f' <span class="note">· {other} other file{"" if other == 1 else "s"} changed</span>' if other else ""
-    return f'<p><strong>Read:</strong> {" · ".join(mine)}{tail}</p>'
-
-
 def answered_html(answered: list[dict[str, Any]], settings: EngineSettings) -> str:
     """The decisions answered from the Desk, the CLI or the API lately, newest first: when, which, the answer, who."""
-    rows = [[when(datetime.fromisoformat(a["time"]), settings),
-             f'{link(run_url_of(a["project"], a["process"], a["run"]), a["process"] + " · " + a["step"])}'
-             f'<div class="note">{e(project_label(a["project"]))}</div>',
-             e(OUTCOME_LABELS.get(a["outcome"], a["outcome"])), e(a["who"])] for a in answered]
+    rows = []
+    for a in answered:
+        step = a["step"].replace("-", " ").capitalize()
+        name = a.get("title") or step
+        under = " · ".join([*([step] if a.get("title") else []), a["process"], project_label(a["project"])])
+        rows.append([when(datetime.fromisoformat(a["time"]), settings),
+                     f'{link(run_url_of(a["project"], a["process"], a["run"]), name)}<div class="note">{e(under)}</div>',
+                     e(OUTCOME_LABELS.get(a["outcome"], a["outcome"])), e(a["who"])])
     return table([Col("When", phone=False), Col("Decision"), Col("Answer"), Col("From")], rows,
                  empty_text=f"Nothing answered here in the last {ops.ANSWERED_DAYS} days.")
-
-
-def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: list[dict[str, Any]], form: str = "",
-               notice_html: str = "") -> str:
-    """Every decision a flow run waits for, oldest first, each answered with one click; then what was answered here
-    lately (end-to-end.md §2: the Desk's window on the inbox)."""
-    oldest = since_words(items[0].get("since")) if items else ""
-    finding = ("Nothing waits for you." if not items else f"1 decision waits for you, asked {e(oldest)}."
-               if len(items) == 1 else f"{len(items)} decisions wait for you; the oldest was asked {e(oldest)}.")
-    explain = info("A flow run that reaches a “You decide” step saves its place and waits here; one click answers it "
-                   "and the run goes on. A run in a developer’s session is answered in that session.")
-    body = (notice_html + lede(f"{finding} {explain}") + inbox_html(items, settings, form, linked=False)
-            + part("Answered lately", answered_html(answered, settings)))
-    return layout("Inbox", INBOX, settings, None, body)
 
 
 def decide_url(run_id: str, step: str) -> str:
@@ -574,76 +501,6 @@ def has_report(project_id: str, kind: str, key: str) -> bool:
         return False
 
 
-def _brief_text(text: str) -> str:
-    """A view's Markdown as plain text: a page never runs what an agent wrote; fenced blocks keep their lines."""
-    return f'<pre class="text brief">{e(text.strip())}</pre>' if text.strip() else ""
-
-
-def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting: bool) -> str:
-    """A decision, as `factory brief` prints it: the views by group, the kept files in full, the form's answers and
-    boxes, then the answers. Approve needs every box ticked (checked again on the server)."""
-    parts, group, skipped = [], "", []
-    for v in b["views"]:
-        if not v["applies"] and not v.get("pending"):
-            skipped.append(v["name"])  # said once at the end: a heading each for what isn't there is noise
-            continue
-        if v["group_name"] != group:
-            group = v["group_name"]
-            parts.append(f"<h2>{e(group)}</h2>")
-        if v.get("pending"):
-            body = f'<p class="note">Not written yet: {e(v["pending"])}</p>'
-        elif v.get("items"):
-            body = '<ul class="plain">' + "".join(
-                f'<li>{link(doc_url(b["run"], i), i.get("title") or i["name"])}'
-                + (f' <span class="note">{e(i["path"])}</span>' if i.get("path") and "seq" not in i else
-                   f' <span class="note">from {e(i["from"])}</span>')
-                + "</li>" for i in v["items"]) + "</ul>"
-        else:
-            body = _brief_text(v["text"])
-        parts.append(f'<section class="part view"><h3>{e(v["name"])}</h3>{body}</section>')
-    for f in b["files"]:
-        if f["missing"]:
-            body = '<p class="note">Not kept in this run.</p>'
-        elif f["text"] is not None:
-            body = _brief_text(f["text"])
-        else:
-            body = f'<p>{link(kept_url(b["run"], f["seq"], f["name"]), "Open " + f["name"])}</p>'
-        parts.append(f'<section class="part view"><h3>📄 {e(f["name"])} <span class="note">from {e(f["from"])}</span>'
-                     f'</h3>{body}</section>')
-    boxes = ""
-    if b["form"]:
-        answers = "".join(f'<h3>{e(s["title"])}</h3>' + (_brief_text(s["answer"]) or '<p class="note">Not answered.</p>')
-                          for s in b["form"]["sections"])
-        parts.append(f'<section class="part view"><h2>Form: {e(b["form"]["template"])}</h2>{answers}</section>')
-        boxes = "".join(f'<label class="check"><input type="checkbox" name="box-{i}"> {e(x)}</label>'
-                        for i, x in enumerate(b["form"]["boxes"]))
-    if not waiting:
-        act = '<p class="note">This decision is no longer waiting.</p>'
-    elif b["executor"] != "engine":
-        act = (f'<p class="note">This run is in a developer’s session: answer it there with '
-               f'<code>{e(b["answer"])}</code>.</p>')
-    elif form:
-        buttons = "".join(f'<button type="submit" name="outcome" value="{o}"{"" if o == "approved" else " class=secondary"}>'
-                          f'{e(OUTCOME_LABELS.get(o, o))}</button>'
-                          for o in ("approved", "changes", "rejected") if o in b["outcomes"])
-        tick = (f'<fieldset class="boxes"><legend>Before you approve, tick each</legend>{boxes}</fieldset>'
-                if boxes else "")
-        act = (f'<form method="post" action="/act/answer" class="decide">'
-               f'{hidden({"run": b["run"], "step": b["step"], "form": form})}{tick}'
-               + (note_field(b["run"]) if "changes" in b["outcomes"] else "")
-               + f'<div class="actions">{buttons}</div></form>')
-    else:
-        act = ""
-    head_line = (e(b["shows"][:1].upper() + b["shows"][1:] + ".") if b["shows"] else e(b["step_name"]))
-    if b["written"]:
-        parts.insert(0, f'<p class="note">Some parts could not be written: {e(b["written"])}</p>')
-    if skipped:
-        parts.append(f'<p class="note">Nothing to show for: {e(", ".join(skipped))}.</p>')
-    crumbs = (f'<p class="crumbs">{link(INBOX, "Inbox")} › {e(b["name"])} · {e(b["subject"] or b["run"])}</p>')
-    body = f'{lede(head_line)}{"".join(parts)}<section class="card confirm">{act}</section>'
-    return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, crumbs)
-
-
 def untrust_notice(step: str) -> str:
     return notice("paused", "Asks again", f"{step} asks you again from its next run. Trust it again once your "
                                           "approvals have built the streak back.")
@@ -656,9 +513,11 @@ def trust_words(lost: dict[str, Any] | None) -> str:
     return f'Asks again since {e(str(lost["at"])[:10])}: {e(lost["reason"])}.'
 
 
-def answer_notice(args: dict[str, str]) -> str:
-    return notice("running", "Answered", f"{args.get('step', '')}: {OUTCOME_LABELS.get(args.get('outcome', ''), '')}"
-                  " — the run goes on.")
+def answer_notice(args: dict[str, str], recorded: bool = True) -> str:
+    said = f"{args.get('step', '')}: {OUTCOME_LABELS.get(args.get('outcome', ''), '')}"
+    if not recorded:  # sent, and no worker has written it yet: said, never shown as done
+        return notice("queued", "Sent", f"{said} — the engine has not recorded it yet, so it still shows below.")
+    return notice("running", "Answered", f"{said} — the run goes on.")
 
 
 def unread(reason: str) -> str:
@@ -988,13 +847,7 @@ def info(text: str) -> str:
 
 
 def drawer(anchor_id: str, kicker: str, title: str, body: str) -> str:
-    """A panel that slides in from the right over the page while the address is #anchor_id (CSS :target, so no
-    script is needed and the URL reopens it); the page behind stays in view on a desk, the panel takes the full width
-    on a phone. Closes with ×, the backdrop, or Esc (desk.js, where scripts run)."""
-    return (f'<aside class="drawer" id="{e(anchor_id)}" aria-label="{e(title)}"><a class="scrim" href="#" tabindex="-1" '
-            f'aria-hidden="true"></a><div class="drawer-panel" role="dialog" aria-labelledby="{e(anchor_id)}-title">'
-            f'<header class="drawer-head"><span class="kicker">{kicker}</span><a class="close" href="#" '
-            f'aria-label="Close">×</a><h2 id="{e(anchor_id)}-title">{e(title)}</h2></header>{body}</div></aside>')
+    return str(ui.panel(anchor_id, kicker, title, body))
 
 
 TOOL_GROUPS = (("Files", ("Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit")), ("Web", ("WebFetch", "WebSearch")),
@@ -1559,7 +1412,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
             f'<span class="note">({e(run["billing"])})</span> · {count(run["tokens"])} tokens.')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.project_id), project_label(view.project_id))}'
               f' › {link(flow_url(view.project_id, view.process), view.name)} › {e(run["subject"] or run["id"])}</p>')
-    body = lede(head_line) + part("Steps", table([Col("#", num=True, phone=False), Col("Step", phone=False),
+    why = f'<p class="alert">{mark("failed", "Why it ended")} {e(run["why"])}</p>' if run.get("why") else ""
+    body = lede(head_line) + why + part("Steps", table([Col("#", num=True, phone=False), Col("Step", phone=False),
                                                    Col("Kind"), Col("Started"), Col("Took", num=True), Col("Model"),
                                                    Col("Tokens", num=True), Col("Cost", num=True), Col("Result")], rows))
     explain = info(f"Run <code>{e(run['id'])}</code>. A step's tokens and cost are its session's turns while the step "
@@ -1569,6 +1423,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     body = body.replace("</div><section>", f" {explain}</div><section>", 1)
     if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
         body += f'<p>{link("/log?" + urlencode({"run": run["id"]}), "The run’s log")}</p>'
+    if run.get("resumable"):
+        body += actions(confirm_button("flow-resume", {"run": run["id"]}, "Resume…"))
     if not run["ended"]:  # quiet: ending a run is never the page's main thing
         body += actions(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
     return layout(f"Run · {run['subject'] or run['id']}", "/projects", settings, None, body, crumbs)
@@ -1746,7 +1602,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                f"is plan usage, not a bill{'; billed is charged per call' if billed else ''}. A session counts for a "
                "step from the moment its skill starts; a run through <code>/factory:run</code> or the engine records "
                f"each step exactly. {usd(outside['cost']['plan'] + outside['cost']['billed'])} went to turns outside any "
-               "step (before a step's skill started, or after /clear).</p><p>Read from "
+               "step (before a step's skill started, after /clear, or in a step the flow has since dropped).</p><p>Read from "
                f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(project_label(view.project_id))}; it applies once "
                "you merge it.</p>")
     meta = (f'<div class="meta">{trigger_words(view)} · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}'
@@ -1903,15 +1759,7 @@ def skill_page(settings: EngineSettings, view: ops.FlowView, step: str, skill: s
 
 # What scripts add where they run: Esc closes an open panel, and focus moves into it and back. Every page works
 # without it (panels open and close through the URL); it is served from the desk itself, so the CSP allows it.
-SCRIPT = r"""document.addEventListener("keydown", (ev) => {
-  const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
-  if (ev.key === "Escape" && open) {
-    const id = location.hash.slice(1);
-    location.hash = "";
-    document.querySelector(`a.block[href="#${id}"]`)?.focus();
-  }
-});
-// a change being made says so, and can't be sent twice (a second click would, say, open a second PR)
+SCRIPT = r"""// a change being made says so, and can't be sent twice (a second click would, say, open a second PR)
 document.addEventListener("submit", (ev) => {
   const f = ev.target;
   if (!(f instanceof HTMLFormElement)) return;
@@ -1934,20 +1782,6 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
   save.disabled = true;
   f.addEventListener("input", () => { save.disabled = !changed(); });
   f.addEventListener("change", () => { save.disabled = !changed(); });
-});
-document.querySelectorAll("input.filter[data-filter]").forEach((box) => {
-  box.hidden = false;
-  box.addEventListener("input", () => {
-    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
-    document.querySelectorAll(box.dataset.filter).forEach((el) => {
-      const text = el.textContent.toLowerCase() + " " + (el.title || "").toLowerCase();
-      el.hidden = !words.every((w) => text.includes(w)) && !el.querySelector("input:checked");
-    });
-  });
-});
-window.addEventListener("hashchange", () => {
-  const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
-  if (open) open.querySelector(".close")?.focus({preventScroll: true});
 });
 // live regions (ui.live): read-only parts of a page, read again while the page is visible; each region's new HTML is
 // put in place. A region holding the focus is left alone (and the page is asked for again next time, not as
@@ -2060,10 +1894,11 @@ def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any]
     return layout("Costs", "/costs", settings, None, body)
 
 
-def text_page(settings: EngineSettings, title: str, back: str, text: str, note: str = "") -> str:
-    """A run's log: the file's text, escaped, as it is."""
+def text_page(settings: EngineSettings, title: str, back: str, text: str, note: str = "",
+              markdown: bool = False) -> str:
+    """A file of a run as text: a document (`markdown`) set to be read, anything else escaped as it is."""
     body = (f'<p>{link(back, "Back to the run")}</p>' + (f'<p class="note">{e(note)}</p>' if note else "")
-            + f'<pre class="text">{e(text)}</pre>')
+            + (str(ui.prose(text)) if markdown else f'<pre class="text">{e(text)}</pre>'))
     return layout(title, "", settings, None, body)
 
 
@@ -2129,6 +1964,14 @@ def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, 
             f", now at <strong>{e(said['at'])}</strong>. Then {e(said['then'])}.</p>")
     return confirm_page(settings, f"Stop run {said['run']}?", body, "flow-stop", {"run": said["run"]}, "Stop the run",
                         form, back)
+
+
+def confirm_resume_run(settings: EngineSettings, said: dict[str, Any], form: str, back: str) -> str:
+    body = (f"<p>Resume the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in "
+            f"{e(project_label(said['project']))}, after <strong>{e(said['after'])}</strong>. Then {e(said['then'])}.</p>"
+            f'<p class="note">{e(said["why"])}</p>')
+    return confirm_page(settings, f"Resume run {said['run']}?", body, "flow-resume", {"run": said["run"]},
+                        "Resume the run", form, back)
 
 
 def confirm_flow_run(settings: EngineSettings, project_id: str, process: str, form: str,
@@ -2259,21 +2102,6 @@ tr.out-row td{border-top:0;padding-top:0}
 a.block .cost{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:var(--size-note)}
 a.block.kind-production{border-color:var(--danger)}
 a.block .top{display:flex;align-items:center;gap:8px}
-.drawer{position:fixed;inset:0;z-index:50;visibility:hidden;pointer-events:none}
-.drawer:target{visibility:visible;pointer-events:auto}
-.drawer .scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;transition:opacity .18s}
-.drawer:target .scrim{opacity:1}
-.drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(640px,100vw);box-sizing:border-box;overflow:auto;
-background:var(--bg);border-left:1px solid var(--border);box-shadow:-12px 0 32px var(--shadow);
-padding:0 22px 28px;transform:translateX(100%);transition:transform .2s ease-out}
-.drawer:target .drawer-panel{transform:none}
-.drawer-head{position:sticky;top:0;z-index:1;background:var(--bg);padding:16px 0 10px;border-bottom:1px solid var(--border);
-display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 12px}
-.drawer-head h2{grid-column:1;margin:0;font-family:var(--serif);font-size:var(--size-finding)}
-.drawer-head .kicker{font-size:var(--size-note);color:var(--muted);display:flex;gap:6px;align-items:center}
-.drawer-head .close{grid-column:2;grid-row:1/3;display:inline-flex;align-items:center;justify-content:center;
-min-width:44px;min-height:44px;font-size:var(--size-title);color:var(--fg);text-decoration:none;border-radius:50%}
-.drawer-head .close:hover{background:var(--track)}
 .panel dl.facts{font-size:var(--size-note);margin-top:10px}
 .panel .sentence{font-size:var(--size-body);margin:14px 0 6px}
 .panel h3{font-size:var(--size-note);margin:12px 0 4px}
@@ -2283,7 +2111,6 @@ details.more>summary{cursor:pointer;min-height:32px;display:flex;align-items:cen
 details.more>summary::-webkit-details-marker{display:none}
 details.more>summary::before{content:"▸";color:var(--muted);width:1em}
 details.more[open]>summary::before{content:"▾"}
-@media (prefers-reduced-motion:reduce){.drawer .scrim,.drawer-panel{transition:none}}
 details.flow-settings{margin:-6px 0 18px;border-bottom:1px solid var(--border)}
 form.settings,div.settings{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px 20px;
 margin:2px 0 4px}
@@ -2336,8 +2163,6 @@ label.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-item
 border:1px solid var(--border);border-radius:var(--radius);cursor:pointer;background:var(--card);min-height:44px;
 box-sizing:border-box}
 label.choice[hidden]{display:none}
-input.filter{font:inherit;width:100%;max-width:520px;min-height:44px;padding:0 12px;margin:0 0 12px;box-sizing:border-box;
-border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}
 .sticky-submit{position:sticky;bottom:0;display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 0;
 background:var(--bg);border-top:1px solid var(--border)}
 label.choice:has(input:checked){border-color:var(--ink)}
@@ -2359,9 +2184,6 @@ details.info>summary::-webkit-details-marker{display:none}
 details.info[open]>.info-body{position:absolute;z-index:5;left:0;top:30px;width:min(520px,80vw);background:var(--card);
 border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;font-size:var(--size-note);color:var(--fg);
 box-shadow:0 6px 24px var(--shadow)}
-.inbox h2 .count{font-size:var(--size-note);font-weight:600;border:1px solid var(--border);border-radius:var(--radius);padding:0 8px}
-.inbox .calm{color:var(--muted)}
-.inbox li{display:grid;gap:4px}
 .stage-name{font-size:var(--size-label);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:0 0 6px}
 .n{font-size:var(--size-label);color:var(--muted);font-variant-numeric:tabular-nums}
 .face{font-size:var(--size-note);font-weight:600;white-space:nowrap}

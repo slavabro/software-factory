@@ -895,7 +895,7 @@ class HoldingAPullRequest(unittest.TestCase):
             self.assertEqual(blocks[ref].run, [f"factory pr {verb}"])
 
 
-STAGE_SKILLS = ("design-task", "review-design", "compact-design", "implement-feature", "sync-docs", "complete-feature", "review-code")
+STAGE_SKILLS = ("design-task", "review-design", "implement-feature", "sync-docs", "complete-feature", "review-code")
 LENS_SKILLS = ("lens-code", "lens-architect", "lens-designer")
 CAPABILITIES = {"fresh-context-review", "shell", "file-edit"}
 
@@ -963,7 +963,7 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "compact", "report", "approve", "build", "docs", "verify", "complete", "gate", "open-pr",
+    IDS = ["start", "design", "review", "report", "approve", "build", "docs", "verify", "complete", "gate", "open-pr",
            "name-in-pr", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"]
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
@@ -1015,11 +1015,11 @@ class TheShippedFlow(unittest.TestCase):
     def test_a_project_changes_one_step_with_a_patch_and_the_rest_stays_the_factorys(self):
         cfg = repo_with(self, '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', files={
             ".factory/processes/feature-delivery.json": json.dumps({"extends": "factory:feature-delivery", "patch": {
-                "set": {"build": {"model": "sonnet"}}, "skip": ["compact"]}})})
+                "set": {"build": {"model": "sonnet"}}, "skip": ["docs"]}})})
         project = sdlc.load(cfg)
         self.assertEqual(sdlc.check(cfg).errors, [])
         ids = [e["id"] for e in flow.plan(project, "feature-delivery")]
-        self.assertEqual(ids, [i for i in self.IDS if i != "compact"])
+        self.assertEqual(ids, [i for i in self.IDS if i != "docs"])
         self.assertEqual(next(e for e in flow.plan(project, "feature-delivery") if e["id"] == "build")["model"], "sonnet")
         self.assertNotIn("feature-delivery", project.factory_flows)  # the project's patch is its own flow of that id
 

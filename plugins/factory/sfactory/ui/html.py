@@ -18,6 +18,7 @@ Pure functions returning HTML strings; every value that isn't the page's own goe
 from __future__ import annotations
 
 import html as _html
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -131,6 +132,162 @@ def shares(rows: Sequence[tuple[str, float, str]], label: str) -> str:
                     f'height="8"/></svg><span class="note">{note}</span></li>'
                     for name, v, note in sorted(rows, key=lambda r: -r[1]))
     return f'<ul class="shares" aria-label="{e(label)}">{items}</ul>'
+
+
+_HEADING = re.compile(r"#{1,6}\s+(.*)")
+_ITEM = re.compile(r"\s*(?:[-*+]|(\d+)[.)])\s+(.*)")
+
+
+def _inline(text: str) -> str:
+    """Bold and code in an already escaped line; nothing that links or loads."""
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", e(text))
+    return re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
+
+
+def prose(text: str) -> str:
+    """An agent's Markdown as readable text: headings, paragraphs, lists, bold, code and fenced blocks. Everything is
+    escaped first and no link, image or tag of the writer's ever reaches the page."""
+    out: list[str] = []
+    para: list[str] = []
+    items: list[str] = []
+    fence: list[str] | None = None
+    ordered = False
+
+    rows: list[list[str]] = []
+
+    def flush() -> None:
+        if rows:
+            head, *rest = rows
+            out.append(table([Col(c) for c in head], [[_inline(c) for c in r] for r in rest]))
+            rows.clear()
+        if para:
+            out.append(f"<p>{_inline(' '.join(para))}</p>")
+            para.clear()
+        if items:
+            tag = "ol" if ordered else "ul"
+            out.append(f"<{tag}>" + "".join(f"<li>{_inline(i)}</li>" for i in items) + f"</{tag}>")
+            items.clear()
+
+    for line in text.strip().splitlines():
+        if fence is not None:
+            if line.lstrip().startswith("```"):
+                out.append(f'<pre class="text">{e(chr(10).join(fence))}</pre>')
+                fence = None
+            else:
+                fence.append(line)
+        elif line.lstrip().startswith("```"):
+            flush()
+            fence = []
+        elif not line.strip():
+            flush()
+        elif line.strip().startswith("|") and line.strip().endswith("|"):
+            if not rows:
+                flush()
+            cells = [c.strip() for c in line.strip()[1:-1].split("|")]
+            if not all(re.fullmatch(r":?-+:?", c) for c in cells):  # the rule under the head
+                rows.append(cells)
+        elif found := _HEADING.match(line):
+            flush()
+            out.append(f"<h4>{_inline(found[1])}</h4>")
+        elif found := _ITEM.match(line):
+            if para or (items and ordered != bool(found[1])):
+                flush()
+            ordered = bool(found[1])
+            items.append(found[2])
+        elif items and line.startswith(" "):
+            items[-1] += " " + line.strip()
+        else:
+            if items or rows:
+                flush()
+            para.append(line.strip())
+    flush()
+    if fence is not None:
+        out.append(f'<pre class="text">{e(chr(10).join(fence))}</pre>')
+    return f'<div class="prose">{"".join(out)}</div>' if out else ""
+
+
+def panel(anchor_id: str, kicker: str, title: str, body: str, close: str = "#", opened: bool = False,
+          tools: str = "", cls: str = "") -> str:
+    """One item's details, slid in from the right over its list (which stays in view on a desk; full width on a
+    phone). Its address opens it again: `#anchor_id` (CSS :target), or a query the server reads (`opened`). `close`
+    is where ×, the backdrop and Esc lead; `tools` are a head's own controls in place of × (they keep `data-close`);
+    `kicker` and `body` are HTML."""
+    css = "drawer" + (" is-open" if opened else "") + (f" {cls}" if cls else "")
+    shut = tools or f'<a class="close" href="{e(close)}" aria-label="Close" data-close>×</a>'
+    return (f'<aside class="{css}" id="{e(anchor_id)}" aria-label="{e(title)}"><a class="scrim" href="{e(close)}" '
+            f'tabindex="-1" aria-hidden="true"></a><div class="drawer-panel panel" role="dialog" '
+            f'aria-labelledby="{e(anchor_id)}-title"><header class="drawer-head"><span class="kicker">{kicker}</span>'
+            f'{shut}<h2 id="{e(anchor_id)}-title">{e(title)}</h2></header>{body}</div></aside>')
+
+
+@dataclass(frozen=True)
+class QueueRow:
+    """One thing that waits: what it is, how long, the one sentence that says what is asked, and where it is from."""
+
+    title: str
+    href: str
+    age: str = ""
+    lead: str = ""
+    meta: Sequence[str] = ()
+    current: bool = False
+    actions: str = ""  # its quick answers (HTML: quiet forms, `reveal` for one that needs a second step)
+
+
+def queue(rows: Sequence[QueueRow], search: str = "", search_from: int = 8) -> str:
+    """Things that wait, two tight lines each, so dozens are scanned at a glance: the text opens the row's panel, its
+    quick actions sit beside it. A long queue gets a box to search it (`search` names it)."""
+    if not rows:
+        return ""
+    items = ""
+    for r in rows:
+        here = ' aria-current="true"' if r.current else ""
+        under = " · ".join(e(m) for m in [*r.meta, r.age] if m)
+        items += (f'<li{here}><a class="queue-row" href="{e(r.href)}"><span class="q-title">{e(r.title)}</span>'
+                  f'<span class="q-lead">{e(r.lead)}</span><span class="q-meta">{under}</span></a>'
+                  + (f'<div class="q-acts">{r.actions}</div>' if r.actions else "") + "</li>")
+    box = (f'<input type="search" class="filter" data-filter=".queue li" placeholder="{e(search)}" '
+           f'aria-label="{e(search)}" hidden>' if search and len(rows) >= search_from else "")
+    return f'{box}<ul class="queue">{items}</ul>'
+
+
+def chips(label: str, links: Sequence[tuple[str, str, int, bool]]) -> str:
+    """Narrow a list: links, each (name, where, how many, is the one in use)."""
+    here = ' aria-current="true"'
+    return (f'<nav class="filters" aria-label="{e(label)}"><span class="note">{e(label)}</span>' + "".join(
+        f'<a href="{e(href)}"{here if on else ""}>{e(name)} <span class="note">{n}</span></a>'
+        for name, href, n, on in links) + "</nav>")
+
+
+def pager(before: str, after: str, at: int, total: int) -> str:
+    """Previous and next through a queue from inside a panel ("" where there is none), and where this one stands."""
+    left = f'<a rel="prev" href="{e(before)}">‹ Previous</a>' if before else "<span></span>"
+    right = f'<a rel="next" href="{e(after)}">Next ›</a>' if after else "<span></span>"
+    return f'<nav class="move">{left}<span class="note">{at} of {total}</span>{right}</nav>'
+
+
+@dataclass(frozen=True)
+class Option:
+    """One way a decision can go: what it is, what happens then, whether it can be taken back."""
+
+    label: str
+    effect: str = ""
+    undo: str = ""
+    recommended: bool = False
+
+
+def options(choices: Sequence[Option]) -> str:
+    """The ways a decision can go, the recommended one said in a word and a shape."""
+    rows = ""
+    for o in choices:
+        best = ' <span class="pill">★ Recommended</span>' if o.recommended else ""
+        undo = f'<span class="note">Undo: {e(o.undo)}</span>' if o.undo else ""
+        rows += f'<li><strong>{e(o.label)}</strong>{best}<span>{e(o.effect)}</span>{undo}</li>'
+    return f'<ul class="options">{rows}</ul>' if rows else ""
+
+
+def reveal(summary: str, body: str) -> str:
+    """An action that needs a second step (its words, or a yes): a button that opens its form (HTML), no script."""
+    return f'<details class="answer"><summary>{e(summary)}</summary>{body}</details>'
 
 
 @dataclass(frozen=True)
@@ -301,6 +458,45 @@ def live(region: str, every: float, body: str) -> str:
     return f'<div class="live" id="live-{e(region)}" data-live data-every="{int(every)}">{body}</div>'
 
 
+JS = r"""// panels and queues (sfactory/ui/html.py): every page works without this; it adds keys, focus and search.
+// Esc closes the open panel; j and k move through a queue, or through the panel's Previous and Next.
+document.addEventListener("keydown", (ev) => {
+  const panel = document.querySelector(".drawer.is-open") ||
+    (location.hash.length > 1 && document.querySelector(location.hash + ".drawer"));
+  if (ev.key === "Escape") {
+    if (!panel) return;
+    ev.preventDefault();
+    const id = panel.id;
+    panel.querySelector("[data-close]")?.click();
+    document.querySelector(`a.block[href="#${id}"]`)?.focus();
+    return;
+  }
+  if (ev.metaKey || ev.ctrlKey || ev.altKey || (ev.key !== "j" && ev.key !== "k")) return;
+  if (ev.target instanceof Element && ev.target.closest("input, textarea, select")) return;
+  const down = ev.key === "j";
+  if (panel) { panel.querySelector(`a[rel=${down ? "next" : "prev"}]`)?.click(); return; }
+  const rows = [...document.querySelectorAll("a.queue-row")].filter((a) => !a.closest("[hidden]"));
+  const at = rows.indexOf(document.activeElement);
+  rows[Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]?.focus();
+});
+document.querySelector(".drawer.is-open [data-close]")?.focus({preventScroll: true});
+window.addEventListener("hashchange", () => {
+  const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
+  if (open) open.querySelector(".close")?.focus({preventScroll: true});
+});
+document.querySelectorAll("input.filter[data-filter]").forEach((box) => {
+  box.hidden = false;
+  box.addEventListener("input", () => {
+    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+    document.querySelectorAll(box.dataset.filter).forEach((el) => {
+      const text = el.textContent.toLowerCase() + " " + (el.title || "").toLowerCase();
+      el.hidden = !words.every((w) => text.includes(w)) && !el.querySelector("input:checked");
+    });
+  });
+});
+"""
+
+
 # ---- the stylesheet ----------------------------------------------------------------------------------------------
 
 CSS: str = tokens.css_vars() + """
@@ -401,6 +597,71 @@ section.card h2{font-size:var(--size-body)}
 .card dl.facts dt{padding-top:var(--space-s)}
 .card select{max-width:100%;min-width:0}
 .tiles.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.drawer{position:fixed;inset:0;z-index:50;visibility:hidden;pointer-events:none}
+.drawer:target,.drawer.is-open{visibility:visible;pointer-events:auto}
+.drawer .scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;transition:opacity .18s}
+.drawer:target .scrim,.drawer.is-open .scrim{opacity:1}
+.drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(640px,100vw);box-sizing:border-box;overflow:auto;
+background:var(--bg);border-left:1px solid var(--border);box-shadow:-12px 0 32px var(--shadow);
+padding:0 22px 28px;transform:translateX(100%);transition:transform .2s ease-out}
+.drawer:target .drawer-panel,.drawer.is-open .drawer-panel{transform:none}
+.drawer-head{position:sticky;top:0;z-index:1;background:var(--bg);padding:16px 0 10px;border-bottom:1px solid var(--border);
+display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 12px}
+.drawer-head h2{grid-column:1;margin:0;font-family:var(--serif);font-size:var(--size-finding)}
+.drawer-head .kicker{font-size:var(--size-note);color:var(--muted);display:flex;gap:6px;align-items:center}
+.drawer-head .close{grid-column:2;grid-row:1/3;display:inline-flex;align-items:center;justify-content:center;
+min-width:44px;min-height:44px;font-size:var(--size-title);color:var(--fg);text-decoration:none;border-radius:50%}
+.drawer-head .close:hover{background:var(--track)}
+h2 .count{font-size:var(--size-note);font-weight:600;border:1px solid var(--border);border-radius:var(--radius);padding:0 8px}
+ul.queue{list-style:none;padding:0;margin:0;border-top:1px solid var(--border)}
+ul.queue li{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-m);border-bottom:1px solid var(--border);
+padding:0 var(--space-s)}
+ul.queue li[hidden]{display:none}
+ul.queue li:hover{background:var(--track)}
+ul.queue li[aria-current]{box-shadow:inset 3px 0 0 var(--ink);background:var(--track)}
+a.queue-row{flex:1 1 0;min-width:0;display:block;padding:var(--space-s) 0;color:var(--fg);text-decoration:none}
+.q-title,.q-lead,.q-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:78ch}
+.q-title{font-weight:600}
+.q-lead,.q-meta{font-size:var(--size-note);color:var(--muted)}
+.q-lead{color:var(--fg)}
+.q-lead:empty{display:none}
+.q-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--space-s)}
+.q-acts form{margin:0}
+.q-acts:has(details[open]){flex:1 1 100%;justify-content:flex-start;padding-bottom:var(--space-s)}
+.q-acts button,.q-acts details.answer>summary{min-height:36px;padding:0 12px}
+nav.filters{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);margin:0 0 var(--space-s)}
+nav.filters a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:36px;padding:0 10px;
+border:1px solid var(--border);border-radius:var(--radius);text-decoration:none}
+nav.filters a[aria-current]{border-color:var(--ink);font-weight:600}
+nav.move{display:flex;justify-content:space-between;align-items:center;gap:var(--space-s);margin-top:var(--space-s)}
+nav.move a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.case .finding{font-family:var(--serif);font-size:var(--size-finding);line-height:1.45;margin:var(--space-s) 0 var(--space-m)}
+.case h3{font-size:var(--size-label);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;
+margin:var(--space-l) 0 var(--space-xs)}
+.panel details.sub{margin:0}
+ul.options{list-style:none;padding:0;margin:0}
+ul.options li{display:grid;gap:2px;padding:var(--space-s) 0;border-bottom:1px solid var(--border)}
+ul.options .pill{justify-self:start;font-weight:600}
+ul.reading-list li{padding:0}
+ul.reading-list a{display:inline-flex;align-items:center;min-height:var(--tap)}
+.panel-foot{position:sticky;bottom:-28px;margin:var(--space-l) -22px -28px;padding:var(--space-m) 22px;
+background:var(--card);border-top:1px solid var(--border)}
+.answers{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-s) var(--space-m)}
+.answers form{margin:0}
+details.answer>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;min-height:var(--tap);
+padding:0 14px;border:1px solid var(--border);border-radius:var(--radius);color:var(--ink);font-weight:600}
+details.answer>summary::-webkit-details-marker{display:none}
+details.answer[open]{flex:1 1 100%;order:1}
+details.answer form{display:grid;gap:var(--space-s);justify-items:start;margin-top:var(--space-s)}
+details.answer textarea{width:100%;box-sizing:border-box;font:inherit;color:var(--fg);background:var(--bg);
+border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px}
+.prose{overflow-wrap:anywhere}
+.prose p,.prose ul,.prose ol{margin:0 0 var(--space-s)}
+.prose ul,.prose ol{padding-left:1.3em}
+.prose h4{font-size:var(--size-body);margin:var(--space-m) 0 var(--space-xs)}
+input.filter{font:inherit;width:100%;max-width:520px;min-height:44px;padding:0 12px;margin:0 0 12px;box-sizing:border-box;
+border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}
+@media (prefers-reduced-motion:reduce){.drawer .scrim,.drawer-panel{transition:none}}
 """ + status.MARK_CSS + """
 @media (max-width:900px){
 .split{grid-template-columns:minmax(0,1fr)}
@@ -410,6 +671,11 @@ ol.rail{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr))}
 .rail-stage:nth-child(n+5){border-top:1px solid var(--border)}
 }
 @media (max-width:640px){
+a.queue-row{flex-basis:100%}
+.q-title,.q-lead{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.q-meta{white-space:normal}
+.q-acts{flex:1 1 100%;justify-content:flex-start;padding-bottom:var(--space-s)}
+.q-acts button,.q-acts details.answer>summary{min-height:var(--tap)}
 .tiles.two{grid-template-columns:minmax(0,1fr)}
 ul.shares{grid-template-columns:minmax(0,max-content) minmax(60px,1fr);row-gap:0}
 ul.shares li>.note{grid-column:2;margin-bottom:var(--space-xs)}

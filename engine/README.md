@@ -19,7 +19,9 @@ factory engine upgrade                               # deploy a new build; retir
 Each build is a frozen copy of the committed code under `~/.local/share/software-factory/engine/builds/<build>` with
 its own virtualenv and worker service (`sfactory/engine.py`). The Factory Desk is one more service,
 `com.software-factory.engine.desk`, always on the current build (log `~/.local/state/software-factory/desk.log`):
-`install` and `upgrade` (re)start it, `start` and `stop` include it. For development, a virtualenv with
+`install` and `upgrade` (re)start it, `start` and `stop` include it. Whatever the engine or the desk starts runs that
+build's code: they set `FACTORY_CODE`, which `plugins/factory/launch`, the one way factory code starts from a shell,
+obeys. For development, a virtualenv with
 `pip install -r engine/requirements.lock -e runtime -e engine` runs the tests.
 
 | Module | Holds |
@@ -29,6 +31,7 @@ its own virtualenv and worker service (`sfactory/engine.py`). The Factory Desk i
 | `engine/workflows/events.py` | `EventPoll`: GitHub's events, read every two minutes while some flow listens for one |
 | `engine/activities/` | the flow steps (`flows.py`), and prepare, agent session, report and clean (`repo.py`, `agent.py`) |
 | `engine/process.py` | process groups, pidfile with start time, the worktree lock, keep-awake, sleep detection |
+| `engine/awake.py` | the worker holds the machine awake while any work (not upkeep) executes |
 | `engine/steps.py` | prepare in a child process, so a cancel can stop the repo's setup |
 | `engine/infra/` | the Docker Compose project: Temporal server, Postgres, UI, one-shot setup |
 | `engine/schedules.py` | Temporal Schedules reconciled from each repo's flows (`schedule:` triggers) |

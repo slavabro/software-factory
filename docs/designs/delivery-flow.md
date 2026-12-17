@@ -14,7 +14,7 @@ project makes them its own; a project's own part is configuration and guidance, 
 
 | The factory owns (same everywhere) | The project says | Where |
 |---|---|---|
-| the flow: start, design, review, compact, **you approve the design**, build, docs, verify, complete, review gate, PR (opened held), name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
+| the flow: start, design, review, **you approve the design**, build, docs, verify, complete, review gate, PR (opened held), name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
 | the stage skills: how to design, review, build, sync docs, finish, review | rules only this project has | guidance files (below) |
 | the reviewers and when each runs | its own reviewers; a different scope for a general one | `[[lens]]` |
 | hold and release of a pull request, by the label the merge gate reads | the label | `[merge] hold_label` |
@@ -38,7 +38,7 @@ read from the default branch, checked by `factory sdlc check` (the target exists
 shown on the block's card and listed by the doctor. A block can be replaced; a flow is patched, not replaced:
 
 **3. A patch flow: a project changes one thing without forking.** A project's flow file may be
-`{"extends": "feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["compact"], "insert":
+`{"extends": "feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["docs"], "insert":
 [{"after": "docs", "step": {…}}]}}`. The shipped flow is resolved fresh each time and the patch applied to it, so a factory
 fix reaches every project. A patch that names a step id the base lacks fails `factory sdlc check` loudly: **step ids and
 block ids of shipped flows are a public contract**, a rename keeps an alias for a release (`ALIASES`, a doctor warning).
@@ -135,7 +135,6 @@ skill names its `skill` only; its description is the SKILL.md's, derived, never 
 |---|---|---|
 | `design-task` | research, questions, the design, REVIEW.md, a mockup for UI | `factory task design-path KEY`, CLAUDE.md files, guidance |
 | `review-design` | one lens per applicable reviewer, findings applied, a coherence pass | `factory lenses --design` |
-| `compact-design` | the design cut to what the build needs | the design |
 | `implement-feature` | builds from the checklist, tests as it goes | the design, `[verify]`, `factory config` for the default branch |
 | `sync-docs` | CLAUDE.md files, skills and docs the change made false | the diff |
 | `complete-feature` | checks the acceptance criteria, commits | the design |

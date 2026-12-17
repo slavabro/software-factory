@@ -25,7 +25,7 @@ from engine import ops, schedules
 from engine.cli import COMMANDS, parser
 from engine.factory import brief, install, runlog, tasks_model, tasks_store
 from engine.factory import flow as factory_flow
-from engine.models import CiControlResult, SweepResult
+from engine.models import CiControlResult, FlowRef, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
@@ -166,9 +166,8 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             # in the engine every step is its own session, on its resolved model (here the catalog's default)
             self.assertEqual(self.calls(), ["/write-plan T-1 --model sonnet"])
             # a second run of the same task waits its turn: the first is still open (waiting for a person)
-            again = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1"))
-            self.assertEqual(again["state"], "skipped")
-            self.assertIn(f"demo is still running on task T-1 ({run_id})", again["summary"])
+            with self.assertRaisesRegex(ops.OpError, rf"demo is still running on task T-1 \({run_id}\)"):
+                await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1")  # said, not "started"
             with self.assertRaises(ops.OpError):
                 await ops.answer_flow(self.client, self.settings, run_id, "build", "approved")  # not what it waits for
             with self.assertRaisesRegex(ops.OpError, "tick every box of the form before you approve: No rule"):
@@ -235,8 +234,64 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((ended["state"], ended["summary"].count("cannot be read")), ("failed", 1))
             run = runlog.get(second["run_id"])
             self.assertEqual((run.result, bool(run.ended), run.open_step), ("failed", True, None))  # closed: the Desk does not say Running
+            # no step is to blame: the run keeps why, and goes on from where it was once the engine can
+            self.assertIn("cannot be read", runlog.why(run))
+            said = await ops.resume_run(self.client, self.settings, run.id)
+            self.assertEqual(said["after"], "approve")
+            asked = await self.result(f"flow/local/demo/demo/{run.id}/resume-2")
+            self.assertEqual((asked["state"], asked["run_id"]), ("waiting", run.id))
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run.id, "approve", "approved", ticked={0, 1}))
+            self.assertEqual(done["state"], "ok")
+            self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps], [
+                ("plan", "ok"), ("approve", "failed"), ("approve", "approved")])  # the engine failed under the approval: asked again
+            with self.assertRaisesRegex(ops.OpError, "ended ok on its own"):
+                ops.resume_preview(self.settings, run.id)
             third = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-2"))
             self.assertNotEqual(third["state"], "skipped")  # and the work can be run again
+
+    async def test_a_run_the_machines_sleep_cut_short_can_be_resumed_and_says_its_step_runs_again(self):
+        run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-9", executor="engine")
+        runlog.begin(run.id, "build", "")
+        runlog.end(run.id, "interrupted")
+        runlog.finish(run.id, "interrupted")
+        said = ops.resume_preview(self.settings, run.id)
+        self.assertEqual(said["after"], "build")
+        self.assertIn("runs again", said["then"])
+        broke = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-11", executor="engine")
+        runlog.begin(broke.id, "build", "")
+        runlog.end(broke.id, "failed")
+        runlog.finish(broke.id, "failed")
+        self.assertIn("step `build` runs again", ops.resume_preview(self.settings, broke.id)["then"])
+        with mock.patch.object(factory_flow, "plan", return_value=[{"id": "build", "face": "production"}]):
+            with self.assertRaisesRegex(ops.OpError, "changing production"):  # never a second go at production
+                ops.resume_preview(self.settings, broke.id)
+        other = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-10", executor="engine")
+        runlog.finish(other.id, "interrupted")  # ended with no step cut short: nothing to go on from
+        with self.assertRaisesRegex(ops.OpError, "machine's sleep cut short"):
+            ops.resume_preview(self.settings, other.id)
+
+    async def test_a_repo_ahead_of_the_build_makes_a_start_wait_not_fail_and_a_repo_mistake_still_fails(self):
+        from engine.activities.flows import FlowActivities
+        from engine.models import FlowInput
+
+        other = self.base / f"ahead-{uuid.uuid4().hex[:6]}"
+        git("clone", "-q", str(self.base / "origin.git"), str(other), cwd=self.base)
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git("config", key, value, cwd=other)
+        with (other / ".factory.toml").open("a") as f:
+            f.write("\n[a_section_this_build_predates]\nkey = 1\n")
+        git("commit", "-qam", "a setting this build cannot read", cwd=other)
+        git("push", "-q", "origin", "main", cwd=other)
+        inp = FlowInput(ref=FlowRef(repo=str(self.repo), project_id="local/demo", process="demo"), target="task",
+                        subject="T-9", who="cli")
+        acts = FlowActivities(None, self.settings)  # type: ignore[arg-type]
+        with mock.patch("engine.activities.flows.install.newer_reads", return_value=True):
+            got = await acts.flow_start(inp)
+        self.assertEqual((got.ok, got.behind), (False, True))
+        self.assertIsNone(runlog.busy("local/demo", "demo", "task", "T-9"))  # no run was opened: nothing to fail
+        with mock.patch("engine.activities.flows.install.newer_reads", return_value=False):
+            with self.assertRaises(Exception):  # the repo's own mistake: refused, as before
+                await acts.flow_start(inp)
 
     async def test_a_human_rejection_ends_the_run_and_events_reach_listeners_by_hand(self):
         async with self.worker:

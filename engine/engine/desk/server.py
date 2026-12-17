@@ -44,7 +44,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
-from urllib.parse import unquote, parse_qs, urlencode, urlsplit
+from urllib.parse import unquote, parse_qs, parse_qsl, urlencode, urlsplit
 
 from temporalio.client import Client
 
@@ -53,7 +53,7 @@ from engine import actions, api, backlog, hooks, ops, production, registry, repo
 from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.desk import act_pages, backlog_pages, ci_pages, overview, pages, repos
+from engine.desk import act_pages, backlog_pages, ci_pages, inbox_pages, overview, pages, repos
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
@@ -61,7 +61,7 @@ from engine.factory import targets as factory_targets
 from engine.readings import Readings
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
-from engine.factory import install, outputs, runlog
+from engine.factory import install, outputs, runlog, ui
 from engine.models import FlowRef, FlowResult
 from engine.settings import EngineSettings
 
@@ -403,6 +403,29 @@ class Desk:
                      for name in projects},
             machines=ops.fleet(settings), plan=ops.deploy_plan(settings), now=time.time())
 
+    def inbox(self, settings: EngineSettings, args: dict[str, str], form: str) -> str:
+        items = self.waiting()
+        notice = ""
+        if args.get("done") == "answer":
+            still = any(i["run"] == args.get("run") and i["step"] == args.get("step") for i in items)
+            notice = pages.answer_notice(args, recorded=not still)
+        chosen = {f: args[f] for f, _ in inbox_pages.FILTERS if args.get(f)}
+        open_ = args.get("open", "")
+        detail: dict[str, Any] = {}
+        found = next((i for i in items if inbox_pages.key_of(i) == open_), None)
+        if found is not None:
+            try:
+                detail = ops.inbox_detail(found["run"], found["step"])
+            except Exception as e:  # noqa: BLE001 — the files can't be read: the decision is still shown and answered
+                notice += pages.notice("unknown", "Couldn’t read", f"the run’s files: {_short(e)}")
+        titles: dict[tuple[str, str], str] = {}
+        for name in {i["project"] for i in items if not i.get("title")}:
+            read = self.readings.ask("backlog.counts", name, partial(counted, settings, name))
+            if isinstance(read.value, overview.Tasks):
+                titles |= {(name, k): t for k, t in read.value.titles.items()}
+        return inbox_pages.inbox_page(settings, items, ops.answered(settings), form, notice, chosen, open_, detail,
+                                      titles)
+
     def waiting(self) -> list[dict[str, Any]]:
         try:
             return ops.inbox(self.load_settings())
@@ -464,15 +487,14 @@ class Desk:
     def page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
         done = args.get("done", "")
         if path == "/desk.js":
-            return Response(200, pages.SCRIPT + backlog_pages.SCRIPT, "text/javascript; charset=utf-8")
+            return Response(200, str(ui.JS) + pages.SCRIPT + backlog_pages.SCRIPT, "text/javascript; charset=utf-8")
         if path == "/desk.css":
             return Response(200, pages.STYLE + backlog_pages.STYLE, "text/css; charset=utf-8")
         if path == "/":
             notice = pages.spend_notice(settings) if done == "spend" else ""
             return Response(200, overview.page(settings, self.overview_reads(settings), form, notice))
         if path == pages.INBOX:
-            notice = pages.answer_notice(args) if done == "answer" else ""
-            return Response(200, pages.inbox_page(settings, self.waiting(), ops.answered(settings), form, notice))
+            return Response(200, self.inbox(settings, args, form))
         if path == "/projects":
             live = self.live(settings)
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
@@ -492,7 +514,8 @@ class Desk:
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Decision", str(e), pages.INBOX))
             waiting = any(i["run"] == run_id and i["step"] == step for i in self.waiting())
-            return Response(200, pages.decide_page(settings, decision, form, waiting))
+            decision = decision | {"case": ops.decision_case(run_id, decision)}
+            return Response(200, inbox_pages.decide_page(settings, decision, form, waiting))
         if path in ("/templates", "/template"):
             project_id = args.get("project", "")
             try:
@@ -720,6 +743,13 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Stop", str(e), "/runs"))
             return Response(200, pages.confirm_stop_run(settings, said, form, pages.run_url_of(
                 said["project"], said["flow"], said["run"])))
+        if action == "flow-resume":
+            try:
+                said = ops.resume_preview(settings, args.get("run", ""))
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Resume", str(e), "/runs"))
+            return Response(200, pages.confirm_resume_run(settings, said, form, pages.run_url_of(
+                said["project"], said["flow"], said["run"])))
         if action == "remove-repo":
             entry = args.get("entry", "")
             if entry not in settings.repos:
@@ -888,12 +918,19 @@ class Desk:
         if entry is None:
             raise ops.OpError(f"no such change: {action}")
         given = changed_only(fields) if action == "act" else dict(fields)
+        then = given.pop("then", "") if action == "answer" else ""
+        keep = dict(parse_qsl(given.pop("keep", ""))) if action == "answer" else {}
+        if action == "answer" and given.get("outcome") == "changes" and not given.get("note", "").strip():
+            raise ops.OpError("say what to change: the step that runs again reads your words")
         ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op))
         try:
             result = api.perform(entry, ctx, given)
         except api.Refused as e:
             raise ops.OpError(str(e)) from e
-        return self.after(action, given, result, settings)
+        self.readings.changed()
+        where = self.after(action, given, result, settings)
+        keep = {k: v for k, v in keep.items() if k in dict(inbox_pages.FILTERS)} | ({"open": then} if then else {})
+        return where + "&" + urlencode(keep) if keep else where
 
     def after(self, action: str, f: dict[str, str], result: Any, settings: EngineSettings) -> str:
         """Where the Desk goes once a change is made, with what to read again behind the pages."""
@@ -909,7 +946,7 @@ class Desk:
             return pages.flow_url(owner, flow) + "&" + urlencode({"done": action})
         if action == "flow-run":
             return "/runs?" + urlencode({"done": "flow-run"})
-        if action == "flow-stop":
+        if action in ("flow-stop", "flow-resume"):
             return pages.run_url_of(result["project"], result["flow"], result["run"])
         if action == "add-repo":
             return "/projects?" + urlencode({"done": "add-repo", "project": result.project}) + "#" + pages.anchor(result.project)
@@ -923,7 +960,8 @@ class Desk:
         if action == "deploy":
             return pages.deploy_url(result.deploy_id)
         if action == "answer":
-            return pages.INBOX + "?" + urlencode({"done": "answer", "step": step, "outcome": f.get("outcome", "")})
+            return pages.INBOX + "?" + urlencode({"done": "answer", "run": f.get("run", ""), "step": step,
+                                                  "outcome": f.get("outcome", "")})
         if action == "sdlc-init":
             self.github.forget(ops.repo_root(settings, project))
             return "/projects?" + urlencode({"done": "sdlc-init", "project": project, "process": process.strip(),
@@ -959,7 +997,8 @@ class Desk:
             return act_pages.with_query(back, done)
         if action == "task-sync":
             back = backlog_pages.settings_url(project) if f.get("full") else backlog_pages.backlog_url(project)
-            return back + "&" + urlencode({"done": "task-sync"})
+            read = {} if ": reading " in str(result) else {"read": "1"}
+            return back + "&" + urlencode({"done": "task-sync", **read})
         if action == "tasks-settings":
             self.github.forget(ops.repo_root(settings, project))
             return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
@@ -1057,6 +1096,8 @@ class Desk:
                       person=who.person)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
+            if acting:
+                self.readings.changed()
         except api.Refused as e:
             status, text = e.status, api.error_json(e)
         except EngineDown as e:
@@ -1103,7 +1144,7 @@ class Desk:
                                                                          "style-src 'unsafe-inline'"})
         note = f"The first {KEPT_LIMIT // 1024} KB." if len(whole) > KEPT_LIMIT else ""
         return Response(200, pages.text_page(settings, f"{run.process} · {name}", back, data.decode(errors="replace"),
-                                             note))
+                                             note, markdown=Path(name).suffix.lower() == ".md"))
 
     def log(self, run_id: str, settings: EngineSettings) -> Response:
         """An engine flow run's agent log, found from its run in the run log, never from a client path."""

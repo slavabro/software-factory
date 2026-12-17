@@ -13,6 +13,7 @@ import tempfile
 STATE = tempfile.mkdtemp(prefix="factory-engine-test-state-")
 atexit.register(shutil.rmtree, STATE, True)
 os.environ["FACTORY_ENGINE_STATE"] = STATE
+os.environ.pop("FACTORY_CODE", None)  # a run pins it to the engine's build: the tests run the code under test
 for _name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB"):  # an override in the user's shell names the user's files
     os.environ.pop(_name, None)
 # the engine's settings (engine.toml: the spend switch, the repos), its builds and the user's factory.toml: the

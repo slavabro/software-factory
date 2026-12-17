@@ -34,7 +34,7 @@ from typing import Any
 
 from . import config as config_mod
 from . import lenses
-from . import closed, outputs, runenv, runlog, sdlc, sources, targets, templates
+from . import closed, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -129,7 +129,7 @@ def session_problems(entries: list[dict[str, Any]]) -> list[str]:
         if e.get("production")]
 
 
-IN_FLOW = "FACTORY_FLOW_RUN"  # set in every flow step's environment (its commands, actions and agent): the run's id
+IN_FLOW = config_mod.FLOW_RUN  # set in every flow step's environment (its commands, actions and agent): the run's id
 
 
 def inside_step() -> str:
@@ -169,17 +169,30 @@ def _following(order: list[str], step: str) -> str | None:
     return order[i + 1] if i + 1 < len(order) else None
 
 
-def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> str | tuple[str, str]:
+def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
+           sleep_retries: int) -> str | tuple[str, str]:
     """The step after the run's last ended step, or ("end", result)."""
     last = run.steps[-1]
     entry = by.get(last.step)
+    if entry is None and (last.cause in (runlog.RESUMED, runlog.ENGINE)
+                          or run.executor == "engine" and last.result in ("ok", "skipped")):
+        # a resumed run reads the flow as merged now, which no longer has the step it stopped after: there is nothing
+        # to run again, so it goes on from the last step done that the flow still has
+        kept = next((s for s in reversed(run.steps) if s.step in by), None)
+        if kept is None:
+            return order[0]
+        last, entry = kept, by[kept.step]
     if entry is None:
         return ("end", "failed")  # the process changed under the run
     result, kind = last.result or "", entry["kind"]
-    if result == "interrupted":  # the machine slept, not the step: the run ends without a verdict on it
-        return ("end", "interrupted")
+    if last.cause == runlog.RESUMED:  # a person resumed a run the machine's sleep cut short: that step runs again
+        return last.step
+    if result == "interrupted":  # the machine slept, not the step: it runs again, then the run ends without a verdict
+        return last.step if run.interruptions(last.step) <= sleep_retries else ("end", "interrupted")
     if result == "skipped":  # its `when` wasn't set: the run goes on
         return _following(order, last.step) or ("end", "ok")
+    if last.cause == runlog.ENGINE:  # a resumed run: the step the engine failed under runs again
+        return last.step
     if kind == "human":
         target = (entry.get("exits") or {}).get(result, "next" if result == "approved" else "end")
         if target == "end":
@@ -209,9 +222,32 @@ def _view(entry: dict[str, Any], attempt: int, opened: bool) -> dict[str, Any]:
     return {"state": "step", "how": _how(entry), "attempt": attempt, "open": opened, "step": entry}
 
 
+def _one(run_id: str, step: str = "", attempt: int = 0) -> contextlib.AbstractContextManager[int]:
+    """One worker at a time on a step attempt (or, with no step, on moving the run on): an engine tries again while the
+    first try may still be running (a timeout the machine's sleep caused), and the second must wait, then find it done."""
+    return locks.held(runlog.db_path().parent / "locks" / f"{run_id}.{step}.{attempt}")
+
+
+def _ended(run: runlog.Run, step: str, attempt: int) -> runlog.StepRow | None:
+    """The step attempt's row once it has ended (0: no attempt named, so none): what a try of it run again returns."""
+    return next((s for s in run.steps if s.step == step and s.attempt == attempt and s.ended), None)
+
+
+def _recorded(run: runlog.Run, row: runlog.StepRow) -> dict[str, Any]:
+    """What an ended step attempt did, from the run log: running it again changes nothing and says the same."""
+    found = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), {})
+    return {"step": row.step, "ok": row.result == "ok", "result": row.result, "attempt": row.attempt, "already": True,
+            "hooks": [], "outputs": found, "model": row.model}
+
+
 def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     """What the run does next. A step still open is returned again (a run resumes where it stopped); a human step
     that asks `never` passes on its own; the end of the process finishes the run."""
+    with _one(run.id):
+        return _advance(project, _reload(run.id))
+
+
+def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     entries = plan(project, run.process)
     by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
     while True:
@@ -219,7 +255,7 @@ def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             return {"state": "done", "result": run.result, "run": run.id}
         if (open_step := run.open_step) is not None:
             return _view(by[open_step.step], open_step.attempt, True)
-        target = order[0] if not run.steps else _after(run, by, order)
+        target = order[0] if not run.steps else _after(run, by, order, project.catalog.sleep_retries)
         if isinstance(target, tuple):
             run = runlog.finish(run.id, target[1])
             miss(run, by)
@@ -307,7 +343,7 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
     # The run's environment, for a step's command and its before/after actions as for its agent: the repo's own tools
     # (`[worktree] path`, e.g. its virtualenv's bin) come first on PATH.
     try:
-        cfg = config_mod.load(Path(run.root))
+        cfg = config_mod.governing(Path(run.root), run=run.id)
     except (config_mod.ConfigError, ValueError):  # a repo whose config cannot be read keeps the environment it had
         return env
     return runenv.with_tools(cfg, Path(run.root), env)
@@ -619,10 +655,18 @@ def cause_line(tail: list[str]) -> str:
     return cause if cause == text[-1] else f"{cause} | ... | {text[-1]}"
 
 
-def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False) -> dict[str, Any]:
+def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False,
+          attempt: int = 0) -> dict[str, Any]:
     """An agent step starts: recorded with its model (its own on a subagent or in a session of its own, as every
     engine step is; else the conversation's, as given), then its `before` actions run. A blocking failure ends the
-    step as failed."""
+    step as failed. `attempt` names the try that is meant (the engine's): run again, it changes nothing."""
+    with _one(run_id, step, attempt):
+        if row := _ended(_reload(run_id), step, attempt):
+            return {**_recorded(_reload(run_id), row), "ok": False}  # already closed: no agent to start
+        return _begin(project, run_id, step, model, own_session)
+
+
+def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_session: bool) -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("agent",))
     if (open_row := run.open_step) is not None:
@@ -645,11 +689,19 @@ def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_se
             **({"outputs": found} if found else {}), **({"problem": problem} if problem else {})}
 
 
-def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "") -> dict[str, Any]:
+def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "",
+        attempt: int = 0) -> dict[str, Any]:
     """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed.
     `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it)."""
     if result not in ("ok", "failed", "interrupted"):
         raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
+    with _one(run_id, step, attempt):
+        if row := _ended(_reload(run_id), step, attempt):
+            return _recorded(_reload(run_id), row)
+        return _end(project, run_id, step, result, problem)
+
+
+def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str) -> dict[str, Any]:
     run = _reload(run_id)
     open_step = run.open_step
     if open_step is None or open_step.step != step:
@@ -671,11 +723,24 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str
 Act = Callable[[dict[str, Any], runlog.Run, dict[str, str]], tuple[bool, str]]  # (entry, run, inputs) → (ok, summary)
 
 
-def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = None) -> dict[str, Any]:
+def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = None,
+            attempt: int = 0) -> dict[str, Any]:
     """A script step: its commands, in order, in the repo's root; ok when all pass. What it announces is the
     engine's to deliver (the entry's `announce`), once the step is ok. A production step runs no commands: `act`,
     the engine's, does it through the deploy record, once the safety rule lets it (`production_refusal`); with no
-    `act` (a session) it fails, saying only the engine does that. Its summary is the step's result."""
+    `act` (a session) it fails, saying only the engine does that. Its summary is the step's result. `attempt` names
+    the try that is meant (the engine's): run again, even while the first still runs, its commands run once."""
+    with _one(run_id, step, attempt):
+        run = _reload(run_id)
+        if row := _ended(run, step, attempt):
+            entry = {e["id"]: e for e in plan(project, run.process)}[step]
+            ok = row.result == "ok"
+            return {**_recorded(run, row), "announce": entry.get("announce", "") if ok else "",
+                    "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)) if ok else []}
+        return _execute(project, run_id, step, act)
+
+
+def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None) -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("script",))
     row = run.open_step
@@ -773,22 +838,31 @@ NOTE_LIMIT = 4000  # characters of a person's note with their answer
 
 
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
-           person: bool = False, note: str = "") -> dict[str, Any]:
+           person: bool = False, note: str = "", again: bool = False) -> dict[str, Any]:
     """A human step's answer: one of the catalog's outcomes, which picks the step's exit; recorded with who gave it
     and whether a person did (what a production step relies on). `note`: the person's words, kept with the step for
-    the one that runs again (`reentry`)."""
+    the one that runs again (`reentry`). `again`: the engine is trying the same answer a second time, so one already
+    recorded stands."""
     if outcome not in project.catalog.human_outcomes:
         raise FlowError(f"an answer is one of {', '.join(project.catalog.human_outcomes)}")
     run = _reload(run_id)
+    if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
+        _keep_words(run_id, last, step, note)
+        return {"step": step, "ok": True, "result": outcome}
     entry = _expect(project, run, step, ("human",))
     if run.open_step is None:
         runlog.begin(run_id, step)
     basis = version(run) if entry.get("binds") == "head" else ""
     row = runlog.end(run_id, outcome, who=who, person=person, basis=basis)
+    _keep_words(run_id, row, step, note)
+    return {"step": step, "ok": True, "result": outcome}
+
+
+def _keep_words(run_id: str, row: runlog.StepRow, step: str, note: str) -> None:
+    """The person's words with their answer, kept with the step."""
     if note.strip():
         runlog.output_begin(run_id, row.seq, step, row.attempt, "")
         runlog.output_end(run_id, row.seq, note=note.strip()[:NOTE_LIMIT])
-    return {"step": step, "ok": True, "result": outcome}
 
 
 # ---- spend per step ------------------------------------------------------------------------------------------------
@@ -828,8 +902,9 @@ def stage_skills(project: sdlc.Project) -> set[str]:
 def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterable[runlog.Run]) -> dict[str, Any]:
     """Tokens and cost per step of one process. A turn inside a recorded run belongs to the step open at its time,
     billed as the run says; any other turn belongs to the step whose skill is its stage, on the plan. Turns in the
-    same sessions that match no step are `outside` (never dropped). Cost is split into plan (the subscription's
-    equivalent at API list rates) and billed (charged per call); the two are never added up as one bill."""
+    same sessions that match no step (a step the flow has since dropped included) are `outside` (never dropped).
+    Cost is split into plan (the subscription's equivalent at API list rates) and billed (charged per call); the two
+    are never added up as one bill."""
     entries = plan(project, pid)
     by_skill: dict[str, str] = {}
     for e in entries:
@@ -859,7 +934,7 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
             continue
         placed = False
         for begun, ended, step, billing, run_id in windows.get(root or r.session_id, ()):
-            if begun <= r.ts <= ended:
+            if begun <= r.ts <= ended and step in buckets:  # a step the flow has since dropped has no card
                 _add(buckets[step], r, billing, run_id)
                 _add(total, r, billing, run_id)
                 placed = True
@@ -915,7 +990,8 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
             total_cost, total_tokens = total_cost + cost, total_tokens + tokens
             steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens, "outputs": left.get(s.seq),
                           "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
-        out.append({**{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
+        out.append({"why": runlog.why(run), "resumable": run.executor == "engine" and runlog.resumable(run),
+                    **{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
                                                      "billing", "executor")},
                     "steps": steps, "cost": round(total_cost, 4), "tokens": total_tokens})
     return out
@@ -1559,7 +1635,7 @@ def _extract(root: Path, commit: str) -> _Tree:
     return _Tree(folder, cfg0.project)
 
 
-PIN = "refs/factory/flows"  # one ref per open run: the commit its flow was read at when it started
+pinned = config_mod.pinned  # the one reader of a run's pin
 
 
 def pin_run(root: Path, run_id: str, ref: str) -> str:
@@ -1569,24 +1645,16 @@ def pin_run(root: Path, run_id: str, ref: str) -> str:
     if found.returncode:
         raise FlowError(f"{ref} is not a commit in {root}")
     sha = found.stdout.strip()
-    done = subprocess.run(["git", "update-ref", f"{PIN}/{run_id}", sha], cwd=root, capture_output=True, text=True)
+    done = subprocess.run(["git", "update-ref", f"{config_mod.PIN}/{run_id}", sha], cwd=root, capture_output=True, text=True)
     if done.returncode:
         raise FlowError(f"could not pin run {run_id}: {done.stderr.strip()}")
     return sha
 
 
-def pinned(root: Path, run_id: str) -> str:
-    """The commit a run is pinned to; empty when it has none (a run from before pinning, or one already closed)."""
-    if not run_id:
-        return ""
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{PIN}/{run_id}^{{commit}}"], cwd=root, capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else ""
-
-
 def unpin_run(root: Path, run_id: str) -> None:
     """The run has ended: its pin goes (never an error: a pin already gone is the same end)."""
     if run_id:
-        subprocess.run(["git", "update-ref", "-d", f"{PIN}/{run_id}"], cwd=root, capture_output=True, text=True)
+        subprocess.run(["git", "update-ref", "-d", f"{config_mod.PIN}/{run_id}"], cwd=root, capture_output=True, text=True)
 
 
 @contextlib.contextmanager

@@ -44,7 +44,8 @@ jobs = ["Python Lint*", "Temporal Tests", "Database Tests", "Frontend Tests"]
 - The provider's own router (`Pick runner`) is always plumbing.
 - A job none of the stages claims goes into a stage of the jobs that became ready with it, named after what it holds.
   The gate (`[ci] gate`) always stands last, as ◆.
-- A job run across a matrix (`Engine (linux)`, `Engine (macos)`) is one check with its variants.
+- A job run across a matrix (`Engine (linux)`, `Engine (macos)`) is one check with its variants. A test suite split into
+  shards (`[ci.suites]`, below) is one check with a variant for each shard.
 - **Usual** is the median of the same check in the last 10 passing runs of the same workflow on the default branch
   (none from fewer than three); a check at 1.5 times its usual and a minute more is marked ▲ slower than usual.
 - The run's first sentence is the decision: `CI OK passed: all 9 checks passed in 2 min 01 s (usual 3 min 42 s)`, or
@@ -132,7 +133,7 @@ A project without `[ci]` is shown, not steered: its page says what to add.
 | `factory ci pipeline ID [--json]` | one pipeline's stages and jobs |
 | `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
 | `factory ci tick` | one pass of CI control now (what the engine does every minute) |
-| `factory ci init` | write the router workflow from `[ci]` |
+| `factory ci init` | write the router workflow from `[ci]`, and the suite workflow when `[ci.suites]` declares a suite |
 | `factory ci check` | `[ci]` is valid and every job follows the router; exit 1 with each problem |
 
 ## Adding
@@ -142,3 +143,15 @@ A project without `[ci]` is shown, not steered: its page says what to add.
   model, policy, graph, CLI, engine and Desk need no change.
 - **A kind of target:** a `Kind`, its keys in `settings.TARGET_KEYS`, and how each provider places jobs on it and
   tells its health.
+
+## Test suites in shards
+
+A check that is a test suite can be declared in `[ci.suites.<name>]` ([factory-toml.md](factory-toml.md#ci)), and then no
+number of jobs and no list of tests is written anywhere: the suite's units are found on each run, the shard count is
+`ceil(measured total / budget_seconds)` (never past `max_shards`; with no timings yet, the ceiling), and the units are
+balanced by their measured seconds, longest first. Every shard computes its own share from the same inputs. The runs'
+timings are kept by CI, and a final job proves the shards together ran every unit exactly once, failing otherwise.
+`factory ci shard count | run | verify` are the three steps, and `factory ci init` writes the reusable workflow that runs them as
+three jobs (`plan`, the `shard` matrix, `verify`), from `[ci.suites]`, for a job that `uses:` it; `factory ci check` fails
+when it was edited or a declared suite has no caller. The caller must grant `actions: read` (the plan job reads the last
+run's timings; a called workflow cannot hold more than its caller), and its runners need `gh`; design and proofs: [designs/test-sharding.md](designs/test-sharding.md).

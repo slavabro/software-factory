@@ -31,7 +31,7 @@ class StepResult(BaseModel):
     message: str = ""
 
 
-Trigger = Literal["manual", "schedule", "event", "answer"]
+Trigger = Literal["manual", "schedule", "event", "answer", "resume"]
 
 
 class FlowRef(BaseModel):
@@ -59,6 +59,7 @@ class FlowInput(BaseModel):
     event: str = ""  # the event that started it, with `data`
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0  # flows started by events from flows: stops at the catalog's chain_depth
+    # trigger "resume": a run the engine failed between steps goes on (runlog.resumable)
     answer_step: str = ""  # with trigger "answer": the human step answered, and how
     answer: str = ""
     answer_note: str = ""  # what the person said with it, for the step that runs again
@@ -67,6 +68,7 @@ class FlowInput(BaseModel):
 class FlowStart(BaseModel):
     ok: bool
     reason: str = ""  # why it didn't start
+    behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
     run_id: str = ""
     paths: RunPaths | None = None
     checkout: bool = True  # False: a light flow (no step needs the code), run with no worktree
@@ -80,6 +82,7 @@ class FlowNext(BaseModel):
     how: str = ""  # conversation | subagent | exec | ask | engine
     prompt: str = ""
     model: str = ""
+    attempt: int = 0  # which try of the step this is (a step sent back runs again): names what a retry must not redo
     edits_rules: bool = False  # an agent step whose block may edit the repo's skills folders
     budget_minutes: int = 30
     paths: RunPaths | None = None
@@ -89,6 +92,7 @@ class FlowStepInput(BaseModel):
     ref: FlowRef
     run_id: str
     step: str = ""
+    attempt: int = 0  # FlowNext's: the try of the step this acts on
     result: str = ""  # an agent step's ok / failed
     outcome: str = ""  # a human step's answer
     note: str = ""  # with an answer: the person's words
