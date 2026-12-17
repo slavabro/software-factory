@@ -2583,35 +2583,35 @@ Every test is red before its change.
 
 ## Acceptance Criteria
 
-- [ ] `/flows` lists every library flow and every project's own flow once, grouped by department (`flows_pages.flows_page`).
-- [ ] `/flows?department=<id>` and `?project=<id>` narrow the list.
-- [ ] From `/flows` a person can open, edit (existing flow page), create (`/setup`), attach and detach a flow.
-- [ ] `flow.attach` run for two projects opens two PRs, each adding only `.factory/processes/<id>.json` with `extends`.
-- [ ] Attach and detach are flow runs in the run log; no Desk or API handler writes a repo itself.
-- [ ] Running the `flow-apply` step twice for one run opens one PR (test 5, through `flowsteps.apply_step`).
-- [ ] A project card's Flows fact grows with the number of departments, not the number of flows.
-- [ ] A flow has one department everywhere: the card's count for a department equals the rows `/flows` shows for it.
-- [ ] A flow's page attaches and detaches only through one list of all projects, always in view (`ui.picker`); the
+- [x] `/flows` lists every library flow and every project's own flow once, grouped by department (`flows_pages.flows_page`).
+- [x] `/flows?department=<id>` and `?project=<id>` narrow the list.
+- [x] From `/flows` a person can open, edit (existing flow page), create (`/setup`), attach and detach a flow.
+- [x] `flow.attach` run for two projects opens two PRs, each adding only `.factory/processes/<id>.json` with `extends`.
+- [x] Attach and detach are flow runs in the run log; no Desk or API handler writes a repo itself.
+- [x] Running the `flow-apply` step twice for one run opens one PR (test 5, through `flowsteps.apply_step`).
+- [x] A project card's Flows fact grows with the number of departments, not the number of flows.
+- [x] A flow has one department everywhere: the card's count for a department equals the rows `/flows` shows for it.
+- [x] A flow's page attaches and detaches only through one list of all projects, always in view (`ui.picker`); the
   confirm page says what each unticked project loses.
-- [ ] A project with something to set shows it in place under its row while ticked, and only there; the page lists
+- [x] A project with something to set shows it in place under its row while ticked, and only there; the page lists
   the projects once.
-- [ ] Attaching a project and typing the setting it needs is one run and one PR (`flow.attach` with `setting`);
+- [x] Attaching a project and typing the setting it needs is one run and one PR (`flow.attach` with `setting`);
   changing a setting of a project that keeps the flow is a `flow.configure` run whose PR changes only `.factory.toml`.
-- [ ] `docs/designs/design-system.md` states the picker rule and `tests/test_design_system.py` fails a page that builds
+- [x] `docs/designs/design-system.md` states the picker rule and `tests/test_design_system.py` fails a page that builds
   its own.
-- [ ] `GET /api/v1/flows` and `factory engine act --project <id> --action flow.attach --input flow_id=upgrade` work (tests 12 and 6d).
-- [ ] Every shipped flow declares a department of the org.
-- [ ] A `factory:flow` step runs another flow's steps in the same run, in a session (`tests/test_callflow.py`, test 16) and in the engine (`engine/tests/test_flows_desk.py`, test 16a); no file under `engine/engine/workflows/` changes.
-- [ ] The flow page and the run page draw the flow with `ui.flowchart`: left to right from Start to Done, wrapping at
+- [x] `GET /api/v1/flows` and `factory engine act --project <id> --action flow.attach --input flow_id=upgrade` work (tests 12 and 6d).
+- [x] Every shipped flow declares a department of the org.
+- [x] A `factory:flow` step runs another flow's steps in the same run, in a session (`tests/test_callflow.py`, test 16) and in the engine (`engine/tests/test_flows_desk.py`, test 16a); no file under `engine/engine/workflows/` changes.
+- [x] The flow page and the run page draw the flow with `ui.flowchart`: left to right from Start to Done, wrapping at
   any width with no sideways scroll, each stage starting a new line under its name, outlines with words per kind,
   loops back in words naming their target, a called flow
   openable in place, the run's state on each step (tests 19 and 20).
-- [ ] A step's box holds its number, a short name and one line; model, commands, cost and outputs are in its panel.
-- [ ] A missing setting is open and said "Needs setup" in words; a set one is folded behind "Change"; one the desk
+- [x] A step's box holds its number, a short name and one line; model, commands, cost and outputs are in its panel.
+- [x] A missing setting is open and said "Needs setup" in words; a set one is folded behind "Change"; one the desk
   can't write in place says where to change it.
-- [ ] `/flows` shows cards with each flow's shape and what it calls or is called by, under a key of the shapes, in collapsible departments, one column at 390 px with 40 flows (test 21).
-- [ ] A flow that calls another is added from the Desk's Add a step, and lands as a PR.
-- [ ] No inline style in any page; a kind and a state never rest on colour alone.
+- [x] `/flows` shows cards with each flow's shape and what it calls or is called by, under a key of the shapes, in collapsible departments, one column at 390 px with 40 flows (test 21).
+- [x] A flow that calls another is added from the Desk's Add a step, and lands as a PR.
+- [x] No inline style in any page; a kind and a state never rest on colour alone.
 
 ## Open Questions
 
