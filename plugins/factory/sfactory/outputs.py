@@ -193,9 +193,44 @@ def uncommitted(root: Path, paths: list[str]) -> list[str]:
     return out
 
 
+def merging(root: Path) -> bool:
+    return is_repo(root) and subprocess.run(["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"], cwd=root,
+                                            capture_output=True).returncode == 0
+
+
+def conflicted(root: Path) -> list[str]:
+    return [p for p in _git(root, "diff", "--name-only", "--diff-filter=U", "-z").split("\0") if p]
+
+
+def catch_up(root: Path, branch: str) -> None:
+    """Merge origin's `branch` into the run's worktree. The factory does it, never an agent: a merge rewrites the rule
+    files (`.factory.toml`, hooks) that an agent's box rightly refuses to write. Conflicts stay in the worktree, the
+    merge open, for the agent to resolve; `commit` closes it. Done already, or a merge already open: nothing."""
+    if merging(root):
+        return
+    _git(root, "fetch", "--quiet", "origin", branch)
+    done = subprocess.run(["git", "merge", "--quiet", "--no-edit", f"origin/{branch}"], cwd=root, capture_output=True,
+                          text=True, timeout=300)
+    if done.returncode and not (merging(root) and conflicted(root)):
+        if merging(root):
+            _git(root, "merge", "--abort", check=False)
+        raise OSError(f"origin/{branch} could not be merged into the run's branch: {done.stderr.strip()[:500]}")
+
+
 def commit(root: Path, paths: list[str], message: str) -> str:
     """Commit only `paths` (what the step touched and left uncommitted), with the repo's own hooks and identity.
-    Returns the new commit, or "" when there was nothing to commit."""
+    A merge `catch_up` left open is committed whole, once no file of it still holds a conflict marker (OSError names
+    those that do). Returns the new commit, or "" when there was nothing to commit."""
+    if merging(root):
+        open_ = conflicted(root)
+        marked = [p for p in open_ if (root / p).is_file()
+                  and re.search(rb"(?m)^(<<<<<<<|>>>>>>>) ", (root / p).read_bytes())]
+        if marked:
+            raise OSError("conflicts left unresolved in " + ", ".join(marked))
+        if touch := [*open_, *uncommitted(root, paths)]:
+            _git(root, "add", "-A", "--", *dict.fromkeys(touch))
+        _git(root, "commit", "-q", "-m", message)
+        return _git(root, "rev-parse", "HEAD").strip()
     left = uncommitted(root, paths)
     if not left:
         return ""
