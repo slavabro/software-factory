@@ -10,10 +10,13 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import asyncio
 from typing import Any
+
+from temporalio.client import WorkflowExecutionStatus
 
 from engine import actions, ops, tokens
 from engine.activities import flows as flow_acts
@@ -99,7 +102,16 @@ class Engine:
         class Handle:
             async def terminate(self, reason: str = "") -> None:
                 engine.terminated.append(workflow_id)
+
+            async def describe(self) -> Any:  # no worker: every run it is told of has already ended, recording nothing
+                return SimpleNamespace(status=WorkflowExecutionStatus.COMPLETED, run_id="stand-in")
+
+            async def result(self) -> Any:
+                return SimpleNamespace(state="ok", summary="")
         return Handle()
+
+    def get_workflow_handle_for(self, fn: Any, workflow_id: str) -> Any:
+        return self.get_workflow_handle(workflow_id)
 
 
 class Base(unittest.TestCase):

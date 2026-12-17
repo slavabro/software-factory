@@ -404,8 +404,12 @@ class Desk:
                      for name in projects},
             machines=ops.fleet(settings), plan=ops.deploy_plan(settings), now=time.time())
 
-    def inbox(self, settings: EngineSettings, args: dict[str, str], form: str, notice: str) -> str:
+    def inbox(self, settings: EngineSettings, args: dict[str, str], form: str) -> str:
         items = self.waiting()
+        notice = ""
+        if args.get("done") == "answer":
+            still = any(i["run"] == args.get("run") and i["step"] == args.get("step") for i in items)
+            notice = pages.answer_notice(args, recorded=not still)
         chosen = {f: args[f] for f, _ in inbox_pages.FILTERS if args.get(f)}
         open_ = args.get("open", "")
         detail: dict[str, Any] = {}
@@ -491,8 +495,7 @@ class Desk:
             notice = pages.spend_notice(settings) if done == "spend" else ""
             return Response(200, overview.page(settings, self.overview_reads(settings), form, notice))
         if path == pages.INBOX:
-            notice = pages.answer_notice(args) if done == "answer" else ""
-            return Response(200, self.inbox(settings, args, form, notice))
+            return Response(200, self.inbox(settings, args, form))
         if path == "/projects":
             live = self.live(settings)
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
@@ -916,6 +919,7 @@ class Desk:
             result = api.perform(entry, ctx, given)
         except api.Refused as e:
             raise ops.OpError(str(e)) from e
+        self.readings.changed()
         where = self.after(action, given, result, settings)
         keep = {k: v for k, v in keep.items() if k in dict(inbox_pages.FILTERS)} | ({"open": then} if then else {})
         return where + "&" + urlencode(keep) if keep else where
@@ -948,7 +952,8 @@ class Desk:
         if action == "deploy":
             return pages.deploy_url(result.deploy_id)
         if action == "answer":
-            return pages.INBOX + "?" + urlencode({"done": "answer", "step": step, "outcome": f.get("outcome", "")})
+            return pages.INBOX + "?" + urlencode({"done": "answer", "run": f.get("run", ""), "step": step,
+                                                  "outcome": f.get("outcome", "")})
         if action == "sdlc-init":
             self.github.forget(ops.repo_root(settings, project))
             return "/projects?" + urlencode({"done": "sdlc-init", "project": project, "process": process.strip(),
@@ -984,7 +989,8 @@ class Desk:
             return act_pages.with_query(back, done)
         if action == "task-sync":
             back = backlog_pages.settings_url(project) if f.get("full") else backlog_pages.backlog_url(project)
-            return back + "&" + urlencode({"done": "task-sync"})
+            read = {} if ": reading " in str(result) else {"read": "1"}
+            return back + "&" + urlencode({"done": "task-sync", **read})
         if action == "tasks-settings":
             self.github.forget(ops.repo_root(settings, project))
             return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
@@ -1082,6 +1088,8 @@ class Desk:
                       person=who.person)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
+            if acting:
+                self.readings.changed()
         except api.Refused as e:
             status, text = e.status, api.error_json(e)
         except EngineDown as e:

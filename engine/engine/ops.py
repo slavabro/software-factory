@@ -46,6 +46,7 @@ from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import feeds, registry, schedules
+from engine.recorded import recorded
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
@@ -623,6 +624,7 @@ async def release_held(client: Client) -> list[str]:
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:
                 raise
+    await recorded(lambda: not any(r.held == "spend" and r.id in told for r in factory_runlog.open_runs()))
     return told
 
 
@@ -1598,6 +1600,8 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
                           data=given), f"manual-{uuid.uuid4().hex[:8]}")
     log_action(settings, who, "flow-run", f"{name}/{process}", None,
                {"target": target, "subject": subject, "data": given, "workflow": workflow_id})
+    if refused := await flow_acts.started(client, workflow_id):
+        raise OpError(f"{process} did not start: {refused}")
     return workflow_id
 
 
@@ -1811,6 +1815,12 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
     return said
 
 
+def _answered(run_id: str, step: str, attempt: int) -> bool:
+    """Whether the run log holds the answer: that attempt of the step has its result."""
+    run = factory_runlog.get(run_id)
+    return run is None or not any(s.step == step and s.attempt == attempt and s.result is None for s in run.steps)
+
+
 async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
                       who: Who = "cli", ticked: set[int] | bool = False, person: bool = True, note: str = "") -> str:
     """Answer a run's waiting human step: a new FlowWorkflow on the same run records it, with who answered and
@@ -1838,6 +1848,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
                           trigger="answer", answer_step=step, answer=outcome, answer_note=note),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
+    await recorded(lambda: _answered(run_id, step, attempt), client, workflow_id)
     return workflow_id
 
 

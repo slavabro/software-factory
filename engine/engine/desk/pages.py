@@ -501,9 +501,11 @@ def trust_words(lost: dict[str, Any] | None) -> str:
     return f'Asks again since {e(str(lost["at"])[:10])}: {e(lost["reason"])}.'
 
 
-def answer_notice(args: dict[str, str]) -> str:
-    return notice("running", "Answered", f"{args.get('step', '')}: {OUTCOME_LABELS.get(args.get('outcome', ''), '')}"
-                  " — the run goes on.")
+def answer_notice(args: dict[str, str], recorded: bool = True) -> str:
+    said = f"{args.get('step', '')}: {OUTCOME_LABELS.get(args.get('outcome', ''), '')}"
+    if not recorded:  # sent, and no worker has written it yet: said, never shown as done
+        return notice("queued", "Sent", f"{said} — the engine has not recorded it yet, so it still shows below.")
+    return notice("running", "Answered", f"{said} — the run goes on.")
 
 
 def unread(reason: str) -> str:

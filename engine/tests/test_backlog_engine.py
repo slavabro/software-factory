@@ -29,7 +29,7 @@ from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import feeds, actions, api, backlog, ops
 from engine.cli import COMMANDS, parser
-from engine.factory import report_model, report_page
+from engine.factory import report_model, report_page, runlog
 from engine.factory import board as factory_board
 from engine.factory import tasks_port
 from engine.factory import install
@@ -342,6 +342,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             waiting = await self.result(first.workflow_id)
             self.assertEqual(waiting["state"], "waiting", waiting)
             self.assertEqual(tasks_store.TaskStore().tasks(PROJECT), [])  # nothing is made before your yes
+            # a change returns once it can be read back: the run is on record the moment it is started
+            self.assertEqual([r.workflow for r in runlog.open_runs()], [first.workflow_id])
             # a second draft may wait beside the first
             second = actions.plan(self.settings, PROJECT, "task.capture", given={"ask": "another"})
             self.assertEqual(second.refused, "")
@@ -357,6 +359,8 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn('name="note"', self.get(f"/inbox?open={waits['run']}.{waits['step']}")[2])
             answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "approve", "changes",
                                              note="make it smaller")
+            [asked] = [x for x in runlog.get(waiting["run_id"]).steps if x.step == "approve"][:1]
+            self.assertEqual(asked.result, "changes")  # recorded already: no reload, no wait by the reader
             self.assertEqual((await self.result(answered))["state"], "waiting")
             done = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "approve", "approved",
                                          ticked=True)
