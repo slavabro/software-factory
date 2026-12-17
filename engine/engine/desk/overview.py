@@ -289,16 +289,19 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
 
 
 def failed_runs(r: Reads, form: str) -> list[Problem]:
-    """Work whose latest run failed, with why: it leaves the list when a newer run on it starts."""
-    seen: set[tuple[str, str, str]] = set()
+    """Work whose latest run failed, with why: it leaves the list while any run on it is open (a new one, or an older
+    one resumed), and when a newer run on it ends otherwise."""
+    def on(run: Any) -> tuple[str, str, str]:
+        return (run.project, run.target, run.subject or run.process)
+
+    seen = {on(run) for run in r.runs if not run.ended}
     out = []
     for run in r.runs:  # newest first
         if run.result == "skipped":
             continue
-        work = (run.project, run.target, run.subject or run.process)
-        if work in seen:
+        if on(run) in seen:
             continue
-        seen.add(work)
+        seen.add(on(run))
         if run.executor != "engine" or run.result != "failed":
             continue
         where = link(pages.run_url_of(run.project, run.process, run.id),
