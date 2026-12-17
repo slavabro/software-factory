@@ -121,6 +121,18 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn('class="wait"', html)
         self.assertNotIn("style=", html)
 
+    def test_a_sharded_suite_is_one_part_with_its_shards_budget_and_proof_and_a_finding_at_the_ceiling(self):
+        settings = ci_settings.parse({"suites": {"engine": {"check": "Engine", "budget_seconds": 90, "max_shards": 2}}},
+                                     "f", "demo")
+        jobs = [job("Engine / plan", labels=()), job("Engine / verify", labels=(), created=NOW - 100, started=NOW - 90,
+                                                      finished=NOW - 50)]
+        jobs += [job(f"Engine / shard ({k})", labels=(), started=NOW - 590, finished=NOW - 590 + sec)
+                 for k, sec in ((1, 200), (2, 80))]
+        html = ci_pages.ci_pipeline_page(self.settings, "demo", "", ci_view.build(pipeline(jobs=jobs), settings, ()), NOW)
+        self.assertIn("Test suite: engine", html)
+        self.assertIn("2 shards, slowest 3 min 20 s of a 1 min 30 s budget, every unit ran once", html)
+        self.assertIn("raise max_shards in [ci.suites.engine]", html)  # over budget with both shards the ceiling allows
+
     def test_the_finding_reads_the_latest_main_run_that_ran(self):
         skipped = M.Pipeline(id="2", workflow="CI retry", state=M.State.SKIPPED, branch="main", commit="c", event="x",
                              title="t", created=NOW, updated=NOW, jobs=())

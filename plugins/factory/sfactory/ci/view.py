@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import time
 from dataclasses import dataclass, field
 
 from ..ui import fmt
@@ -70,6 +71,39 @@ class Stage:
         return graph.rollup([c.state for c in self.checks])
 
 
+@dataclass(frozen=True)
+class SuiteRun:
+    """One `[ci.suites]` suite as this run showed it: its shards, how long the slowest took against the budget, and whether
+    the run proved the shards together ran every unit once (docs/designs/test-sharding.md)."""
+
+    name: str
+    shards: int  # shard jobs this run had
+    slowest: float | None  # seconds the slowest took
+    budget: int
+    ceiling: int
+    proof: State | None  # the verify job's state; None when this run had none
+
+    @property
+    def over(self) -> bool:
+        """The slowest shard took clearly longer than the budget (a quarter over: a little is the machines' own noise)."""
+        return self.slowest is not None and self.slowest > self.budget * 1.25
+
+    @property
+    def says(self) -> str:
+        pace = f", slowest {fmt.duration(self.slowest)} of a {fmt.duration(float(self.budget))} budget" if self.slowest else ""
+        proved = {State.PASSED: ", every unit ran once", State.FAILED: ", the shards together are NOT the suite"}.get(self.proof, "")  # type: ignore[arg-type]
+        return f"{fmt.plural(self.shards, 'shard')}{pace}{proved}"
+
+    @property
+    def finding(self) -> str:
+        """What a person can do, when only a person can: over the budget with every shard the ceiling allows in use."""
+        if self.over and self.shards >= self.ceiling:
+            return (f"{self.name}: its slowest shard took {fmt.duration(self.slowest)} against a {fmt.duration(float(self.budget))} "
+                    f"budget with all {self.ceiling} shards in use: raise max_shards in [ci.suites.{self.name}], or speed "
+                    "up its slowest tests (the split already balances by time)")
+        return ""
+
+
 @dataclass
 class View:
     pipeline: Pipeline
@@ -77,6 +111,7 @@ class View:
     plumbing: list[Job]
     skipped: list[Check]  # checks that did not run this time (a condition, a path filter): named, not drawn
     usual: float | None  # the whole run's usual time
+    suites: list[SuiteRun] = field(default_factory=list)  # the declared test suites this run had, sharded
 
     def checks(self) -> list[Check]:
         return [c for s in self.stages for c in s.checks]
@@ -117,9 +152,26 @@ def build(p: Pipeline, settings: CiSettings, provider_plumbing: tuple[str, ...],
         stages.append(Stage("Gate" if st.gate else _name(checks), checks, gate=st.gate))
     stages = _in_run_order(stages)
     view = View(p, stages, plumbing, skipped, None)
+    view.suites = suite_runs(view, settings)
     if history:
         _usuals(view, history, settings, globs)
     return view
+
+
+def suite_runs(view: View, settings: CiSettings, now: float | None = None) -> list[SuiteRun]:
+    """Each declared suite this run had: its shard check (the variants of `<check> / shard`: one per shard) and its verify."""
+    now = time.time() if now is None else now
+    out = []
+    for suite in settings.suites.values():
+        # `<check> / shard` with a variant for each shard; one shard alone is a lone job `<check> / shard (1)`, not a matrix
+        shards = [c for c in view.checks() if c.name.startswith(f"{suite.check} / shard")]
+        if not shards:
+            continue
+        verify = next((c for c in view.checks() if c.name == f"{suite.check} / verify"), None)
+        times = [t for c in shards if (t := c.took(now)) is not None]
+        out.append(SuiteRun(suite.name, sum(len(c.variants) for c in shards), max(times) if times else None,
+                            suite.budget_seconds, suite.max_shards, verify.state if verify else None))
+    return out
 
 
 def _checks(jobs: list[Job], settings: CiSettings) -> list[Check]:

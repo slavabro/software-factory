@@ -314,6 +314,9 @@ def ci_pipeline_page(settings: EngineSettings, name: str, gate: str, view: View,
     body = lede(f"{state_mark(p.state)} {said}") + f'<p>{progress(view)}</p>'
     for st in view.stages:
         body += part(("◆ " if st.gate else "") + st.name, checks_table(st, now))
+    for run in view.suites:
+        body += part(f"Test suite: {run.name}", f"<p>{e(run.says)}.</p>"
+                     + (f'<p>{mark("degraded", "Note")} {e(run.finding)}</p>' if run.finding else ""))
     if view.skipped:
         body += f'<p class="note">Not run this time: {e(", ".join(c.name for c in view.skipped))}.</p>'
     body += details("Where the time went", timeline(p.jobs or (), now), duration(p.took()))
