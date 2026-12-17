@@ -133,7 +133,7 @@ A project without `[ci]` is shown, not steered: its page says what to add.
 | `factory ci pipeline ID [--json]` | one pipeline's stages and jobs |
 | `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
 | `factory ci tick` | one pass of CI control now (what the engine does every minute) |
-| `factory ci init` | write the router workflow from `[ci]` |
+| `factory ci init` | write the router workflow from `[ci]`, and the suite workflow when `[ci.suites]` declares a suite |
 | `factory ci check` | `[ci]` is valid and every job follows the router; exit 1 with each problem |
 
 ## Adding
@@ -151,4 +151,7 @@ number of jobs and no list of tests is written anywhere: the suite's units are f
 `ceil(measured total / budget_seconds)` (never past `max_shards`; with no timings yet, the ceiling), and the units are
 balanced by their measured seconds, longest first. Every shard computes its own share from the same inputs. The runs'
 timings are kept by CI, and a final job proves the shards together ran every unit exactly once, failing otherwise.
-`factory ci shard count | run | verify` are the three steps; design and proofs: [designs/test-sharding.md](designs/test-sharding.md).
+`factory ci shard count | run | verify` are the three steps, and `factory ci init` writes the reusable workflow that runs them as
+three jobs (`plan`, the `shard` matrix, `verify`), from `[ci.suites]`, for a job that `uses:` it; `factory ci check` fails
+when it was edited or a declared suite has no caller. The caller must grant `actions: read` (the plan job reads the last
+run's timings; a called workflow cannot hold more than its caller), and its runners need `gh`; design and proofs: [designs/test-sharding.md](designs/test-sharding.md).

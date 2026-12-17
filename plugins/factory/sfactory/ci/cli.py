@@ -147,6 +147,8 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     run.add_argument("of", type=int)
     run.add_argument("--timings", type=Path)
     run.add_argument("--out", type=Path, default=Path("shard-timings"), help="where its file is left")
+    st_ = what.add_parser("setup", help="print what each shard's job installs first, one command per line")
+    st_.add_argument("suite")
     ver = what.add_parser("verify", help="prove the shards together ran every unit once; merge their timings")
     ver.add_argument("suite")
     ver.add_argument("dir", type=Path, help="where the shards' files are")
@@ -181,7 +183,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             return shard_command(args, cfg)
         provider = for_project(cfg.root, cfg.ci)
         if args.cmd == "init":
-            for path, text in provider.router_files().items():
+            for path, text in {**provider.router_files(), **provider.suite_files()}.items():
                 target = cfg.root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 changed = not target.is_file() or target.read_text() != text
@@ -192,7 +194,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             return 0
         if args.cmd == "check":
             files = provider.ci_files(None)
-            problems = provider.router_problems(files)
+            problems = provider.router_problems(files) + provider.suite_problems(files)
             for p in problems:
                 print(p)
             if problems:
@@ -214,6 +216,9 @@ def shard_command(args: argparse.Namespace, cfg: config_mod.Config) -> int:
         known = ", ".join(cfg.ci.suites) or "none declared"
         print(f"factory ci: no suite {args.suite} in [ci.suites] ({known})", file=sys.stderr)
         return 1
+    if args.what == "setup":
+        print("\n".join(suite.setup))
+        return 0
     if args.what == "count":
         timings = suites_mod.read_timings(args.timings)
         n = shards_mod.shard_count(timings, suite.budget_seconds, suite.max_shards)

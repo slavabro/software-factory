@@ -323,5 +323,63 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.ci("shard", "run", "demo", "4", "3")[0], 2)
 
 
+class SuiteWorkflowTest(unittest.TestCase):
+    """The reusable workflow `factory ci init` writes, and what `factory ci check` says about it and its callers."""
+
+    def settings(self, *suite_names):
+        from sfactory.ci import settings
+        return settings.parse({"suites": {n: {"check": f"{n.title()}*"} for n in suite_names}}, "x", "o/r")
+
+    def files(self, settings, caller=True, edited=False):
+        from sfactory.ci import github
+        suite = github.render_suite() + ("# edited by hand\n" if edited else "")
+        out = {github.SUITE_PATH: suite}
+        if caller:
+            out[".github/workflows/ci.yml"] = ("jobs:\n  engine:\n    uses: ./" + github.SUITE_PATH
+                                              + "\n    with:\n      suite: engine\n")
+        return out
+
+    def test_it_is_the_same_for_every_suite_and_needs_the_permission_it_asks_for(self):
+        from sfactory.ci import github
+        text = github.render_suite()
+        self.assertEqual(text, github.render_suite())
+        self.assertTrue(all(job in text for job in ("  plan:", "  shard:", "  verify:")))
+        self.assertIn("actions: read", text)  # plan reads the last run's timings
+
+    def test_a_project_with_no_suites_gets_no_workflow_and_no_findings(self):
+        from sfactory.ci import github
+        s = self.settings()
+        self.assertEqual((github.suite_problems(s, {}), github.GitHubActions(Path("."), s).suite_files()), ([], {}))
+
+    def test_a_declared_suite_with_its_workflow_and_a_caller_is_fine(self):
+        from sfactory.ci import github
+        s = self.settings("engine")
+        self.assertEqual(github.suite_problems(s, self.files(s)), [])
+
+    def test_each_way_it_would_not_run_in_shards_is_said(self):
+        from sfactory.ci import github
+        s = self.settings("engine")
+        gone = {k: v for k, v in self.files(s).items() if k != github.SUITE_PATH}
+        self.assertTrue(any("is missing" in p for p in github.suite_problems(s, gone)))
+        self.assertTrue(any("differs" in p for p in github.suite_problems(s, self.files(s, edited=True))))
+        self.assertTrue(any("no job calls" in p and "engine" in p for p in github.suite_problems(s, self.files(s, caller=False))))
+        other = self.settings("engine", "unit")  # a second suite nobody calls
+        self.assertTrue(any("suite: unit" in p for p in github.suite_problems(other, self.files(other))))
+
+    def test_this_repos_workflow_is_the_generated_one_and_its_callers_grant_what_it_asks_for(self):
+        import re
+        from sfactory import config
+        from sfactory.ci import github
+        root = Path(__file__).resolve().parents[1]
+        cfg = config.load(root)
+        files = {f".github/workflows/{p.name}": p.read_text() for p in sorted((root / ".github/workflows").glob("*.yml"))}
+        self.assertEqual(github.suite_problems(cfg.ci, files), [])  # generated, and every declared suite is called
+        for path, text in files.items():
+            if "uses: ./" + github.SUITE_PATH in text:
+                # a called workflow cannot hold more than its caller: without this the run does not even start
+                perms = re.search(r"^permissions:\n((?:  .*\n)+)", text, re.M)
+                self.assertTrue(perms and "actions: read" in perms.group(1), f"{path} must grant actions: read")
+
+
 if __name__ == "__main__":
     unittest.main()
