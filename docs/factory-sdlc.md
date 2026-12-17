@@ -87,7 +87,7 @@ back. An open run stops where it is with `factory engine flow stop RUN` (the run
 who started a run, what (`trigger`: manual, schedule, event) and whether a person did (a person's API token is
 made `--kind person`). An agent session that times out while the machine
 slept has no verdict (it neither fails nor counts): the step runs again, up to the catalog's `sleep_retries` times,
-then the run ends `interrupted` and a person resumes it (`factory engine flow resume`: that step runs again). A run that had an agent step
+then the run ends `interrupted` and a person resumes it (`factory engine flow resume`: that step runs again). A resumed run follows the flow as merged now: if an edit removed the step it stopped at, it goes on after the last step done that the flow still has. A run that had an agent step
 delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
 schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
 --repo R --flow P`; `pause` likewise). A schedule starts paused until the flow has run once by hand (**Run once
