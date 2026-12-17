@@ -8,6 +8,7 @@ executors = ["session", "engine"]             # where a process may run
 human_outcomes = ["approved", "changes", "rejected", "timeout"]   # a human step's exits
 trust_after = 10                              # approvals as is in a row before trust is offered (D-7)
 max_retries = 5                               # a script's on_fail.retries ceiling (and its transient_retries')
+sleep_retries = 3                             # an agent step the machine's sleep cut short runs again this many times before the run ends interrupted
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
 chain_depth = 3                               # processes starting each other through events stop at this depth

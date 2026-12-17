@@ -213,3 +213,55 @@ class GateRuleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SleepTests(Cases):
+    """A step the machine's sleep cut short has no verdict: it runs again (the catalog's `sleep_retries`), and a run
+    that gave up can be resumed by a person."""
+
+    def interrupted(self, times: int):
+        repo = self.project(process(), "true")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            for _ in range(times):
+                flow.begin(p, run.id, "design")
+                flow.end(p, run.id, "design", "interrupted")
+            return p, run, flow.advance(p, runlog.get(run.id))
+
+    def test_a_step_the_machine_slept_through_runs_again_and_counts_as_no_failure(self):
+        _, run, nxt = self.interrupted(1)
+        self.assertEqual((nxt["state"], nxt["step"]["id"]), ("step", "design"))
+        got = runlog.get(run.id)
+        self.assertEqual((got.failures("design"), got.interruptions("design")), (0, 1))
+
+    def test_it_runs_again_as_often_as_the_catalog_says_then_ends_interrupted(self):
+        retries = sdlc.load_catalog().sleep_retries
+        p, run, nxt = self.interrupted(retries)
+        self.assertEqual(nxt["state"], "step")  # the first cut and the catalog's retries: still going
+        flow.begin(p, run.id, "design")
+        flow.end(p, run.id, "design", "interrupted")
+        end = flow.advance(p, runlog.get(run.id))
+        self.assertEqual((end["state"], end["result"]), ("done", "interrupted"))
+
+    def test_a_person_resumes_a_run_that_gave_up_and_the_step_runs_again(self):
+        retries = sdlc.load_catalog().sleep_retries
+        p, run, _ = self.interrupted(retries + 1)
+        ended = runlog.get(run.id)
+        self.assertEqual(ended.result, "interrupted")
+        self.assertTrue(runlog.resumable(ended))
+        runlog.reopen(run.id)
+        nxt = flow.advance(p, runlog.get(run.id))
+        self.assertEqual((nxt["state"], nxt["step"]["id"]), ("step", "design"))
+        for _ in range(retries):  # and has the catalog's retries again from there
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "interrupted")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "step")
+
+    def test_an_interrupted_run_whose_last_step_was_not_cut_short_is_not_resumable(self):
+        repo = self.project(process(), "true")
+        run = runlog.start(SHOP, str(repo), "feature")
+        runlog.finish(run.id, "interrupted")
+        self.assertFalse(runlog.resumable(runlog.get(run.id)))
+
+    def test_the_setting_is_checked(self):
+        self.assertGreaterEqual(sdlc.load_catalog().sleep_retries, 1)

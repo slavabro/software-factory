@@ -1779,7 +1779,8 @@ def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
 
 
 def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
-    """What resuming a run would do: only one the engine failed between steps, whose worktree is still there."""
+    """What resuming a run would do: one the engine failed between steps, or whose last step the machine's sleep cut
+    short, whose worktree is still there."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
@@ -1787,7 +1788,7 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
         raise OpError("this run is in a developer's session: resume it there")
     if not factory_runlog.resumable(run):
         raise OpError(f"run {run_id} {'is still open' if not run.ended else f'ended {run.result} on its own'}: "
-                      "only a run the engine failed between steps resumes")
+                      "only a run the engine failed between steps, or one the machine's sleep cut short, resumes")
     if not Path(run.root).is_dir():
         raise OpError(f"run {run_id}'s worktree is gone: start a new run")
     if holder := factory_runlog.busy(run.project, run.process, run.target, run.subject):
@@ -1801,7 +1802,9 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
                               "then start a new run")
     return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project",
             "after": last or "its start", "why": factory_runlog.why(run),
-            "then": "it opens again and goes on with the next step; the steps done are not run again"}
+            "then": ("it opens again and the step the machine's sleep cut short runs again; the steps done are not"
+                     if run.result == "interrupted" else
+                     "it opens again and goes on with the next step; the steps done are not run again")}
 
 
 async def resume_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
