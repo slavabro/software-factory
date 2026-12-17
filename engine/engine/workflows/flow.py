@@ -127,6 +127,8 @@ class FlowWorkflow:
 
     async def _drive(self, inp: FlowInput, step_in: FlowStepInput) -> FlowResult:
         ref = inp.ref
+        if inp.trigger == "resume":
+            await self._state("flow_resume", step_in, FlowStepResult)
         if inp.trigger == "answer" and inp.answer_step:
             await self._state("flow_answer", step_in.model_copy(update={
                 "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person, "note": inp.answer_note}), FlowStepResult)
@@ -136,7 +138,7 @@ class FlowWorkflow:
             nxt = await self._state("flow_next", step_in, FlowNext)
             assert isinstance(nxt, FlowNext)
             paths = nxt.paths or paths
-            this = step_in.model_copy(update={"step": nxt.step})
+            this = step_in.model_copy(update={"step": nxt.step, "attempt": nxt.attempt})
             if nxt.state == "done":
                 self.state = "cleaning"
                 if paths is not None and agents:  # the run's report, once

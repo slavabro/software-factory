@@ -271,6 +271,7 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                                e(f'{m["window"]}: {m["used"]} of {m["limit"]}' + (" · stops runs" if m["hard"]
                                                                                    else ""))))
     if snap is not None:
+        out += failed_runs(r, form)
         for repo in snap.repos:  # a flow's paused schedule: new (run it once by hand first) or after failures
             for fs in repo.flows:
                 if not fs.schedule.paused:
@@ -284,6 +285,27 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                                    f'<strong>{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
                                    '</strong>', e("Its schedule starts once the flow has run once and you resume it."
                                                   if new else f"Its note: {fs.schedule.note or 'none'}"), act))
+    return out
+
+
+def failed_runs(r: Reads, form: str) -> list[Problem]:
+    """Work whose latest run failed, with why: it leaves the list when a newer run on it starts."""
+    seen: set[tuple[str, str, str]] = set()
+    out = []
+    for run in r.runs:  # newest first
+        if run.result == "skipped":
+            continue
+        work = (run.project, run.target, run.subject or run.process)
+        if work in seen:
+            continue
+        seen.add(work)
+        if run.executor != "engine" or run.result != "failed":
+            continue
+        where = link(pages.run_url_of(run.project, run.process, run.id),
+                     f"{pages.project_label(run.project)} · {run.process} {run.about}".strip())
+        act = (actions(confirm_button("flow-resume", {"run": run.id}, "Resume…", quiet=True))
+               if form and runlog.resumable(run) else "<strong>What to do:</strong> open it, then start a new run")
+        out.append(Problem("failed", "Run failed", f"<strong>{where}</strong>", e(runlog.why(run)), act))
     return out
 
 

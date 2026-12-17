@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS outputs(run TEXT, seq INTEGER, step TEXT, attempt INT
     summary TEXT DEFAULT '', links TEXT DEFAULT '[]', note TEXT DEFAULT '', PRIMARY KEY(run, seq));
 """
 TRANSIENT = "transient"  # a step failure cause: the world failed (a cancelled runner, a network), not the work
+ENGINE = "engine"  # a step failure cause: the engine failed while the step was open, not the work nor the world
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
 
 
@@ -119,7 +120,7 @@ class Run:
     held: str = ""  # what it waits for besides a step (a HOLDS key); "" when nothing
     trigger: str = "manual"  # what started it: manual, schedule, event
     person: bool = False  # a person started it (the Desk, the CLI, a person's API token), not a script or a trigger
-    says: str = ""  # why it ended without its steps (refused at its start: "the spend switch is off")
+    says: str = ""  # why it ended when no step says: refused at its start, or the engine failed it (`why`)
     execution: str = ""  # the engine's workflow execution that started it (Temporal's run id): a retry finds it
     steps: list[StepRow] = field(default_factory=list)
 
@@ -283,10 +284,12 @@ def _insert(con: sqlite3.Connection, run: Run) -> None:
 
 
 def refused(project: str, process: str, *, target: str, subject: str, who: str, trigger: str, event: str = "",
-            data: dict[str, str] | None = None, says: str, executor: str = "engine", depth: int = 0) -> Run:
+            data: dict[str, str] | None = None, says: str, executor: str = "engine", depth: int = 0,
+            execution: str = "") -> Run:
     """A run a trigger asked for that didn't start, recorded ended `skipped` with why in words (`says`)."""
     run = _new(project, "", process, target=target, subject=subject, who=who, session="", executor=executor,
-               billing="plan", event=event, data=data, depth=depth, trigger=trigger, person=False, says=says)
+               billing="plan", event=event, data=data, depth=depth, trigger=trigger, person=False, says=says,
+               execution=execution)
     run.ended, run.result = run.started, "skipped"
     con = connect()
     try:
@@ -437,18 +440,59 @@ def outputs(run_id: str) -> list[dict[str, Any]]:
             for row in rows]
 
 
-def finish(run_id: str, result: str) -> Run:
+def finish(run_id: str, result: str, says: str = "") -> Run:
+    """End the run. `says`: why, when no step of it says (the engine failed it between steps)."""
     run = _need(run_id)
     if run.ended:
         return run
-    run.ended, run.result = now(), result
+    run.ended, run.result, run.says = now(), result, says or run.says
     con = connect()
     try:
-        con.execute("UPDATE runs SET ended=?, result=? WHERE id=?", (run.ended, result, run_id))
+        con.execute("UPDATE runs SET ended=?, result=?, says=? WHERE id=?", (run.ended, result, run.says, run_id))
         con.commit()
     finally:
         con.close()
     return run
+
+
+def why(run: Run) -> str:
+    """Why a failed or refused run ended, in words: what the run says, else what its failed step left. Every page that
+    shows a failed run reads this one."""
+    if run.says:
+        return run.says
+    if run.result != "failed":
+        return ""
+    failed = next((s for s in reversed(run.steps) if s.result == "failed"), None)
+    if failed is None:
+        return "no step failed: the engine failed the run between steps"
+    note = next((str(o["note"]) for o in outputs(run.id) if o["seq"] == failed.seq and o["note"]), "")
+    return f"step `{failed.step}` failed" + (f": {note}" if note else "")
+
+
+def resumable(run: Run) -> bool:
+    """A run that failed with no step to blame: the engine's fault, not the work's, so it can go on from where it is."""
+    last = run.steps[-1] if run.steps else None
+    return bool(run.ended) and run.result == "failed" and (
+        last is None or last.cause == ENGINE or last.result not in ("failed", "interrupted"))
+
+
+def reopen(run_id: str) -> Run:
+    """Open a resumable run again, unless another run now holds its work (`Busy`). Already open: left as it is."""
+    run = _need(run_id)
+    if not run.ended:
+        return run
+    if not resumable(run):
+        raise RunLogError(f"run `{run_id}` ended {run.result} on its own: start a new run")
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")  # the check and the write as one, as in `start`
+        if other := _busy(con, run.project, run.process, run.target, run.subject):
+            raise Busy(other)
+        con.execute("UPDATE runs SET ended=NULL, result=NULL, says='' WHERE id=?", (run_id,))
+        con.commit()
+    finally:
+        con.close()
+    return _need(run_id)
 
 
 def streak(project: str, process: str, step: str) -> int:

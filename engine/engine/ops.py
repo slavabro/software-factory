@@ -1778,6 +1778,52 @@ def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
             "then": "it ends `stopped`; a session already running is stopped; unpushed work in its worktree is kept"}
 
 
+def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
+    """What resuming a run would do: only one the engine failed between steps, whose worktree is still there."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        raise OpError(f"no run {run_id}")
+    if run.executor != "engine":
+        raise OpError("this run is in a developer's session: resume it there")
+    if not factory_runlog.resumable(run):
+        raise OpError(f"run {run_id} {'is still open' if not run.ended else f'ended {run.result} on its own'}: "
+                      "only a run the engine failed between steps resumes")
+    if not Path(run.root).is_dir():
+        raise OpError(f"run {run_id}'s worktree is gone: start a new run")
+    if holder := factory_runlog.busy(run.project, run.process, run.target, run.subject):
+        raise OpError(f"{holder.process} is running on it ({holder.id}): it finishes first")
+    last = run.steps[-1].step if run.steps else ""
+    if run.steps and run.steps[-1].cause == factory_runlog.ENGINE:  # that step runs again: never a production one
+        with flow_acts.merged(FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project,
+                                      process=run.process), run.id) as project:
+            if any(e["id"] == last and e.get("production") for e in factory_flow.plan(project, run.process)):
+                raise OpError(f"the engine failed while `{last}` was changing production: look at the Production page, "
+                              "then start a new run")
+    return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project",
+            "after": last or "its start", "why": factory_runlog.why(run),
+            "then": "it opens again and goes on with the next step; the steps done are not run again"}
+
+
+async def resume_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
+    """Go on with a run the engine failed (`factory engine flow resume`, the run page's Resume…): a new workflow on
+    the same run, in the same worktree; logged."""
+    said = resume_preview(settings, run_id)
+    run = factory_runlog.get(run_id)
+    assert run is not None
+    ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
+                          trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
+    log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
+
+    def reopened() -> bool:
+        now = factory_runlog.get(run_id)
+        return now is not None and now.workflow == workflow_id
+
+    await recorded(reopened, client, workflow_id)
+    return said
+
+
 async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
     """End an open run where it is (`factory engine flow stop`, the run page's Stop…): its workflow ends, an agent
     still in its worktree is stopped, its open step and the run end `stopped`, and its worktree goes unless a commit

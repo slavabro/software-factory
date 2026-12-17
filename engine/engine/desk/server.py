@@ -742,6 +742,13 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Stop", str(e), "/runs"))
             return Response(200, pages.confirm_stop_run(settings, said, form, pages.run_url_of(
                 said["project"], said["flow"], said["run"])))
+        if action == "flow-resume":
+            try:
+                said = ops.resume_preview(settings, args.get("run", ""))
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Resume", str(e), "/runs"))
+            return Response(200, pages.confirm_resume_run(settings, said, form, pages.run_url_of(
+                said["project"], said["flow"], said["run"])))
         if action == "remove-repo":
             entry = args.get("entry", "")
             if entry not in settings.repos:
@@ -938,7 +945,7 @@ class Desk:
             return pages.flow_url(owner, flow) + "&" + urlencode({"done": action})
         if action == "flow-run":
             return "/runs?" + urlencode({"done": "flow-run"})
-        if action == "flow-stop":
+        if action in ("flow-stop", "flow-resume"):
             return pages.run_url_of(result["project"], result["flow"], result["run"])
         if action == "add-repo":
             return "/projects?" + urlencode({"done": "add-repo", "project": result.project}) + "#" + pages.anchor(result.project)

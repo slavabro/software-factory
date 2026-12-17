@@ -50,7 +50,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
-from . import enginesource, hostos
+from . import enginesource, hostos, locks
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/software-factory")).expanduser()
@@ -169,22 +169,6 @@ def same_repo(a: str, b: str) -> bool:
     return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
 
 
-@contextmanager
-def _locked(lock: Path, blocking: bool = True) -> Iterator[int]:
-    """An exclusive flock on `lock` (made if missing). It goes with the block or the process, so it is never left
-    stale. Not `blocking`: BlockingIOError when someone else holds it."""
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        try:
-            yield fd
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
-
-
 def write_atomic(path: Path, text: str, mode: int = 0o644) -> None:
     """Write through a temp file in the same directory, then rename: a reader sees the old file or the new, never a
     half-written one. An existing file keeps its permissions; a symlink is followed, so its target is replaced, not
@@ -237,13 +221,24 @@ def edit_settings(change: Callable[[dict], None], path: Path | None = None) -> t
     """Apply `change` to engine.toml's values and write the result atomically, under a lock so two writers (the CLI,
     the desk) never lose each other's change. Returns (before, after); an unchanged file is left alone."""
     path = path or SETTINGS
-    with _locked(path.with_name(path.name + ".lock")):
+    with locks.held(path.with_name(path.name + ".lock")):
         before = settings(path)
         after = tomllib.loads(dump_settings(before))  # a deep copy
         change(after)
         if after != before:
             write_atomic(path, dump_settings(after))
     return before, after
+
+
+def settings_problem(path: Path | None = None) -> str:
+    """Why an installed engine has lost its settings, or "" (the one owner of that test): installing always writes
+    engine.toml, so a build in use and no file means it was deleted, and what is read in its place (no
+    projects, the spend switch on) is not the user's choice."""
+    path = path or SETTINGS
+    if path.is_file() or not (SHARE / "current").is_file():
+        return ""
+    return (f"The engine's settings file is gone ({path}), so it serves no project and runs as if newly installed. "
+            "Add your checkouts again: factory engine repo add <path>.")
 
 
 def add_repos(repos: list[str], path: Path | None = None) -> tuple[dict, dict]:
@@ -835,7 +830,7 @@ def deploy_lock(what: str) -> Iterator[None]:
     with ExitStack() as held:
         while True:
             try:
-                fd = held.enter_context(_locked(DEPLOY_LOCK, blocking=False))
+                fd = held.enter_context(locks.held(DEPLOY_LOCK, blocking=False))
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
