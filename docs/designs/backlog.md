@@ -102,7 +102,8 @@ have it, the commonest values): a field no task has is read from the wrong place
 their department from the org, how many tasks each has and the flow Start runs. Kinds found in the tasks but not
 named are offered. The milestones are one row each, from the tracker: their place in the plan, after it or parked,
 with due dates and open tasks. A change is reviewed as before → after, thing by thing, and opened as one PR to
-`.factory/tasks.toml`, like every setting of a project (D-14). The Desk, the CLI and the API send the same fields
+`.factory/tasks.toml`, like every setting of a project (D-14), by the `settings.change` action's flow (kind `tasks`:
+sfactory/settingskinds.py), never by the page itself. The Desk, the CLI and the API send the same fields
 (`tracker_kind`, `tracker.<option>`, `map.<field>`, `kind.<n>.id|name|department|remove`,
 `bucket.<n>.name|place|pos`, `designs`). A field left out keeps its value, and a mapping equal to the source's
 default isn't written.

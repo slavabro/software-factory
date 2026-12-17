@@ -27,6 +27,8 @@
                                            the same into a folder, as <date>-<the run's subject>.md
     factory step production-facts [--environment E]
                                            keep the run's environment's production facts as facts.md (read only)
+    factory step settings-change           the run's settings change (kind, name, values) as one PR
+                                           (sfactory/settingskinds.py; the `settings.change` action's step)
                                            (each `step` option defaults to the step's input of that name)
     factory brief RUN [--step S] [--json] [--facts-only]
                                            what a waiting decision shows: its views, kept files, form (D-31)
@@ -55,8 +57,10 @@ import json
 import shlex
 import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from . import config as config_mod
 from . import deprecations, efficiency, engine, runner, sdlc, specs, taskfiles, upgrade
@@ -218,6 +222,8 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
                 raise delivery.DeliveryError(str(e)) from None
             summary = f"Kept {env}'s production facts in {kept.name}"
             links = []
+        elif args.action == "settings-change":
+            summary, links = settings_change(cfg, run, os.environ)
         else:
             src = args.file or as_file(given("file"))
             into = args.into or given("into")  # a folder: the file is named after the day and what the run acts on
@@ -237,6 +243,31 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
         Path(result).write_text(json.dumps({"summary": summary, "links": links}))
     print(summary + "".join(f"\n{x['label']}: {x['url']}" for x in links))
     return 0
+
+
+def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) -> tuple[str, list[dict[str, str]]]:
+    """The `settings.change` action's step: the run's kind, name and values (FACTORY_DATA_*) as one PR, under the
+    run's id (a retry opens no second PR). (summary, links); DeliveryError with the reason when it can't."""
+    from . import delivery, settingskinds
+    from .tasks import steps as task_steps
+
+    if run is None:
+        raise delivery.DeliveryError("a settings change runs inside a flow run (no FACTORY_RUN)")
+    given = task_steps.data(env)
+    try:
+        values = json.loads(given.get("values") or "{}")
+    except json.JSONDecodeError as e:
+        raise delivery.DeliveryError(f"values: not JSON ({e})") from None
+    if not isinstance(values, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in values.items()):
+        raise delivery.DeliveryError("values: a JSON object of text fields")
+    try:
+        root = task_steps.repo_root(run.project, cfg.root)
+        made = settingskinds.publish(config_mod.load(root, run.project), given.get("kind", ""), given.get("name", ""),
+                                     values, run.id)
+    except (settingskinds.KindError, task_steps.StepError) as e:
+        raise delivery.DeliveryError(str(e)) from None
+    number = made["url"].rstrip("/").rsplit("/", 1)[-1]
+    return f"Opened {made['title']}", [{"label": f"PR #{number}" if number.isdigit() else "PR", "url": made["url"]}]
 
 
 def doc_check(cfg: config_mod.Config, document: Path | None, template: str) -> int:
@@ -407,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
     sa.add_argument("--into", default="")
     sf = st.add_parser("production-facts")
     sf.add_argument("--environment", default="")
+    st.add_parser("settings-change", help="the run's settings change as one PR (inputs kind, name, values)")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
     es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")

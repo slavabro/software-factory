@@ -1518,29 +1518,20 @@ def templates_view(settings: EngineSettings, project_id: str) -> list[Any]:
         raise OpError(str(e)) from e
 
 
-def override_template(settings: EngineSettings, project_id: str, name: str, who: Who = "cli") -> dict[str, str]:
-    """Copy the factory's template into the repo's templates folder, as a PR (`factory sdlc template override --pr`)."""
-    found = {t.name: t for t in templates_view(settings, project_id)}
+async def override_template(client: Client, settings: EngineSettings, project_id: str, name: str, who: Who = "cli",
+                            person: bool = True) -> dict[str, str]:
+    """Copy the factory's template into the repo's templates folder, as a PR opened by the settings.change flow
+    (engine/settings_change.py; `factory sdlc template override --pr` starts the same)."""
+    from engine import settings_change
+
+    found = {t.name: t for t in await asyncio.to_thread(templates_view, settings, project_id)}
     if name not in found:
         raise OpError(f"no template {name}")
     if found[name].source != "factory":
         raise OpError(f"{project_id} has its own {name} already: change it in the repo")
-    _, cfg = _sdlc_repo(settings, project_id)
-    rel = f"{cfg.sdlc.dir}/templates/{name}.md"
-
-    def change(tree: Path) -> tuple[list[str], str, str]:
-        target = tree / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(factory_templates.override_text(name))
-        return [rel], f"sdlc: override the {name} template", (
-            f"A copy of the factory's `{name}` template in `{rel}`, for this project to change. It names the factory "
-            "version it was copied from, so the Desk can say when that one changes.")
-
-    try:
-        made: dict[str, str] = factory_flow.publish_change(cfg, f"factory/template-{name}", change)
-    except factory_flow.FlowError as e:
-        raise OpError(str(e)) from e
-    log_action(settings, who, "template-override", f"{project_id}/{name}", None, {"pr": made["url"]})
+    made = await settings_change.change(client, settings, project_id, "template", name, {}, who, person)
+    log_action(settings, who, "template-override", f"{project_id}/{name}", None,
+               {"pr": made["url"], "workflow": made["workflow"]})
     return made
 
 
@@ -1939,13 +1930,16 @@ def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[
         raise OpError(str(e)) from None
 
 
-def ci_settings_save(settings: EngineSettings, project_id: str, fields: dict[str, str], who: Who = "cli") -> dict[str, str]:
-    """The change to the project's [ci] as one PR in the repo; logged with each setting before and after."""
-    root = ci_root(settings, project_id)
-    try:
-        rows = factory_ci.settings_preview(root, fields)
-        made: dict[str, str] = dict(factory_ci.settings_publish(root, fields))
-    except (factory_ci_settings.CiSettingsError, factory_ci_providers.ProviderError) as e:
-        raise OpError(str(e)) from None
-    log_action(settings, who, "ci-settings", project_id, [list(r) for r in rows], {"pr": made["url"]})
+async def ci_settings_save(client: Client, settings: EngineSettings, project_id: str, fields: dict[str, str],
+                           who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """The change to the project's [ci] as one PR, checked here as its preview was, then opened by the settings.change
+    flow (engine/settings_change.py); logged with each setting before and after."""
+    from engine import settings_change
+
+    rows = await asyncio.to_thread(ci_settings_preview, settings, project_id, fields)
+    if not rows:
+        raise OpError("nothing to change: the form matches the project's [ci]")
+    made = await settings_change.change(client, settings, project_id, "ci", "", fields, who, person)
+    log_action(settings, who, "ci-settings", project_id, [list(r) for r in rows],
+               {"pr": made["url"], "workflow": made["workflow"]})
     return made

@@ -70,7 +70,6 @@ T = TypeVar("T")
 CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
-LIGHT_RUN_WAIT = 15.0  # seconds a light run (no checkout needed, nothing spent) is waited for before the next page
 BODY_LIMIT = 512 * 1024  # bytes a form may have (a task's description, url-encoded, with what it was)
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
 TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
@@ -583,7 +582,9 @@ class Desk:
                     "production-pause": "Paused: its deployer starts no rollout until it is resumed.",
                     "production-resume": "Resumed.",
                     "production-retire": "Retired: nothing ships to it again; its history stays.",
-                    "production-settings": f"PR opened ({args.get('pr', '')}); the change applies once you merge it."
+                    "production-settings": (f"PR opened ({args['pr']}); the change applies once you merge it."
+                                            if args.get("pr") else "Started: the change runs now; its PR is opened "
+                                            "in a moment (Running now shows the run); it applies once you merge it.")
                     }.get(args.get("done", ""), "")
             costs = self.readings.ask("costs", "costs", lambda: ops.costs_view(settings))  # never waits for it
             started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
@@ -832,11 +833,11 @@ class Desk:
         async def wait(client: Client) -> FlowResult | None:
             handle = client.get_workflow_handle_for(FlowWorkflow.run, workflow_id)
             try:
-                return await asyncio.wait_for(handle.result(), LIGHT_RUN_WAIT)
+                return await asyncio.wait_for(handle.result(), actions.LIGHT_RUN_WAIT)
             except Exception:  # noqa: BLE001 — still going, or unreadable: the change was started all the same
                 return None
         try:
-            return self.on_engine(settings, wait, LIGHT_RUN_WAIT + CONNECT_TIMEOUT)
+            return self.on_engine(settings, wait, actions.LIGHT_RUN_WAIT + CONNECT_TIMEOUT)
         except (EngineDown, TimeoutError):
             return None
 

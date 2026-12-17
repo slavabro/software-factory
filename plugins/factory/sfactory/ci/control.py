@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -344,20 +345,21 @@ def settings_preview(root: Path, fields: dict[str, str]) -> list[tuple[str, str,
     return changed
 
 
-def settings_publish(root: Path, fields: dict[str, str]) -> dict[str, str]:
-    """The form's change to [ci] as one PR off the default branch: `.factory.toml`, and the router workflow when the
-    settings change what it falls back to (the provider's files, rendered from the new settings). Runs read the
-    default branch, so it applies once merged."""
-    from .. import flow as flow_mod
+def settings_change(cfg: config_mod.Config, name: str, fields: dict[str, str]) -> Callable[[Path], tuple[list[str], str, str]]:
+    """The `ci` kind of a settings change (sfactory/settingskinds.py): the form's change to [ci], applied to the tree
+    off the default branch: `.factory.toml`, and the router workflow when the settings change what it falls back to
+    (the provider's files, rendered from the new settings). Runs read the default branch, so it applies once merged.
+    CiSettingsError when the form can't be written or changes nothing."""
     from . import write
 
-    proj = project(root)
-    if not settings_preview(root, fields):
-        raise CiSettingsError("nothing to change: the form matches the project's [ci]")
+    if name:
+        raise CiSettingsError(f"a change to [ci] takes no name (given {name!r})")
 
     def change(tree: Path) -> tuple[list[str], str, str]:
         path = tree / config_mod.CONFIG_NAME
-        text, after, changed = write.apply(path.read_text() if path.is_file() else "", proj.name, fields)
+        text, after, changed = write.apply(path.read_text() if path.is_file() else "", cfg.project, fields)
+        if not changed:
+            raise CiSettingsError("nothing to change: the form matches the project's [ci]")
         path.write_text(text)
         touched = [config_mod.CONFIG_NAME]
         for rel, body in for_project(tree, after).router_files().items():
@@ -373,8 +375,4 @@ def settings_publish(root: Path, fields: dict[str, str]) -> dict[str, str]:
                 + "Runs read the default branch, so this applies once it merges.")
         return touched, title, body
 
-    cfg = config_mod.load_committed(proj.root)
-    try:
-        return flow_mod.publish_change(cfg, "factory/ci-settings", change)
-    except flow_mod.FlowError as e:
-        raise ProviderError(str(e)) from None
+    return change

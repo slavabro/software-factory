@@ -1689,7 +1689,7 @@ def main(argv: list[str], cfg: Config) -> int:
     t1 = sub.add_parser("template", help="one document template: show it, or override the factory's here")
     t1.add_argument("template_action", choices=["show", "override"])
     t1.add_argument("name")
-    t1.add_argument("--pr", action="store_true", help="override: as a PR on the default branch")
+    t1.add_argument("--pr", action="store_true", help="override: as a PR, opened by the engine's settings.change run")
     sub.add_parser("sources", help="the sources a step can be given as an input")
     args = ap.parse_args(argv)
     if args.action == "diff":
@@ -1854,20 +1854,11 @@ def _templates_main(args: argparse.Namespace, cfg: Config, project: Project) -> 
         print(f"`{args.name}` is this project's own template: there is no factory one to override", file=sys.stderr)
         return 1
     rel = f"{cfg.sdlc.dir}/templates/{args.name}.md"
-    if args.pr:
-        from . import flow
+    if args.pr:  # a change is a flow run (CLAUDE.md rule 9): the engine's settings.change opens the PR
+        from . import engine
 
-        def change(tree: Path) -> tuple[list[str], str, str]:
-            target = tree / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(templates.override_text(args.name))
-            return [rel], f"sdlc: override the {args.name} template", (
-                f"A copy of the factory's `{args.name}` template in `{rel}`, to change for this project. It "
-                "names the factory version it was copied from, so the Desk can say when that one changes.")
-
-        made = flow.publish_change(cfg, f"factory/template-{args.name}", change)
-        print(f"opened {made['url']} ({made['title']})")
-        return 0
+        return engine.main(["act", "--project", cfg.project, "--action", "settings.change",
+                            "--input", "kind=template", "--input", f"name={args.name}"])
     target = cfg.root / rel
     if target.exists():
         print(f"{rel} exists already: edit it there", file=sys.stderr)

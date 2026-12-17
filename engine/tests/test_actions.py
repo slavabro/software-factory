@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,6 +82,26 @@ def make_repo(base: Path, record: str) -> Path:
     git("remote", "add", "origin", str(origin), cwd=repo)
     git("push", "-q", "origin", "main", cwd=repo)
     return repo
+
+
+def settings_change_here(case: unittest.TestCase, key: str = "run-1") -> None:
+    """For a face's tests with no Temporal server: the Desk's engine calls run with no client, and the settings.change
+    run is its step, here (settingskinds.publish under one key, with the `gh` on PATH)."""
+    from engine import settings_change
+    from engine.desk import server
+    from engine.factory import config, settingskinds
+
+    async def change(client: Any, settings: EngineSettings, project_id: str, kind: str, name: str,
+                     fields: dict[str, str], who: str, person: bool) -> dict[str, str]:
+        try:
+            made = settingskinds.publish(config.load(ops.repo_root(settings, project_id)), kind, name, fields, key)
+        except settingskinds.KindError as e:
+            raise ops.OpError(f"Change a setting failed: {e}") from None
+        return {"url": made["url"], "workflow": f"flow/{project_id}/settings-change/{key}"}
+    for patch in (mock.patch.object(settings_change, "change", change),
+                  mock.patch.object(server.Desk, "on_engine", lambda desk, settings, op, *a: asyncio.run(op(None)))):
+        patch.start()
+        case.addCleanup(patch.stop)
 
 
 class Engine:
@@ -358,6 +379,82 @@ class TokenKindTest(unittest.TestCase):
             self.assertEqual(other.read_bytes(), b"not this schema's")
             self.assertEqual(tokens.check(settings, token).kind, "person")
 
+
+SETTINGS_GH = """#!/bin/sh
+case "$1 $2" in
+  "pr list") echo "[]" ;;
+  "pr create") echo https://github.com/o/demo/pull/7 ;;
+esac
+"""
+
+
+class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
+    """#311: a face's settings save is the settings.change flow's run, against a real local Temporal server and the
+    real worker: the run's step opens the PR and leaves its link in the run log; a bad kind ends the run failed, with
+    the reason said back to the face."""
+
+    async def asyncSetUp(self):
+        from factory_runtime.temporal import data_converter
+        from factory_runtime.testing import local_env
+        from engine.settings import NAMESPACE
+        from engine.worker import make_worker
+        from tests.test_desk import Isolated
+
+        self.base = Isolated().isolate(self).resolve()
+        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.addAsyncCleanup(self.env.shutdown)
+        self.client = self.env.client
+        self.repo = make_repo(self.base, "github-deployments")
+        install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "factory").symlink_to(Path(__file__).resolve().parents[2] / "home" / "bin" / "factory")
+        (bin_dir / "gh").write_text(SETTINGS_GH)
+        (bin_dir / "gh").chmod(0o755)
+        for patch in (mock.patch.dict(os.environ, {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}", "FACTORY_ENGINE_CONFIG": str(install.SETTINGS),
+                "FACTORY_ENGINE_STATE": str(self.base / "state"), "FACTORY_RUNS_DB": str(self.base / "runs.db"),
+                "FACTORY_TASKS_DB": str(self.base / "tasks.db")}),
+                mock.patch.object(actions, "LIGHT_RUN_WAIT", 120.0)):  # a cold worker's first run, never cut short
+            patch.start()
+            self.addCleanup(patch.stop)
+        host, port = self.client.service_client.config.target_host.rsplit(":", 1)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True, server_host=host,
+                                       server_port=int(port))
+        self.build = f"test-{os.urandom(4).hex()}"
+        self.worker = make_worker(self.client, self.settings, build=self.build)
+
+    async def current(self) -> None:
+        from engine.cli import COMMANDS, parser
+
+        args = parser().parse_args(["set-current", "--build-id", self.build])
+        for _ in range(50):
+            try:
+                await COMMANDS["set-current"](self.client, self.settings, args)
+                return
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.2)
+        self.fail("the worker's build never became current")
+
+    async def test_a_tasks_save_runs_settings_change_and_a_bad_kind_fails_its_run(self):
+        from engine import settings_change
+
+        async with self.worker:
+            await self.current()
+            made = await settings_change.change(self.client, self.settings, PROJECT, "tasks", "",
+                                                {"tracker_kind": "github", "tracker.repo": "o/demo"}, "desk", True)
+            self.assertEqual(made["url"], "https://github.com/o/demo/pull/7")
+            [run] = runlog.runs(PROJECT, "settings-change")
+            self.assertEqual((run.result, run.who), ("ok", "desk"))
+            self.assertEqual([link["url"] for o in runlog.outputs(run.id) for link in o["links"]], [made["url"]])
+            changed = subprocess.run(["git", "diff", "--name-only", "origin/main",
+                                      f"origin/factory/tasks-settings-{run.id}"], cwd=self.repo, capture_output=True,
+                                     text=True, check=True).stdout.split()
+            self.assertEqual(changed, [".factory/tasks.toml"])  # the PR changes only tasks.toml
+            with self.assertRaisesRegex(ops.OpError, "no kind of settings 'secrets'"):
+                await settings_change.change(self.client, self.settings, PROJECT, "secrets", "", {}, "desk", True)
+            [failed] = [r for r in runlog.runs(PROJECT, "settings-change") if r.id != run.id]
+            self.assertEqual(failed.result, "failed")
 
 if __name__ == "__main__":
     unittest.main()

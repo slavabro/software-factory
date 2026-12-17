@@ -1,0 +1,213 @@
+"""A face never publishes a change itself (CLAUDE.md rule 9): every settings change is the `settings.change` flow's
+step, through one registry of kinds (sfactory/settingskinds.py). Each kind keeps one contract: it touches only the
+paths it names, refuses a bad field and a change that changes nothing, and says what it did. A retried step opens no
+second PR."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+
+from sfactory import cli, config, delivery, settingskinds  # noqa: E402
+
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+TOML = """
+[deploy]
+record = "github-deployments"
+order = ["staging", "production"]
+
+[deploy.environments.staging]
+
+[deploy.environments.production]
+"""
+TASKS = """[tracker]
+kind = "github"
+repo = "o/shop"
+
+[[kinds]]
+id = "feature"
+department = "engineering"
+"""
+# per kind: (name, fields that change something, fields it refuses)
+CASES = {
+    "tasks": ("", {"kind.0.id": "bug", "kind.0.department": "quality"}, {"kind.0.id": "bug"}),
+    "ci": ("", {"stall_minutes": "25"}, {"stall_minutes": "soon"}),
+    "deploy-policy": ("", {"production.gate": "ask"}, {"production.nope": "x"}),
+    "template": ("release-notes", {}, {"body": "anything"}),
+}
+# a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
+FAKE_GH = """
+import json, sys
+from pathlib import Path
+state = Path(sys.argv[1])
+args = sys.argv[2:]
+calls = state / "calls.jsonl"
+with calls.open("a") as f:
+    f.write(json.dumps(args) + "\\n")
+if args[:2] == ["pr", "list"]:
+    branch = args[args.index("--head") + 1]
+    opened = state / "opened.json"
+    found = [p for p in (json.loads(opened.read_text()) if opened.is_file() else []) if p["branch"] == branch]
+    print(json.dumps([{"url": p["url"], "title": p["title"]} for p in found]))
+elif args[:2] == ["pr", "create"]:
+    if (state / "fail-once").exists():
+        (state / "fail-once").unlink()
+        print("GraphQL: was submitted too quickly", file=sys.stderr)
+        sys.exit(1)
+    opened = state / "opened.json"
+    prs = json.loads(opened.read_text()) if opened.is_file() else []
+    url = f"https://github.com/o/shop/pull/{len(prs) + 7}"
+    prs.append({"url": url, "title": args[args.index("--title") + 1], "branch": args[args.index("--head") + 1],
+                "body": args[args.index("--body") + 1]})
+    opened.write_text(json.dumps(prs))
+    print(url)
+"""
+
+
+def git(*args: str, cwd: Path) -> str:
+    return subprocess.run([*GIT, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        origin, self.repo = self.base / "origin.git", self.base / "shop"
+        git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.base)
+        git("init", "-q", "-b", "main", str(self.repo), cwd=self.base)
+        (self.repo / ".factory.toml").write_text(TOML)
+        (self.repo / ".factory").mkdir()
+        (self.repo / ".factory/tasks.toml").write_text(TASKS)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "seed", cwd=self.repo)
+        git("remote", "add", "origin", str(origin), cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
+            git("config", key, value, cwd=self.repo)
+        self.state = self.base / "gh-state"
+        self.state.mkdir()
+        script = self.base / "fake_gh.py"
+        script.write_text(FAKE_GH)
+        self.gh = self.base / "gh"
+        self.gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "{self.state}" "$@"\n')
+        self.gh.chmod(0o755)
+        self.cfg = config.load(self.repo)
+
+    def creates(self) -> list[list[str]]:
+        calls = self.state / "calls.jsonl"
+        return [c for c in map(json.loads, calls.read_text().splitlines()) if c[:2] == ["pr", "create"]] \
+            if calls.is_file() else []
+
+    def changed(self, branch: str) -> set[str]:
+        return set(git("diff", "--name-only", "origin/main", f"origin/{branch}", cwd=self.repo).split())
+
+
+class NoFaceCallsPublishChange(unittest.TestCase):
+    def test_only_the_flow_module_and_the_registry_name_publish_change(self):
+        allowed = {ROOT / "plugins/factory/sfactory/flow.py", ROOT / "plugins/factory/sfactory/settingskinds.py"}
+        found = sorted(str(p.relative_to(ROOT)) for folder in ("plugins/factory/sfactory", "engine/engine")
+                       for p in (ROOT / folder).rglob("*.py")
+                       if p not in allowed and re.search(r"\bpublish_change\b", p.read_text()))
+        self.assertEqual(found, [], "a face publishes by itself: start the settings.change action instead")
+
+
+class EveryKindKeepsOneContract(Fixture):
+    def test_every_kind_has_a_case_here(self):
+        self.assertLessEqual(set(settingskinds.KINDS), set(CASES))  # a new kind keeps the same contract
+
+    def test_each_kind_touches_only_its_paths_says_what_it_did_and_refuses_a_bad_field_and_no_change(self):
+        for key, (name, fields, bad) in CASES.items():
+            with self.subTest(key):
+                made = settingskinds.publish(self.cfg, key, name, fields, f"run-{key}", gh=str(self.gh))
+                self.assertTrue(made["url"].startswith("https://github.com/o/shop/pull/"))
+                self.assertTrue(made["branch"].startswith(settingskinds.KINDS[key].prefix))
+                self.assertTrue(made["branch"].endswith(f"-run-{key}"))
+                title, body = self.creates()[-1][self.creates()[-1].index("--title") + 1], \
+                    self.creates()[-1][self.creates()[-1].index("--body") + 1]
+                self.assertTrue(title.strip() and body.strip())
+                tree = self.base / f"tree-{key}"
+                git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+                paths, _, _ = settingskinds.KINDS[key].change(self.cfg, name, fields)(tree)
+                self.assertEqual(self.changed(made["branch"]), set(paths))  # what it touched is what it named
+                with self.assertRaisesRegex(settingskinds.REFUSALS, "nothing to change"):  # applied again: a no-op
+                    settingskinds.KINDS[key].change(self.cfg, name, fields)(tree)
+                with self.assertRaises(settingskinds.KindError):
+                    settingskinds.publish(self.cfg, key, name, bad, f"bad-{key}", gh=str(self.gh))
+        self.assertEqual(git("worktree", "list", cwd=self.repo).count("\n"), len(CASES))  # its own trees are gone
+
+    def test_an_unknown_kind_or_template_or_a_name_where_none_is_taken_is_refused(self):
+        with self.assertRaisesRegex(settingskinds.KindError, "no kind of settings 'secrets'"):
+            settingskinds.publish(self.cfg, "secrets", "", {}, "k", gh=str(self.gh))
+        with self.assertRaisesRegex(settingskinds.KindError, "no factory template '../../etc'"):
+            settingskinds.publish(self.cfg, "template", "../../etc", {}, "k", gh=str(self.gh))
+        with self.assertRaisesRegex(settingskinds.KindError, "takes no name"):
+            settingskinds.publish(self.cfg, "tasks", "x", {"designs": "d/{key}.md"}, "k", gh=str(self.gh))
+        self.assertEqual(self.creates(), [])
+
+    def test_a_tasks_change_reads_the_default_branch_not_the_checkout(self):
+        (self.repo / ".factory/tasks.toml").write_text(TASKS.replace("engineering", "local-only"))  # never pushed
+        made = settingskinds.publish(self.cfg, "tasks", "", {"designs": "docs/{key}.md"}, "k", gh=str(self.gh))
+        shown = git("show", f"origin/{made['branch']}:.factory/tasks.toml", cwd=self.repo)
+        self.assertIn('department = "engineering"', shown)
+        self.assertIn('designs = "docs/{key}.md"', shown)
+
+
+class ARetryOpensNoSecondPr(Fixture):
+    def test_publishing_twice_under_one_key_returns_the_open_pr(self):
+        first = settingskinds.publish(self.cfg, "ci", "", {"stall_minutes": "25"}, "run-1", gh=str(self.gh))
+        again = settingskinds.publish(self.cfg, "ci", "", {"stall_minutes": "25"}, "run-1", gh=str(self.gh))
+        self.assertEqual((again["url"], again["branch"]), (first["url"], first["branch"]))
+        self.assertEqual(len(self.creates()), 1)
+
+    def test_a_branch_pushed_without_its_pr_gets_only_the_pr(self):
+        (self.state / "fail-once").write_text("")
+        with self.assertRaisesRegex(settingskinds.KindError, "is pushed, but the PR could not be opened"):
+            settingskinds.publish(self.cfg, "deploy-policy", "", {"production.gate": "ask"}, "run-2", gh=str(self.gh))
+        branch = "factory/deploy-policy-run-2"
+        pushed = git("rev-parse", f"origin/{branch}", cwd=self.repo)
+        made = settingskinds.publish(self.cfg, "deploy-policy", "", {"production.gate": "ask"}, "run-2",
+                                     gh=str(self.gh))
+        git("fetch", "-q", "origin", cwd=self.repo)
+        self.assertEqual(git("rev-parse", f"origin/{branch}", cwd=self.repo), pushed)  # nothing pushed again
+        [create] = self.creates()[-1:]
+        self.assertEqual(made["title"], "deploy(production): release gate → waits for your yes")
+        self.assertIn("Only `.factory.toml` changes", create[create.index("--body") + 1])  # the body, from its commit
+
+
+class TheStep(Fixture):
+    def run_step(self, data: dict[str, str]) -> tuple[str, list[dict[str, str]]]:
+        run = SimpleNamespace(project=self.cfg.project, id="run-9")
+        env = {f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}
+        real = settingskinds.publish
+        with mock.patch.object(settingskinds, "publish", lambda *a: real(*a, gh=str(self.gh))):  # the stand-in gh
+            return cli.settings_change(self.cfg, run, env)
+
+    def test_the_runs_kind_and_values_open_a_pr_under_the_runs_id(self):
+        summary, links = self.run_step({"kind": "tasks", "values": json.dumps({"designs": "docs/{key}.md"})})
+        self.assertEqual(summary, "Opened tasks: .factory/tasks.toml from the Desk")
+        self.assertEqual(links, [{"label": "PR #7", "url": "https://github.com/o/shop/pull/7"}])
+        self.assertEqual(self.changed("factory/tasks-settings-run-9"), {".factory/tasks.toml"})
+
+    def test_values_that_are_not_an_object_of_text_fail_the_step_with_the_reason(self):
+        for values, said in (("{", "not JSON"), ('["a"]', "a JSON object of text"), ('{"a": 1}', "of text")):
+            with self.subTest(values), self.assertRaisesRegex(delivery.DeliveryError, said):
+                self.run_step({"kind": "ci", "values": values})
+        with self.assertRaisesRegex(delivery.DeliveryError, "no kind of settings 'nope'"):
+            self.run_step({"kind": "nope"})
+
+
+if __name__ == "__main__":
+    unittest.main()

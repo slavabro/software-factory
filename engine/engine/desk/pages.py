@@ -407,6 +407,9 @@ def confirm_template_override(settings: EngineSettings, project_id: str, name: s
 
 
 def template_notice(args: dict[str, str]) -> str:
+    if not args.get("pr"):  # the settings.change run still going when the page came back
+        return notice("running", "Started", f"{args.get('name', '')}: the change runs now; its PR is opened in a "
+                      "moment (Running now shows the run); it applies once merged.")
     return notice("running", "PR opened", f"{args.get('name', '')}: the override is opened as {args.get('pr', '')}; "
                   "it applies once merged.")
 

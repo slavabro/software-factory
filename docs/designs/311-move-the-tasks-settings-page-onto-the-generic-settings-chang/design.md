@@ -136,9 +136,9 @@ their tests move.
 
 Acceptance criteria:
 
-- [ ] Saving on the Tasks page (Desk or API) starts a `settings-change` run, and the PR changes only `tasks.toml`.
-- [ ] The CI settings, delivery policy and template override saves do the same, each touching only its own files.
-- [ ] No code outside `flow.py` and `settingskinds.py` calls `publish_change`.
+- [x] Saving on the Tasks page (Desk or API) starts a `settings-change` run, and the PR changes only `tasks.toml`.
+- [x] The CI settings, delivery policy and template override saves do the same, each touching only its own files.
+- [x] No code outside `flow.py` and `settingskinds.py` calls `publish_change`.
 - [ ] `factory verify` passes.
 
 ## Open Questions
@@ -154,3 +154,15 @@ Acceptance criteria:
 - [ ] Flow edits and `add_flow` also open PRs from a face, through `_open_pr` (`sfactory/flow.py`), not
   `publish_change`. Include them? Recommended: no, file a follow-up task, because they are flow definitions, not
   settings, with their own preview and writer.
+- [ ] (build) `LIGHT_RUN_WAIT` lived in `engine/desk/server.py`; the service needs it, and a service must not import
+  the Desk. Recommended (done): move it to `engine/actions.py`, the owner of actions and light runs; the Desk reads
+  it from there.
+- [ ] (build) A few files outside the design's list had to change for what it asks: `engine/engine/factory.py`
+  (exports `tasks_form` and `settingskinds`, the repo's pattern), `engine/engine/desk/ci_pages.py` and `desk/pages.py`
+  (the "started, no PR link yet" banner for the CI and template saves, as the design asks of every page) and
+  `tests/test_backlog.py` (it pins the catalog's actions and flows). Recommended: keep them.
+- [ ] (build) To open only the PR for a branch already pushed (a retry), the commit now carries the PR's body under
+  its title. This applies to every PR `_open_pr` makes (flow edits, `sdlc init` too). Recommended: keep it; the body
+  in the commit is also the record of what the change was.
+- [ ] (build) `production.py` imports `settings_change` inside `policy_save`, as `ops.py` does: at module level it
+  made a cycle (ops → activities → production → settings_change → actions → ops). Recommended: keep it.
