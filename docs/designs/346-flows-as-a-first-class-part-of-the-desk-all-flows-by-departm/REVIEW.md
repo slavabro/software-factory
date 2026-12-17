@@ -13,8 +13,13 @@ lets you choose which projects have each one.
   is hidden. This is written down as a design-system rule and held by a test.
 - A project that can't be ticked says why in plain words, naming flows by their names; one whose pull request is
   already open says so.
-- A flow's page is a diagram from start to done. Each kind of step has its own shape and word, and a key on the page
-  explains the shapes. A loop back is drawn on the left and also said in words.
+- A flow is drawn left to right in small boxes, from Start to Done, and wraps onto the next line at any width. A phone
+  shows two steps a line. A 1 or 2 step flow is just those boxes; 19 steps are a few lines under stage captions.
+- Each kind has its own outline and word: agent a pill, script a square box, your decision a hexagon, production an
+  octagon, a called flow a stack. The colours are greys; colour appears only for a run's state.
+- A box holds a number, a name and one line. Model, commands and cost moved into the step's panel.
+- A loop back is words under the step ("↩ Changes: 2"), with no return lines.
+- A project's settings open in a narrow panel: where it stands first, one block per setting, set ones folded away.
 - A run shows the same picture with each step's state. A called flow that holds the step that is running, waiting
   for you or failed is shown unfolded, so a live step is never hidden.
 - "Run a flow" is a new kind of step. The called flow's steps run inside the same run, and you can unfold them in
@@ -85,9 +90,11 @@ lets you choose which projects have each one.
 - `plugins/factory/sfactory/board.py`, `reports/fill.py`
   The Backlog board sees a called flow's steps, so a task waiting at a decision inside a call sits in the right column
   and is marked as waiting for you; its flows' departments come from the same rule as the Flows page.
+- `plugins/factory/sfactory/ui/tokens.py`
+  A calmer amber, crimson and blue, and a grey for outlines. It changes every Desk page, not only flows.
 - `tests/test_design_system.py`, `docs/designs/design-system.md`, `docs/factory-sdlc.md`, `docs/designs/desk.md`, `docs/BACKLOG.md`
 
-Totals: 12 new, 33 modified
+Totals: 12 new, 34 modified
 
 ## Key Decisions
 
@@ -100,8 +107,19 @@ Totals: 12 new, 33 modified
 - Why can only library flows be attached to several projects? A project's own flow runs that repo's own skills, which
   another repo doesn't have. Copying it would give two definitions that drift apart.
 
+## How Other Tools Do It
+
+n8n draws small boxes left to right on a canvas you pan and zoom, and opens a step full screen. monday.com stacks
+blocks top to bottom with a side panel. GitHub Actions draws left to right with a status icon on each box. monday.com's
+help pages refused to load, so that part is general knowledge, not checked. We take small boxes, left to right, shape
+for the kind and a side panel; we leave out the pan-and-zoom canvas.
+
 ## Open Questions
 
+- Look at the mockup before approving: no browser runs in the design sandbox, so nobody has seen it drawn. Recommended:
+  open it and say what still looks wrong.
+- Use the calmer colours on the whole Desk? Recommended: yes, colours have one owner.
+- Draw loops back as lines too? Recommended: no, words only; a line cannot follow a wrapping row.
 - Apply ticks with no confirm page? Recommended: no, keep one confirm; unticking takes a flow away.
 - Put the dropdown on every card of the Flows page too? Recommended: no, only on the flow's page.
 - Which settings can the panel change? Recommended: the verify commands and the CI gate job, the two shipped flows

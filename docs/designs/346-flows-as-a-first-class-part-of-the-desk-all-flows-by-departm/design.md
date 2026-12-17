@@ -1,10 +1,10 @@
 # #346: Flows as a first-class part of the Desk
 
-**Design:** reviewed
+**Design:** awaiting review
 
 ## Description
 
-This adds a **Flows** page for dozens of flows, **draws every flow as a flow** (live on a run), and makes **calling
+This adds a **Flows** page for dozens of flows, **draws every flow as a flow** (compact, left to right, wrapping at any width; live on a run), and makes **calling
 a flow a step**. A flow is given to or taken from projects in **one dropdown of all projects**, with a gear per project
 opening its settings in a side panel. Each change is a flow run that opens a PR.
 
@@ -37,14 +37,15 @@ opening its settings in a side panel. Each change is a flow run that opens a PR.
 | 23 | `plugins/factory/sfactory/callflow.py` | Create | Calling a flow: its rules, and the one expansion of a flow into the steps that run |
 | 24 | `plugins/factory/sdlc/blocks/flow.toml` | Create | The `factory:flow` block: a step that runs another flow |
 | 25 | `plugins/factory/sfactory/sdlc.py` | Modify | Kind `flow` (factory:flow's alone); `Catalog.call_depth`; `is_step_ref` (the one test of a step reference); `step_face` (the one owner of how a step is drawn); `needed_settings`; every step walker reads the expanded flow; `check` warns on a library flow's patch or copy that sets `department` |
-| 26 | `plugins/factory/sfactory/ui/flowgraph.py` | Create | The picture's layout, no HTML: nodes, nested calls, parallel branches, loops back and their lanes |
-| 27 | `plugins/factory/sfactory/ui/html.py` | Modify | Components `flowchart`, `flowline`, `flow_cards`, `flow_key`, `picker` (`Pick`) and their styles; Esc returns focus to whatever opened a panel |
+| 26 | `plugins/factory/sfactory/ui/flowgraph.py` | Create | The picture as data, no HTML: steps by stage, nested calls, parallel branches, each step's number for a loop back |
+| 27 | `plugins/factory/sfactory/ui/html.py` | Modify | Components `flowchart`, `flowline`, `flow_cards`, `flow_key`, `picker` (`Pick`) and their styles, the narrow side panel; Esc returns focus to whatever opened a panel |
 | 28 | `tests/test_callflow.py`, `tests/test_flowgraph.py` | Create | Contract tests of the call step and of the layout |
 | 29 | `plugins/factory/sfactory/tomledit.py` | Modify | `set_key` writes a list of text on one line, and makes a missing table when asked (`create`) |
 | 30 | `docs/designs/design-system.md` | Modify | The rule: giving a thing to some of a list is `ui.picker`, its settings a side panel; `picker`, `Pick`, `flowchart`, `flowline`, `flow_cards`, `flow_key` and `NodeFace` join the `ui/html.py` row of "The parts" |
 | 31 | `plugins/factory/sfactory/board.py` | Modify | `flow_info` reads the expanded flow (`sdlc.process_steps`), each called step with its block's kind, and its department from `flowlib.department`; `flows_of(project, known)` takes the org's department ids |
 | 32 | `plugins/factory/sfactory/config.py` | Modify | `WritableFact` and `WRITABLE_FACTS` beside `FACT_SOURCES`: the one list of the settings a form can write, and each one's writer |
 | 33 | `plugins/factory/sfactory/reports/fill.py` | Modify | Pass the org's department ids to `board.flows_of` |
+| 34 | `plugins/factory/sfactory/ui/tokens.py` | Modify | A calmer palette (amber, crimson and ink less saturated) and one new tone, `line`, for step outlines and connectors |
 
 ## Technical Design
 
@@ -82,6 +83,11 @@ a project's own flow (any other id) belongs to that one project
 | Calling a flow | A step: `{"id": "land", "block": "factory:flow", "flow": "land-change"}`. Its steps run **inside the caller's run** (same worktree, branch, budget, run log), not as a second run |
 | Which definition a call runs | The project's flow of that id, else the library's |
 | The picture | One component (`ui.flowchart`) for the flow page, the run page (with each step's state) and the library; `ui.flowline` is its one-line form on a card. HTML and CSS only, no scripts, no inline style |
+| Direction | Left to right, wrapping like text, at every width; a phone shows two steps a line. No sideways scroll, no zoom or pan |
+| What a step's box says | Its number, a short name and one line (the kind, and the model for an agent). Model, commands, cost and outputs are in the step's panel |
+| Kinds | By outline and word, not colour: agent a pill, script and code a square-cornered box, your decision a hexagon on a grey fill, production an octagon, a called flow a stacked box |
+| Loops back | Words under the step ("↩ Changes: 2"); no drawn return lines, which cannot follow a wrapping line |
+| Colour | Neutral greys; colour only for a run's state (running, waiting, failed), always with a mark and a word |
 | Dozens of flows | Cards in collapsible department sections, three across on a desk and one on a phone, each with its shape, size and what it calls; chips and the filter box narrow them |
 
 ### Data flow
@@ -145,22 +151,32 @@ run plan, needs, events, production and gate rules, the picture) reads its resul
 ### The flow picture
 
 ```
- ○ Starts by hand
- │            DESIGN
- ▼
- ┌─ ○ 1 Start            script                         (● agent  ■ script  ◆ you decide  ⧉ flow  ▲ production)
- │  ▼
- │  ● 2 Design           agent · sonnet
- ▲  ▼
- └─ ◆ 3 Approve          you decide · ↩ changes: 2 Design · ✕ rejected: end
-    ▼
-    ⧉ 4 Land             flow: Land a change · 3 steps  ▸ open: the called flow drawn inside
-    ▼
- ○ Done
+ desk                                                    DESIGN
+  Start → (1 Start) → (2 Design) → (3 Review) → (4 Compact) → (5 Report) → <6 Approve>
+                                                                             ↩ Changes: 2
+          BUILD         LAND                                                 ✕ Reject: ends
+        → (7 Build) → (8 Docs) → [9 Verify] → (10 Complete) → (11 Gate) → [12 Open PR] → Done
+                                  ↩ If it fails: 7
+ phone: the same line, two steps across
+
+ ( ) agent: pill   [ ] script: square corners   < > you decide: hexagon   /  \ production: octagon   ▣ flow: stacked
 ```
 
-A loop back is a rail in the left gutter from the step to its target, and always also words on the node (never the
-line or a colour alone). More than three crossing loops, or more than 80 rows, draw words only.
+The picture is one `ol` in a wrapping row: every step is one item with its own arrow in front, so a line that wraps
+starts with the arrow that continues it. A stage is a small caption over its first step, not a box: a box wraps as a
+whole and strands what is before it. A called flow opened in place takes its own line below, inside a dashed frame.
+A 1 or 2 step flow is just those boxes on one line; nothing stretches.
+
+### How other tools draw flows
+
+| Tool | Flow | Step | A step's settings | Taken from it |
+|------|------|------|-------------------|---------------|
+| n8n | Left to right on a free canvas, panned and zoomed (not in the pages read; general knowledge) | Small icon boxes, name below; a trigger is rounded on one side | A full-screen node view, required fields first, optional ones folded | Left to right; small boxes; shape says the kind; needed settings first, the rest folded |
+| monday.com | A top to bottom stack of trigger, condition and action blocks (their help pages refused to load; general knowledge) | Sentence blocks | A side panel | The side panel; plain sentences for settings |
+| GitHub Actions | A graph of jobs joined by lines, status icon on each | One box shape | Click opens the job | State by an icon on the box, nothing else coloured |
+
+No tool's canvas is copied: a free canvas needs pan and zoom, and our flows are mostly a straight line with loops
+back, which wrapping text-like rows show at any size without them.
 
 ### Code Examples
 
@@ -447,8 +463,8 @@ runs_in = ["session", "engine"]
 
 ```python
 # plugins/factory/sfactory/ui/flowgraph.py
-"""The picture of a flow, as data: which nodes, in what nesting, and which loops back in which lane. No HTML (ui.html
-draws it) and no I/O. Standard library only."""
+"""The picture of a flow, as data: which steps, grouped by stage and by the flow they are called from. No HTML
+(ui.html draws it) and no I/O. Standard library only."""
 
 from __future__ import annotations
 
@@ -456,33 +472,27 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-LANES = 3  # loop rails side by side; a fourth crossing loop is said in words only
-ROWS = 80  # the most rows the stylesheet can place a rail over
-
 
 @dataclass(frozen=True)
 class Node:
     id: str  # the expanded step id; a call's is its call step's, a parallel group's its group's
     kind: str  # agent, script, human, production, flow, parallel, stage
-    title: str
+    title: str  # what the box says: short
     number: int = 0
     flow: str = ""  # for a call: the flow it runs
-    inside: tuple["Node", ...] = ()  # a call's or a group's nodes
+    inside: tuple["Node", ...] = ()  # a stage's, a call's or a group's nodes
     exits: tuple[tuple[str, str], ...] = ()  # (outcome, "end" or a step id) that does not just go on
+    full: str = ""  # the step's whole name, when the box says less
 
 
-@dataclass(frozen=True)
-class Rail:
-    lane: int  # 0 is nearest the nodes
-    top: int  # first row, from 1
-    span: int  # rows covered, top and bottom included
-    label: str
+TITLE = 28  # the longest name a step's box holds in two lines
 
 
 def nodes(entries: Sequence[Mapping[str, Any]], stages: Sequence[tuple[str, Sequence[str]]],
           title_of: Callable[[str], str]) -> tuple[Node, ...]:
-    """The flow's top level: a `stage` node before each named stage, then its steps, a call's steps nested under
-    one `flow` node (recursively) and a parallel group's under one `parallel` node. `title_of` names a called flow."""
+    """The flow's top level: one `stage` node holding each named stage's steps (a step before the first named stage
+    stands alone), a call's steps nested under one `flow` node (recursively) and a parallel group's under one
+    `parallel` node. `title_of` names a called flow."""
     starts = {ids[0]: name for name, ids in stages if ids and name}
     number = {e["id"]: n for n, e in enumerate(entries, 1)}
 
@@ -491,35 +501,70 @@ def nodes(entries: Sequence[Mapping[str, Any]], stages: Sequence[tuple[str, Sequ
         on_fail = e.get("on_fail")
         if isinstance(on_fail, dict):
             exits += (("failure", on_fail["back_to"]),)
-        return Node(e["id"], e.get("face", e["kind"]).replace("gate", "human"), e["name"], number[e["id"]], exits=exits)
+        short = e["name"] if len(e["name"]) <= TITLE else e["id"].rsplit(".", 1)[-1].replace("-", " ").capitalize()
+        return Node(e["id"], e.get("face", e["kind"]).replace("gate", "human"), short, number[e["id"]], exits=exits,
+                    full="" if short == e["name"] else e["name"])
 
-    def group(items: Sequence[Mapping[str, Any]], depth: int) -> tuple[Node, ...]:
+    def group(items: Sequence[Mapping[str, Any]], depth: int) -> list[Node]:
         out: list[Node] = []
         i = 0
         while i < len(items):
             e = items[i]
-            head = e.get("group") or e["id"]  # a stage that opens with a parallel group is named by the group
-            if depth == 0 and head in starts:
-                out.append(Node("stage-" + head, "stage", starts.pop(head)))
+            j = i + 1
             if len(e["calls"]) > depth:
                 call_id, flow_id = e["calls"][depth]
-                j = i
                 while j < len(items) and len(items[j]["calls"]) > depth and items[j]["calls"][depth][0] == call_id:
                     j += 1
-                out.append(Node(call_id, "flow", title_of(flow_id), flow=flow_id, inside=group(items[i:j], depth + 1)))
-                i = j
+                out.append(Node(call_id, "flow", title_of(flow_id), flow=flow_id,
+                                inside=tuple(group(items[i:j], depth + 1))))
             elif e.get("group"):
-                j = i
                 while j < len(items) and items[j].get("group") == e["group"]:
                     j += 1
                 out.append(Node(e["group"], "parallel", "At the same time", inside=tuple(leaf(x) for x in items[i:j])))
-                i = j
             else:
                 out.append(leaf(e))
-                i += 1
-        return tuple(out)
+            i = j
+        return out
 
-    return group(entries, 0)
+    top: list[Node] = []
+    name, first, held = "", "", []  # the stage being filled
+
+    def close() -> None:
+        if name:
+            top.append(Node("stage-" + first, "stage", name, inside=tuple(held)))
+        else:
+            top.extend(held)
+
+    for node in group(entries, 0):
+        head = node.id
+        while head not in starts and (inner := next((n for n in _nodes_of(node, head)), None)):
+            head = inner
+        if head in starts:
+            close()
+            name, first, held = starts.pop(head), head, []
+        held.append(node)
+    close()
+    return tuple(top)
+
+
+def _nodes_of(node: Node, head: str) -> list[str]:
+    """The id of the first node inside `head`'s node, so a stage that opens with a call or a group is found."""
+    if node.id == head:
+        return [n.id for n in node.inside[:1]]
+    return [i for n in node.inside[:1] for i in _nodes_of(n, head)]
+
+
+def numbers(level: Sequence[Node]) -> dict[str, tuple[int, str]]:
+    """Step id -> (its number, its title), so a loop back is said by number. A call or a group answers with its first
+    step's."""
+    out: dict[str, tuple[int, str]] = {}
+    for node in level:
+        out.update(numbers(node.inside))
+        if node.number:
+            out[node.id] = (node.number, node.title)
+        elif node.inside and node.inside[0].id in out:
+            out[node.id] = out[node.inside[0].id]
+    return out
 
 
 LIVE = ("waiting", "running", "failed")  # a call holding one of these is unfolded on a run page
@@ -531,59 +576,29 @@ def call_state(states: Sequence[str]) -> str:
     if live := next((s for s in LIVE if s in states), ""):
         return live
     return "done" if states and all(s in ("done", "skipped") for s in states) else ""
-
-
-def _holds(node: Node, step: str) -> bool:
-    return node.id == step or any(_holds(n, step) for n in node.inside)
-
-
-def rails(level: Sequence[Node], words: Mapping[str, str]) -> tuple[Rail, ...]:
-    """The loops back among the nodes of one level: from the row holding the step to the earlier row holding its
-    target, longest outermost. `words`: an outcome as a person reads it."""
-    if len(level) > ROWS:
-        return ()
-    found: list[tuple[int, int, str]] = []
-    for row, node in enumerate(level, 1):
-        inner = [node, *node.inside] if node.kind == "parallel" else [node]
-        for n in inner:
-            for outcome, target in n.exits:
-                up = next((r for r, other in enumerate(level[:row], 1) if _holds(other, target)), 0)
-                if up and up < row:
-                    found.append((up, row, words.get(outcome, outcome)))
-    lanes: list[list[tuple[int, int]]] = [[] for _ in range(LANES)]
-    out = []
-    for top, bottom, label in sorted(dict.fromkeys(found), key=lambda f: (f[1] - f[0], f[0])):
-        for lane, taken in enumerate(lanes):
-            if all(bottom < a or top > b for a, b in taken):
-                taken.append((top, bottom))
-                out.append(Rail(lane, top, bottom - top + 1, label))
-                break
-    return tuple(out)
 ```
 
 ```python
 # plugins/factory/sfactory/ui/html.py  (new components; add `from . import flowgraph` to the imports: layout data in the design-system package, no flow rule)
 NODE_WORDS = {"agent": "Agent", "script": "Script", "human": "You decide", "production": "Touches production",
-              "flow": "Flow"}
-# a shape per kind, told apart without colour: circle, square, diamond, triangle, doubled square
+              "flow": "Runs a flow"}
+# the key's and the card's small shapes, the same outlines as the flow page's boxes: pill, square, hexagon, octagon,
+# two stacked
 NODE_SHAPES = {
-    "agent": '<circle cx="8" cy="8" r="6"/>',
-    "script": '<rect x="2.5" y="2.5" width="11" height="11"/>',
-    "human": '<path d="M8 1.5 14.5 8 8 14.5 1.5 8Z"/>',
-    "production": '<path d="M8 2 14.5 13.5h-13Z"/>',
-    "flow": '<rect x="1.5" y="1.5" width="9" height="9"/><rect x="5.5" y="5.5" width="9" height="9"/>',
+    "agent": '<rect x="1" y="4" width="14" height="8" rx="4"/>',
+    "script": '<rect x="2.5" y="3.5" width="11" height="9"/>',
+    "human": '<path d="M4.5 3h7L15 8l-3.5 5h-7L1 8Z"/>',
+    "production": '<path d="M5 2h6l3 3v6l-3 3H5l-3-3V5Z"/>',
+    "flow": '<path d="M5 2.5h9.5v8"/><rect x="1.5" y="5.5" width="9.5" height="8" rx="2"/>',
 }
-
-
 # how many of a kind, in words (flowline's text): (one, many)
 NODE_COUNTS = {"agent": ("agent step", "agent steps"), "script": ("script step", "script steps"),
                "human": ("decision", "decisions"), "production": ("step touching production", "steps touching production"),
                "flow": ("called flow", "called flows")}
-END_SHAPE = '<circle cx="8" cy="8" r="4"/>'  # start and done: a small filled dot, no kind's shape
 
 
 def node_shape(kind: str) -> str:
-    return (f'<svg class="shape shape-{e(kind)}" viewBox="0 0 16 16" aria-hidden="true">'
+    return (f'<svg class="shape" viewBox="0 0 16 16" aria-hidden="true">'
             f'{NODE_SHAPES.get(kind, NODE_SHAPES["script"])}</svg>')
 
 
@@ -596,62 +611,77 @@ def flow_key() -> str:
 
 @dataclass(frozen=True)
 class NodeFace:
-    """What a page says on a node; the shape, the kind's word and the connectors are the component's."""
-    href: str = ""  # "" for a node that opens nothing
-    sub: str = ""  # HTML: the model, the commands
-    notes: Sequence[str] = ()  # HTML: branches in words, what it makes, cost
+    """What a page says on a step; the shape, the kind's word, the loops back and the connectors are the
+    component's. A step's box holds its name and one short line: everything else is in the step's panel."""
+    href: str = ""  # "" for a step that opens nothing
+    sub: str = ""  # HTML: a few words after the kind (the model)
+    notes: Sequence[str] = ()  # HTML: only what changes what a person does now ("change open")
     state: str = ""  # a status key on a run page
     word: str = ""  # the state's word
-    open: bool = False  # a call node: show its steps unfolded (the run page opens a call holding live state)
+    open: bool = False  # a call: show its steps (the run page opens a call holding live state)
 
 
 def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node], NodeFace],
-              words: Mapping[str, str], start: str, end: str = "Done", label: str = "Steps",
+              words: Mapping[str, str], label: str = "Steps",
               stage_of: Callable[[flowgraph.Node], str] | None = None) -> str:
-    """A flow drawn top to bottom: start, the nodes on one spine, the loops back as rails on the left, end."""
-    dot = f'<svg class="shape shape-end" viewBox="0 0 16 16" aria-hidden="true">{END_SHAPE}</svg>'
-    return (f'<div class="flowchart"><p class="fc-end">{dot} {e(start)}</p>'
-            f'{_fc_level(level, face_of, words, label, stage_of)}'
-            f'<p class="fc-end">{dot} {e(end)}</p></div>')
+    """A flow drawn left to right from start to done, wrapping onto the next line like text at any width; each stage
+    is a named group, each step a small box whose outline says its kind."""
+    known = flowgraph.numbers(level)
 
+    def exits(node: flowgraph.Node) -> str:
+        out = ""
+        for outcome, target in node.exits:
+            said = e(words.get(outcome, outcome))
+            if target == "end":
+                out += f'<span class="fc-exit">✕ {said}: ends</span>'
+            elif target in known and known[target][0] <= node.number:
+                out += f'<span class="fc-exit" title="Back to {e(known[target][1])}">↩ {said}: {known[target][0]}</span>'
+            elif target in known:
+                out += f'<span class="fc-exit" title="On to {e(known[target][1])}">↷ {said}: {known[target][0]}</span>'
+        return out
 
-def _fc_level(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node], NodeFace],
-              words: Mapping[str, str], label: str,
-              stage_of: Callable[[flowgraph.Node], str] | None) -> str:
-    rows = "".join(f'<li class="fc-row r{n}">{_fc_node(node, face_of, words, stage_of)}</li>'
-                   for n, node in enumerate(level, 1))
-    rails = "".join(f'<li class="fc-rail l{r.lane} r{r.top} s{r.span}" aria-hidden="true" title="{e(r.label)}"></li>'
-                    for r in flowgraph.rails(level, words))
-    return f'<ol class="fc" aria-label="{e(label)}">{rows}{rails}</ol>'
+    def step(node: flowgraph.Node) -> str:
+        face = face_of(node)
+        sub = f" · {face.sub}" if face.sub else ""
+        number = f'<span class="fc-n">{node.number}</span> ' if node.number else ""
+        state = f'<span class="fc-state">{mark(face.state, face.word or None)}</span>' if face.state else ""
+        notes = "".join(f'<span class="fc-exit">{n}</span>' for n in face.notes)
+        inside = (f'<span class="fc-face"><span class="fc-title">{number}{e(node.title)}</span>'
+                  f'<span class="fc-kind">{e(NODE_WORDS.get(node.kind, node.kind))}{sub}</span></span>')
+        attrs = f'class="fc-node kind-{e(node.kind)}" data-state="{e(face.state)}"'
+        attrs += f' title="{e(node.full)}"' if node.full else ""
+        box = f'<a {attrs} href="{e(face.href)}">{inside}</a>' if face.href else f'<div {attrs}>{inside}</div>'
+        return box + state + exits(node) + notes
 
+    def item(node: flowgraph.Node, head: str = "") -> str:
+        """One place on the line. `head`: the stage's heading, on the first step of a stage."""
+        css = "fc-step fc-starts" if head else "fc-step"
+        if node.kind == "parallel":
+            branches = "".join(f'<li>{step(n)}</li>' for n in node.inside)
+            return f'<li class="{css}">{head}<ul class="fc-par" aria-label="{e(node.title)}">{branches}</ul></li>'
+        if node.kind != "flow":
+            return f'<li class="{css}">{head}{step(node)}</li>'
+        count = len(node.inside)
+        is_open = " open" if face_of(node).open else ""
+        return (f'<li class="{css} fc-calls">{head}{step(node)}<details class="fc-call"{is_open}>'
+                f'<summary>{count} step{"" if count == 1 else "s"}</summary>{row(node.inside, node.title)}</details></li>')
 
-def _fc_node(node: flowgraph.Node, face_of: Callable[[flowgraph.Node], NodeFace], words: Mapping[str, str],
-             stage_of: Callable[[flowgraph.Node], str] | None) -> str:
-    if node.kind == "stage":
-        head = stage_of(node) if stage_of else ""
-        return head or f'<h3 class="fc-stage">{e(node.title)}</h3>'
-    if node.kind == "parallel":
-        branches = "".join(f'<li>{_fc_node(n, face_of, words, stage_of)}</li>' for n in node.inside)
-        return f'<p class="note">{e(node.title)}</p><ul class="fc-par">{branches}</ul>'
-    face = face_of(node)
-    state = f' <span class="fc-state">{mark(face.state, face.word or None)}</span>' if face.state else ""
-    notes = "".join(f'<span class="fc-note">{n}</span>' for n in face.notes)
-    number = f'<span class="n">{node.number}</span> ' if node.number else ""
-    body = (f'{node_shape(node.kind)}<span class="fc-text">{number}<strong>{e(node.title)}</strong>'
-            f'<span class="fc-kind">{e(NODE_WORDS.get(node.kind, node.kind))}{" · " + face.sub if face.sub else ""}'
-            f'</span>{notes}{state}</span>')
-    box = (f'<a class="block fc-node kind-{e(node.kind)}" data-state="{e(face.state)}" href="{e(face.href)}">{body}</a>'
-           if face.href else f'<div class="fc-node kind-{e(node.kind)}" data-state="{e(face.state)}">{body}</div>')
-    if node.kind != "flow":
-        return box
-    count = len(node.inside)
-    return (f'{box}<details class="fc-call"{" open" if face.open else ""}>'
-            f'<summary>Show its {count} step{"" if count == 1 else "s"}</summary>'
-            f'{_fc_level(node.inside, face_of, words, node.title, stage_of)}</details>')
+    def stage(node: flowgraph.Node) -> str:
+        head = (stage_of(node) if stage_of else "") or f'<h3 class="fc-stage">{e(node.title)}</h3>'
+        return item(node.inside[0], head) + "".join(item(n) for n in node.inside[1:])
+
+    def row(items: Sequence[flowgraph.Node], name: str, ends: bool = False) -> str:
+        staged = " staged" if any(n.kind == "stage" for n in items) else ""
+        start = '<li class="fc-end">Start</li>' if ends else ""
+        done = '<li class="fc-end">Done</li>' if ends else ""
+        body = "".join(stage(n) if n.kind == "stage" else item(n) for n in items)
+        return f'<ol class="fc{staged}" aria-label="{e(name)}">{start}{body}{done}</ol>'
+
+    return f'<div class="flowchart">{row(level, label, ends=True)}</div>'
 
 
 def flowline(kinds: Sequence[str]) -> str:
-    """A flow's shape in one line: its nodes' shapes joined, with the count of each in words for a reader of text."""
+    """A flow's shape in one line: its steps' shapes joined, with the count of each in words for a reader of text."""
     said = ", ".join(f"{n} {NODE_COUNTS[k][n != 1]}" for k in NODE_COUNTS if (n := list(kinds).count(k)))
     shapes = "".join(f'<span class="fl-node">{node_shape(k)}</span>' for k in kinds)
     return f'<span class="flowline" role="img" aria-label="{e(said or "no steps")}" title="{e(said)}">{shapes}</span>'
@@ -674,68 +704,92 @@ def flow_cards(cards: Sequence[FlowCard]) -> str:
     return f'<ul class="flow-cards">{items}</ul>'
 
 
-# appended to CSS (sizes and colours are the tokens'; the row classes are generated once)
+# appended to CSS (sizes and colours are the tokens')
 FLOW_CSS = """
 ul.flow-cards{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));
 gap:var(--space-m)}
 .flow-card{display:flex;flex-direction:column;gap:var(--space-xs);padding:var(--space-m);border:1px solid var(--border);
 border-radius:var(--radius);background:var(--card);position:relative;min-width:0}
 .flow-card[hidden]{display:none}
-.flow-card:hover,.flow-card:focus-within{border-color:var(--ink)}
+.flow-card:hover,.flow-card:focus-within{border-color:var(--muted)}
 .flow-card-title{font-family:var(--serif);font-size:var(--size-finding);min-height:var(--tap);display:flex;align-items:center}
 .flow-card-title::after{content:"";position:absolute;inset:0}
 .flow-card-line{font-size:var(--size-note);color:var(--muted)}
-.flowline{display:flex;flex-wrap:wrap;align-items:center;margin:var(--space-xs) 0}
+.flowline{display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--space-xs);margin:var(--space-xs) 0}
 .fl-node{display:inline-flex;align-items:center}
-.fl-node+.fl-node::before{content:"";width:var(--space-s);border-top:1px solid var(--muted)}
-svg.shape{width:14px;height:14px;flex:none;fill:none;stroke:var(--fg);stroke-width:1.5}
-svg.shape-agent{stroke:var(--ink)}svg.shape-human{stroke:var(--warn)}svg.shape-production{stroke:var(--danger)}
-svg.shape-end{fill:var(--muted);stroke:none}
+.fl-node+.fl-node::before{content:"";width:var(--space-s);border-top:1px solid var(--line)}
+svg.shape{width:16px;height:16px;flex:none;fill:none;stroke:var(--muted);stroke-width:1.3}
 ul.flow-key{list-style:none;padding:0;margin:0 0 var(--space-m);display:flex;flex-wrap:wrap;gap:var(--space-s) var(--space-m);
 font-size:var(--size-note);color:var(--muted)}
 ul.flow-key>li{display:inline-flex;align-items:center;gap:var(--space-xs)}
-ol.fc{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(3,12px) minmax(0,1fr)}
-.fc-row{grid-column:4;position:relative;padding-top:var(--space-l);min-width:0;max-width:640px}
-.fc-row::before{content:"";position:absolute;top:0;left:21px;height:var(--space-l);border-left:1px solid var(--muted)}
-.fc-row::after{content:"";position:absolute;top:calc(var(--space-l) - 6px);left:18px;border:4px solid transparent;
-border-bottom:0;border-top:6px solid var(--muted)}
-.fc-rail{border:1px solid var(--muted);border-right:0;border-radius:var(--radius) 0 0 var(--radius);position:relative;
-margin:calc(var(--space-l) + var(--space-m)) 0 var(--space-m);pointer-events:none}
-.fc-rail::after{content:"";position:absolute;top:-4px;right:0;border:4px solid transparent;border-right:0;
-border-left:6px solid var(--muted)}
-.fc-rail.l0{grid-column:3/4}.fc-rail.l1{grid-column:2/4}.fc-rail.l2{grid-column:1/4}
-.fc-node{display:flex;gap:var(--space-s);align-items:flex-start;min-height:var(--tap);padding:var(--space-s) var(--space-m);
-border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:var(--fg);text-decoration:none}
-a.fc-node:hover,a.fc-node:focus-visible{border-color:var(--ink);background:var(--track)}
-.fc-node>svg.shape{margin-top:3px}
-.fc-node.kind-human{border-style:dashed;border-color:var(--warn)}
-.fc-node.kind-production{border-color:var(--danger)}
-.fc-node.kind-flow{border-width:3px;border-style:double;border-color:var(--fg)}
-.fc-node[data-state="running"]{border-width:2px;border-style:solid;border-color:var(--ink)}
-.fc-text{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere}
-.fc-kind,.fc-note{font-size:var(--size-note);color:var(--muted)}
-.fc-stage{font-size:var(--size-label);text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:0}
-.fc-end{display:flex;align-items:center;gap:var(--space-s);margin:0;padding-left:50px;font-size:var(--size-note);
-color:var(--muted)}
-.fc-call{margin-left:var(--space-l)}
-.fc-call>summary{cursor:pointer;min-height:var(--tap);display:flex;align-items:center;color:var(--ink)}
-ul.fc-par{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
-gap:var(--space-s)}
-@media (max-width:640px){ol.fc{grid-template-columns:repeat(3,7px) minmax(0,1fr)}.fc-row::before{left:21px}
-.fc-end{padding-left:35px}.fc-call{margin-left:var(--space-s)}}
-""" + "".join(f".fc>.r{n}{{grid-row-start:{n}}}.fc>.s{n}{{grid-row-end:span {n}}}" for n in range(1, flowgraph.ROWS + 1))
+ol.fc{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;align-items:flex-start;row-gap:var(--space-m)}
+ol.fc>li{--at:29px;position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;
+padding-left:24px;min-width:0}
+ol.fc>li:first-child{padding-left:0}
+ol.fc.staged>li{--at:53px;padding-top:24px}
+ol.fc>li+li::before{content:"";position:absolute;left:4px;top:var(--at);width:14px;border-top:1px solid var(--line)}
+ol.fc>li+li::after{content:"";position:absolute;left:15px;top:calc(var(--at) - 3px);border:3.5px solid transparent;
+border-right:0;border-left:6px solid var(--line)}
+.fc-stage{position:absolute;top:0;left:24px;font-size:var(--size-label);font-weight:600;text-transform:uppercase;
+letter-spacing:.05em;white-space:nowrap;color:var(--muted);margin:0;display:flex;align-items:center;gap:var(--space-s)}
+ol.fc>li:first-child>.fc-stage{left:0}
+ol.fc>li.fc-end{min-height:58px;justify-content:center;font-size:var(--size-label);color:var(--muted)}
+ol.fc.staged>li.fc-end{min-height:82px}
+.fc-node{display:flex;width:148px;min-height:58px;color:var(--fg);text-decoration:none;--edge:var(--line);
+--fill:var(--card)}
+.fc-face{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;padding:6px 14px;
+border:1px solid var(--edge);border-radius:var(--radius-s);background:var(--fill);overflow-wrap:anywhere}
+.fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3}
+.fc-n,.fc-kind,.fc-exit{color:var(--muted);font-weight:400}
+.fc-kind,.fc-exit,.fc-state{font-size:var(--size-label);line-height:1.4}
+.fc-exit,.fc-state{max-width:148px}
+.fc-node.kind-agent .fc-face{border-radius:999px;padding:6px 18px}
+.fc-node.kind-human{--fill:var(--track)}
+.fc-node.kind-human .fc-face,.fc-node.kind-production .fc-face{position:relative;isolation:isolate;border:0;
+background:var(--edge);clip-path:var(--cut)}
+.fc-node.kind-human .fc-face::before,.fc-node.kind-production .fc-face::before{content:"";position:absolute;inset:1px;
+background:var(--fill);clip-path:var(--cut);z-index:-1}
+.fc-node.kind-human{--cut:polygon(13px 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,13px 100%,0 50%)}
+.fc-node.kind-production{--edge:var(--muted);
+--cut:polygon(10px 0,calc(100% - 10px) 0,100% 10px,100% calc(100% - 10px),calc(100% - 10px) 100%,10px 100%,
+0 calc(100% - 10px),0 10px)}
+.fc-node.kind-flow{margin:0 0 4px}
+.fc-node.kind-flow .fc-face{border-radius:var(--radius);box-shadow:4px 4px 0 -1px var(--card),4px 4px 0 0 var(--edge)}
+a.fc-node:hover,a.fc-node:focus-visible{--edge:var(--fg)}
+.fc-node[data-state="done"]{--fill:var(--track)}
+.fc-node[data-state="running"]{--edge:var(--ink);--fill:color-mix(in srgb,var(--ink) 10%,var(--card))}
+.fc-node[data-state="waiting"]{--edge:var(--warn);--fill:color-mix(in srgb,var(--warn) 12%,var(--card))}
+.fc-node[data-state="failed"]{--edge:var(--danger);--fill:color-mix(in srgb,var(--danger) 10%,var(--card))}
+ul.fc-par{list-style:none;padding:var(--space-xs);margin:calc(-1 * var(--space-xs));display:flex;flex-direction:column;
+gap:var(--space-s);border-left:2px solid var(--line);border-right:2px solid var(--line)}
+details.fc-call>summary{cursor:pointer;min-height:var(--tap);display:flex;align-items:center;gap:var(--space-xs);
+font-size:var(--size-note);color:var(--ink)}
+ol.fc>li:has(>details.fc-call[open]){flex-basis:100%}
+details.fc-call[open]>ol.fc{border:1px dashed var(--line);border-radius:var(--radius);padding:var(--space-s) var(--space-m)}
+@media (max-width:600px){ol.fc>li.fc-step{flex:0 0 50%}ol.fc>li.fc-calls:has(>details[open]){flex-basis:100%}
+ol.fc>li.fc-end{flex-basis:100%;min-height:0;padding-top:0}.fc-node,ul.fc-par{width:100%}.fc-exit,.fc-state{max-width:100%}}
+"""
 CSS += FLOW_CSS
+```
+
+```python
+# plugins/factory/sfactory/ui/tokens.py  (in COLOURS: these four entries; "line" is new, before "track")
+    "warn": ("hsl(34 58% 37%)", "hsl(38 55% 62%)"),  # attention (amber)
+    "danger": ("hsl(350 40% 45%)", "hsl(350 48% 70%)"),  # negative (crimson)
+    "ink": ("hsl(213 32% 40%)", "hsl(213 34% 70%)"),  # links, in use, the gate
+    "line": ("hsl(0 0% 56%)", "hsl(0 0% 48%)"),  # a step's outline and the connectors between steps
 ```
 
 On the pages:
 
 - **Flow page** (`pages.flow_page`): `ui.flow_key()` above the picture; the `section.stage` / `.blocks` grid and the `.blocks` / `a.block` rules in
   `pages.py`'s stylesheet (all but `.add-tile`) are deleted; the body is `ui.flowchart(flowgraph.nodes(view.plan,
-  view.stages, title_of), face, OUTCOME_WORDS, start)`. `face(node)` gives: `href="#step-<id>"` (the panel, as
-  today; for a call node `flow_url(project, node.flow)`); `sub` = the model, "your conversation", the commands or who
-  asks, as `flow_page` works out today; `notes` = the branches in words ("↩ changes: 2 Design", "✕ rejected: ends the
-  run"), `makes_words`, the cost and its share bar, "change open" and the draft mark; `stage_of(node)` returns
-  `stage_head` plus the stage's "+ Add a step" link when the form token is there, and `""` otherwise.
+  view.stages, title_of), face, OUTCOME_WORDS)`, and `OUTCOME_WORDS` gains `"failure": "If it fails"`. What starts
+  the flow is already in the line under the title. `face(node)` gives: `href="#step-<id>"` (the panel, as today; for a
+  call `flow_url(project, node.flow)`); `sub` = the model or "your conversation" for an agent, nothing for other
+  kinds; `notes` = only "change open" and the draft mark. Commands, who asks, what it makes, the cost and its share
+  bar are not on the box: the step's panel shows them (move there any it lacks). `stage_of(node)` returns
+  `<h3 class="fc-stage">` with the stage's name and its "+ Add a step" link when the form token is there, else `""`.
 - A panel of a called step shows its sentence, access, spend, output and runs, and in place of Settings, Checks, Inputs
   and Place: `Part of <called flow>` with a link "Open it to change this step".
 - **Run page**: above the Steps table, the same `flowchart` with each node's `state`/`word` from its latest attempt,
@@ -822,6 +876,9 @@ overflow-wrap:anywhere}
 .pick-name .note{display:block}
 a.gear{display:inline-flex;align-items:center;justify-content:center;min-width:var(--tap);min-height:var(--tap);
 font-size:var(--size-finding);text-decoration:none}
+.drawer.narrow .drawer-panel{width:min(420px,100vw)}
+section.setting{padding:var(--space-m) 0;border-bottom:1px solid var(--border)}
+section.setting h3{margin:0 0 var(--space-xs)}
 ```
 
 In `ui.JS`, the Esc handler's `document.querySelector(`a.block[href="#${id}"]`)` becomes
@@ -858,6 +915,13 @@ counts those members, so none waits out of sight. The gear opens that member's
 settings in a side panel (`ui.panel`) over the same page; it never leaves the page or ticks the row. No page has
 per-row Attach or Detach buttons, a second select for the same job, or its own dropdown. Changes and saved settings
 pass the confirm step like any other change. `tests/test_design_system.py` holds it.
+
+## Drawing a flow
+
+A flow is `ui.flowchart` (one line, `ui.flowline`): left to right, wrapping at any width. A step's box holds its
+number, a short name and one line. The outline says the kind (agent pill, script square, decision hexagon, production
+octagon, called flow stacked), always with the word; colour is only a run's state. `tests/test_design_system.py` holds
+it.
 ```
 
 ```python
@@ -2052,32 +2116,50 @@ def project_picks(view: ops.FlowsView, entry: flowlib.Entry, github: dict[str, R
     return picks
 
 
+def setting_html(need: flowlib.Need, entry_id: str, project: str, here: str, form: str) -> str:
+    """One setting: what it is for in plain words, its value folded behind "Change", or its box open when missing."""
+    hint = "Commands, one per line" if need.many else "New value"
+    if need.settable and form:
+        fields = hidden({"action": "act", "project": project, "act": "flow.configure", "in.flow_id": entry_id,
+                         "in.setting": need.name, "back": here})
+        box = (f'<textarea name="in.value" rows="3" required>{e(need.value)}</textarea>' if need.many
+               else f'<input type="text" name="in.value" value="{e(need.value)}" required>')
+        edit = (f'<form method="get" action="/confirm" class="settings">{fields}<label class="field wide">{hint}{box}'
+                '</label><button type="submit">Save…</button></form>')
+        note = f"Saved to .factory.toml, {need.where}, by a pull request you merge."
+    else:
+        edit = ""
+        note = f"Change it in .factory.toml, {need.where}: the desk can’t rewrite it in place."
+    body = f"<h3>{e(need.label)}</h3>"
+    if not need.value:
+        body += f'<p>{mark("degraded", "Needs setup")}</p>{edit}'
+    else:
+        body += f'<pre class="text">{e(need.value)}</pre>'
+        if edit:
+            body += f'<details class="answer"><summary>Change</summary>{edit}</details>'
+    return f'<section class="setting">{body}<p class="note">{e(note)}</p></section>'
+
+
 def settings_panel(entry: flowlib.Entry, project: str, here: str, form: str) -> str:
-    """One project's settings for this flow: what the flow needs from it, then its version of the flow."""
-    body = ""
-    for need in dict(entry.needs).get(project, ()):
-        body += f'<h3>{e(need.label)}</h3><p class="note">{e(need.where)} in .factory.toml</p>'
-        if not need.value:
-            body += f'<p>{mark("degraded", "Needs setup")}</p>'
-        if need.settable and form:
-            fields = hidden({"action": "act", "project": project, "act": "flow.configure", "in.flow_id": entry.id,
-                             "in.setting": need.name, "back": here})
-            box = (f'<textarea name="in.value" rows="4" required>{e(need.value)}</textarea>' if need.many
-                   else f'<input type="text" name="in.value" value="{e(need.value)}" required>')
-            said = "New value, one per line" if need.many else "New value"
-            body += (f'<form method="get" action="/confirm" class="settings">{fields}<label class="field wide">{said}'
-                     f'{box}</label><button type="submit">Save…</button></form>')
-        else:
-            body += (f'<pre class="text">{e(need.value or "—")}</pre><p class="note">Change it in .factory.toml: the '
-                     'desk can’t rewrite it in place.</p>')
+    """One project's settings for this flow, in a narrow panel: where it stands first, one block per setting the flow
+    needs, then its version of the steps."""
+    needs = dict(entry.needs).get(project, ())
+    missing = sum(not n.value for n in needs)
     use = next((u for u in entry.uses if u.project == project), None)
+    has = "Has this flow" if use else "Not attached yet"
+    state = (mark("degraded", f"{has} · {plural(missing, 'setting')} needed") if missing
+             else mark("ok", f"{has} · set up" if needs else has))
+    body = f'<p class="panel-state">{state}</p>'
+    body += "".join(setting_html(n, entry.id, project, here, form) for n in needs)
     if use:
-        body += (f'<h3>Its version of the flow</h3><p>{e(HOW[use.how])}. '
-                 f'{link(flow_url(project, entry.id), "Edit the steps")}</p>')
+        body += (f'<section class="setting"><h3>Steps</h3><p>{e(HOW[use.how])}. '
+                 f'{link(flow_url(project, entry.id), "Open and edit")}</p>')
         if form and entry.everywhere and use.how in (flowlib.CHANGED, flowlib.COPY):
             body += confirm_button("act", {"project": project, "act": "flow.detach", "in.flow_id": entry.id,
                                            "back": here}, use.remove[0], quiet=True)
-    return str(ui.panel(panel_id(project), e(project_label(project)), f"{entry.name} settings", body))
+        body += "</section>"
+    return str(ui.panel(panel_id(project), e(f"{entry.name} · settings"), project_label(project), body,
+                        cls="narrow"))
 
 
 def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowlib.Entry, plan: ops.EntryPlan,
@@ -2090,7 +2172,9 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
     for use in entry.uses:
         state = f' {mark("paused")}' if (use.project, entry.id) in paused else ""
         rows.append([link("/projects#" + anchor(use.project), project_label(use.project)), e(HOW[use.how]) + state,
-                     link(flow_url(use.project, entry.id), "Open and edit")])
+                     (f'<a href="#{panel_id(use.project)}">Settings</a> · '
+                      if form and configures(entry, use.project) else "")
+                     + link(flow_url(use.project, entry.id), "Open steps")])
     body = notices(args, open_changes(view, github, entry.id))
     body += lede(e(f"{entry.description} " if entry.description else "")
                  + e(f"Used by {len(entry.uses)} of {plural(len(view.projects), 'project')}."))
@@ -2101,8 +2185,8 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
     def face(node: flowgraph.Node) -> ui.NodeFace:  # read only: nothing to open; a call names what it runs
         return ui.NodeFace(sub=e(f"flow: {plan.title_of(node.flow)}") if node.flow else "")
 
-    picture = (ui.flowchart(flowgraph.nodes(plan.entries, plan.stages, plan.title_of), face, OUTCOME_WORDS,
-                            f"Starts {starts_words(entry)}") if plan.entries
+    picture = (ui.flowchart(flowgraph.nodes(plan.entries, plan.stages, plan.title_of), face, OUTCOME_WORDS)
+               if plan.entries
                else f'<p class="note">{e(plan.problem)}</p>')
     body += part("The flow", ui.flow_key() + picture
                  + '<p class="note">Read only here: open it in a project to change a step.</p>')
@@ -2110,7 +2194,7 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
     chooser = (ui.picker("Projects", picks, "/confirm",
                          {"action": "flow-projects", "flow_id": entry.id, "home": entry.home, "back": here})
                if form and picks else "")
-    body += part("Projects", chooser + table([Col("Project"), Col("How"), Col("", phone=False)], rows,
+    body += part("Projects", chooser + table([Col("Project"), Col("How"), Col("")], rows,
                                              empty_text="No project has it yet."))
     if chooser:
         body += "".join(settings_panel(entry, p, here, form) for p in view.projects if configures(entry, p))
@@ -2251,7 +2335,8 @@ def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
   is named; a value `.factory.toml` can't hold (two lines for one, a file that would not load, a value spread over
   several lines) fails the run with that reason and opens no PR.
 - No inline `style` attribute (the CSP refuses it); no script is needed to read or open a flow.
-- A kind is a shape and a word, a loop is a rail and words; colour only adds.
+- A kind is an outline and a word, a loop is words; colour only shows a run's state. A box holds a number, a name and
+  one line: nothing else goes on it. No drawn return lines, no sideways scroll, no pan or zoom.
 - No workflow or activity changes: the plan is computed where it is today, at the run's pinned commit.
 - Gate: `factory verify`.
 
@@ -2302,11 +2387,11 @@ Every test is red before its change.
 | 16 | A run through a call | same | unit | with `flow.advance` on a temporary repo: the run walks the called steps, `changes` at the called decision goes back inside it, `rejected` ends the run, `needs_checkout` and `has_agents` see the called agent steps; a lost trust is keyed by the called flow; the plan offers no trust streak (0) on a called decision; the trust record's `at` is fixed in the test (no clock read), with `trusted_since` the day before, the same day and the day after |
 | 16a | A call in the engine | `engine/tests/test_flows_desk.py` | engine | with the local Temporal setup of `test_backlog_engine.py`: a flow whose step calls a two-step flow holding a decision runs as one run; the run log holds `call.`-prefixed step ids in order, the called decision waits and resumes (`approved`) inside the same run, and in a second run `rejected` at it ends the run; no other run is started |
 | 17 | Shipped flows unchanged | `tests/test_callflow.py` | unit | for every library flow, `expand` gives its own steps and no problems |
-| 18 | Layout | `tests/test_flowgraph.py` | unit | nodes of a hand-written plan: stage nodes, a nested call, a parallel group; rails for two nested and one disjoint loop get lanes 0, 1, 0 worked out by hand; a fourth crossing loop and a level over 80 rows get none; `call_state`: one failed among done gives "failed", waiting beats running and failed, all done or skipped gives "done", none run or an empty call gives "" |
-| 19 | Components | `tests/test_design_system.py` | unit | `flowchart` and `flowline` give each kind its word and shape, a loop both a rail and words, no `style=` attribute; start and done use the end dot, no kind's shape; `flow_key` lists every kind with its word; `flowline`'s label counts in plurals ("1 decision", "2 agent steps"); a call node with `open` renders `<details open>`; the stylesheet parses (`rules`) |
+| 18 | Layout | `tests/test_flowgraph.py` | unit | nodes of a hand-written plan: stage nodes holding their steps, a stage that opens with a call or a parallel group, a nested call; `numbers` answers a call and a group with their first step's; a name over 28 characters becomes the step id's words with the whole name kept in `full`; `call_state`: one failed among done gives "failed", waiting beats running and failed, all done or skipped gives "done", none run or an empty call gives "" |
+| 19 | Components | `tests/test_design_system.py` | unit | `flowchart` and `flowline` give each kind its word and shape; a loop back reads "↩ If it fails: 2", an end reads "✕ Reject: ends"; a stage's caption sits in its first step's item (no nested list per stage); a shortened step carries its whole name in `title`; no `style=` attribute; `flow_key` lists every kind with its word; `flowline`'s label counts in plurals; a call with `open` renders `<details open>`; the stylesheet parses (`rules`); `warn`, `danger`, `ink` read at 4.5:1 or more and `line` at 3:1 or more on `bg`, both themes |
 | 19a | One face per step | `tests/test_flowlib.py` | unit | a flow with a `deploy` step aimed at production and one aimed at staging: `flowlib.shape` and `flow.plan`'s `face` agree step by step (production, then the block's kind) |
 | 20 | Pages draw the flow | `engine/tests/test_flows_desk.py` | engine | a flow page of a caller shows the start, every step, the call node with its steps inside and no settings form on a called step; a waiting run's page marks the steps done, the decided one by its answer, waiting and unmarked; a run waiting at a step inside a call shows that call unfolded and marked "Waiting for you"; a run whose log names a step today's plan lacks shows the "has changed since" note; Add a step offers "Flows", without the flow itself and without a flow that doesn't take the caller's target, and inserting one publishes the call step; with the fake `gh`, publishing opens one PR whose flow file holds `{"id": …, "block": "factory:flow", "flow": <id>}` |
-| 21 | Dozens | same | engine | 40 flows: `/flows` holds 40 cards in department sections, each with its `flowline`, "Calls" and "Called by" on the two that compose; at phone width (`tests/test_design_system.py` parses the stylesheet) `ul.flow-cards` has one column below 600 px (`minmax(280px,1fr)` in a 390 px viewport less the page gutters) and `ol.fc` uses the narrow rail grid; a fixture card whose flow has 4 steps, one a call, reads `steps_words` "4 steps, 1 runs another flow", the counts taken from that fixture |
+| 21 | Dozens | same | engine | 40 flows: `/flows` holds 40 cards in department sections, each with its `flowline`, "Calls" and "Called by" on the two that compose; at phone width (`tests/test_design_system.py` parses the stylesheet) `ul.flow-cards` has one column below 600 px (`minmax(280px,1fr)` in a 390 px viewport less the page gutters) and `ol.fc` puts two steps a line; a fixture card whose flow has 4 steps, one a call, reads `steps_words` "4 steps, 1 runs another flow", the counts taken from that fixture |
 
 ## Implementation Checklist
 
@@ -2314,7 +2399,7 @@ Every test is red before its change.
 2. Add the `flow` kind (refused on any block but factory:flow), `is_step_ref`, `step_face`, `process_steps` and the department warning to `plugins/factory/sfactory/sdlc.py`; move every step-reference check onto `is_step_ref` and every step walker onto the expanded flow.
 3. Run `plan` on the expanded flow, take `_entry`'s face from `sdlc.step_face` and key trust by `home` in `plugins/factory/sfactory/flow.py`.
 4. Write `tests/test_callflow.py`.
-5. Create `plugins/factory/sfactory/ui/flowgraph.py` (layout and `call_state`) and `tests/test_flowgraph.py`; add `flowchart`, `flowline`, `flow_cards`, `flow_key`, `Pick`, `picker` and their styles to `plugins/factory/sfactory/ui/html.py`, with the Esc focus change.
+5. Change the tones in `plugins/factory/sfactory/ui/tokens.py`; create `plugins/factory/sfactory/ui/flowgraph.py` (steps by stage, `numbers`, `call_state`) and `tests/test_flowgraph.py`; add `flowchart`, `flowline`, `flow_cards`, `flow_key`, `Pick`, `picker` and their styles to `plugins/factory/sfactory/ui/html.py`, with the Esc focus change.
 6. Add `checkout_of` to `plugins/factory/sfactory/engine.py` and move `plugins/factory/sfactory/tasks/steps.py` onto it.
 7. Add `publish_once` and `_open_pr(force=…)` to `plugins/factory/sfactory/flow.py`; add lists and `create` to `plugins/factory/sfactory/tomledit.py`.
 8. Add `WritableFact` and `WRITABLE_FACTS` to `plugins/factory/sfactory/config.py`.
@@ -2354,7 +2439,12 @@ Every test is red before its change.
 - [ ] `GET /api/v1/flows` and `factory engine act --project <id> --action flow.attach --input flow_id=upgrade` work (tests 12 and 6d).
 - [ ] Every shipped flow declares a department of the org.
 - [ ] A `factory:flow` step runs another flow's steps in the same run, in a session (`tests/test_callflow.py`, test 16) and in the engine (`engine/tests/test_flows_desk.py`, test 16a); no file under `engine/engine/workflows/` changes.
-- [ ] The flow page and the run page draw the flow with `ui.flowchart`: start, connectors, kind shapes with words, loops back as rails and words, a called flow openable in place, the run's state on each node.
+- [ ] The flow page and the run page draw the flow with `ui.flowchart`: left to right from Start to Done, wrapping at
+  any width with no sideways scroll, stage captions, outlines with words per kind, loops back in words, a called flow
+  openable in place, the run's state on each step (tests 19 and 20).
+- [ ] A step's box holds its number, a short name and one line; model, commands, cost and outputs are in its panel.
+- [ ] A project's settings open in a 420 px panel (full width on a phone): state first, one block per setting, a set
+  one folded behind "Change", a missing one open and said in words.
 - [ ] `/flows` shows cards with each flow's shape and what it calls or is called by, under a key of the shapes, in collapsible departments, one column at 390 px with 40 flows (test 21).
 - [ ] A flow that calls another is added from the Desk's Add a step, and lands as a PR.
 - [ ] No inline style in any page; a kind and a state never rest on colour alone.
@@ -2395,3 +2485,14 @@ Every test is red before its change.
   `department`. Recommended: accept; the warning is true.
 - [ ] Should `.factory/actions.toml` (which flow each kind starts) be edited from the Flows page? Recommended: a
   follow-up task; "attached" in this task means to a project.
+- [x] "Boxes smaller, horizontal, even if going a step down, for several sizes" (approval, 2026-12-17): a wrapping
+  left-to-right line of 148 px boxes; phone two a line. See "The flow picture".
+- [x] "Each kind a different shape, a calmer palette" (approval, 2026-12-17): pill, square, hexagon, octagon, stacked;
+  greys, with colour only for a run's state.
+- [x] "Check how monday.com and n8n draw flows" (approval, 2026-12-17): see "How other tools draw flows".
+- [ ] Should the calmer palette apply to the whole Desk? Recommended: yes, because colours have one owner
+  (`ui/tokens.py`); a second palette for flows alone would split it.
+- [ ] Should a loop back also be drawn as a line? Recommended: no, words only, because a line cannot follow a wrapping
+  row without scripts.
+- [ ] The mockup could not be checked by eye: no browser runs in the design step's sandbox. Recommended: open
+  `mockup.html` in your browser before approving, and say what still looks wrong.
