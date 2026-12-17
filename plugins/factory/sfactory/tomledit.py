@@ -19,12 +19,14 @@ class TomlEditError(ValueError):
     pass
 
 
-def value(v: str | int | bool) -> str:
-    """A scalar as TOML writes it."""
+def value(v: str | int | bool | list[str]) -> str:
+    """A scalar, or a list of text on one line, as TOML writes it."""
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, int):
         return str(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(value(item) for item in v) + "]"
     return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
@@ -44,7 +46,8 @@ def _comment(rest: str) -> str:
     return "#" + comment
 
 
-def _expected(whole: dict[str, Any], table: tuple[str, ...], key: str, new: str | int | bool | None) -> dict[str, Any]:
+def _expected(whole: dict[str, Any], table: tuple[str, ...], key: str,
+              new: str | int | bool | list[str] | None) -> dict[str, Any]:
     out = copy.deepcopy(whole)
     node = out
     for part in table:
@@ -56,12 +59,18 @@ def _expected(whole: dict[str, Any], table: tuple[str, ...], key: str, new: str 
     return out
 
 
-def set_key(text: str, table: tuple[str, ...], key: str, new: str | int | bool | None) -> str:
-    """`text` with `key` in `[table]` set to `new`, or removed when None; the same text when nothing changes."""
+def set_key(text: str, table: tuple[str, ...], key: str, new: str | int | bool | list[str] | None,
+            create: bool = False) -> str:
+    """`text` with `key` in `[table]` set to `new`, or removed when None; the same text when nothing changes.
+    `create`: a file without the table gets it at its end."""
     lines = text.splitlines(keepends=True)
     start = next((i for i, line in enumerate(lines) if (m := HEADER.match(line)) and _name(m.group(1)) == table), None)
     if start is None:
-        raise TomlEditError(f"no [{'.'.join(table)}] table to change")
+        if not create or new is None:
+            raise TomlEditError(f"no [{'.'.join(table)}] table to change")
+        eol = "\r\n" if "\r\n" in text else "\n"
+        lead = text if not text or text.endswith("\n") else text + eol
+        return set_key(f"{lead}{eol if lead else ''}[{'.'.join(table)}]{eol}", table, key, new)
     stop = next((i for i in range(start + 1, len(lines)) if HEADER.match(lines[i]) or lines[i].lstrip().startswith("[[")),
                 len(lines))
     at = next((i for i in range(start + 1, stop) if (m := KEYLINE.match(lines[i])) and m.group(2).strip('"') == key), None)

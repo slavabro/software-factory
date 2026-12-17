@@ -1,6 +1,7 @@
 {
   "name": "Upgrade",
   "description": "Moves the repo's dependencies forward: grouped PRs for safe upgrades, tasks for risky ones.",
+  "department": "upkeep",
   "runs_in": [
     "engine",
     "session"

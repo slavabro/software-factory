@@ -1,6 +1,7 @@
 {
   "name": "Health check",
   "description": "Proves a project can run its flows here, without spending a ticket to find out: its own gate, every flow's commands, the flows themselves and the agent's safety box. Every check runs, and the last step says which failed. A project adds a check by adding a step, or removes one, in a flow of its own (`factory sdlc new doctor --from doctor`); it runs on a schedule by a trigger of its own.",
+  "department": "upkeep",
   "runs_in": ["engine", "session"],
   "triggers": [{"manual": true, "on": "project"}],
   "limits": {"budget_minutes": 30},

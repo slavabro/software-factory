@@ -2556,30 +2556,30 @@ Every test is red before its change.
 
 ## Implementation Checklist
 
-1. Create `plugins/factory/sfactory/callflow.py`, `plugins/factory/sdlc/blocks/flow.toml`; add `call_depth` to `plugins/factory/sdlc/catalog.toml`.
-2. Add the `flow` kind (refused on any block but factory:flow), `is_step_ref`, `step_face`, `process_steps` and the department warning to `plugins/factory/sfactory/sdlc.py`; move every step-reference check onto `is_step_ref` and every step walker onto the expanded flow.
-3. Run `plan` on the expanded flow, take `_entry`'s face from `sdlc.step_face` and key trust by `home` in `plugins/factory/sfactory/flow.py`.
-4. Write `tests/test_callflow.py`.
-5. Change the tones in `plugins/factory/sfactory/ui/tokens.py`; create `plugins/factory/sfactory/ui/flowgraph.py` (steps by stage, `numbers`, `call_state`) and `tests/test_flowgraph.py`; add `flowchart`, `flowline`, `flow_cards`, `flow_key`, `Pick`, `picker` and their styles to `plugins/factory/sfactory/ui/html.py`, with the Esc focus change.
-6. Add `checkout_of` to `plugins/factory/sfactory/engine.py` and move `plugins/factory/sfactory/tasks/steps.py` onto it.
-7. Make `_open_pr_for` public as `pr_for` and add `open_heads` in `plugins/factory/sfactory/delivery.py`; add `publish_once` (on `delivery.pr_for`) and `_open_pr(force=…)` to `plugins/factory/sfactory/flow.py`; add lists and `create` to `plugins/factory/sfactory/tomledit.py`.
-8. Add `WritableFact` and `WRITABLE_FACTS` to `plugins/factory/sfactory/config.py`.
-9. Write `plugins/factory/sfactory/flowlib.py` (the model) and then `plugins/factory/sfactory/flowsteps.py` (the reads, the option lists, the changes and the step).
-10. Make `plugins/factory/sfactory/board.py`'s `flow_info` read the expanded flow and `flowlib.department`, with `flows_of(project, known)`, and pass the org's ids from `plugins/factory/sfactory/reports/fill.py`.
-11. Make `Choice.port` optional and add the four choice lists in `plugins/factory/sfactory/targets.py`; open a choice's port only when it has one, and take `Plan.flow_department` from `flowlib.department`, in `engine/engine/actions.py`.
-12. Add `factory flows step` to `plugins/factory/sfactory/cli.py`.
-13. Create `plugins/factory/sdlc/blocks/flow-apply.toml` and `plugins/factory/sdlc/flows/flow-apply.json`.
-14. Add the three actions to `plugins/factory/sdlc/catalog.toml`.
-15. Add `department` to the ten shipped flows under `plugins/factory/sdlc/`.
-16. Write `tests/test_flowlib.py`.
-17. Export `flowlib`, `flowsteps`, `callflow` and `flowgraph` in `engine/engine/factory.py`.
-18. Add `flows_view`, the departments (the org loaded once per read), `FlowView.department`, `FlowView.calls`, the expanded stages, the "Flows" choices (without kind-`flow` blocks), `entry_plan` and `run_plan` to `engine/engine/ops.py`, then the read to `engine/engine/api.py`.
-19. Write `plan_flow_projects` and `act_flow_projects` in `engine/engine/actions.py`, the `flow-projects` action in `engine/engine/api.py`, then `engine/engine/desk/flows_pages.py`.
-20. Change `engine/engine/desk/pages.py`: the nav, the card's two functions (departments passed in), the flow page drawn with `ui.flow_key` and `ui.flowchart`, the run page's picture with each state's word and `flowgraph.call_state`, the called step's panel; delete the block grid's styles.
-21. Add the routes, the `flow-projects` confirm and redirect and the GitHub re-read in `engine/engine/desk/server.py`, and its names in `engine/engine/desk/pages.py`.
-22. Write `engine/tests/test_flows_desk.py` and add the page to `tests/test_design_system.py`.
-23. Write the picker rule in `docs/designs/design-system.md` and add the new components to its "The parts" row; write the library rule, the call step and the port-less choice lists in `docs/factory-sdlc.md`, the Flows row in `docs/designs/desk.md` and D-54 in `docs/BACKLOG.md` (it names, as a dependency, the task that moves draft-publish and `sdlc-init` onto actions).
-24. Run `factory verify` and fix what it reports.
+1. [x] Create `plugins/factory/sfactory/callflow.py`, `plugins/factory/sdlc/blocks/flow.toml`; add `call_depth` to `plugins/factory/sdlc/catalog.toml`.
+2. [x] Add the `flow` kind (refused on any block but factory:flow), `is_step_ref`, `step_face`, `process_steps` and the department warning to `plugins/factory/sfactory/sdlc.py`; move every step-reference check onto `is_step_ref` and every step walker onto the expanded flow.
+3. [x] Run `plan` on the expanded flow, take `_entry`'s face from `sdlc.step_face` and key trust by `home` in `plugins/factory/sfactory/flow.py`.
+4. [x] Write `tests/test_callflow.py`.
+5. [x] Change the tones in `plugins/factory/sfactory/ui/tokens.py`; create `plugins/factory/sfactory/ui/flowgraph.py` (steps by stage, `numbers`, `call_state`) and `tests/test_flowgraph.py`; add `flowchart`, `flowline`, `flow_cards`, `flow_key`, `Pick`, `picker` and their styles to `plugins/factory/sfactory/ui/html.py`, with the Esc focus change.
+6. [x] Add `checkout_of` to `plugins/factory/sfactory/engine.py` and move `plugins/factory/sfactory/tasks/steps.py` onto it.
+7. [x] Make `_open_pr_for` public as `pr_for` and add `open_heads` in `plugins/factory/sfactory/delivery.py`; add `publish_once` (on `delivery.pr_for`) and `_open_pr(force=…)` to `plugins/factory/sfactory/flow.py`; add lists and `create` to `plugins/factory/sfactory/tomledit.py`.
+8. [x] Add `WritableFact` and `WRITABLE_FACTS` to `plugins/factory/sfactory/config.py`.
+9. [x] Write `plugins/factory/sfactory/flowlib.py` (the model) and then `plugins/factory/sfactory/flowsteps.py` (the reads, the option lists, the changes and the step).
+10. [x] Make `plugins/factory/sfactory/board.py`'s `flow_info` read the expanded flow and `flowlib.department`, with `flows_of(project, known)`, and pass the org's ids from `plugins/factory/sfactory/reports/fill.py`.
+11. [x] Make `Choice.port` optional and add the four choice lists in `plugins/factory/sfactory/targets.py`; open a choice's port only when it has one, and take `Plan.flow_department` from `flowlib.department`, in `engine/engine/actions.py`.
+12. [x] Add `factory flows step` to `plugins/factory/sfactory/cli.py`.
+13. [x] Create `plugins/factory/sdlc/blocks/flow-apply.toml` and `plugins/factory/sdlc/flows/flow-apply.json`.
+14. [x] Add the three actions to `plugins/factory/sdlc/catalog.toml`.
+15. [x] Add `department` to the ten shipped flows under `plugins/factory/sdlc/`.
+16. [x] Write `tests/test_flowlib.py`.
+17. [x] Export `flowlib`, `flowsteps`, `callflow` and `flowgraph` in `engine/engine/factory.py`.
+18. [x] Add `flows_view`, the departments (the org loaded once per read), `FlowView.department`, `FlowView.calls`, the expanded stages, the "Flows" choices (without kind-`flow` blocks), `entry_plan` and `run_plan` to `engine/engine/ops.py`, then the read to `engine/engine/api.py`.
+19. [x] Write `plan_flow_projects` and `act_flow_projects` in `engine/engine/actions.py`, the `flow-projects` action in `engine/engine/api.py`, then `engine/engine/desk/flows_pages.py`.
+20. [x] Change `engine/engine/desk/pages.py`: the nav, the card's two functions (departments passed in), the flow page drawn with `ui.flow_key` and `ui.flowchart`, the run page's picture with each state's word and `flowgraph.call_state`, the called step's panel; delete the block grid's styles.
+21. [x] Add the routes, the `flow-projects` confirm and redirect and the GitHub re-read in `engine/engine/desk/server.py`, and its names in `engine/engine/desk/pages.py`.
+22. [x] Write `engine/tests/test_flows_desk.py` and add the page to `tests/test_design_system.py`.
+23. [x] Write the picker rule in `docs/designs/design-system.md` and add the new components to its "The parts" row; write the library rule, the call step and the port-less choice lists in `docs/factory-sdlc.md`, the Flows row in `docs/designs/desk.md` and D-54 in `docs/BACKLOG.md` (it names, as a dependency, the task that moves draft-publish and `sdlc-init` onto actions).
+24. [x] Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -2674,3 +2674,16 @@ Every test is red before its change.
   set of inputs.
 - [ ] Each stage starts a new line, so a flow of three short stages is three short lines. Recommended: keep, because
   a stage's name then always heads its steps, at 2 steps or 19; a flow without stages stays one wrapping line.
+- [ ] (build) `FlowView.department` holds the department's name, not its id: the flow page shows it and no page loads
+  the org, and `flow_view` already loads it once. Recommended: keep; the id stays `flowlib.department`'s answer.
+- [ ] (build) `test_desk_links` must pass unchanged, and it sends the picker as it was read, which asks for nothing.
+  Recommended: the `flow-projects` confirm answers "Nothing to change" (200), as an unchanged CI settings form does;
+  the API still refuses it (409).
+- [ ] (build) `act_flow_projects` started a change its own plan had refused (an open PR of the flow there), so the
+  same tick posted to the API started a run. Recommended: a refused change is named and not started, as test 9d asks.
+- [ ] (build) Test 7: an `actions.toml` that can't be read is refused by `actions.plan` before any choice list is read
+  (its existing `OpError`, naming the file), not as `refused`. Recommended: keep; nothing starts either way.
+- [ ] (build) Test 9d's part with a run failing before its first activity (`LIGHT_RUN_WAIT` injected) is not written:
+  the redirect path that names the project is covered by reading `Desk.after`. Recommended: a follow-up test.
+- [ ] (build) The flow page keeps each stage's rename and join tools beside its name, and a flow whose first steps
+  have no stage gets its "+ Add a step" link under the picture. Recommended: keep; the editor loses nothing.

@@ -43,7 +43,7 @@ class TableTest(unittest.TestCase):
         self.assertEqual({n for n in tasks if not re.search(rf"\bbacklog\.{n}\b", source)}, set())
         acts = {name for name, f in vars(actions).items() if inspect.isfunction(f)
                 and f.__module__ == actions.__name__ and "who" in inspect.signature(f).parameters}
-        self.assertEqual(acts, {"act"})
+        self.assertEqual(acts, {"act", "act_flow_projects"})
         self.assertEqual({n for n in acts if not re.search(rf"\bactions\.{n}\b", source)}, set())
 
     def test_paths_take_any_forges_ids_and_previews_have_their_own(self):

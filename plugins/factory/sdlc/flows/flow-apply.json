@@ -1,0 +1,11 @@
+{
+  "name": "Change a project's flows",
+  "description": "The factory's default for attaching, detaching or setting up a project's flow: one step that opens the PR. A project that wants a review first binds a flow of its own.",
+  "department": "cos",
+  "runs_in": ["engine", "session"],
+  "parallel": true,
+  "triggers": [{"manual": true}],
+  "steps": [
+    {"id": "apply", "block": "factory:flow-apply", "stage": "Apply", "description": "Open the PR"}
+  ]
+}

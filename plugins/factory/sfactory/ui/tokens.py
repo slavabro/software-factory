@@ -16,11 +16,12 @@ COLOURS: dict[str, tuple[str, str]] = {
     "fg": ("hsl(0 0% 11%)", "hsl(0 0% 98%)"),  # text and the heaviest ink: the figure that matters
     "muted": ("hsl(0 0% 36%)", "hsl(0 0% 68%)"),  # labels, notes, structure
     "border": ("hsl(0 0% 90%)", "hsl(0 0% 20%)"),  # hairlines
+    "line": ("hsl(0 0% 56%)", "hsl(0 0% 48%)"),  # a step's outline and the connectors between steps
     "track": ("hsl(0 0% 93%)", "hsl(0 0% 18%)"),  # the empty part of a bar or a meter
     "ok": ("hsl(0 0% 11% / .55)", "hsl(0 0% 98% / .55)"),  # fine: deliberately quiet
-    "warn": ("hsl(36 92% 40%)", "hsl(38 92% 55%)"),  # attention (amber)
-    "danger": ("hsl(345 70% 46%)", "hsl(345 72% 63%)"),  # negative (crimson)
-    "ink": ("hsl(213 53% 45%)", "hsl(213 60% 62%)"),  # links, in use, the gate
+    "warn": ("hsl(34 58% 37%)", "hsl(38 55% 62%)"),  # attention (amber)
+    "danger": ("hsl(350 40% 45%)", "hsl(350 48% 70%)"),  # negative (crimson)
+    "ink": ("hsl(213 32% 40%)", "hsl(213 34% 70%)"),  # links, in use, the gate
     "scrim": ("rgb(0 0 0 / .28)", "rgb(0 0 0 / .5)"),  # behind a panel that slides over the page
     "shadow": ("rgb(0 0 0 / .12)", "rgb(0 0 0 / .4)"),  # under what floats: a panel, a menu
 }

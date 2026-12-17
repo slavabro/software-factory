@@ -152,7 +152,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("3 steps, from Design to Build", html)  # the finding first
         self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 in 30 days", html)
         self.assertIn('<p class="crumbs">', html.split("<h1>")[0])  # the way back, above the title
-        blocks = html.split('<div class="blocks">')[1].split("</section>")[0]  # the blocks, in order
+        blocks = html.split('<div class="flowchart">')[1].split("</div>")[0]  # the steps, in order
         self.assertLess(blocks.index('href="#step-design"'), blocks.index('href="#step-approve"'))
         self.assertLess(blocks.index('href="#step-approve"'), blocks.index('href="#step-build"'))
         self.assertEqual(html.count('<aside class="drawer" id="step-'), 3)  # each opens its panel from the right
@@ -170,7 +170,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("script · blocks the step when it fails", html)
         self.assertIn("command · doesn&#x27;t block", html)
         self.assertIn('<span class="sub-title">Recent runs</span><span class="sub-fact">1 run · last done</span>', html)
-        self.assertIn('<span class="cost">$1.75<span class="share">', html)  # plan and billed together, per step
+        self.assertIn('$1.75 in 30 days<span class="share">', html)  # plan and billed together, per step, in its panel
         self.assertIn("$1.75 in 30 days", html)  # the spend part's fact
         self.assertIn("2 sessions · 1 run</dd>", html)
         self.assertIn("<rect width=\"100.0\" height=\"8\"/>", html)  # the share bar: SVG, no inline style (CSP)
@@ -225,9 +225,8 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Built the export.", run_html)
         self.assertIn('href="https://example.com/pr/4"', run_html)
         page = pages.flow_page(settings, v, None, form="tok")
-        self.assertIn('<span class="makes">last changed 1 code · 1 test</span>', page)
-        self.assertIn('<span class="makes">makes a decision</span>', page)
-        self.assertIn('<span class="makes">makes repo changes</span>', page)  # Design: nothing recorded yet
+        self.assertIn('<span class="sub-fact">last changed 1 code · 1 test</span>', page)  # in the step's panel
+        self.assertIn('<span class="sub-fact">makes repo changes</span>', page)  # Design: nothing recorded yet
         self.assertIn('<span class="sub-title">Output</span>', page)
         v.plan[0]["makes"] = ["design.md"]
         self.assertIn("makes 📄 design.md", pages.flow_page(settings, v, None, form="tok"))
@@ -463,12 +462,11 @@ class InboxRenderTest(unittest.TestCase):
         gate = next(x for x in v.plan if x["id"] == "approve")
         gate.update(asks="until-trusted", trusted_since="2026-11-30")
         html = pages.flow_page(settings, v, None, form="tok")
-        self.assertIn("approves itself (trusted)", html)
+        self.assertIn("Approves itself since 2026-11-30.", html)
         self.assertIn('action="/act/trust-stop"', html)
         self.assertIn("trust-stop", pages.ACTIONS)
         gate["trust_lost"] = {"at": "2026-12-01T09:00:00+00:00", "reason": "stopped by you on the Desk", "run": ""}
         html = pages.flow_page(settings, v, None, form="tok")
-        self.assertIn("asks you again (trust lost)", html)
         self.assertIn("Asks again since 2026-12-01: stopped by you on the Desk.", html)
         self.assertNotIn('action="/act/trust-stop"', html)
 
@@ -546,13 +544,17 @@ class CostsRenderTest(unittest.TestCase):
 
 class ProjectsListTest(unittest.TestCase):
     def test_each_repo_card_links_its_processes_or_says_why_not(self):
-        repo = ops.RepoView("~/x", "/x", "demo", processes={"feature": "Feature"})
-        self.assertIn('href="/flow?project=demo&amp;process=feature">Feature', pages.processes_html(repo))
-        none = pages.processes_html(replace(repo, processes={}))
-        self.assertIn('href="/setup?project=demo">Add a flow…', none)
+        repo = ops.RepoView("~/x", "/x", "demo", processes={"feature": "Feature", "doctor": "Doctor"},
+                            departments={"feature": "build", "doctor": ""})
+        line = pages.processes_html(repo, (("build", "Build"),))  # the count and each department's, to /flows
+        self.assertIn('href="/flows?project=demo">2 flows</a>:', line)
+        self.assertIn('href="/flows?project=demo&amp;department=build">Build 1</a>', line)
+        self.assertIn('href="/flows?project=demo&amp;department=none">No department 1</a>', line)
+        none = pages.processes_html(replace(repo, processes={}), ())
+        self.assertIn('href="/setup?project=demo">New flow…', none)
         self.assertIn("none yet", none)  # genuinely none: said, with the way to add one
         broken = replace(repo, problem=schedules.Problem("flows", "its flows can't be read", "bad.json", "Fix it."))
-        self.assertEqual(pages.processes_html(broken), '<span class="note">not read while its flows can&#x27;t be read '
+        self.assertEqual(pages.processes_html(broken, ()), '<span class="note">not read while its flows can&#x27;t be read '
                                                        '(above)</span>')
 
 
@@ -711,7 +713,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("4 changes not published", body)  # the insert is two: the step, then its stage
         self.assertIn('<span class="draft-mark">new</span>', body)
         self.assertIn('<span class="draft-mark">moved</span>', body)
-        self.assertIn('<h2 class="stage-name">Prove</h2>', body)
+        self.assertIn('<h3 class="fc-stage">Prove', body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         # undo the model change; a refused edit says why and leaves the draft as it was
         body = self.follow("draft-undo", project="local/demo", process="feature", index="3")

@@ -1,6 +1,7 @@
 {
   "name": "Apply a task change",
   "description": "The factory's default for a plain change to a task (create, change, drop): one step that applies it to the tracker. A department that wants triage or a review first binds a flow of its own.",
+  "department": "cos",
   "runs_in": ["engine", "session"],
   "triggers": [{"manual": true}, {"manual": true, "on": "task"}],
   "steps": [

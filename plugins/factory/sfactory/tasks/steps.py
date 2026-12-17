@@ -19,13 +19,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
 from .. import config as config_mod
-from .. import identity, outputs, runlog, targets
-from ..engine import SETTINGS as ENGINE_SETTINGS
+from .. import runlog, targets
+from ..engine import checkout_of
 from . import intake
 from .model import CHANGEABLE, Change, Draft, Task
 from .port import Tracker, TrackerError, open_tracker
@@ -38,28 +37,15 @@ class StepError(Exception):
     """The step can't do its work; the message says why (the step fails with it)."""
 
 
-def repo_root(project: str, cwd: Path) -> Path:
-    """The project's checkout: where the step runs when that is one (a session, a run's worktree), else the engine's
-    registered repo of that project (a light run has no checkout of its own)."""
-    if outputs.is_repo(cwd):
-        return cwd
-    try:
-        repos = tomllib.loads(ENGINE_SETTINGS.read_text()).get("repos", []) if ENGINE_SETTINGS.is_file() else []
-    except (OSError, tomllib.TOMLDecodeError):
-        repos = []
-    for entry in repos:
-        path = Path(entry).expanduser()
-        if path.is_dir() and identity.of(path) == project:
-            return path
-    raise StepError(f"no checkout of {project} here or among the engine's repos")
-
-
 def context(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Path, TaskSettings, Tracker]:
     run_id = env.get("FACTORY_RUN", "")
     run = runlog.get(run_id) if run_id else None
     if run is None:
         raise StepError("a task step runs inside a flow run (no FACTORY_RUN)")
-    root = repo_root(run.project, cwd)
+    try:
+        root = checkout_of(run.project, cwd)
+    except LookupError as e:
+        raise StepError(str(e)) from None
     cfg = config_mod.load(root, run.project)
     try:
         settings = load(cfg, ref=f"origin/{cfg.default_branch}") or load(cfg)

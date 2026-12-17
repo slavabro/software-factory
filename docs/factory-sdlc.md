@@ -204,11 +204,16 @@ The vocabularies every other layer uses. Only what an executor runs is here: a k
 | `asks` | how a human step asks: `always`, `until-trusted`, `never` |
 | `executors` | where a process may run: `session`, `engine` |
 | `human_outcomes` | a human step's exits |
-| `trust_after`, `max_retries`, `chain_depth` | defaults and limits |
+| `trust_after`, `max_retries`, `chain_depth`, `call_depth` | defaults and limits (`call_depth`: how deep flow calls nest) |
 | `unattended` | one standing note the engine adds to every agent step it runs: nobody is there to answer, so a question goes under *Open Questions* with a recommended answer |
 | `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production": `production` only the factory's production blocks may touch), the events the factory delivers |
 | `[defaults.<kind>]` | settings a step takes when neither it nor its block sets them |
 | `[actions.<id>]` | what every face offers, each run as a flow: `name`, `does`, `on` (a target), `flow` (its default), `needs` (a capability of the port: the tracker's, the deploy record's), `inputs` |
+
+An input of `type = "choice"` names its options with `of` (`sfactory/targets.py` `CHOICES`). Most lists come from a
+port (the tracker's kinds, the deploy record's environments) and are read once the port opens; a list with no
+port is read from the project itself: `attachable_flows`, `detachable_flows`, `configurable_flows` and
+`flow_settings` (the flow actions, "The library" below).
 
 ## Blocks
 
@@ -608,6 +613,40 @@ held → name the task → **you approve the merge** → release → merge gate 
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`.
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
+
+## The library
+
+The factory's flows (`plugins/factory/sdlc/{flows,processes}`) are one library, read the same on every laptop and in
+CI. The action flows are in every project already; a starter is in a project once it is attached. Attaching writes
+the one-line reference `.factory/processes/<id>.json` = `{"extends": "factory:<id>"}` (it follows the library); the
+editor's patch makes it "changed"; a whole file under a library id is the project's own copy. Any other id is that
+project's own flow, and only that project can have it. A flow's `department` (an org id; none, or one the org lacks,
+reads "No department") is the library's for a library id, changed by a PR to the factory: a patch or copy that sets
+another is ignored and `sdlc check` warns (`flowlib.department`, the one owner).
+
+Attaching, detaching and setting what a flow needs are catalog actions (`flow.attach`, `flow.detach`,
+`flow.configure`), each a light run of `flow-apply`: one step, `factory flows step`, opens one PR on the branch
+`factory/flows/<verb>/<id>/<run id>` (a second try answers that PR). A project with an open attach or detach PR of
+the flow is refused until it merges or closes. What a form may write is `config.WRITABLE_FACTS` (`verify`,
+`ci.gate`); anything else is shown read only. The Desk's Flows page lists every flow by department and applies a
+picker's ticks as one run per project; `GET /api/v1/flows` reads the same catalogue (`sfactory/flowlib.py`).
+
+### A step that runs a flow
+
+`{"id": "land", "block": "factory:flow", "flow": "land-change"}`: the called flow's steps run inside the caller's
+run (same worktree, branch, budget and run log). The project's flow of that id runs, else the library's.
+`sfactory/callflow.py` is the one place a call becomes steps; everything that reads a flow's steps reads its result.
+
+- A called step's id is `<call step>.<its id>`; an authored id never holds a dot. Its references (`on_fail.back_to`,
+  `exits`, `requires`, `inputs.from`/`decision`, `review.files.from`) get the same prefix; naming the call step means
+  its first step.
+- `end` inside a called flow ends the run; going on past its last step is the caller's next step.
+- On the call step: `stage`, `description`, `when` (skips every called step; refused if one has its own) and
+  `requires` (added to every called step). No call inside a parallel group.
+- The called flow must take what the caller acts on, its blocks must run where the caller runs, a call may not lead
+  back to itself, and calls nest at most `call_depth` (3) deep. Its `triggers`, `limits`, `department` and
+  `parallel` are ignored in a call.
+- A decision's trust belongs to the flow that defines the step; a called step is changed in the called flow.
 
 ## Who checks what
 

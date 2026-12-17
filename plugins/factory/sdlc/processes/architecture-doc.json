@@ -1,6 +1,7 @@
 {
   "name": "Architecture doc",
   "description": "Writes or refreshes the repo's architecture doc (docs/architecture.md) from its map and code, checks every section is answered, asks you, and opens the PR.",
+  "department": "design",
   "runs_in": [
     "engine",
     "session"

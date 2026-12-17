@@ -110,10 +110,18 @@ def record_body(run: runlog.Run) -> str:
 
 # ---- Open the PR --------------------------------------------------------------------------------------------------
 
-def _open_pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[str, Any] | None:
+def pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[str, Any] | None:
+    """The PR of a branch (open, or in any `state`), or None: the one lookup of a branch's PR."""
     found = json.loads(_must([gh, "pr", "list", "--head", branch, "--state", state, "--limit", "5",
                               "--json", "number,url,state,mergedAt,title"], root) or "[]")
     return found[0] if found else None
+
+
+def open_heads(root: Path, gh: str) -> tuple[tuple[str, int], ...]:
+    """(head branch, number) of every open PR of the repo."""
+    found = json.loads(_must([gh, "pr", "list", "--state", "open", "--limit", "200",
+                              "--json", "headRefName,number"], root) or "[]")
+    return tuple((str(p["headRefName"]), int(p["number"])) for p in found)
 
 
 def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str = "", extra: str = "",
@@ -126,7 +134,7 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
     if not body and run is None:
         raise DeliveryError("give the PR's body (--body-file): there is no run to describe")
     text = fit_body(body or record_body(run), extra)
-    found = _open_pr_for(root, branch, gh)
+    found = pr_for(root, branch, gh)
     if hold and found:  # a PR already open is held before anything new reaches it
         _run([gh, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2"], root)
         _must([gh, "pr", "edit", str(found["number"]), "--add-label", hold], root)
@@ -160,7 +168,7 @@ def wait_for_merge(cfg: Config, branch: str, minutes: float, gh: str = "gh", pol
     """The branch's PR once merged; DeliveryError when it is closed unmerged, missing, or still open at the limit."""
     deadline = clock.monotonic() + minutes * 60
     while True:
-        pr = _open_pr_for(cfg.root, branch, gh, "all")
+        pr = pr_for(cfg.root, branch, gh, "all")
         if pr is None:
             raise DeliveryError(f"no PR for {branch}: open it first (Open the PR)")
         if pr.get("mergedAt") or pr.get("state") == "MERGED":

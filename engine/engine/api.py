@@ -407,6 +407,42 @@ def _act(ctx: Ctx, f: dict[str, str]) -> Any:
                                                f.get("flow", ""), _given(f), who=ctx.who, person=ctx.person))
 
 
+def _ticks(f: dict[str, str]) -> tuple[str, str, frozenset[str], frozenset[str], dict[tuple[str, str], str]]:
+    [flow_id] = _need(f, "flow_id")
+
+    def ticked(prefix: str) -> frozenset[str]:
+        return frozenset(k.removeprefix(prefix) for k, v in f.items() if k.startswith(prefix) and v)
+
+    said: dict[tuple[str, str], str] = {}
+    for k, v in f.items():  # set.<project>.<setting>
+        if k.startswith("set.") and k.count(".") >= 2:
+            project, name = k.removeprefix("set.").rsplit(".", 1)
+            said[(project, name)] = v
+    return flow_id, f.get("home", ""), ticked("pick."), ticked("was."), said
+
+
+def _flow_projects_preview(ctx: Ctx, f: dict[str, str]) -> dict[str, Any]:
+    changes = actions.plan_flow_projects(ctx.settings, *_ticks(f))
+    if not changes:
+        raise Refused("nothing to change: tick, untick or set something first", 409, "nothing")
+    had, hasnt = "has it", "doesn’t have it"
+
+    def row(c: actions.ProjectChange) -> dict[str, str]:
+        before = {"detach": had, "attach": hasnt}.get(c.verb, had)
+        after = {"detach": hasnt, "attach": had}.get(c.verb, had)
+        if c.setting:
+            after += f", with {c.setting.lower()} set" if c.verb == "attach" else f"; {c.setting.lower()} changed"
+        return {"where": factory_identity.label(c.project), "setting": "",  # one flow: the title names it
+                "before": before, "after": "no change" if c.plan.refused else after, "means": c.means}
+
+    return {"changes": [row(c) for c in changes]}
+
+
+def _flow_projects(ctx: Ctx, f: dict[str, str]) -> Any:
+    ticks = _ticks(f)
+    return ctx.on_engine(lambda c: actions.act_flow_projects(c, ctx.settings, *ticks, who=ctx.who))
+
+
 def _settings_form(f: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in f.items() if k not in ("project", "back")}
 
@@ -632,6 +668,14 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
             Field("flow", "run this flow instead of the bound one (Run ▸)", False),
             Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
            preview=_act_plan),
+    Action("flow-projects", "/flows/projects",
+           "attach or detach a library flow across projects, and set what each needs: each change opens its own PR",
+           _flow_projects,
+           (Field("flow_id", "the flow"), Field("home", "the one project whose own it is", False),
+            Field("pick.<project>", "a project ticked now", False),
+            Field("was.<project>", "a project ticked when the page was read", False),
+            Field("set.<project>.<setting>", "a setting typed for a project (one of flow_settings)", False)),
+           preview=_flow_projects_preview),
     Action("task-sync", "/projects/{project}/tasks/sync", "the project's feed reads its tracker now",
            lambda ctx, f: ctx.on_engine(lambda c: backlog.poke(c, ctx.settings, _project(ctx, f), bool(f.get("full")),
                                                                who=ctx.who)),
@@ -704,6 +748,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          "why), its intervals and what it last read",
          lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings))),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
+    Read("flows", "/flows", "every flow, by department, with the projects that have it",
+         lambda ctx, p: ops.flows_view(ctx.settings)),
     Read("report", "/projects/{project}/reports/{subject}", "one piece of work's report: where it stands, what is proven, what waits",
          lambda ctx, p: _work_report(ctx, p)),
     Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs", _flow),

@@ -236,10 +236,32 @@ def _instances(cfg: Config, subject: str) -> tuple[tuple[str, str], ...]:
     return tuple((i.name, i.name) for i in live)
 
 
+def _flow_settings(cfg: Config, subject: str) -> tuple[tuple[str, str], ...]:
+    """The settings a form can write for a flow (config.WRITABLE_FACTS), by their words."""
+    from . import flowlib
+
+    return tuple((name, s.label) for name, s in flowlib.SETTINGS.items())
+
+
+def _flow_list(of: str) -> Callable[[Config, str], tuple[tuple[str, str], ...]]:
+    """The flows an action on the project offers: the library's it can take, its own it can let go, the ones that need
+    a setting a form can write (sfactory/flowsteps.py)."""
+    def options(cfg: Config, subject: str) -> tuple[tuple[str, str], ...]:
+        from . import bindings, flowsteps, sdlc
+
+        try:
+            return {"attachable_flows": flowsteps.attachable, "detachable_flows": flowsteps.detachable,
+                    "configurable_flows": flowsteps.configurable}[of](cfg)
+        except (sdlc.SdlcError, bindings.BindingsError) as e:
+            raise TargetError(str(e)) from None
+    return options
+
+
 @dataclass(frozen=True)
 class Choice:
     of: str  # what an input's `of` names
-    port: Port  # where its options come from: an action that asks for one needs that port
+    port: Port | None  # where its options come from (an action that asks for one needs that port); None: no outside
+    #                    system is behind the list, it is read from the project itself
     options: Callable[[Config, str], tuple[tuple[str, str], ...]]  # (value, label) for (the project, the subject)
     target: str = ""  # the only target an action asking for it may act on; "" for any
 
@@ -250,6 +272,10 @@ CHOICES: tuple[Choice, ...] = (
     Choice("priorities", TRACKER, _tracker_list("priorities")),
     Choice("sizes", TRACKER, _tracker_list("sizes")),
     Choice("instances", RECORD, _instances, target="environment"),  # the environment's instances, from [deploy]
+    Choice("attachable_flows", None, _flow_list("attachable_flows"), target="project"),
+    Choice("detachable_flows", None, _flow_list("detachable_flows"), target="project"),
+    Choice("configurable_flows", None, _flow_list("configurable_flows"), target="project"),
+    Choice("flow_settings", None, _flow_settings, target="project"),
 )
 CHOICE_BY_OF = {c.of: c for c in CHOICES}
 

@@ -1,6 +1,7 @@
 {
   "name": "Incident report",
   "description": "Writes up an incident on an environment from its production facts, asks you to approve the report, holds releases there if you asked, then adds the report to the repo and opens its PR. Start it by hand on an environment, or bind it to production.down or rollout.failed.",
+  "department": "release",
   "runs_in": ["engine"],
   "triggers": [{"manual": true, "on": "environment"}],
   "steps": [

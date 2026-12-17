@@ -53,7 +53,7 @@ from engine import actions, api, backlog, hooks, ops, production, registry, repo
 from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.desk import act_pages, backlog_pages, ci_pages, inbox_pages, overview, pages, repos
+from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
@@ -501,6 +501,19 @@ class Desk:
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice))
+        if path in ("/flows", "/flows/one"):
+            catalogue = ops.flows_view(settings)
+            github = self.github.repos([Path(r) for r in catalogue.roots.values()])
+            if path == "/flows":
+                return Response(200, flows_pages.flows_page(settings, catalogue, github, args, form))
+            entry = next((x for x in catalogue.entries if x.id == args.get("id") and x.home == args.get("home", "")), None)
+            if entry is None:
+                return Response(404, pages.error_page(settings, "Flow", "no such flow", "/flows"))
+            live = self.live(settings)
+            scheduled = [f for r in live.snap.repos for f in r.flows] if live.snap else []
+            plan = ops.entry_plan(settings, catalogue, entry)
+            return Response(200, flows_pages.flow_entry_page(settings, catalogue, entry, plan, scheduled, github, args,
+                                                             form))
         if path == "/report":
             try:
                 body = reports.page(settings, args.get("project", ""), args.get("subject", ""))
@@ -562,7 +575,8 @@ class Desk:
             if run is None:
                 return Response(404, pages.error_page(settings, "Run", "no such run of this flow in the last 30 days",
                                                       pages.flow_url(view.project_id, view.process)))
-            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"])))
+            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
+                                                ops.run_plan(settings, runlog.get(run["id"]))))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -824,6 +838,21 @@ class Desk:
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
                                                                  form))
+        if action == "flow-projects":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = act_pages.default_back("", fields)
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                if e.code == "nothing":  # the picker sent as it was read: said, as an unchanged settings form is
+                    return Response(200, pages.message_page(settings, "Nothing to change",
+                                                            "Tick, untick or set something first."))
+                return Response(409, pages.error_page(settings, "Not possible", str(e), back))
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Not possible", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
         if action.startswith("production-") or action == "deploy-source-set":  # its own preview, shown first
             prod_action = api.ACTIONS[action]
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
@@ -971,6 +1000,15 @@ class Desk:
                                                                     "name": f.get("name", ""), "pr": result["url"]})
         if action == "trust-stop":
             return pages.flow_url(project, process) + "&" + urlencode({"done": "trust-stop", "step": step})
+        if action == "flow-projects":
+            for made in result:
+                self.github.forget(ops.repo_root(settings, made.plan.project))
+            for made in result:
+                ended = self.finished(settings, made.workflow_id)
+                if ended is not None and ended.state == "failed":
+                    raise ops.OpError(f"{made.plan.project}: {ended.summary or 'see its run'}")
+            what = f"{len(result)} project{'' if len(result) == 1 else 's'} to change"
+            return act_pages.with_query(act_pages.default_back("", f), {"done": "act", "what": what})
         back = pages.flow_url(project, process)
         if action == "draft-add":
             return back + "&" + urlencode({"done": "draft", "step": step}) + (
@@ -981,6 +1019,8 @@ class Desk:
             return back + "&" + urlencode(done)
         if action == "act":
             p = result.plan
+            if p.action.startswith("flow."):
+                self.github.forget(ops.repo_root(settings, p.project))
             back = act_pages.act_back(p, f.get("back", ""))
             what = p.action_name + (f" {factory_targets.BY_KEY[p.target].display(p.subject)}" if p.subject else "")
             done = {"done": "act", "flow_name": p.flow_name, "what": what} | ({"asks": "1"} if p.spends else {})

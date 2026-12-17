@@ -11,6 +11,7 @@ max_retries = 5                               # a script's on_fail.retries ceili
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
 chain_depth = 3                               # processes starting each other through events stop at this depth
+call_depth = 3                                # a flow step runs another flow: calls nest at most this deep
 # Said once, by the engine, to every agent step it runs: a stage's skill has its own branch for this, and this is the rule.
 unattended = "Nobody is here to answer: this run is unattended. Where you would ask a question, write it under 'Open Questions' in the design (or in your report when there is no design) with the answer you recommend, and go on with it."
 
@@ -260,3 +261,28 @@ does = "proves the project can run its flows here: its own gate, every flow's co
 on = "project"
 flow = "doctor"
 inputs = [{ name = "sandbox", label = "Probe the agent's safety box", type = "flag", help = "one short session of the small model" }]
+
+[actions."flow.attach"]
+name = "Attach a flow"
+does = "takes a flow from the factory's library into the project, as a PR you merge"
+on = "project"
+flow = "flow-apply"
+inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "attachable_flows", required = true },
+          { name = "setting", label = "Setting it needs", type = "choice", of = "flow_settings", required = false },
+          { name = "value", label = "Its value", type = "long", required = false }]
+
+[actions."flow.detach"]
+name = "Detach a flow"
+does = "removes a flow's file from the project, as a PR you merge"
+on = "project"
+flow = "flow-apply"
+inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "detachable_flows", required = true }]
+
+[actions."flow.configure"]
+name = "Change a flow's setting"
+does = "sets one of the settings a flow needs in the project's .factory.toml, as a PR you merge"
+on = "project"
+flow = "flow-apply"
+inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "configurable_flows", required = true },
+          { name = "setting", label = "Setting", type = "choice", of = "flow_settings", required = true },
+          { name = "value", label = "New value", type = "long", required = true }]

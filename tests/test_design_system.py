@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory.ui import fmt, html as ui, tokens  # noqa: E402
+from sfactory.ui import flowgraph, fmt, html as ui, tokens  # noqa: E402
 
 PAGES = [ROOT / "engine" / "engine" / "desk" / "pages.py", ROOT / "engine" / "engine" / "desk" / "ci_pages.py",
          ROOT / "engine" / "engine" / "desk" / "backlog_pages.py", ROOT / "engine" / "engine" / "desk" / "overview.py",
-         ROOT / "engine" / "engine" / "desk" / "inbox_pages.py",
+         ROOT / "engine" / "engine" / "desk" / "inbox_pages.py", ROOT / "engine" / "engine" / "desk" / "flows_pages.py",
          ROOT / "plugins" / "factory" / "sfactory" / "costpage.py", ROOT / "plugins" / "factory" / "sfactory" / "status.py"]
 COLOUR = re.compile(r"\b(?:hsla?|rgba?)\(|(?<![&\w])#[0-9a-fA-F]{3,8}\b")
 FONT_STACK = re.compile(r"(?:Menlo|Georgia|Palatino|Roboto|Segoe UI|system-ui)")
@@ -60,6 +60,20 @@ def rules(css: str) -> list[tuple[str, str]]:
 
 def stylesheets(path: Path) -> list[str]:
     return STYLESHEET.findall(path.read_text())
+
+
+def contrast(a: str, b: str) -> float:
+    """The WCAG contrast ratio of two `hsl(H S% L%)` tokens."""
+    import colorsys
+
+    def luminance(token: str) -> float:
+        h, s, light = map(float, re.findall(r"[\d.]+", token)[:3])
+        rgb = colorsys.hls_to_rgb(h / 360, light / 100, s / 100)
+        lin = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 class ProseTest(unittest.TestCase):
@@ -189,6 +203,85 @@ class DesignSystemTest(unittest.TestCase):
         self.assertIn(".split{grid-template-columns:minmax(0,1fr)}", mid)
         self.assertIn("repeat(4,minmax(0,1fr))", mid)  # wraps four to a row, the first of each without an arrow
         self.assertIn(".rail-stage:nth-child(4n+1)::before{content:none}", mid)
+
+    def test_giving_a_thing_to_some_of_a_list_is_the_picker(self):
+        def own_picker(text: str) -> list[str]:
+            return re.findall(r'class="(?:picker|picks|pick-\w+)\b|\u2699', text)
+
+        self.assertTrue(own_picker('<ul class="picks"><li>a</li></ul>'))  # the scan is seen failing
+        self.assertTrue(own_picker('<a href="#x">\u2699</a>'))
+        for path in PAGES:
+            self.assertEqual(own_picker(path.read_text()), [], f"{path.name}: use ui.picker and ui.Pick")
+        out = ui.picker("Projects", [ui.Pick("o/a", "A <1>", on=True, unset="Needs setup", setup="<p>fields</p>"),
+                                     ui.Pick("o/b", "B", links='<a href="/x">Open steps</a>'),
+                                     ui.Pick("o/c", "C", on=True, locked="every project has it")],
+                        "/confirm", {"action": "flow-projects"})
+        self.assertIn("Projects: 2 of 3 · 1 needs setup", out)
+        self.assertNotIn("<details", out)  # always in view: nothing to unfold to find a project
+        self.assertEqual(out.count('class="pick-setup"'), 1)  # fields only where there is something to set
+        self.assertIn("Needs setup", out)  # said in words, not by an icon or a colour
+        self.assertIn('name="was.o/a"', out)
+        self.assertNotIn('name="was.o/c"', out)  # a locked row asks for nothing
+        self.assertNotRegex(out, r'<label>(?:(?!</label>).)*Open steps')  # a link never ticks the row
+        self.assertNotIn("\u2699", out)  # no gear
+        self.assertNotIn("style=", out)
+        shown = ui.picker("Projects", [ui.Pick("o/a", "A", on=True, setup="<p>fields</p>")], "", {})
+        self.assertNotIn("<input", shown)  # read only without a form token
+        self.assertNotIn("pick-setup", shown)
+
+    def test_a_flow_is_drawn_left_to_right_with_each_kind_its_shape_and_word(self):
+        plan = [
+            {"id": "build", "kind": "agent", "face": "agent", "name": "Build", "calls": (), "group": ""},
+            {"id": "verify", "kind": "script", "face": "script", "name": "Verify", "calls": (), "group": "",
+             "on_fail": {"back_to": "build"}},
+            {"id": "approve", "kind": "human", "face": "gate", "name": "Approve", "calls": (), "group": "",
+             "exits": {"approved": "next", "changes": "build", "rejected": "end"}},
+            {"id": "skip", "kind": "human", "face": "gate", "name": "Ask", "calls": (), "group": "",
+             "exits": {"approved": "land.deploy"}},
+            {"id": "land.open", "kind": "script", "face": "script", "name": "Open the pull request for this",
+             "calls": (("land", "land"),), "group": ""},
+            {"id": "land.deploy", "kind": "script", "face": "production", "name": "Deploy", "calls": (("land", "land"),),
+             "group": ""},
+        ]
+        stages = [("Build", ["build", "verify"]), ("Land", ["approve", "skip", "land.open", "land.deploy"])]
+        level = flowgraph.nodes(plan, stages, lambda f: "Land a change")
+        words = {"failure": "If it fails", "changes": "Changes", "rejected": "Reject", "approved": "Approve"}
+        out = ui.flowchart(level, lambda n: ui.NodeFace(open=n.kind == "flow"), words)
+        for kind, word in ui.NODE_WORDS.items():
+            self.assertIn(f'kind-{kind}"', out)
+            self.assertIn(f">{word}<", out)
+        self.assertIn("↩ If it fails: back to 1</span>", out)
+        self.assertIn('title="Build">↩ If it fails', out)  # the target's name only as extra
+        self.assertIn("↷ Approve: on to 6", out)
+        self.assertIn("✕ Reject: ends", out)
+        # each stage's name its own item just before its first step, the first before Start; no list per stage
+        self.assertIn('<ol class="fc" aria-label="Steps"><li class="fc-head"><h3 class="fc-stage">Build</h3></li>'
+                      '<li class="fc-end">Start</li><li class="fc-step">', out)
+        self.assertIn('<li class="fc-head"><h3 class="fc-stage">Land</h3></li><li class="fc-step">', out)
+        self.assertEqual(out.count("<ol"), 2)  # the flow's, and the call's opened in place
+        self.assertIn('<details class="fc-call" open><summary>2 steps</summary>', out)
+        self.assertIn('title="Open the pull request for this"', out)  # a shortened step keeps its whole name
+        self.assertNotIn("style=", out)
+        two = ui.flowchart(flowgraph.nodes(plan[:2], [("", ["build", "verify"])], str), lambda n: ui.NodeFace(), words)
+        self.assertNotIn("fc-head", two)
+        self.assertRegex(two, r'^<div class="flowchart"><ol class="fc" aria-label="Steps"><li class="fc-end">Start</li>'
+                              r'<li class="fc-step">.*</li><li class="fc-step">.*</li><li class="fc-end">Done</li></ol></div>$')
+        key = ui.flow_key()
+        for word in ui.NODE_WORDS.values():
+            self.assertIn(word, key)
+        line = ui.flowline(["agent", "agent", "human", "flow"])
+        self.assertIn('aria-label="2 agent steps, 1 decision, 1 called flow"', line)
+        self.assertEqual(line.count('class="fl-node"'), 4)
+        rules(ui.FLOW_CSS)
+        phone = ui.FLOW_CSS.split("@media (max-width:600px)")[1]
+        self.assertIn("ol.fc>li.fc-step{flex:0 0 50%}", phone)  # two steps a line on a phone
+
+    def test_the_calmer_tones_still_read_on_the_page(self):
+        for theme in (0, 1):
+            bg = tokens.COLOURS["bg"][theme]
+            for name in ("warn", "danger", "ink"):
+                self.assertGreaterEqual(contrast(tokens.COLOURS[name][theme], bg), 4.5, (name, theme))
+            self.assertGreaterEqual(contrast(tokens.COLOURS["line"][theme], bg), 3.0, theme)
 
     def test_a_wait_reads_at_the_precision_a_decision_needs(self):
         self.assertEqual([fmt.age(s) for s in (None, 40, 720, 5 * 3600, 3 * 86400)],
