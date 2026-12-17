@@ -1,12 +1,13 @@
 # #346: Flows as a first-class part of the Desk
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
 This adds a **Flows** page for dozens of flows, **draws every flow as a flow** (compact, left to right, wrapping at any width; live on a run), and makes **calling
-a flow a step**. A flow is given to or taken from projects in **one dropdown of all projects**, with a gear per project
-opening its settings in a side panel. Each change is a flow run that opens a PR.
+a flow a step**. A flow is given to or taken from projects in **one list of all projects, always in view**: a tick per project,
+and what a ticked project still needs set right under its row, so attaching and setting up are one review and one PR
+per project. Each change is a flow run that opens a PR.
 
 ## Files to Create/Modify
 
@@ -18,14 +19,14 @@ opening its settings in a side panel. Each change is a flow run that opens a PR.
 | 4 | `plugins/factory/sfactory/tasks/steps.py` | Modify | Use `checkout_of`; delete `repo_root` |
 | 5 | `plugins/factory/sfactory/flow.py` | Modify | `publish_once` (a PR opened once per branch); `plan` runs the expanded flow; `_entry`'s face is `sdlc.step_face`; trust belongs to the flow that defines the step |
 | 6 | `plugins/factory/sfactory/targets.py` | Modify | `Choice.port` optional (`None`: a list with no outside system behind it); the four choice lists |
-| 7 | `engine/engine/actions.py` | Modify | `plan` opens a choice's port only when it has one; `plan_flow_projects`, `act_flow_projects` (one run per changed project) |
+| 7 | `engine/engine/actions.py` | Modify | `plan` opens a choice's port only when it has one, and takes `Plan.flow_department` from `flowlib.department` (the department's name, the org loaded once); `plan_flow_projects` (refuses a project with a change still open, `flowlib.open_change`), `act_flow_projects` (one run per changed project) |
 | 8 | `plugins/factory/sfactory/cli.py` | Modify | `factory flows step` |
 | 9 | `plugins/factory/sdlc/catalog.toml` | Modify | Actions `flow.attach`, `flow.detach`, `flow.configure`; `call_depth = 3` |
 | 10 | `plugins/factory/sdlc/flows/flow-apply.json` | Create | The default flow of both actions |
 | 11 | `plugins/factory/sdlc/blocks/flow-apply.toml` | Create | Its one block |
 | 12 | `plugins/factory/sdlc/flows/{doctor,incident,task-apply,task-intake,move-tasks}.json`, `plugins/factory/sdlc/processes/{architecture-doc,efficiency,release-notes,skills-review,upgrade}.json` | Modify | Each states its `department` |
 | 13 | `engine/engine/factory.py` | Modify | Export `flowlib`, `flowsteps`, `callflow`, and `flowgraph` (from `sfactory.ui`) |
-| 14 | `engine/engine/ops.py` | Modify | `flows_view` (reads each repo's catalogue at its merged commit, apart from reconcile); `RepoView.departments` and the snapshot's `department_names` (the org loaded once per read); `FlowView.department` (shown, not set); `FlowView.calls`, stages over expanded ids, "Flows" in the Add a step choices; `entry_plan` (a flow's steps for the read-only picture on its Flows page, attached or not) |
+| 14 | `engine/engine/ops.py` | Modify | `flows_view` (reads each repo's catalogue at its merged commit, apart from reconcile); `RepoView.departments` and the snapshot's `department_names` (the org loaded once per read); `FlowView.department` (shown, not set); `FlowView.calls`, stages over expanded ids, "Flows" in the Add a step choices; `entry_plan` (a flow's steps for the read-only picture on its Flows page, attached or not); `run_plan` (a run's plan at the commit it pinned, for its page's picture) |
 | 15 | `engine/engine/api.py` | Modify | Read `flows` (`GET /api/v1/flows`); action `flow-projects` with its preview |
 | 16 | `engine/engine/desk/flows_pages.py` | Create | The Flows page and one flow's page across projects |
 | 17 | `engine/engine/desk/pages.py` | Modify | Nav entry; a project card's flows and schedules; the flow page and run page draw the flow; a called step's panel is read only; `flow-projects` in `ACTIONS` and `CONFIRM`, its title and button |
@@ -38,14 +39,15 @@ opening its settings in a side panel. Each change is a flow run that opens a PR.
 | 24 | `plugins/factory/sdlc/blocks/flow.toml` | Create | The `factory:flow` block: a step that runs another flow |
 | 25 | `plugins/factory/sfactory/sdlc.py` | Modify | Kind `flow` (factory:flow's alone); `Catalog.call_depth`; `is_step_ref` (the one test of a step reference); `step_face` (the one owner of how a step is drawn); `needed_settings`; every step walker reads the expanded flow; `check` warns on a library flow's patch or copy that sets `department` |
 | 26 | `plugins/factory/sfactory/ui/flowgraph.py` | Create | The picture as data, no HTML: steps by stage, nested calls, parallel branches, each step's number for a loop back |
-| 27 | `plugins/factory/sfactory/ui/html.py` | Modify | Components `flowchart`, `flowline`, `flow_cards`, `flow_key`, `picker` (`Pick`) and their styles, the narrow side panel; Esc returns focus to whatever opened a panel |
+| 27 | `plugins/factory/sfactory/ui/html.py` | Modify | Components `flowchart`, `flowline`, `flow_cards`, `flow_key`, `picker` (`Pick`: one list always in view, settings in place under a ticked row) and their styles; Esc returns focus to the step box that opened a panel |
 | 28 | `tests/test_callflow.py`, `tests/test_flowgraph.py` | Create | Contract tests of the call step and of the layout |
 | 29 | `plugins/factory/sfactory/tomledit.py` | Modify | `set_key` writes a list of text on one line, and makes a missing table when asked (`create`) |
-| 30 | `docs/designs/design-system.md` | Modify | The rule: giving a thing to some of a list is `ui.picker`, its settings a side panel; `picker`, `Pick`, `flowchart`, `flowline`, `flow_cards`, `flow_key` and `NodeFace` join the `ui/html.py` row of "The parts" |
+| 30 | `docs/designs/design-system.md` | Modify | The rule: giving a thing to some of a list is `ui.picker`, what each member needs filled in place under its row; `picker`, `Pick`, `flowchart`, `flowline`, `flow_cards`, `flow_key` and `NodeFace` join the `ui/html.py` row of "The parts" |
 | 31 | `plugins/factory/sfactory/board.py` | Modify | `flow_info` reads the expanded flow (`sdlc.process_steps`), each called step with its block's kind, and its department from `flowlib.department`; `flows_of(project, known)` takes the org's department ids |
 | 32 | `plugins/factory/sfactory/config.py` | Modify | `WritableFact` and `WRITABLE_FACTS` beside `FACT_SOURCES`: the one list of the settings a form can write, and each one's writer |
 | 33 | `plugins/factory/sfactory/reports/fill.py` | Modify | Pass the org's department ids to `board.flows_of` |
 | 34 | `plugins/factory/sfactory/ui/tokens.py` | Modify | A calmer palette (amber, crimson and ink less saturated) and one new tone, `line`, for step outlines and connectors |
+| 35 | `plugins/factory/sfactory/delivery.py` | Modify | `_open_pr_for` becomes public `pr_for` (the one lookup of a branch's PR, which `publish_once` uses); `open_heads` (a repo's open PRs' head branches) |
 
 ## Technical Design
 
@@ -67,14 +69,15 @@ a project's own flow (any other id) belongs to that one project
 | Where a shared flow lives | The factory's library; a project holds a one-line reference |
 | What can be attached | Library flows only |
 | Attach and detach | Catalog actions `flow.attach` / `flow.detach`, project target, one light flow `flow-apply`, no `needs` |
-| The control | `ui.picker`: one dropdown of all projects, ticked = has it |
-| Applying the ticks | One confirm page lists every change (before, after, what it means), then one button. Desk and API action `flow-projects` starts one `flow.attach` / `flow.detach` run per changed project |
-| Settings per project | A gear beside a project that has something to set for this flow (a needed setting, or its own changes); it opens a side panel (`ui.panel`) on the same page |
-| Saving a setting | Catalog action `flow.configure`: a PR that edits `.factory.toml`. The panel can set what `config.WRITABLE_FACTS` lists, `verify` and `ci.gate` (all that shipped flows need); anything else is shown read only |
+| The control | `ui.picker`: one list of all projects, always in view (no dropdown, no drawer), ticked = has it; each row says how the project has it, "needs setup" in words, and "Open steps" |
+| Applying the ticks | One confirm page lists every change (before, after, what it means), then one button. Desk and API action `flow-projects` starts one run per changed project: `flow.attach` (with the setting typed for it, in the same PR), `flow.detach`, or `flow.configure` for a setting changed on a project that keeps the flow |
+| Settings per project | In place, under the project's row, while it is ticked: a missing setting open with "Needs setup" in words, a set one folded behind "Change". No gear, no side panel: the person sees and fills what attaching needs before reviewing, and sends both at once |
+| Saving a setting | With the ticks, through the same "Review changes…". A project being attached: its first typed setting rides in the attach PR (`flow.attach`'s optional `setting`, `value`); any other setting, or one for a project that keeps the flow, is a `flow.configure` run, a PR that edits `.factory.toml`. What can be set is what `config.WRITABLE_FACTS` lists, `verify` and `ci.gate` (all that shipped flows need); anything else is shown read only |
 | Where the rule lives | `docs/designs/design-system.md`, held by `tests/test_design_system.py` |
 | One project per run | Attaching to three projects is three runs, three PRs |
 | Which flows an action offers | Choice lists `attachable_flows`, `detachable_flows` |
 | Run twice | Branch `factory/flows/<verb>/<id>/<run id>`; an existing PR for it is returned |
+| A change still open | `flowlib.open_change`: a project with an open attach or detach PR of the flow is refused by the service (`plan_flow_projects`), answered or refused by the step, and disabled on the page, whichever face asked |
 | "Sent, not merged" | Open PRs whose branch `flowlib.pending` recognises, read from GitHub |
 | Where the catalogue is read | `ops.flows_view`, per repo through `flow.at_ref` (cached per commit), not inside `schedules.read_committed` |
 | Department | The flow's declared `department`; none, or an id the org doesn't have, reads "No department". One owner, `flowlib.department`: a library flow's is the library's, changed by PR to the factory, and a project's patch or copy can't move it (`sdlc check` warns on one that tries); a project's own flow states it in its file. No editor setting for it |
@@ -83,10 +86,10 @@ a project's own flow (any other id) belongs to that one project
 | Calling a flow | A step: `{"id": "land", "block": "factory:flow", "flow": "land-change"}`. Its steps run **inside the caller's run** (same worktree, branch, budget, run log), not as a second run |
 | Which definition a call runs | The project's flow of that id, else the library's |
 | The picture | One component (`ui.flowchart`) for the flow page, the run page (with each step's state) and the library; `ui.flowline` is its one-line form on a card. HTML and CSS only, no scripts, no inline style |
-| Direction | Left to right, wrapping like text, at every width; a phone shows two steps a line. No sideways scroll, no zoom or pan |
+| Direction | Left to right, wrapping like text, at every width; each stage starts a new line under its name, so a long stage that wraps stays under it; a phone shows two steps a line. No sideways scroll, no zoom or pan |
 | What a step's box says | Its number, a short name and one line (the kind, and the model for an agent). Model, commands, cost and outputs are in the step's panel |
 | Kinds | By outline and word, not colour: agent a pill, script and code a square-cornered box, your decision a hexagon on a grey fill, production an octagon, a called flow a stacked box |
-| Loops back | Words under the step ("↩ Changes: 2"); no drawn return lines, which cannot follow a wrapping line |
+| Loops back | Words under the step, the target in them ("↩ Changes: back to 2"); no drawn return lines, which cannot follow a wrapping line |
 | Colour | Neutral greys; colour only for a run's state (running, waiting, failed), always with a mark and a word |
 | Dozens of flows | Cards in collapsible department sections, three across on a desk and one on a phone, each with its shape, size and what it calls; chips and the filter box narrow them |
 
@@ -94,31 +97,39 @@ a project's own flow (any other id) belongs to that one project
 
 ```
 /flows ── ops.flows_view ── schedules.read_committed (root, ref; problem) ── flow.at_ref ── flowsteps.project_flows ── flowlib.read ── flowlib.catalogue
+          (flowsteps.library(): the factory's library, read once per /flows read and passed to both)
 Attach ▸ /confirm (actions.plan) ▸ POST /act/act ▸ FlowWorkflow flow-apply ▸ `factory flows step` (flowsteps.apply_step)
         ▸ flow.publish_once ▸ PR ▸ you merge ▸ next fetch ▸ /flows shows it
 ```
 
-### Attaching and detaching: one dropdown, a side panel for settings
+### Attaching and detaching: one list, settings in place
 
 ```
- Flow page (/flows/one)
- ┌ Projects: 2 of 3                              ▾ ┐        ┌ web-app · Upgrade settings        × ┐
- │ ☑ software-factory                           ⚙︎ │        │ Commands that prove the code works  │
- │ ☑ notes                                         │  ⚙︎ ▸   │ ! Needs setup                       │
- │ ☐ web-app                    ! needs setup   ⚙︎ │        │ [ one command per line            ] │
- │ [ Review changes… ]                             │        │ [ Save… ]                           │
- └─────────────────────────────────────────────────┘        └─────────────────────────────────────┘
- Review changes… ▸ /confirm (before → after) ▸ Open the PRs ▸ one flow run per changed project
- Save…           ▸ /confirm (flow.configure) ▸ one flow run ▸ PR editing .factory.toml
+ Flow page (/flows/one) · Projects: 2 of 3 · 1 needs setup
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │ ☑ software-factory   follows the library                     Open steps │
+ │ ☑ notes              changed here · schedule paused           Open steps │
+ │ ☑ web-app            not yet                              ! Needs setup  │  ← ticked now
+ │     Commands that prove the code works                                   │
+ │     [ python3 -m unittest discover -s tests                            ] │
+ │     Saved to .factory.toml, [verify] commands, in the same PR            │
+ └──────────────────────────────────────────────────────────────────────────┘
+ [ Review changes… ]
+ Review changes… ▸ /confirm: "web-app: doesn't have it → has it, with the commands set; a PR you merge"
+                 ▸ Open the PRs ▸ one flow run per changed project (attach + its setting = one PR)
 ```
 
-- The dropdown is a `<details>` and a GET form; the gear links to the panel's `#id`. No script, no reload, so ticks
-  stay.
+- The list is a GET form, always in view: no dropdown to open, no gear to find, no drawer over the page. A row's
+  setting fields show while its box is ticked (CSS `:has`, no script), so unticking hides them and ticking a project
+  shows at once what attaching it needs. No reload, so ticks stay.
+- The page lists the projects once: the old "Project / How" table below the control is gone; how a project has the
+  flow, a paused schedule and "Open steps" are on its row.
 - A row that can't change is disabled and says why: every project has the flow; it is one project's own; it is
   called, extended or bound in `actions.toml`; its PR is already open.
-- Each ticked row also sends `was.<project>`; `flowlib.wanted_changes` moves only what the person changed.
-- A needed setting is one a step's block names in `needs`, called flows included (`sdlc.needed_settings`). It can be
-  set before or after attaching.
+- Each ticked row also sends `was.<project>`, each setting field `set.<project>.<setting>`; `flowlib.wanted_changes`
+  moves only what the person changed (a setting only when its text differs from what the project has).
+- A needed setting is one a step's block names in `needs`, called flows included (`sdlc.needed_settings`). It is set
+  while attaching, or later on the same row.
 - `.factory.toml` holds commands that runs execute: a change reaches runs only through a merged PR, and the merge gate
   never treats it as docs-only.
 
@@ -151,32 +162,60 @@ run plan, needs, events, production and gate rules, the picture) reads its resul
 ### The flow picture
 
 ```
- desk                                                    DESIGN
-  Start → (1 Start) → (2 Design) → (3 Review) → (4 Compact) → (5 Report) → <6 Approve>
-                                                                             ↩ Changes: 2
-          BUILD         LAND                                                 ✕ Reject: ends
-        → (7 Build) → (8 Docs) → [9 Verify] → (10 Complete) → (11 Gate) → [12 Open PR] → Done
-                                  ↩ If it fails: 7
- phone: the same line, two steps across
+ desk, 19 steps (feature delivery, as shipped)
+ DESIGN
+ Start → [1 Start] → (2 Design) → (3 Review) → (4 Compact) → (5 Report) → <6 Approve>
+                                                                           ↩ Changes: back to 2
+                                                                           ✕ Reject: ends
+ BUILD
+       → (7 Build)
+ LAND
+       → (8 Docs) → [9 Verify] → (10 Complete) → (11 Review gate) → [12 Open PR] → [13 Name in PR]
+                    ↩ If it fails: back to 7
+       → (14 Report) → <15 Approve merge> → [16 Release] → [17 Merge gate] → [18 Merge] → [19 Watch deploy] → Done
+                       ↩ Changes: back to 7  ↩ If it fails: back to 7
+                       ✕ Reject: ends
 
- ( ) agent: pill   [ ] script: square corners   < > you decide: hexagon   /  \ production: octagon   ▣ flow: stacked
+ desk, 2 steps (no stages)          phone, 390 px: the same, two steps a line
+ Start → (1 Doctor) → [2 Report] → Done
+```
+
+```
+ ( ) agent: pill    [ ] script and code: square corners    < > you decide: hexagon, grey fill
+ /  \ production: octagon, darker edge    ▣ runs a flow: two stacked boxes
 ```
 
 The picture is one `ol` in a wrapping row: every step is one item with its own arrow in front, so a line that wraps
-starts with the arrow that continues it. A stage is a small caption over its first step, not a box: a box wraps as a
-whole and strands what is before it. A called flow opened in place takes its own line below, inside a dashed frame.
-A 1 or 2 step flow is just those boxes on one line; nothing stretches.
+starts with the arrow that continues it. A stage's name is an item of its own that takes a whole line (`li.fc-head`),
+so every stage starts a new line, "a step down", and a long stage that wraps onto two lines is still under its name;
+no stage is a box, which would wrap as a whole. A called flow opened in place takes its own line below, inside a
+dashed frame. A 1 or 2 step flow is just those boxes on one line; nothing stretches. A box is 148 px by 58 px: at a
+desk six fit a line, on a phone two.
+
+Sizes, one tree, no second layout:
+
+| Width | A line holds | Stage names | Loops and ends |
+|-------|--------------|-------------|----------------|
+| Desk (≥ 1100 px) | 6 steps | Own line, above | Under the step |
+| Tablet (600–1100 px) | 3–5 steps | Own line, above | Under the step |
+| Phone (< 600 px) | 2 steps, each half the width | Own line, above | Under the step, full box width |
+| Card (`ui.flowline`) | Every step as a 16 px shape | none | none: the card says "N steps" |
 
 ### How other tools draw flows
 
-| Tool | Flow | Step | A step's settings | Taken from it |
-|------|------|------|-------------------|---------------|
-| n8n | Left to right on a free canvas, panned and zoomed (not in the pages read; general knowledge) | Small icon boxes, name below; a trigger is rounded on one side | A full-screen node view, required fields first, optional ones folded | Left to right; small boxes; shape says the kind; needed settings first, the rest folded |
-| monday.com | A top to bottom stack of trigger, condition and action blocks (their help pages refused to load; general knowledge) | Sentence blocks | A side panel | The side panel; plain sentences for settings |
-| GitHub Actions | A graph of jobs joined by lines, status icon on each | One box shape | Click opens the job | State by an icon on the box, nothing else coloured |
+Read on 2026-12-17. [read] is from the page cited; [not verified] is general knowledge the pages did not show.
 
-No tool's canvas is copied: a free canvas needs pan and zoom, and our flows are mostly a straight line with loops
-back, which wrapping text-like rows show at any size without them.
+| Tool | Flow | Step and its kind | A step's settings | Run state | Taken from it |
+|------|------|-------------------|-------------------|-----------|---------------|
+| n8n | Free canvas with zoom; a minimap appears for large workflows; arrows on connections show direction [read: community.n8n.io/t/help-us-test-the-new-n8n-canvas-beta/60070]. Left to right [not verified] | Small boxes, the app's icon; a trigger has a bolt in search [read: docs.n8n.io/workflows/components/nodes/]; an AI agent has its model and tools hung below it [read: docs.n8n.io/integrations/builtin/cluster-nodes/]; waiting for a person is a node type of its own (Wait, form, human review) [read: docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.wait/] | A node's own view; Settings tab [read: nodes page] | Running nodes animated [read: canvas beta] | Small boxes; a kind by shape and word; a waiting step marked as waiting, not as running; a sub-flow is a step that opens to its own steps ("Execute workflow", [read: docs.n8n.io/flow-logic/subworkflows/]) |
+| monday.com | Blocks of triggers, conditions and actions built on a canvas [read: developer.monday.com/apps/docs/workflow-builder]; top to bottom [not verified] | Blocks, AI blocks among them [read: same] | A panel on the right [search summary only: their help pages refused to load] | not verified | Settings beside the flow, not over it |
+| Zapier | Steps "like a flow diagram", zoom and fit to view, paths that fold [read: help.zapier.com/hc/en-us/articles/16722578092429]; a vertical numbered list [not verified] | One card shape; the app's icon [not verified] | Right sidebar with Setup, Configure, Test [read: same]; required fields with an asterisk [search summary only] | A runs panel, not on the steps [read: same] | Numbered steps; long flows fold; required said in words, not by colour |
+
+What we keep from them: small boxes with a short name; the kind told by an outline and a word; colour only for a
+run's state, always with a word; a called flow as one step that opens in place; a step's settings in a side panel (as
+today on the flow page). What we don't: a free canvas, which needs pan and zoom and fails a phone; our flows are
+mostly a straight line with loops back, which wrapping rows show at any width without them. A project's setup is not a
+step's settings: it goes in place on the project's row (Attaching and detaching, above).
 
 ### Code Examples
 
@@ -625,7 +664,8 @@ def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node
               words: Mapping[str, str], label: str = "Steps",
               stage_of: Callable[[flowgraph.Node], str] | None = None) -> str:
     """A flow drawn left to right from start to done, wrapping onto the next line like text at any width; each stage
-    is a named group, each step a small box whose outline says its kind."""
+    starts a new line under its name, each step a small box whose outline says its kind. The target of a loop back is
+    in the visible words ("back to 2"), its name in the tooltip only as extra."""
     known = flowgraph.numbers(level)
 
     def exits(node: flowgraph.Node) -> str:
@@ -635,9 +675,11 @@ def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node
             if target == "end":
                 out += f'<span class="fc-exit">✕ {said}: ends</span>'
             elif target in known and known[target][0] <= node.number:
-                out += f'<span class="fc-exit" title="Back to {e(known[target][1])}">↩ {said}: {known[target][0]}</span>'
+                out += (f'<span class="fc-exit" title="{e(known[target][1])}">↩ {said}: back to '
+                        f'{known[target][0]}</span>')
             elif target in known:
-                out += f'<span class="fc-exit" title="On to {e(known[target][1])}">↷ {said}: {known[target][0]}</span>'
+                out += (f'<span class="fc-exit" title="{e(known[target][1])}">↷ {said}: on to '
+                        f'{known[target][0]}</span>')
         return out
 
     def step(node: flowgraph.Node) -> str:
@@ -653,29 +695,33 @@ def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node
         box = f'<a {attrs} href="{e(face.href)}">{inside}</a>' if face.href else f'<div {attrs}>{inside}</div>'
         return box + state + exits(node) + notes
 
-    def item(node: flowgraph.Node, head: str = "") -> str:
-        """One place on the line. `head`: the stage's heading, on the first step of a stage."""
-        css = "fc-step fc-starts" if head else "fc-step"
+    def item(node: flowgraph.Node) -> str:
+        """One place on the line."""
         if node.kind == "parallel":
             branches = "".join(f'<li>{step(n)}</li>' for n in node.inside)
-            return f'<li class="{css}">{head}<ul class="fc-par" aria-label="{e(node.title)}">{branches}</ul></li>'
+            return f'<li class="fc-step"><ul class="fc-par" aria-label="{e(node.title)}">{branches}</ul></li>'
         if node.kind != "flow":
-            return f'<li class="{css}">{head}{step(node)}</li>'
+            return f'<li class="fc-step">{step(node)}</li>'
         count = len(node.inside)
         is_open = " open" if face_of(node).open else ""
-        return (f'<li class="{css} fc-calls">{head}{step(node)}<details class="fc-call"{is_open}>'
+        return (f'<li class="fc-step fc-calls">{step(node)}<details class="fc-call"{is_open}>'
                 f'<summary>{count} step{"" if count == 1 else "s"}</summary>{row(node.inside, node.title)}</details></li>')
 
-    def stage(node: flowgraph.Node) -> str:
-        head = (stage_of(node) if stage_of else "") or f'<h3 class="fc-stage">{e(node.title)}</h3>'
-        return item(node.inside[0], head) + "".join(item(n) for n in node.inside[1:])
+    def head(node: flowgraph.Node) -> str:
+        """A stage's name on a line of its own, before its first step: every stage starts a new line, so a line that
+        wraps inside a long stage is still under its name. No arrow leads into it."""
+        said = (stage_of(node) if stage_of else "") or f'<h3 class="fc-stage">{e(node.title)}</h3>'
+        return f'<li class="fc-head">{said}</li>'
 
     def row(items: Sequence[flowgraph.Node], name: str, ends: bool = False) -> str:
-        staged = " staged" if any(n.kind == "stage" for n in items) else ""
         start = '<li class="fc-end">Start</li>' if ends else ""
+        body = ""
+        for n, node in enumerate(items):  # Start sits on the first line, after the first stage's name
+            lead = start if n == 0 else ""
+            body += (head(node) + lead + "".join(item(x) for x in node.inside) if node.kind == "stage"
+                     else lead + item(node))
         done = '<li class="fc-end">Done</li>' if ends else ""
-        body = "".join(stage(n) if n.kind == "stage" else item(n) for n in items)
-        return f'<ol class="fc{staged}" aria-label="{e(name)}">{start}{body}{done}</ol>'
+        return f'<ol class="fc" aria-label="{e(name)}">{body}{done}</ol>'
 
     return f'<div class="flowchart">{row(level, label, ends=True)}</div>'
 
@@ -725,16 +771,16 @@ ul.flow-key>li{display:inline-flex;align-items:center;gap:var(--space-xs)}
 ol.fc{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;align-items:flex-start;row-gap:var(--space-m)}
 ol.fc>li{--at:29px;position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;
 padding-left:24px;min-width:0}
-ol.fc>li:first-child{padding-left:0}
-ol.fc.staged>li{--at:53px;padding-top:24px}
-ol.fc>li+li::before{content:"";position:absolute;left:4px;top:var(--at);width:14px;border-top:1px solid var(--line)}
-ol.fc>li+li::after{content:"";position:absolute;left:15px;top:calc(var(--at) - 3px);border:3.5px solid transparent;
-border-right:0;border-left:6px solid var(--line)}
-.fc-stage{position:absolute;top:0;left:24px;font-size:var(--size-label);font-weight:600;text-transform:uppercase;
-letter-spacing:.05em;white-space:nowrap;color:var(--muted);margin:0;display:flex;align-items:center;gap:var(--space-s)}
-ol.fc>li:first-child>.fc-stage{left:0}
+ol.fc>li:first-child,ol.fc>li.fc-head,ol.fc>li.fc-head+li.fc-end{padding-left:0}
+ol.fc>li+li:not(.fc-head):not(.fc-head+.fc-end)::before{content:"";position:absolute;left:4px;top:var(--at);width:14px;
+border-top:1px solid var(--line)}
+ol.fc>li+li:not(.fc-head):not(.fc-head+.fc-end)::after{content:"";position:absolute;left:15px;top:calc(var(--at) - 3px);
+border:3.5px solid transparent;border-right:0;border-left:6px solid var(--line)}
+ol.fc>li.fc-head{flex-basis:100%;margin:0 0 calc(var(--space-s) - var(--space-m))}
+ol.fc>li.fc-head:not(:first-child){margin-top:var(--space-s)}
+.fc-stage{font-size:var(--size-label);font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);
+margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s)}
 ol.fc>li.fc-end{min-height:58px;justify-content:center;font-size:var(--size-label);color:var(--muted)}
-ol.fc.staged>li.fc-end{min-height:82px}
 .fc-node{display:flex;width:148px;min-height:58px;color:var(--fg);text-decoration:none;--edge:var(--line);
 --fill:var(--card)}
 .fc-face{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;padding:6px 14px;
@@ -767,7 +813,7 @@ font-size:var(--size-note);color:var(--ink)}
 ol.fc>li:has(>details.fc-call[open]){flex-basis:100%}
 details.fc-call[open]>ol.fc{border:1px dashed var(--line);border-radius:var(--radius);padding:var(--space-s) var(--space-m)}
 @media (max-width:600px){ol.fc>li.fc-step{flex:0 0 50%}ol.fc>li.fc-calls:has(>details[open]){flex-basis:100%}
-ol.fc>li.fc-end{flex-basis:100%;min-height:0;padding-top:0}.fc-node,ul.fc-par{width:100%}.fc-exit,.fc-state{max-width:100%}}
+ol.fc>li.fc-end{flex-basis:100%;min-height:0}.fc-node,ul.fc-par{width:100%}.fc-exit,.fc-state{max-width:100%}}
 """
 CSS += FLOW_CSS
 ```
@@ -799,13 +845,16 @@ On the pages:
   inside it, `flowgraph.call_state` (the one rule): "Waiting for you" or "Running" when one inside is, "Failed" when
   one failed, "Done" when all ran, else no mark; its `open` is set when that state is in `flowgraph.LIVE`, so live
   state is never folded away. `href`
-  is empty. When a step id in the run's log is missing from today's plan (the flow has changed since), one note above
-  the picture says "The flow has changed since this run: the picture is today's; the table lists every step it ran",
-  and the table keeps every run row.
+  is empty. The picture is the run's own plan, `ops.run_plan(settings, run)`: `flow.plan` of the project at the
+  commit the run pinned (`flow_acts.merged(ref, run.id)`, as ops already reads a run's flow), so it never disagrees with the steps the run
+  took, and needs no note when the flow has changed since.
 - The run page has no key: every node carries its kind's word.
-- **Add a step** (`ops.step_choices`): one more group, "Flows", one `Choice(f"flow:{id}", name, "flow", description)`
+- **Add a step** (`ops.step_choices`): blocks of kind `flow` (factory:flow) are left out of the block groups, so a
+  bare call step with no `flow` is never offered and `group` never meets a kind it has no group for; one more group,
+  "Flows", one `Choice(f"flow:{id}", name, "flow", description)`
   per flow the project could call (its own and the library's) that `callflow.expand` accepts as a call here; the draft
-  `insert` turns `flow:<id>` into `{"id": _new_id(view, ref), "block": "factory:flow", "flow": id}`.
+  `insert` turns `flow:<id>` into `{"id": _new_id(view, ref), "block": "factory:flow", "flow": id}`. Every other walker
+  over `project.blocks` that branches on `kind` is checked for the new kind in the same change.
 - `FlowView` gains `calls: dict[str, str]` (called flow id → its name); `title_of` is
   `view.calls.get(id, id)`. `flow_view` takes `stages` from `sdlc.stages(sdlc.process_steps(project, process,
   project.processes[process])["steps"])`, and the editor's `_edit_ops` groups from the raw process (a call is one step).
@@ -814,14 +863,15 @@ On the pages:
 # plugins/factory/sfactory/ui/html.py  (new, after `reveal`; `Mapping` joins the collections.abc import)
 @dataclass(frozen=True)
 class Pick:
-    """One member of a `picker`'s list: whether it has the thing, and, when it has something to set, its panel."""
+    """One member of a `picker`'s list: whether it has the thing, how, and what it still needs set."""
     key: str
     label: str
     on: bool = False
-    locked: str = ""  # why it can't change, in words; it keeps its state
-    note: str = ""  # HTML, under the label
-    settings: str = ""  # the id of its settings `panel`; "" when there is nothing to set
-    unset: str = ""  # a few words beside the gear when something must still be set
+    locked: str = ""  # why it can't be ticked or unticked, in words; it keeps its state
+    note: str = ""  # HTML, under the label: how it has the thing ("changed here", "schedule paused")
+    links: str = ""  # HTML, at the row's end: its own links ("Open steps", "Drop changes…")
+    unset: str = ""  # a few words when something must still be set ("Needs setup")
+    setup: str = ""  # HTML: the fields of what it needs, under the row while its box is ticked
 
 
 def picks_unset_word(n: int) -> str:
@@ -830,77 +880,87 @@ def picks_unset_word(n: int) -> str:
 
 def picker(title: str, picks: Sequence[Pick], action: str, fields: Mapping[str, str],
            submit: str = "Review changes…", search_from: int = 8) -> str:
-    """Giving one thing to some of a list, the one way: a dropdown of every member, ticked when it has it, one button
-    to review the changes (a GET to `action` with `fields`, `pick.<key>` and `was.<key>`), and a gear beside a member
-    that has settings, opening its `panel`. No script: the gear stands outside the label, so it never ticks."""
+    """Giving one thing to some of a list, the one way: every member in one list always in view, ticked when it has
+    it, how it has it and what it still needs on its own row, the fields of what it needs under the row while it is
+    ticked, and one button to review every change at once (a GET to `action` with `fields`, `pick.<key>`, `was.<key>`
+    and the setup fields). `action` "" is the read-only list (no form token): the same rows with no box and no
+    fields. No script: a row's fields show while its box is ticked (CSS `:has`)."""
     rows = ""
     for p in picks:
         checked = (" checked" if p.on else "") + (" disabled" if p.locked else "")
-        was = f'<input type="hidden" name="was.{e(p.key)}" value="yes">' if p.on and not p.locked else ""
+        box = (f'<input type="checkbox" name="pick.{e(p.key)}" value="yes"{checked}>' if action
+               else f'<span class="pick-has">{"✓" if p.on else "–"}</span>')
+        was = f'<input type="hidden" name="was.{e(p.key)}" value="yes">' if action and p.on and not p.locked else ""
         under = " · ".join(part for part in (e(p.locked), p.note) if part)
         small = f'<span class="note">{under}</span>' if under else ""
-        gear = ""
-        if p.settings:
-            gear = (mark("degraded", p.unset) if p.unset else "") + (
-                f'<a class="gear" href="#{e(p.settings)}" aria-label="Settings for {e(p.label)}" '
-                f'title="Settings">\u2699\ufe0e</a>')
-        rows += (f'<li><label><input type="checkbox" name="pick.{e(p.key)}" value="yes"{checked}>'
-                 f'<span class="pick-name">{e(p.label)}{small}</span></label>{was}{gear}</li>')
-    search = (f'<input type="search" class="filter" data-filter="ul.picks li" placeholder="Search" '
+        state = mark("degraded", p.unset) if p.unset else ""
+        side = f'<span class="pick-side">{state}{p.links}</span>' if state or p.links else ""
+        setup = f'<div class="pick-setup">{p.setup}</div>' if p.setup and action else ""
+        rows += (f'<li><div class="pick-row"><label>{box}<span class="pick-name">{e(p.label)}{small}</span></label>'
+                 f'{was}{side}</div>{setup}</li>')
+    search = (f'<input type="search" class="filter" data-filter="ul.picks>li" placeholder="Search" '
               f'aria-label="Search {e(title)}" hidden>' if len(picks) >= search_from else "")
-    hidden_ = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in fields.items())
-    button = (f'<button type="submit">{e(submit)}</button>' if any(not p.locked for p in picks) else "")
-    unset = sum(bool(p.unset) for p in picks)  # said on the folded summary too, so nothing waits out of sight
+    unset = sum(bool(p.unset) for p in picks)
     more = f" · {unset} {picks_unset_word(unset)}" if unset else ""
-    return (f'<details class="picker"><summary><span>{e(title)}: {sum(p.on for p in picks)} of {len(picks)}'
-            f'{e(more)}</span></summary><form method="get" action="{e(action)}">{hidden_}{search}<ul class="picks">{rows}</ul>'
-            f'{button}</form></details>')
+    count = f'<p class="pick-count">{e(title)}: {sum(p.on for p in picks)} of {len(picks)}{e(more)}</p>'
+    if not action:
+        return f'<div class="picker">{count}<ul class="picks">{rows}</ul></div>'
+    hidden_ = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in fields.items())
+    button = (f'<button type="submit">{e(submit)}</button>' if any(not p.locked or p.setup for p in picks) else "")
+    return (f'<form class="picker" method="get" action="{e(action)}">{hidden_}{count}{search}'
+            f'<ul class="picks">{rows}</ul>{button}</form>')
 ```
 
 ```python
 # plugins/factory/sfactory/ui/html.py  (in CSS, before the reduced-motion media rule)
-details.picker{max-width:520px;margin:0 0 var(--space-m)}
-details.picker>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;
-gap:var(--space-s);min-height:var(--tap);padding:0 14px;border:1px solid var(--border);border-radius:var(--radius);
-font-weight:600}
-details.picker>summary::-webkit-details-marker{display:none}
-details.picker>summary::after{content:"▾";color:var(--muted)}
-details.picker[open]>summary::after{content:"▴"}
-ul.picks{list-style:none;margin:var(--space-xs) 0 var(--space-s);padding:0;border:1px solid var(--border);
-border-radius:var(--radius);max-height:60vh;overflow:auto}
-ul.picks li{display:flex;align-items:center;gap:var(--space-s);padding:0 var(--space-s)}
-ul.picks li+li{border-top:1px solid var(--border)}
-ul.picks li[hidden]{display:none}
-ul.picks label{flex:1;min-width:0;display:flex;align-items:center;gap:var(--space-s);min-height:var(--tap);
+.picker{max-width:720px;margin:0 0 var(--space-m)}
+.pick-count{font-weight:600;margin:0 0 var(--space-xs)}
+ul.picks{list-style:none;margin:0 0 var(--space-s);padding:0;border:1px solid var(--border);border-radius:var(--radius);
+background:var(--card)}
+ul.picks>li+li{border-top:1px solid var(--border)}
+ul.picks>li[hidden]{display:none}
+.pick-row{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-s);padding:0 var(--space-s)}
+.pick-row label{flex:1 1 240px;min-width:0;display:flex;align-items:center;gap:var(--space-s);min-height:var(--tap);
 overflow-wrap:anywhere}
 .pick-name .note{display:block}
-a.gear{display:inline-flex;align-items:center;justify-content:center;min-width:var(--tap);min-height:var(--tap);
-font-size:var(--size-finding);text-decoration:none}
-.drawer.narrow .drawer-panel{width:min(420px,100vw)}
-section.setting{padding:var(--space-m) 0;border-bottom:1px solid var(--border)}
-section.setting h3{margin:0 0 var(--space-xs)}
+.pick-has{width:16px;text-align:center;color:var(--muted)}
+.pick-side{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);font-size:var(--size-note);
+min-height:var(--tap)}
+.pick-setup{padding:0 var(--space-s) var(--space-s) calc(var(--space-s) + 24px)}
+ul.picks>li:has(.pick-row input[type=checkbox]:not(:checked))>.pick-setup{display:none}
+.pick-setup .setting+.setting{margin-top:var(--space-s);padding-top:var(--space-s);border-top:1px solid var(--border)}
+.pick-setup h3{margin:0 0 var(--space-xs);font-size:var(--size-note)}
 ```
 
 In `ui.JS`, the Esc handler's `document.querySelector(`a.block[href="#${id}"]`)` becomes
-`document.querySelector(`a[href="#${id}"]`)`, so focus returns to the gear (or node) that opened the panel.
+`document.querySelector(`a[href="#${id}"]`)`, so focus returns to the step box (`a.fc-node`) that opened its panel.
 
 ```python
 # tests/test_design_system.py  (add to DesignSystemTest)
     def test_giving_a_thing_to_some_of_a_list_is_the_picker(self):
+        def own_picker(text: str) -> list[str]:
+            return re.findall(r'class="(?:picker|picks|pick-\w+)\b|\u2699', text)
+
+        self.assertTrue(own_picker('<ul class="picks"><li>a</li></ul>'))  # the scan is seen failing
+        self.assertTrue(own_picker('<a href="#x">\u2699</a>'))
         for path in PAGES:
-            made = re.findall(r'class="(?:picker|picks|gear)\b|\u2699', path.read_text())
-            self.assertEqual(made, [], f"{path.name}: use ui.picker and ui.Pick")
-        out = ui.picker("Projects", [ui.Pick("o/a", "A <1>", on=True, settings="config-a", unset="needs setup"),
-                                     ui.Pick("o/b", "B"), ui.Pick("o/c", "C", on=True, locked="every project has it")],
+            self.assertEqual(own_picker(path.read_text()), [], f"{path.name}: use ui.picker and ui.Pick")
+        out = ui.picker("Projects", [ui.Pick("o/a", "A <1>", on=True, unset="Needs setup", setup="<p>fields</p>"),
+                                     ui.Pick("o/b", "B", links='<a href="/x">Open steps</a>'),
+                                     ui.Pick("o/c", "C", on=True, locked="every project has it")],
                         "/confirm", {"action": "flow-projects"})
-        self.assertIn("Projects: 2 of 3 · 1 needs setup", out)  # said while the dropdown is folded
-        self.assertEqual(out.count('class="gear"'), 1)  # only where there is something to set
-        self.assertIn('<a class="gear" href="#config-a" aria-label="Settings for A &lt;1&gt;"', out)
-        self.assertIn("needs setup", out)  # said in words, not by the icon or a colour
+        self.assertIn("Projects: 2 of 3 · 1 needs setup", out)
+        self.assertNotIn("<details", out)  # always in view: nothing to unfold to find a project
+        self.assertEqual(out.count('class="pick-setup"'), 1)  # fields only where there is something to set
+        self.assertIn("Needs setup", out)  # said in words, not by an icon or a colour
         self.assertIn('name="was.o/a"', out)
         self.assertNotIn('name="was.o/c"', out)  # a locked row asks for nothing
-        self.assertNotRegex(out, r'<label>(?:(?!</label>).)*class="gear"')  # the gear never ticks the row
+        self.assertNotRegex(out, r'<label>(?:(?!</label>).)*Open steps')  # a link never ticks the row
+        self.assertNotIn("\u2699", out)  # no gear
         self.assertNotIn("style=", out)
+        shown = ui.picker("Projects", [ui.Pick("o/a", "A", on=True, setup="<p>fields</p>")], "", {})
+        self.assertNotIn("<input", shown)  # read only without a form token
+        self.assertNotIn("pick-setup", shown)
 ```
 
 ```markdown
@@ -908,13 +968,12 @@ In `ui.JS`, the Esc handler's `document.querySelector(`a.block[href="#${id}"]`)`
      `flowchart`, `flowline`, `flow_cards`, `flow_key` and `NodeFace` join the `ui/html.py` row of "The parts") -->
 ## Giving a thing to some of a list
 
-Attaching a thing to members of a list, or detaching it (a flow and the projects), is one control: `ui.picker`, a
-dropdown of every member, ticked when it has the thing, with one button to review the changes. A member with something
-to set has a gear beside it, and says "needs setup" in words while something is unset; the folded dropdown's summary
-counts those members, so none waits out of sight. The gear opens that member's
-settings in a side panel (`ui.panel`) over the same page; it never leaves the page or ticks the row. No page has
-per-row Attach or Detach buttons, a second select for the same job, or its own dropdown. Changes and saved settings
-pass the confirm step like any other change. `tests/test_design_system.py` holds it.
+Attaching a thing to members of a list, or detaching it (a flow and the projects), is one control: `ui.picker`, one
+list of every member, always in view, ticked when it has the thing, with one button to review every change. Each row
+says how the member has it and "Needs setup" in words while something is unset; what it needs is filled in place,
+under its row while it is ticked, and goes with the same review, so attaching and setting up are one step, not a
+trip to a panel and back. No page has per-row Attach or Detach buttons, a second select for the same job, a gear, or
+its own list. Changes pass the confirm step like any other change. `tests/test_design_system.py` holds it.
 
 ## Drawing a flow
 
@@ -983,7 +1042,7 @@ the changes are flowsteps.py's. Standard library only."""
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -997,7 +1056,7 @@ PREFIX = "factory/flows/"  # the one format of a change's branch: factory/flows/
 VERBS = {"flow.attach": "attach", "flow.detach": "detach", "flow.configure": "configure"}
 
 
-SETTINGS = config_mod.WRITABLE_FACTS  # what a panel can write is config's to say, beside FACT_SOURCES
+SETTINGS = config_mod.WRITABLE_FACTS  # what a form can write is config's to say, beside FACT_SOURCES
 Setting = config_mod.WritableFact
 
 
@@ -1044,11 +1103,36 @@ def needs(project: sdlc.Project, flow_id: str, data: Mapping[str, Any], toml: st
     return tuple(out)
 
 
-def wanted_changes(has: frozenset[str], picked: frozenset[str], was: frozenset[str]) -> tuple[tuple[str, str], ...]:
-    """(project, verb) for a picker's answer: detach what was ticked when the page was read, isn't now and is still
-    there; attach what is ticked now, wasn't and isn't there. Nothing else moves, so a stale page undoes nothing."""
-    return (*((p, "detach") for p in sorted((was - picked) & has)),
-            *((p, "attach") for p in sorted(picked - was - has)))
+@dataclass(frozen=True)
+class Change:
+    """One run of a picker's answer: one project, one verb, one PR."""
+    project: str
+    verb: str  # attach, detach or configure
+    setting: str = ""  # attach: the setting set in the same PR ("" none); configure: the one it sets
+    value: str = ""
+
+
+def wanted_changes(has: frozenset[str], picked: frozenset[str], was: frozenset[str],
+                   said: Mapping[tuple[str, str], str], now: Mapping[tuple[str, str], str]) -> tuple[Change, ...]:
+    """The runs a picker's answer asks for: detach what was ticked when the page was read, isn't now and is still
+    there; attach what is ticked now, wasn't and isn't there, with the first setting typed for it in the same PR; and
+    one configure per other setting whose text (`said`, by (project, setting)) differs from what the project has
+    (`now`), for a project that has the flow after the change. A blank field and the fields of a project that ends
+    without the flow move nothing, so a stale page undoes nothing."""
+    detach = sorted((was - picked) & has)
+    attach = sorted(picked - was - has)
+    keeps = (has - set(detach)) | set(attach)
+    typed: dict[str, list[tuple[str, str]]] = {}
+    for (project, name), value in sorted(said.items()):
+        if project in keeps and value.strip() and value.strip() != now.get((project, name), "").strip():
+            typed.setdefault(project, []).append((name, value))
+    out = [Change(p, "detach") for p in detach]
+    for p in attach:
+        first = typed.get(p, [("", "")])[0]
+        out.append(Change(p, "attach", *first))
+        typed[p] = typed.get(p, [])[1:]
+    out += [Change(p, "configure", name, value) for p, found in sorted(typed.items()) for name, value in found]
+    return tuple(out)
 
 
 def branch(verb: str, flow_id: str, run_id: str) -> str:
@@ -1063,6 +1147,21 @@ def pending(name: str) -> tuple[str, str] | None:
     if len(parts) != 3 or parts[0] not in VERBS.values() or not sdlc.ID.fullmatch(parts[1]):
         return None
     return parts[0], parts[1]
+
+
+def open_change(heads: Iterable[tuple[str, int]], flow_id: str) -> tuple[str, str, int] | None:
+    """(verb, branch, PR number) of an attach or detach of the flow still open in the project, from its open PRs'
+    (head branch, number); None when there is none. The one rule that a project with such a PR can't change again:
+    `plan_flow_projects` refuses on it, `apply_step` answers with it, the page only reads `Use.kept`."""
+    for head, number in sorted(heads):
+        seen = pending(head)
+        if seen is not None and seen[1] == flow_id and seen[0] != "configure":
+            return seen[0], head, number
+    return None
+
+
+def open_words(found: tuple[str, str, int]) -> str:
+    return f"PR #{found[2]} to {found[0]} it is still open"
 
 
 @dataclass(frozen=True)
@@ -1103,14 +1202,14 @@ class Entry:
     needs: tuple[tuple[str, tuple[Need, ...]], ...] = ()  # (project, what it needs there), where it needs anything
 
 
-def library() -> dict[str, dict[str, Any]]:
-    """Every shipped flow, whole, by id."""
-    out = {}
-    for flow_id in sorted(sdlc.starters()):
-        data = sdlc.shipped(flow_id)
-        if data is not None:
-            out[flow_id] = data
-    return out
+@dataclass(frozen=True)
+class Library:
+    """The factory's library as one read gives it: loaded once per read by `flowsteps.library()` (ops.flows_view, a
+    choice list, a step) and passed in, so the catalogue costs one parse of the library, not one per project and flow."""
+    flows: Mapping[str, Mapping[str, Any]]  # every shipped flow, whole, by id
+    everywhere: frozenset[str]  # the action flows
+    catalog: sdlc.Catalog
+    blocks: Mapping[str, sdlc.Block]
 
 
 def shape(data: Mapping[str, Any], blocks: Mapping[str, sdlc.Block],
@@ -1228,9 +1327,9 @@ def unmet(project: sdlc.Project, flow_id: str, data: Mapping[str, Any]) -> str:
 
 
 def read(project: sdlc.Project, bound: bindings_mod.Bindings | str,
-         raws: Mapping[str, Mapping[str, Any] | None], toml: str) -> ProjectFlows:
+         raws: Mapping[str, Mapping[str, Any] | None], toml: str, lib: Library) -> ProjectFlows:
     """A project's flows for the catalogue, from what flowsteps.project_flows read: the loaded project, its bindings
-    (or why they can't be read), each flow file and .factory.toml as written. Pure."""
+    (or why they can't be read), each flow file and .factory.toml as written, and the library read once. Pure."""
     unread = bound if isinstance(bound, str) else ""
     table = bound if not isinstance(bound, str) else bindings_mod.Bindings()
     return ProjectFlows(
@@ -1238,10 +1337,10 @@ def read(project: sdlc.Project, bound: bindings_mod.Bindings | str,
         origins={pid: origin(project, pid, raws.get(pid)) for pid in project.processes},
         bases={pid: base for pid, base in project.patched.items() if pid not in project.factory_flows},
         kept={pid: unread or detach_problem(project, table, pid) for pid in project.processes},
-        unmet={fid: why for fid, data in library().items()
+        unmet={fid: why for fid, data in lib.flows.items()
                if not attach_problem(project, fid) and (why := unmet(project, fid, data))},
         shapes={pid: shape(data, project.blocks, project.catalog) for pid, data in project.processes.items()},
-        needs={fid: found for fid, data in {**library(), **project.processes}.items()
+        needs={fid: found for fid, data in {**lib.flows, **project.processes}.items()
                if (found := needs(project, fid, data, toml))})
 
 
@@ -1260,12 +1359,10 @@ def _entry(flow_id: str, home: str, data: Mapping[str, Any], uses: list[Use], kn
                  uses=tuple(uses), calls=calls, **more)
 
 
-def catalogue(projects: Mapping[str, ProjectFlows], known: frozenset[str]) -> tuple[Entry, ...]:
+def catalogue(projects: Mapping[str, ProjectFlows], known: frozenset[str], lib: Library) -> tuple[Entry, ...]:
     """Every flow once: each library flow with the projects that have it (attached or not), then each project's own.
     A flow is `(home, id)`: two projects' own flows may share an id and are two entries with their own callers."""
-    shipped, everywhere = library(), sdlc.action_flows()
-    catalog = sdlc.load_catalog()
-    blocks = sdlc.factory_blocks(catalog)
+    shipped, everywhere, catalog, blocks = lib.flows, lib.everywhere, lib.catalog, lib.blocks
     out = [_entry(fid, "", data,
                   [Use(p, f.origins[fid], f.kept.get(fid, ""), detach_words(f.origins[fid], fid in everywhere))
                    for p, f in sorted(projects.items()) if fid in f.origins],
@@ -1306,14 +1403,24 @@ from pathlib import Path
 
 from . import bindings as bindings_mod
 from . import config as config_mod
-from . import engine, flow, flowlib, identity, runlog, sdlc, tomledit
+from . import delivery, engine, flow, flowlib, identity, runlog, sdlc, tomledit
 from .ci import write as ci_write
 from .ci.settings import CiSettingsError
 from .flowlib import attach_problem, detach_problem
 
+RepoChange = Callable[[Path], tuple[list[str], str, str]]  # a repo change: (paths it may touch, title, body)
 
-def project_flows(project: sdlc.Project) -> flowlib.ProjectFlows:
-    """The reads flowlib.read needs (bindings, each flow file as written), then its pure answer."""
+
+def library() -> flowlib.Library:
+    """The factory's library, read once (through sdlc's readers) for one read of the catalogue, a list or a step."""
+    catalog = sdlc.load_catalog()
+    flows = {fid: data for fid in sorted(sdlc.starters()) if (data := sdlc.shipped(fid)) is not None}
+    return flowlib.Library(flows, frozenset(sdlc.action_flows()), catalog, sdlc.factory_blocks(catalog))
+
+
+def project_flows(project: sdlc.Project, lib: flowlib.Library | None = None) -> flowlib.ProjectFlows:
+    """The reads flowlib.read needs (bindings, each flow file as written), then its pure answer; `lib` is the library
+    the caller already read (read here when not given)."""
     try:
         bound: bindings_mod.Bindings | str = bindings_mod.load(project.cfg)
     except bindings_mod.BindingsError as e:
@@ -1325,13 +1432,13 @@ def project_flows(project: sdlc.Project) -> flowlib.ProjectFlows:
         except (OSError, json.JSONDecodeError):
             raws[pid] = None
     path = project.cfg.root / config_mod.CONFIG_NAME
-    return flowlib.read(project, bound, raws, path.read_text() if path.is_file() else "")
+    return flowlib.read(project, bound, raws, path.read_text() if path.is_file() else "", lib or library())
 
 
 def configurable(cfg: config_mod.Config) -> tuple[tuple[str, str], ...]:
-    """(id, name) of every flow that needs a setting a panel can write (targets' `configurable_flows`)."""
+    """(id, name) of every flow that needs a setting a form can write (targets' `configurable_flows`)."""
     project = sdlc.load(cfg)
-    flows = {**flowlib.library(), **project.processes}
+    flows = {**library().flows, **project.processes}
     return tuple((fid, str(data.get("name", fid))) for fid, data in sorted(flows.items())
                  if set(flowlib.need_names(project, fid, data)) & set(flowlib.SETTINGS))
 
@@ -1371,7 +1478,7 @@ def attachable(cfg: config_mod.Config) -> tuple[tuple[str, str], ...]:
     is a <select> option on a phone): one that would still need a setting says so; the flow's page names it."""
     project = sdlc.load(cfg)
     out = []
-    for fid, data in flowlib.library().items():
+    for fid, data in library().flows.items():
         if attach_problem(project, fid):
             continue
         name = str(data.get("name", fid))
@@ -1429,6 +1536,15 @@ def detach_change(flow_id: str) -> Callable[[Path], tuple[list[str], str, str]]:
     return change
 
 
+def both(first: RepoChange, then: RepoChange) -> RepoChange:
+    """Two changes in one tree, one PR: the paths either may touch, the first's title, both bodies."""
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        paths, title, body = first(tree)
+        more, said, after = then(tree)
+        return [*paths, *more], f"{title}; {said.split(': ', 1)[-1]}", f"{body}\n\n{after}"
+    return change
+
+
 def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     """The factory:flow-apply block: the run's action (FACTORY_DATA_ACTION) on the flow FACTORY_DATA_FLOW_ID, as one
     PR. Safe to run twice: the branch is the run's, and a PR already opened for it is the answer."""
@@ -1440,17 +1556,50 @@ def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
         raise flow.FlowError(f"needs flow.attach, flow.detach or flow.configure and a flow id, not `{action}` `{flow_id}`")
     cfg = config_mod.load(engine.checkout_of(run.project, cwd), run.project)
     verb = flowlib.VERBS[action]
+    mine = flowlib.branch(verb, flow_id, run.id)
     if verb == "configure":
         setting = env.get("FACTORY_DATA_SETTING", "")
         change, what = configure_change(setting, env.get("FACTORY_DATA_VALUE", "")), f"set {setting} for {flow_id}"
     else:
         change = attach_change(flow_id) if verb == "attach" else detach_change(flow_id)
         what = f"{verb} {flow_id}"
-    made = flow.publish_once(cfg, flowlib.branch(verb, flow_id, run.id), change, gh=gh)
-    said = f"Opened the PR to {what}: it applies once merged"
+        if verb == "attach" and (setting := env.get("FACTORY_DATA_SETTING", "")):  # its setting in the same PR
+            change = both(change, configure_change(setting, env.get("FACTORY_DATA_VALUE", "")))
+            what += f" with {setting} set"
+        # another run's change of this flow still open: the same change is answered with its PR, another refused
+        try:
+            found = flowlib.open_change(delivery.open_heads(cfg.root, gh), flow_id)
+        except delivery.DeliveryError as e:
+            raise flow.FlowError(f"GitHub could not be read: {e}") from None
+        if found is not None and found[1] != mine:
+            if found[0] != verb:
+                raise flow.FlowError(flowlib.open_words(found))
+            if pr := delivery.pr_for(cfg.root, found[1], gh):
+                return _said(f"Already open: the PR to {what}", pr["url"])
+    made = flow.publish_once(cfg, mine, change, gh=gh)
+    return _said(f"Opened the PR to {what}: it applies once merged", made["url"])
+
+
+def _said(said: str, url: str) -> str:
     if result := os.environ.get("FACTORY_RESULT"):
-        Path(result).write_text(json.dumps({"summary": said, "links": [{"label": "PR", "url": made["url"]}]}))
-    return f"{said}\n{made['url']}"
+        Path(result).write_text(json.dumps({"summary": said, "links": [{"label": "PR", "url": url}]}))
+    return f"{said}\n{url}"
+```
+
+`delivery.py`: `_open_pr_for` becomes public as `pr_for` (its two callers follow), and `open_heads` joins it, so the
+factory keeps one place that asks GitHub for a branch's PR:
+
+```python
+# plugins/factory/sfactory/delivery.py
+def pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[str, Any] | None:  # was _open_pr_for
+    ...
+
+
+def open_heads(root: Path, gh: str) -> tuple[tuple[str, int], ...]:
+    """(head branch, number) of every open PR of the repo."""
+    found = json.loads(_must([gh, "pr", "list", "--state", "open", "--limit", "200",
+                              "--json", "headRefName,number"], root) or "[]")
+    return tuple((str(p["headRefName"]), int(p["number"])) for p in found)
 ```
 
 ```python
@@ -1534,13 +1683,14 @@ def _open_pr(cfg: Config, branch: str, change: Any, gh: str, force: bool = False
 
 def publish_once(cfg: Config, branch: str, change: Any, *, gh: str = "gh") -> dict[str, str]:
     """`change` as a PR on `branch`, once: a branch that already has a PR (open, merged or closed) is answered with it,
-    and what a killed try left behind (its worktree, its local branch) is cleared first."""
-    found = subprocess.run([gh, "pr", "list", "--head", branch, "--state", "all", "--json", "url,title", "--limit", "1"],
-                           cwd=cfg.root, capture_output=True, text=True)
-    if found.returncode:
-        raise FlowError(f"GitHub could not be read: {(found.stderr or found.stdout).strip()[-300:]}")
-    if rows := json.loads(found.stdout or "[]"):
-        return {"url": rows[0]["url"], "branch": branch, "title": rows[0]["title"]}
+    and what a killed try left behind (its worktree, its local branch) is cleared first. The PR is looked up by
+    `delivery.pr_for`, the one lookup of a branch's PR (`delivery` joins flow.py's imports)."""
+    try:
+        pr = delivery.pr_for(cfg.root, branch, gh, "all")
+    except delivery.DeliveryError as e:
+        raise FlowError(f"GitHub could not be read: {e}") from None
+    if pr:
+        return {"url": pr["url"], "branch": branch, "title": pr["title"]}
     held = ""
     for line in _git(["worktree", "list", "--porcelain"], cfg.root).splitlines():
         if line.startswith("worktree "):
@@ -1593,6 +1743,13 @@ CHOICES: tuple[Choice, ...] = (
     Choice("configurable_flows", None, _flow_list("configurable_flows"), target="project"),
     Choice("flow_settings", None, _flow_settings, target="project"),
 )
+```
+
+```python
+# engine/engine/actions.py  (in plan: the confirm page's department is flowlib's, by name, as /flows shows it)
+        names = {d.id: d.name for d in factory_org.load().departments}
+        ...
+            flow_department=names.get(factory_flowlib.department(chosen, process or {}, frozenset(names)), ""),
 ```
 
 ```python
@@ -1675,7 +1832,8 @@ def set_key(text: str, table: tuple[str, ...], key: str, new: str | int | bool |
 `_expected`'s `new` takes the same type as `set_key`'s.
 
 ```python
-# engine/engine/actions.py  (add after `act`; add `from engine.factory import flowlib as factory_flowlib`)
+# engine/engine/actions.py  (add after `act`; add `from engine.factory import flowlib as factory_flowlib` and
+# `delivery as factory_delivery`)
 @dataclass(frozen=True)
 class ProjectChange:
     """One project's part of a picker's answer, checked as its own action."""
@@ -1684,42 +1842,60 @@ class ProjectChange:
     flow_name: str
     means: str  # what a person loses or gains, or why it can't be done
     plan: Plan
+    setting: str = ""  # the label of the setting the run sets, "" none
 
 
 def plan_flow_projects(settings: EngineSettings, flow_id: str, home: str, picked: frozenset[str],
-                       was: frozenset[str]) -> tuple[ProjectChange, ...]:
-    """What the ticks ask for, one checked plan per changed project (nothing is started)."""
+                       was: frozenset[str], said: Mapping[tuple[str, str], str]) -> tuple[ProjectChange, ...]:
+    """What the ticks and the typed settings ask for, one checked plan per run (nothing is started)."""
     view = ops.flows_view(settings)
     entry = next((x for x in view.entries if x.id == flow_id and x.home == home), None)
     if entry is None:
         raise ops.OpError(f"no such flow {flow_id}")
     uses = {u.project: u for u in entry.uses}
-    unset = {p: ", ".join(n.label for n in found if not n.value) for p, found in entry.needs}
+    now = {(p, n.name): n.value for p, found in entry.needs for n in found}
+    labels = {n.name: n.label for _, found in entry.needs for n in found}
     out = []
-    for project, verb in factory_flowlib.wanted_changes(frozenset(uses), picked, was):
-        checked = plan(settings, project, f"flow.{verb}", given={"flow_id": flow_id})
+    for change in factory_flowlib.wanted_changes(frozenset(uses), picked, was, said, now):
+        project, verb = change.project, change.verb
+        checked = plan(settings, project, f"flow.{verb}", given=given_of(flow_id, change))
+        left = [labels.get(n, n) for (p, n), v in now.items()
+                if p == project and not v and n != change.setting]
+        try:  # a change of this flow still open there is the model's refusal, whatever face asked
+            found = factory_flowlib.open_change(factory_delivery.open_heads(view.roots[project], "gh"), flow_id)
+        except factory_delivery.DeliveryError as e:
+            found, checked = None, dataclasses.replace(checked, refused=checked.refused or f"GitHub could not be read: {e}")
+        if found is not None:
+            checked = dataclasses.replace(checked, refused=factory_flowlib.open_words(found))
         if checked.refused:
             means = f"can't: {checked.refused}"
         elif verb == "detach":
             means = f"{uses[project].remove[1]}; a PR you merge"
         else:
-            means = "a PR you merge" + (f"; then set: {unset[project]}" if unset.get(project) else "")
-        out.append(ProjectChange(project, verb, entry.name, means, checked))
+            sets = f"sets {labels.get(change.setting, change.setting)}; " if change.setting else ""
+            means = f"{sets}a PR you merge" + (f"; still to set: {', '.join(left)}" if verb == "attach" and left else "")
+        out.append(ProjectChange(project, verb, entry.name, means, checked, labels.get(change.setting, "")))
     return tuple(out)
 
 
+def given_of(flow_id: str, change: factory_flowlib.Change) -> dict[str, str]:
+    """A change's action inputs: the flow, and its setting when it sets one."""
+    return {"flow_id": flow_id, **({"setting": change.setting, "value": change.value} if change.setting else {})}
+
+
 async def act_flow_projects(client: Client, settings: EngineSettings, flow_id: str, home: str, picked: frozenset[str],
-                            was: frozenset[str], who: Who = "cli") -> tuple[Acted, ...]:
-    """One flow.attach or flow.detach run per changed project. One that can't start doesn't stop the others; the
-    refusal names each and how many started."""
-    changes = await asyncio.to_thread(plan_flow_projects, settings, flow_id, home, picked, was)
+                            was: frozenset[str], said: Mapping[tuple[str, str], str],
+                            who: Who = "cli") -> tuple[Acted, ...]:
+    """One run per change: flow.attach (with its setting), flow.detach or flow.configure. One that can't start
+    doesn't stop the others; the refusal names each and how many started."""
+    changes = await asyncio.to_thread(plan_flow_projects, settings, flow_id, home, picked, was, said)
     if not changes:
-        raise ops.OpError("nothing to change: tick or untick a project first")
+        raise ops.OpError("nothing to change: tick, untick or set something first")
     started, failed = [], []
     for change in changes:
         try:
             started.append(await act(client, settings, change.project, f"flow.{change.verb}",
-                                     given={"flow_id": flow_id}, who=who))
+                                     given=change.plan.given, who=who))
         except ops.OpError as e:
             failed.append(f"{change.verb} in {change.project}: {e}")
     if failed:
@@ -1729,24 +1905,32 @@ async def act_flow_projects(client: Client, settings: EngineSettings, flow_id: s
 
 ```python
 # engine/engine/api.py  (beside `_act`; the Action goes in ACTIONS after "act")
-def _ticks(f: dict[str, str]) -> tuple[str, str, frozenset[str], frozenset[str]]:
+def _ticks(f: dict[str, str]) -> tuple[str, str, frozenset[str], frozenset[str], dict[tuple[str, str], str]]:
     [flow_id] = _need(f, "flow_id")
 
     def ticked(prefix: str) -> frozenset[str]:
         return frozenset(k.removeprefix(prefix) for k, v in f.items() if k.startswith(prefix) and v)
 
-    return flow_id, f.get("home", ""), ticked("pick."), ticked("was.")
+    said = {tuple(k.removeprefix("set.").rsplit(".", 1)): v for k, v in f.items()  # set.<project>.<setting>
+            if k.startswith("set.") and k.count(".") >= 2}
+    return flow_id, f.get("home", ""), ticked("pick."), ticked("was."), said
 
 
 def _flow_projects_preview(ctx: Ctx, f: dict[str, str]) -> dict[str, Any]:
     changes = actions.plan_flow_projects(ctx.settings, *_ticks(f))
     if not changes:
-        raise Refused("nothing to change: tick or untick a project first", 409, "refused")
+        raise Refused("nothing to change: tick, untick or set something first", 409, "refused")
     had, hasnt = "has it", "doesn’t have it"
-    return {"changes": [{"where": factory_identity.label(c.project), "setting": "",  # one flow: the title names it
-                         "before": had if c.verb == "detach" else hasnt,
-                         "after": "no change" if c.plan.refused else (hasnt if c.verb == "detach" else had),
-                         "means": c.means} for c in changes]}
+
+    def row(c: actions.ProjectChange) -> dict[str, str]:
+        before = {"detach": had, "attach": hasnt}.get(c.verb, had)
+        after = {"detach": hasnt, "attach": had}.get(c.verb, had)
+        if c.setting:
+            after += f", with {c.setting.lower()} set" if c.verb == "attach" else f"; {c.setting.lower()} changed"
+        return {"where": factory_identity.label(c.project), "setting": "",  # one flow: the title names it
+                "before": before, "after": "no change" if c.plan.refused else after, "means": c.means}
+
+    return {"changes": [row(c) for c in changes]}
 
 
 def _flow_projects(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -1755,10 +1939,12 @@ def _flow_projects(ctx: Ctx, f: dict[str, str]) -> Any:
 
 
     Action("flow-projects", "/flows/projects",
-           "attach or detach a library flow across projects: each change opens its own PR", _flow_projects,
+           "attach or detach a library flow across projects, and set what each needs: each change opens its own PR",
+           _flow_projects,
            (Field("flow_id", "the flow"), Field("home", "the one project whose own it is", False),
             Field("pick.<project>", "a project ticked now", False),
-            Field("was.<project>", "a project ticked when the page was read", False)),
+            Field("was.<project>", "a project ticked when the page was read", False),
+            Field("set.<project>.<setting>", "a setting typed for a project (one of flow_settings)", False)),
            preview=_flow_projects_preview),
 ```
 
@@ -1790,7 +1976,9 @@ name = "Attach a flow"
 does = "takes a flow from the factory's library into the project, as a PR you merge"
 on = "project"
 flow = "flow-apply"
-inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "attachable_flows", required = true }]
+inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "attachable_flows", required = true },
+          { name = "setting", label = "Setting it needs", type = "choice", of = "flow_settings", required = false },
+          { name = "value", label = "Its value", type = "long", required = false }]
 
 [actions."flow.detach"]
 name = "Detach a flow"
@@ -1870,6 +2058,7 @@ class FlowsView:
 def flows_view(settings: EngineSettings) -> FlowsView:
     departments = tuple((d.id, d.name) for d in factory_org.load().departments)
     known = frozenset(d for d, _ in departments)
+    lib = factory_flowsteps.library()  # once per read, for every repo
     found, roots, unreadable = {}, {}, []
     for entry in settings.repos:
         repo = schedules.read_committed(Path(entry))
@@ -1879,12 +2068,12 @@ def flows_view(settings: EngineSettings) -> FlowsView:
             continue
         try:
             with factory_flow.at_ref(repo.root, repo.ref) as project:
-                found[repo.project] = factory_flowsteps.project_flows(project)
+                found[repo.project] = factory_flowsteps.project_flows(project, lib)
         except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
             unreadable.append(f"{factory_identity.label(repo.project)}: its flows can't be listed ({str(e)[:200]})")
             continue
         roots[repo.project] = str(repo.root)
-    return FlowsView(factory_flowlib.catalogue(found, known), tuple(sorted(found)), roots, departments,
+    return FlowsView(factory_flowlib.catalogue(found, known, lib), tuple(sorted(found)), roots, departments,
                      tuple(unreadable))
 ```
 
@@ -1930,8 +2119,8 @@ from __future__ import annotations
 from urllib.parse import urlencode
 
 from engine import ops
-from engine.desk.pages import (OUTCOME_WORDS, Col, anchor, confirm_button, cron_words, e, empty, facts, flow_url,
-                               hidden, layout, lede, link, mark, part, plural, project_label, table)
+from engine.desk.pages import (OUTCOME_WORDS, cron_words, e, empty, facts, flow_url, layout, lede, link, mark,
+                               part, plural, project_label)
 from engine.desk.repos import RepoGitHub
 from engine.factory import flowgraph, flowlib, ui
 from engine.settings import EngineSettings
@@ -2072,29 +2261,47 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     return layout("Flows", "/flows", settings, None, body)
 
 
-def panel_id(project: str) -> str:
-    return "config-" + anchor(project)
-
-
-def open_prs(view: ops.FlowsView, github: dict[str, RepoGitHub], flow_id: str) -> dict[str, int]:
-    """project -> the number of its open attach or detach PR for this flow."""
+def open_prs(view: ops.FlowsView, github: dict[str, RepoGitHub], flow_id: str) -> dict[str, str]:
+    """project -> why it can't change: its open attach or detach PR for this flow, by flowlib's rule (the same rule
+    `plan_flow_projects` refuses on), read from the PRs the Desk already fetched."""
     out = {}
     for project, root in view.roots.items():
         gh = github.get(root)
-        for pr in (gh.prs.value or ()) if gh else ():
-            seen = flowlib.pending(pr.branch)
-            if seen is not None and seen[1] == flow_id and seen[0] != "configure":
-                out[project] = pr.number
+        heads = tuple((pr.branch, pr.number) for pr in (gh.prs.value or ())) if gh else ()
+        if (found := flowlib.open_change(heads, flow_id)) is not None:
+            out[project] = flowlib.open_words(found)
     return out
 
 
-def configures(entry: flowlib.Entry, project: str) -> bool:
-    """Whether the project has something to set for this flow: a setting it needs, or its own changes."""
-    return bool(dict(entry.needs).get(project)) or any(
-        u.project == project and u.how in (flowlib.CHANGED, flowlib.COPY) for u in entry.uses)
+def setup_html(entry: flowlib.Entry, project: str) -> str:
+    """What the project needs for this flow, in place under its row: each setting in plain words, a missing one open
+    and said "Needs setup", a set one folded behind "Change"; one that can't be written in place says where to change
+    it. Fields only (`set.<project>.<setting>`): the picker's one form sends them with the ticks."""
+    out = ""
+    for need in dict(entry.needs).get(project, ()):
+        body = f"<h3>{e(need.label)}</h3>"
+        if need.settable:
+            name = f"set.{project}.{need.name}"
+            box = (f'<textarea name="{e(name)}" rows="3" aria-label="{e(need.label)}">{e(need.value)}</textarea>'
+                   if need.many else
+                   f'<input type="text" name="{e(name)}" value="{e(need.value)}" aria-label="{e(need.label)}">')
+            hint = "One command per line. " if need.many else ""
+            note = f"{hint}Saved to .factory.toml, {need.where}, in the PR."
+            body += (f'{box}<p class="note">{e(note)}</p>' if not need.value
+                     else f'<details class="answer"><summary>{e(need.value.splitlines()[0])}'
+                          f'{" …" if chr(10) in need.value else ""} · Change</summary>{box}<p class="note">{e(note)}'
+                          '</p></details>')
+        else:
+            body += (f'<pre class="text">{e(need.value)}</pre>' if need.value else "")
+            body += f'<p class="note">{e(f"Change it in .factory.toml, {need.where}: the desk can’t rewrite it in place.")}</p>'
+        out += f'<div class="setting">{body}</div>'
+    return out
 
 
-def project_picks(view: ops.FlowsView, entry: flowlib.Entry, github: dict[str, RepoGitHub]) -> list[ui.Pick]:
+def project_picks(view: ops.FlowsView, entry: flowlib.Entry, github: dict[str, RepoGitHub],
+                  paused: set[tuple[str, str]]) -> list[ui.Pick]:
+    """One row per readable project: ticked where it has the flow, how it has it, a paused schedule, its links, and
+    what it needs under it."""
     uses = {u.project: u for u in entry.uses}
     needs = dict(entry.needs)
     waiting = open_prs(view, github, entry.id)
@@ -2102,64 +2309,25 @@ def project_picks(view: ops.FlowsView, entry: flowlib.Entry, github: dict[str, R
     for project in view.projects:
         use = uses.get(project)
         if project in waiting:
-            locked = f"PR #{waiting[project]} is open"
+            locked = waiting[project]
         elif entry.everywhere:
             locked = "every project has it"
         elif entry.home and project != entry.home:
             locked = f"only {project_label(entry.home)}: it runs that repo’s own skills"
         else:
             locked = use.kept if use else ""
-        note = e(HOW[use.how].lower()) if use and use.how != flowlib.AS_IS else ""
-        picks.append(ui.Pick(project, project_label(project), on=use is not None, locked=locked, note=note,
-                             settings=panel_id(project) if configures(entry, project) else "",
-                             unset="needs setup" if any(not n.value for n in needs.get(project, ())) else ""))
+        how = [e(HOW[use.how].lower())] if use else []
+        how += ["schedule paused"] if (project, entry.id) in paused else []
+        links = link(flow_url(project, entry.id), "Open steps") if use else ""
+        if use and entry.everywhere and use.how in (flowlib.CHANGED, flowlib.COPY) and not waiting.get(project):
+            links += " · " + link("/confirm?" + urlencode({"action": "act", "project": project, "act": "flow.detach",
+                                                          "in.flow_id": entry.id, "back": entry_url(entry)}),
+                                  use.remove[0])
+        picks.append(ui.Pick(project, project_label(project), on=use is not None, locked=locked,
+                             note=" · ".join(how), links=links,
+                             unset="Needs setup" if any(not n.value for n in needs.get(project, ())) else "",
+                             setup=setup_html(entry, project)))
     return picks
-
-
-def setting_html(need: flowlib.Need, entry_id: str, project: str, here: str, form: str) -> str:
-    """One setting: what it is for in plain words, its value folded behind "Change", or its box open when missing."""
-    hint = "Commands, one per line" if need.many else "New value"
-    if need.settable and form:
-        fields = hidden({"action": "act", "project": project, "act": "flow.configure", "in.flow_id": entry_id,
-                         "in.setting": need.name, "back": here})
-        box = (f'<textarea name="in.value" rows="3" required>{e(need.value)}</textarea>' if need.many
-               else f'<input type="text" name="in.value" value="{e(need.value)}" required>')
-        edit = (f'<form method="get" action="/confirm" class="settings">{fields}<label class="field wide">{hint}{box}'
-                '</label><button type="submit">Save…</button></form>')
-        note = f"Saved to .factory.toml, {need.where}, by a pull request you merge."
-    else:
-        edit = ""
-        note = f"Change it in .factory.toml, {need.where}: the desk can’t rewrite it in place."
-    body = f"<h3>{e(need.label)}</h3>"
-    if not need.value:
-        body += f'<p>{mark("degraded", "Needs setup")}</p>{edit}'
-    else:
-        body += f'<pre class="text">{e(need.value)}</pre>'
-        if edit:
-            body += f'<details class="answer"><summary>Change</summary>{edit}</details>'
-    return f'<section class="setting">{body}<p class="note">{e(note)}</p></section>'
-
-
-def settings_panel(entry: flowlib.Entry, project: str, here: str, form: str) -> str:
-    """One project's settings for this flow, in a narrow panel: where it stands first, one block per setting the flow
-    needs, then its version of the steps."""
-    needs = dict(entry.needs).get(project, ())
-    missing = sum(not n.value for n in needs)
-    use = next((u for u in entry.uses if u.project == project), None)
-    has = "Has this flow" if use else "Not attached yet"
-    state = (mark("degraded", f"{has} · {plural(missing, 'setting')} needed") if missing
-             else mark("ok", f"{has} · set up" if needs else has))
-    body = f'<p class="panel-state">{state}</p>'
-    body += "".join(setting_html(n, entry.id, project, here, form) for n in needs)
-    if use:
-        body += (f'<section class="setting"><h3>Steps</h3><p>{e(HOW[use.how])}. '
-                 f'{link(flow_url(project, entry.id), "Open and edit")}</p>')
-        if form and entry.everywhere and use.how in (flowlib.CHANGED, flowlib.COPY):
-            body += confirm_button("act", {"project": project, "act": "flow.detach", "in.flow_id": entry.id,
-                                           "back": here}, use.remove[0], quiet=True)
-        body += "</section>"
-    return str(ui.panel(panel_id(project), e(f"{entry.name} · settings"), project_label(project), body,
-                        cls="narrow"))
 
 
 def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowlib.Entry, plan: ops.EntryPlan,
@@ -2168,13 +2336,6 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
     here = entry_url(entry)
     names = dict(view.departments)
     paused = {(s.project_id, s.process) for s in schedules if s.schedule.paused}
-    rows = []
-    for use in entry.uses:
-        state = f' {mark("paused")}' if (use.project, entry.id) in paused else ""
-        rows.append([link("/projects#" + anchor(use.project), project_label(use.project)), e(HOW[use.how]) + state,
-                     (f'<a href="#{panel_id(use.project)}">Settings</a> · '
-                      if form and configures(entry, use.project) else "")
-                     + link(flow_url(use.project, entry.id), "Open steps")])
     body = notices(args, open_changes(view, github, entry.id))
     body += lede(e(f"{entry.description} " if entry.description else "")
                  + e(f"Used by {len(entry.uses)} of {plural(len(view.projects), 'project')}."))
@@ -2190,14 +2351,11 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
                else f'<p class="note">{e(plan.problem)}</p>')
     body += part("The flow", ui.flow_key() + picture
                  + '<p class="note">Read only here: open it in a project to change a step.</p>')
-    picks = project_picks(view, entry, github)
-    chooser = (ui.picker("Projects", picks, "/confirm",
-                         {"action": "flow-projects", "flow_id": entry.id, "home": entry.home, "back": here})
-               if form and picks else "")
-    body += part("Projects", chooser + table([Col("Project"), Col("How"), Col("")], rows,
-                                             empty_text="No project has it yet."))
-    if chooser:
-        body += "".join(settings_panel(entry, p, here, form) for p in view.projects if configures(entry, p))
+    picks = project_picks(view, entry, github, paused)
+    body += part("Projects", ui.picker("Projects", picks, "/confirm" if form else "",
+                                       {"action": "flow-projects", "flow_id": entry.id, "flow_name": entry.name,
+                                        "home": entry.home, "back": here})
+                 if picks else '<p class="note">No project can be read.</p>')
     crumbs = f'<p class="crumbs">{link("/flows", "Flows")} › {e(entry.name)}</p>'
     return layout(entry.name, "/flows", settings, None, body, crumbs)
 ```
@@ -2311,9 +2469,9 @@ def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
 
 ## Constraints & Verification
 
-- One owner: attach and detach rules live in `flowlib` (`attach_problem`, `detach_problem`); the pages, choice lists and
-  the step call them. The library's list is `sdlc.starters()`. The branch format is `flowlib.branch` / `flowlib.pending`.
-- `flowlib` opens no project file (the factory's library only through `sdlc`'s readers); `flowsteps` does its reads and writes only inside the tree `publish_once` gives it.
+- One owner: attach and detach rules live in `flowlib` (`attach_problem`, `detach_problem`, `open_change`); the
+  service (`plan_flow_projects`), the pages, choice lists and the step call them. The library's list is `sdlc.starters()`. The branch format is `flowlib.branch` / `flowlib.pending`.
+- `flowlib` opens no project file and reads no library itself (`flowsteps.library()` reads it once per read and passes it in); `flowsteps` does its reads and writes only inside the tree `publish_once` gives it.
 - The catalogue is read in `ops.flows_view`, never in `schedules.read_committed`: reconcile neither waits on it nor
   stops for it.
 - No face writes a repo: the Desk only opens `/confirm` for `flow.attach` / `flow.detach`.
@@ -2326,11 +2484,11 @@ def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
 - A flow's steps are read through `callflow.expand` (`sdlc.process_steps`, `flow.plan`); no other code follows a call.
   `flowgraph` holds no HTML and `ui.html` no flow rule; page modules draw a flow only with `ui.flowchart`,
   `ui.flowline`, `ui.flow_cards` and `ui.flow_key`. The org is loaded once per read in `ops`, never in a page.
-- Attach and detach are offered only through `ui.picker`; per-project settings only in its side panel. A page module
-  builds no dropdown or gear of its own.
+- Attach and detach are offered only through `ui.picker`; per-project settings only in place under its rows. A page
+  module builds no list of projects, dropdown or gear of its own.
 - One setting per `flow.configure` run. `config.WRITABLE_FACTS` (read as `flowlib.SETTINGS`) is the only list of what a
-  panel can write, beside `FACT_SOURCES`; every `needs` of a shipped block is in it. `[ci]` is written only through
-  `ci/write.apply`, so the panel and the CI form share one writer and one check.
+  form can write, beside `FACT_SOURCES`; every `needs` of a shipped block is in it. `[ci]` is written only through
+  `ci/write.apply`, so the picker and the CI form share one writer and one check.
 - Errors: ticks that change nothing are refused in words; one project that can't start doesn't stop the others and
   is named; a value `.factory.toml` can't hold (two lines for one, a file that would not load, a value spread over
   several lines) fails the run with that reason and opens no PR.
@@ -2342,56 +2500,59 @@ def schedules_html(repo: ops.RepoView, settings: EngineSettings) -> str:
 
 ## Testing Approach
 
-Tiers: **unit** = `tests/` (stdlib, a temporary repo, a fake `gh` script); **engine** = `engine/tests/` (reuse
-`make_repo`, `add_sdlc`, `Isolated`, `Served`, and the local Temporal setup of `test_backlog_engine.py`). The fake `gh`
+Tiers: **unit** = pure functions on values, no files or processes; **integration** = a temporary git repo, a fake
+`gh` script, or the Desk served in-process (`make_repo`, `add_sdlc`, `Isolated`, `Served`); **e2e** = through a local
+Temporal (the setup of `test_backlog_engine.py`). The File column says where a test lives (`tests/` stdlib,
+`engine/tests/` the engine's virtualenv); the Tier column what it touches. The fake `gh`
 for attach and detach is its own: `pr list --head B` answers only the PRs created for branch B of that repo (the
 `FAKE_GH` of `test_flow_desk.py` answers every PR it ever created).
 Every test is red before its change.
 
 | # | Test | File | Tier | Description |
 |---|------|------|------|-------------|
-| 1 | Library flows declare an org department | `tests/test_flowlib.py` | unit | every `flowlib.library()` entry's `department` is an id of `org.load()` |
+| 1 | Library flows declare an org department | `tests/test_flowlib.py` | unit | every `flowsteps.library().flows` entry's `department` is an id of `org.load()` |
 | 2 | Catalogue | same | unit | two synthetic projects: an attached starter appears once with both uses; as-is, changed, copy and own are told apart; action flows list every project; an unattached starter has no uses; two projects' own flows with one id, one called by a third flow of its project, are two entries and only that one lists the caller in `called_by`; `flowlib.read` opens no project file (given raws and bindings, the same answer with the project's folder removed) |
-| 3 | Attach and detach rules | same | unit | each refusal's words, none holding a backtick: unknown, every project has it, already there, extended by another, bound in actions.toml; an override of an action flow is detachable; `detach_words` for own, changed action flow and attached library flow; `detachable` labels say what is lost; `attachable` labels a flow with an unset need "(needs a setting first)" and no more |
-| 4 | Repo changes | same | unit | `attach_change` writes exactly `{"extends": "factory:upgrade"}` and the loaded flow equals `sdlc.shipped("upgrade")`; `detach_change` removes only that file |
-| 4a | Branch format | same | unit | `pending(branch("attach", "upgrade", "r1")) == ("attach", "upgrade")`; any other branch, a wrong verb or a bad id is `None` |
-| 4b | Change errors | same | unit | `attach_change` raises with the new load or validation error a broken library flow would bring, and leaves no branch; `detach_change` refuses a flow `actions.toml` starts (bound after the preview), naming it |
-| 4c | Step errors | same | unit | `factory flows step` without `FACTORY_RUN`, with an action outside `VERBS`, or with a bad flow id exits 1, writes `{"summary": "Not done: …"}` to `FACTORY_RESULT` and makes no branch |
-| 4d | Checkout finder | same | unit | `engine.checkout_of`: a cwd that is a repo is returned; from a non-repo cwd the engine.toml repo whose identity matches; no match, or an unreadable engine.toml, raises `LookupError` naming the project |
-| 5 | Publish once | same | unit | two calls of `publish_once` on one branch: one `pr create`; a left-over local branch and worktree do not stop the next try; a branch an earlier try pushed with another commit and no PR is replaced, the one PR's branch holds only the intended file, and a third call answers that PR; the fake `gh` failing `pr list` fails it with "GitHub could not be read" before any branch or push; `flowsteps.apply_step` called twice with one fake run (`FACTORY_RUN`) and the per-branch fake `gh`: one `pr create`, the same URL from both, the branch `factory/flows/attach/upgrade/<run id>` |
-| 6 | Attach end to end | `engine/tests/test_flows_desk.py` | engine | `actions.act(..., "flow.attach", given={"flow_id": "upgrade"})` for two projects: two PR branches, each with the one file; the run is light and ok |
-| 6b | Detach end to end | same | engine | `flow.detach` for an attached library flow and for a project's own flow: one PR per run whose diff removes only that file, its body carrying that origin's `detach_words` loss |
-| 6c | Faces start runs, never write | same | engine | attach and detach posted through the Desk's `/act/act` and through the API: a run-log entry with action `flow.attach` / `flow.detach` for each, and the registered checkout's working tree and HEAD unchanged when the handler returns |
-| 6d | CLI | same | engine | `engine act --project <id> --action flow.attach --input flow_id=upgrade` (through `engine.cli` `parser` / `COMMANDS`, as `test_backlog_engine.py` does) starts a run whose data holds `flow_id=upgrade`; this is the proof of the acceptance criterion's `factory engine act …`, which hands `act` and its arguments to the installed engine's same `engine.cli` (a real engine is not started in CI) |
-| 6e | A failing step | same | engine | an attach whose library flow is already in the project by the time the step runs: the run fails and its summary reads "Not done: …" with the reason |
-| 7 | Refused preview | same | engine | `actions.plan` with a flow already there: `refused` names the choices and nothing starts; with an `actions.toml` that can't be read, `refused` carries its error (the choice list's `TargetError`) and nothing starts |
-| 8 | Flows page | same | engine | every department section, chips filter by project and department, an unreadable repo named, an open `factory/flows/attach/…` PR shown as open; from a fixture of 2 projects, the shipped action flows, one attached starter and one own flow, the lede's counts and each chip's count, each expected number written as its sum in the test from `len(sdlc.action_flows())` and `len(sdlc.starters())` and the fixture's own flows (so a new library flow does not break it), with and without a project filter; a filter matching nothing shows "No flow matches." with "Show all"; the "New flow…" form goes to `/setup` with one option per readable project, and is absent without a form token; an own flow whose `department` the org lacks shows once, under "No department", and is counted there on the card |
-| 8a | Catalogue fault stays on the page | same | engine | with `flowlib.read` made to raise for one repo: `/flows` names it as unlisted and lists the others, and `schedules.read_committed` of that repo has no `problem` |
-| 9 | Entry page | same | engine | `/flows/one` with an unknown id or home is a 404 naming "no such flow"; `entry_plan` on a repo that can't be read shows "Its steps can't be drawn: …" and the rest of the page; with an unreadable `actions.toml` every row's action cell shows the bindings error, no button; the picker lists every readable project, ticked where it has the flow, with a gear only where there is something to set and "needs setup" where a setting is unset; an own flow's other projects are disabled with why; an action flow's rows are all disabled and there is no button; with no form token there is no picker; a changed action flow's panel holds "Drop changes…"; after an attach, one notice, by the flow's name; an open attach PR reads "Attach <its name> to <project>" and an open detach PR of an own flow "Delete <its name> from <project>"; a disabled row's reason names flows by name and holds no file name or id; a starter attached to no project still shows its steps drawn (`entry_plan`) with the shapes' key; "Used by 1 of 2 projects" from the fixture, and a call node's "Show its 2 steps" |
-| 9a | What the ticks ask for | `tests/test_flowlib.py` | unit | `wanted_changes`: tick attaches, untick detaches, unchanged rows move nothing, a stale page (ticked then, detached since) re-attaches nothing |
-| 9b | Needs and setting a setting | same | unit | every `needs` of a shipped block is in `flowlib.SETTINGS`; `needs` of `upgrade` in a project with and without `verify`; a multi-line value is not settable; `configure_change` writes one line, adds a missing table and file, keeps comments, loads; refuses two lines for `ci.gate`, a blank value, an unknown name and no change |
+| 3 | Attach and detach rules | same | integration | each refusal's words, none holding a backtick: unknown, every project has it, already there, extended by another, bound in actions.toml; an override of an action flow is detachable; `detach_words` for own, changed action flow and attached library flow; `detachable` labels say what is lost; `attachable` labels a flow with an unset need "(needs a setting first)" and no more; `configurable` lists a flow that needs `verify` and leaves out one whose only need is a setting outside `WRITABLE_FACTS` |
+| 4 | Repo changes | same | integration | `attach_change` writes exactly `{"extends": "factory:upgrade"}` and the loaded flow equals `sdlc.shipped("upgrade")`; `detach_change` removes only that file |
+| 4a | Branch format | same | unit | `pending(branch("attach", "upgrade", "r1")) == ("attach", "upgrade")`; any other branch, a wrong verb or a bad id is `None`; `open_change` finds an open attach or detach of the flow among (head, number) pairs, ignores a configure branch and another flow's, and `open_words` names the PR number and verb |
+| 4e | One change open at a time | same | integration | with the per-branch fake `gh` holding an open attach PR of `upgrade` from run r1: `apply_step` of a second attach run (r2) answers r1's PR and makes no `pr create`; a detach run refuses with `open_words`'s words and makes no branch; the fake `gh` failing `pr list --state open` fails the run with "GitHub could not be read" and no branch or push |
+| 4b | Change errors | same | integration | `attach_change` raises with the new load or validation error a broken library flow would bring, and leaves no branch; `detach_change` refuses a flow `actions.toml` starts (bound after the preview), naming it |
+| 4c | Step errors | same | integration | `factory flows step` without `FACTORY_RUN`, with an action outside `VERBS`, or with a bad flow id exits 1, writes `{"summary": "Not done: …"}` to `FACTORY_RESULT` and makes no branch |
+| 4d | Checkout finder | same | integration | `engine.checkout_of`: a cwd that is a repo is returned; from a non-repo cwd the engine.toml repo whose identity matches; no match, or an unreadable engine.toml, raises `LookupError` naming the project |
+| 5 | Publish once | same | integration | two calls of `publish_once` on one branch: one `pr create`; a left-over local branch and worktree do not stop the next try; a branch an earlier try pushed with another commit and no PR is replaced, the one PR's branch holds only the intended file, and a third call answers that PR; the fake `gh` failing `pr list` fails it with "GitHub could not be read" before any branch or push; `flowsteps.apply_step` called twice with one fake run (`FACTORY_RUN`) and the per-branch fake `gh`: one `pr create`, the same URL from both, the branch `factory/flows/attach/upgrade/<run id>` |
+| 6 | Attach end to end | `engine/tests/test_flows_desk.py` | e2e | `actions.act(..., "flow.attach", given={"flow_id": "upgrade"})` for two projects: two PR branches, each with the one file; the run is light and ok |
+| 6b | Detach end to end | same | e2e | `flow.detach` for an attached library flow and for a project's own flow: one PR per run whose diff removes only that file, its body carrying that origin's `detach_words` loss |
+| 6c | Faces start runs, never write | same | e2e | attach and detach posted through the Desk's `/act/act` and through the API: a run-log entry with action `flow.attach` / `flow.detach` for each, and the registered checkout's working tree and HEAD unchanged when the handler returns |
+| 6d | CLI | same | integration | `engine act --project <id> --action flow.attach --input flow_id=upgrade` (through `engine.cli` `parser` / `COMMANDS`, as `test_backlog_engine.py` does) starts a run whose data holds `flow_id=upgrade`; this is the proof of the acceptance criterion's `factory engine act …`, which hands `act` and its arguments to the installed engine's same `engine.cli` (a real engine is not started in CI) |
+| 6e | A failing step | same | e2e | an attach whose library flow is already in the project by the time the step runs: the run fails and its summary reads "Not done: …" with the reason |
+| 7 | Refused preview | same | integration | `actions.plan` with a flow already there: `refused` names the choices and nothing starts; with an `actions.toml` that can't be read, `refused` carries its error (the choice list's `TargetError`) and nothing starts |
+| 8 | Flows page | same | integration | every department section, chips filter by project and department, an unreadable repo named, an open `factory/flows/attach/…` PR shown as open; from a fixture of 2 projects, the shipped action flows, one attached starter and one own flow, the lede's counts and each chip's count, each expected number written as its sum in the test from `len(sdlc.action_flows())` and `len(sdlc.starters())` and the fixture's own flows (so a new library flow does not break it), with and without a project filter; a filter matching nothing shows "No flow matches." with "Show all"; the "New flow…" form goes to `/setup` with one option per readable project, and is absent without a form token; an own flow whose `department` the org lacks shows once, under "No department", and is counted there on the card |
+| 8a | Catalogue fault stays on the page | same | integration | with `flowlib.read` made to raise for one repo: `/flows` names it as unlisted and lists the others, and `schedules.read_committed` of that repo has no `problem` |
+| 9 | Entry page | same | integration | `/flows/one` with an unknown id or home is a 404 naming "no such flow"; `entry_plan` on a repo that can't be read shows "Its steps can't be drawn: …" and the rest of the page; with an unreadable `actions.toml` every row's action cell shows the bindings error, no button; the picker lists every readable project once, always in view (no `<details>` around it, no second table of projects), ticked where it has the flow, each row with how it has it, "schedule paused" where it is, "Open steps" where it has it, setting fields under it only where there is something to set and "Needs setup" where a setting is unset; an own flow's other projects are disabled with why; an action flow's rows are all disabled and there is a button only when one of them has a setting to change; with no form token the same rows show with no box and no field; a changed action flow's row links "Drop changes…" to its confirm page; after an attach, one notice, by the flow's name; an open attach PR reads "Attach <its name> to <project>" and an open detach PR of an own flow "Delete <its name> from <project>"; a disabled row's reason names flows by name and holds no file name or id; a starter attached to no project still shows its steps drawn (`entry_plan`) with the shapes' key; "Used by 1 of 2 projects" from the fixture, and a call node's summary "2 steps" (the component's words); a project whose `verify` is set shows its fields folded under a `<details>` whose summary ends "Change"; one whose `verify` spans several lines in `.factory.toml` shows no field for it and a note naming `[verify] commands` in `.factory.toml` |
+| 9a | What the ticks ask for | `tests/test_flowlib.py` | unit | `wanted_changes`: tick attaches, untick detaches, unchanged rows move nothing, a stale page (ticked then, detached since) re-attaches nothing; a ticked project with one typed setting is one `Change("p", "attach", "verify", …)`, with two it is that and one `configure`; a typed setting equal to what the project has, a blank one, and one for a project being detached or left without the flow move nothing; a changed setting on a kept project is one `configure` |
+| 9b | Needs and setting a setting | same | integration | every `needs` of a shipped block is in `flowlib.SETTINGS`; `needs` of `upgrade` in a project with and without `verify`; a multi-line value is not settable; `configure_change` writes one line, adds a missing table and file, keeps comments, loads; refuses two lines for `ci.gate`, a blank value, an unknown name and no change; a repo block whose `needs` names a setting `config.fact` doesn't know is left out of `needs`, and `sdlc check` reports it |
 | 9c | TOML lists and tables | same | unit | `tomledit.set_key` writes a list on one line; `create=True` adds the table; without it the error stays as before |
-| 9d | The picker's answer | `engine/tests/test_flows_desk.py` | engine | the confirm page of one tick and one untick lists both with before, after and the loss words; confirming starts exactly two runs and opens two PRs; no change is refused; a refused project is named and the other still starts; a project with an open PR is disabled; the redirect reads "2 projects to change"; with one of the two runs failing at once, the Desk names that project and its summary, and the other run's PR is still opened |
-| 9e | Saving from the panel | same | engine | `flow.configure` posted through `/act/act` opens a PR changing only `.factory.toml`; the checkout is untouched |
-| 9f | The picker rule | `tests/test_design_system.py` | unit | `test_giving_a_thing_to_some_of_a_list_is_the_picker` |
-| 10 | Department is read, not set | `engine/tests/test_flows_desk.py` | engine | a project's own flow whose file states `department` shows it in the flow page's facts and on `/flows`; no flow page offers a department field |
-| 10d | A patch can't move the department | `tests/test_flowlib.py` | unit | `sdlc check` of a project whose patch of `upgrade` sets `department` warns once, naming the library's |
-| 10a | One department per flow | `tests/test_flowlib.py` | unit | a project whose copy of `upgrade` says another department: `flowlib.department`, the catalogue entry and `board.flows_of(...)["upgrade"].department` all give the library's (the card reads the same function: test 11) |
-| 10b | The board through a call | same | unit | a task flow whose step calls a flow holding a decision: `board.flow_info`'s stages hold the `call.`-prefixed ids in the caller's stage and `kinds["call.approve"] == "human"`, so a run waiting there lands in that stage's column, marked as waiting for you |
-| 10c | One list of writable settings | same | unit | each `config.WRITABLE_FACTS` entry's table and key are where `config.fact` says it lives; `configure_change("ci.gate", …)` gives the same text as `ci/write.apply` with `{"gate": …}`, and a gate `ci/settings.parse` refuses fails the run with its words |
-| 11 | Project card | `engine/tests/test_flows_desk.py` | engine | with 20 flows the Flows fact has no flow names, only the count and one link per department, and each link's count equals the rows `/flows` shows for it; with `ScheduleView`s built on fixed `next_run` datetimes, the paused one is named, the soonest is shown next and the other two are folded as "2 more on a schedule"; a project with no flows reads "none yet"; the rendered "next …" words are asserted with `now` injected, the order and names without it |
-| 12 | API | same | engine | `GET /api/v1/flows`: the fixture's attached starter comes back with its two projects and their `how` (as-is, changed), and an unreadable repo is listed under `unreadable` |
-| 13 | Links | `engine/tests/test_desk_links.py` | engine | unchanged, must pass: the new nav item opens its own page |
+| 9d | The picker's answer | `engine/tests/test_flows_desk.py` | e2e | the confirm page of one tick and one untick lists both with before, after and the loss words; confirming starts exactly two runs and opens two PRs; no change is refused; a refused project is named and the other still starts; a project with an open PR is disabled, and the same tick posted straight to the API is refused in `open_words`'s words with no run started; the redirect reads "2 projects to change"; with one of the two runs failing before its first activity (its flow-apply block's command missing) and `LIGHT_RUN_WAIT` injected long, the Desk names that project and its summary; the other run is awaited on its workflow handle's result with a deadline (no sleep) and its PR is opened |
+| 9e | Attach with its setting | same | e2e | ticking a project that lacks `verify` and typing its commands: the confirm page shows one row "doesn't have it → has it, with commands that prove the code works set", confirming starts one `flow.attach` run whose one PR adds the flow file and changes `.factory.toml` and nothing else; a setting changed on a project that keeps the flow starts one `flow.configure` run whose PR changes only `.factory.toml`; the checkout is untouched |
+| 9f | The picker rule | `tests/test_design_system.py` | unit | `test_giving_a_thing_to_some_of_a_list_is_the_picker`; the scan, run on a page text holding its own `class="picks"` list and on one holding a gear, reports each (so it is seen failing) |
+| 10 | Department is read, not set | `engine/tests/test_flows_desk.py` | integration | a project's own flow whose file states `department` shows it in the flow page's facts and on `/flows`; no flow page offers a department field |
+| 10d | A patch can't move the department | `tests/test_flowlib.py` | integration | `sdlc check` of a project whose patch of `upgrade` sets `department` warns once, naming the library's |
+| 10a | One department per flow | `tests/test_flowlib.py` | unit | a project whose copy of `upgrade` says another department: `flowlib.department`, the catalogue entry and `board.flows_of(...)["upgrade"].department` all give the library's (the card reads the same function: test 11), and `actions.plan(..., "upgrade" bound)`'s `flow_department` is that department's name |
+| 10b | The board through a call | same | integration | a task flow whose step calls a flow holding a decision: `board.flow_info`'s stages hold the `call.`-prefixed ids in the caller's stage and `kinds["call.approve"] == "human"`, so a run waiting there lands in that stage's column, marked as waiting for you |
+| 10c | One list of writable settings | same | integration | each `config.WRITABLE_FACTS` entry's table and key are where `config.fact` says it lives; `configure_change("ci.gate", …)` gives the same text as `ci/write.apply` with `{"gate": …}`, and a gate `ci/settings.parse` refuses fails the run with its words |
+| 11 | Project card | `engine/tests/test_flows_desk.py` | integration | with 20 flows the Flows fact has no flow names, only the count and one link per department, and each link's count equals the rows `/flows` shows for it; with `ScheduleView`s built on fixed `next_run` datetimes, the paused one is named, the soonest is shown next and the other two are folded as "2 more on a schedule"; a project with no flows reads "none yet"; the rendered "next …" words are asserted with `now` injected, the order and names without it |
+| 12 | API | same | integration | `GET /api/v1/flows`: the fixture's attached starter comes back with its two projects and their `how` (as-is, changed), and an unreadable repo is listed under `unreadable` |
+| 13 | Links | `engine/tests/test_desk_links.py` | integration | unchanged, must pass: the new nav item opens its own page |
 | 14 | Expansion | `tests/test_callflow.py` | unit | a caller of a three-step flow with a decision, an `on_fail` and a later step whose input is `{"decision": …}`: the ids in order with `call.` prefixes, references rewritten, a reference to the call step points at its first step, stages the caller's, a two-deep call, `Origin` for each; `sdlc.validate_process` of the caller has no problems (the expanded `inputs.decision` passes `is_step_ref`); the called flow holds one step for each reference kind `_rewrite` re-points (`on_fail.back_to`, `exits`, `requires`, `inputs.from`, `inputs.decision`, `review.files.from`) and one parallel group with a reference inside it, and each is asserted against its `call.`-prefixed id written out by hand |
 | 15 | Call rules | same | unit | each refusal's words and no steps from it: unknown flow, self and mutual recursion, one deeper than `call_depth`, a target the called flow doesn't take, `when` on both, an unknown key, a call in a parallel group; `requires` reaches every called step so a deploy inside passes `gate_problems`; an authored dotted id (as a step id and as a `decision` input) is refused; a factory:flow step without `flow` is refused; a repo block declaring `kind = "flow"` is refused at load; a call exactly `call_depth` (3) deep is accepted, one deeper refused; a call to a flow with no steps, and a `back_to` or `requires` naming a refused call step, each report their own problem |
-| 16 | A run through a call | same | unit | with `flow.advance` on a temporary repo: the run walks the called steps, `changes` at the called decision goes back inside it, `rejected` ends the run, `needs_checkout` and `has_agents` see the called agent steps; a lost trust is keyed by the called flow; the plan offers no trust streak (0) on a called decision; the trust record's `at` is fixed in the test (no clock read), with `trusted_since` the day before, the same day and the day after |
-| 16a | A call in the engine | `engine/tests/test_flows_desk.py` | engine | with the local Temporal setup of `test_backlog_engine.py`: a flow whose step calls a two-step flow holding a decision runs as one run; the run log holds `call.`-prefixed step ids in order, the called decision waits and resumes (`approved`) inside the same run, and in a second run `rejected` at it ends the run; no other run is started |
+| 16 | A run through a call | same | integration | with `flow.advance` on a temporary repo: the run walks the called steps, `changes` at the called decision goes back inside it, `rejected` ends the run, `needs_checkout` and `has_agents` see the called agent steps; a lost trust is keyed by the called flow; the plan offers no trust streak (0) on a called decision; the trust record's `at` is fixed in the test (no clock read), with `trusted_since` the day before, the same day and the day after |
+| 16a | A call in the engine | `engine/tests/test_flows_desk.py` | e2e | with the local Temporal setup of `test_backlog_engine.py`: a flow whose step calls a two-step flow holding a decision runs as one run; the run log holds `call.`-prefixed step ids in order, the called decision waits and resumes (`approved`) inside the same run, and in a second run `rejected` at it ends the run; no other run is started |
 | 17 | Shipped flows unchanged | `tests/test_callflow.py` | unit | for every library flow, `expand` gives its own steps and no problems |
 | 18 | Layout | `tests/test_flowgraph.py` | unit | nodes of a hand-written plan: stage nodes holding their steps, a stage that opens with a call or a parallel group, a nested call; `numbers` answers a call and a group with their first step's; a name over 28 characters becomes the step id's words with the whole name kept in `full`; `call_state`: one failed among done gives "failed", waiting beats running and failed, all done or skipped gives "done", none run or an empty call gives "" |
-| 19 | Components | `tests/test_design_system.py` | unit | `flowchart` and `flowline` give each kind its word and shape; a loop back reads "↩ If it fails: 2", an end reads "✕ Reject: ends"; a stage's caption sits in its first step's item (no nested list per stage); a shortened step carries its whole name in `title`; no `style=` attribute; `flow_key` lists every kind with its word; `flowline`'s label counts in plurals; a call with `open` renders `<details open>`; the stylesheet parses (`rules`); `warn`, `danger`, `ink` read at 4.5:1 or more and `line` at 3:1 or more on `bg`, both themes |
-| 19a | One face per step | `tests/test_flowlib.py` | unit | a flow with a `deploy` step aimed at production and one aimed at staging: `flowlib.shape` and `flow.plan`'s `face` agree step by step (production, then the block's kind) |
-| 20 | Pages draw the flow | `engine/tests/test_flows_desk.py` | engine | a flow page of a caller shows the start, every step, the call node with its steps inside and no settings form on a called step; a waiting run's page marks the steps done, the decided one by its answer, waiting and unmarked; a run waiting at a step inside a call shows that call unfolded and marked "Waiting for you"; a run whose log names a step today's plan lacks shows the "has changed since" note; Add a step offers "Flows", without the flow itself and without a flow that doesn't take the caller's target, and inserting one publishes the call step; with the fake `gh`, publishing opens one PR whose flow file holds `{"id": …, "block": "factory:flow", "flow": <id>}` |
-| 21 | Dozens | same | engine | 40 flows: `/flows` holds 40 cards in department sections, each with its `flowline`, "Calls" and "Called by" on the two that compose; at phone width (`tests/test_design_system.py` parses the stylesheet) `ul.flow-cards` has one column below 600 px (`minmax(280px,1fr)` in a 390 px viewport less the page gutters) and `ol.fc` puts two steps a line; a fixture card whose flow has 4 steps, one a call, reads `steps_words` "4 steps, 1 runs another flow", the counts taken from that fixture |
+| 19 | Components | `tests/test_design_system.py` | unit | `flowchart` and `flowline` give each kind its word and shape; a loop back reads "↩ If it fails: back to 2" and a jump on "↷ …: on to 9", with the target's name only in `title`; an end reads "✕ Reject: ends"; each stage's name is an `li.fc-head` of its own just before its first step, the first one before Start, with no arrow drawn into it (no nested list per stage); a flow of 2 steps and no stages is Start, the 2 boxes and Done in one `ol` with no `fc-head`; a shortened step carries its whole name in `title`; no `style=` attribute; `flow_key` lists every kind with its word; `flowline`'s label counts in plurals; a call with `open` renders `<details open>`; the stylesheet parses (`rules`); `warn`, `danger`, `ink` read at 4.5:1 or more and `line` at 3:1 or more on `bg`, both themes |
+| 19a | One face per step | `tests/test_flowlib.py` | integration | a flow with a `deploy` step aimed at production and one aimed at staging: `flowlib.shape` and `flow.plan`'s `face` agree step by step (production, then the block's kind) |
+| 20 | Pages draw the flow | `engine/tests/test_flows_desk.py` | integration | an agent step with a model, commands and a cost: its `a.fc-node` holds only `fc-n`, `fc-title` and one `fc-kind` line (no command, no cost), and its `#step-<id>` panel holds the commands and the cost; a flow page of a caller shows the start, every step, the call node with its steps inside and no settings form on a called step; a waiting run's page marks the steps done, the decided one by its answer, waiting and unmarked; a run waiting at a step inside a call shows that call unfolded and marked "Waiting for you"; a run started before its flow gained a step is drawn without that step (its pinned plan); Add a step offers "Flows" and no bare `factory:flow` block in any other group, without the flow itself and without a flow that doesn't take the caller's target, and inserting one publishes the call step; with the fake `gh`, publishing opens one PR whose flow file holds `{"id": …, "block": "factory:flow", "flow": <id>}` |
+| 21 | Dozens | same | integration | 40 flows: `/flows` holds 40 cards in department sections, each with its `flowline`, "Calls" and "Called by" on the two that compose; at phone width (`tests/test_design_system.py` parses the stylesheet) `ul.flow-cards` has one column below 600 px (`minmax(280px,1fr)` in a 390 px viewport less the page gutters) and `ol.fc` puts two steps a line; a fixture card whose flow has 4 steps, one a call, reads `steps_words` "4 steps, 1 runs another flow", the counts taken from that fixture |
 
 ## Implementation Checklist
 
@@ -2401,18 +2562,18 @@ Every test is red before its change.
 4. Write `tests/test_callflow.py`.
 5. Change the tones in `plugins/factory/sfactory/ui/tokens.py`; create `plugins/factory/sfactory/ui/flowgraph.py` (steps by stage, `numbers`, `call_state`) and `tests/test_flowgraph.py`; add `flowchart`, `flowline`, `flow_cards`, `flow_key`, `Pick`, `picker` and their styles to `plugins/factory/sfactory/ui/html.py`, with the Esc focus change.
 6. Add `checkout_of` to `plugins/factory/sfactory/engine.py` and move `plugins/factory/sfactory/tasks/steps.py` onto it.
-7. Add `publish_once` and `_open_pr(force=…)` to `plugins/factory/sfactory/flow.py`; add lists and `create` to `plugins/factory/sfactory/tomledit.py`.
+7. Make `_open_pr_for` public as `pr_for` and add `open_heads` in `plugins/factory/sfactory/delivery.py`; add `publish_once` (on `delivery.pr_for`) and `_open_pr(force=…)` to `plugins/factory/sfactory/flow.py`; add lists and `create` to `plugins/factory/sfactory/tomledit.py`.
 8. Add `WritableFact` and `WRITABLE_FACTS` to `plugins/factory/sfactory/config.py`.
 9. Write `plugins/factory/sfactory/flowlib.py` (the model) and then `plugins/factory/sfactory/flowsteps.py` (the reads, the option lists, the changes and the step).
 10. Make `plugins/factory/sfactory/board.py`'s `flow_info` read the expanded flow and `flowlib.department`, with `flows_of(project, known)`, and pass the org's ids from `plugins/factory/sfactory/reports/fill.py`.
-11. Make `Choice.port` optional and add the four choice lists in `plugins/factory/sfactory/targets.py`; open a choice's port only when it has one in `engine/engine/actions.py`.
+11. Make `Choice.port` optional and add the four choice lists in `plugins/factory/sfactory/targets.py`; open a choice's port only when it has one, and take `Plan.flow_department` from `flowlib.department`, in `engine/engine/actions.py`.
 12. Add `factory flows step` to `plugins/factory/sfactory/cli.py`.
 13. Create `plugins/factory/sdlc/blocks/flow-apply.toml` and `plugins/factory/sdlc/flows/flow-apply.json`.
 14. Add the three actions to `plugins/factory/sdlc/catalog.toml`.
 15. Add `department` to the ten shipped flows under `plugins/factory/sdlc/`.
 16. Write `tests/test_flowlib.py`.
 17. Export `flowlib`, `flowsteps`, `callflow` and `flowgraph` in `engine/engine/factory.py`.
-18. Add `flows_view`, the departments (the org loaded once per read), `FlowView.department`, `FlowView.calls`, the expanded stages, the "Flows" choices and `entry_plan` to `engine/engine/ops.py`, then the read to `engine/engine/api.py`.
+18. Add `flows_view`, the departments (the org loaded once per read), `FlowView.department`, `FlowView.calls`, the expanded stages, the "Flows" choices (without kind-`flow` blocks), `entry_plan` and `run_plan` to `engine/engine/ops.py`, then the read to `engine/engine/api.py`.
 19. Write `plan_flow_projects` and `act_flow_projects` in `engine/engine/actions.py`, the `flow-projects` action in `engine/engine/api.py`, then `engine/engine/desk/flows_pages.py`.
 20. Change `engine/engine/desk/pages.py`: the nav, the card's two functions (departments passed in), the flow page drawn with `ui.flow_key` and `ui.flowchart`, the run page's picture with each state's word and `flowgraph.call_state`, the called step's panel; delete the block grid's styles.
 21. Add the routes, the `flow-projects` confirm and redirect and the GitHub re-read in `engine/engine/desk/server.py`, and its names in `engine/engine/desk/pages.py`.
@@ -2430,21 +2591,24 @@ Every test is red before its change.
 - [ ] Running the `flow-apply` step twice for one run opens one PR (test 5, through `flowsteps.apply_step`).
 - [ ] A project card's Flows fact grows with the number of departments, not the number of flows.
 - [ ] A flow has one department everywhere: the card's count for a department equals the rows `/flows` shows for it.
-- [ ] A flow's page attaches and detaches only through one dropdown of all projects (`ui.picker`); the confirm page
-  says what each unticked project loses.
-- [ ] A gear stands beside each project with something to set and only there; it opens a side panel on the same page.
-- [ ] Saving in the panel is a `flow.configure` run that opens a PR changing only `.factory.toml`.
+- [ ] A flow's page attaches and detaches only through one list of all projects, always in view (`ui.picker`); the
+  confirm page says what each unticked project loses.
+- [ ] A project with something to set shows it in place under its row while ticked, and only there; the page lists
+  the projects once.
+- [ ] Attaching a project and typing the setting it needs is one run and one PR (`flow.attach` with `setting`);
+  changing a setting of a project that keeps the flow is a `flow.configure` run whose PR changes only `.factory.toml`.
 - [ ] `docs/designs/design-system.md` states the picker rule and `tests/test_design_system.py` fails a page that builds
   its own.
 - [ ] `GET /api/v1/flows` and `factory engine act --project <id> --action flow.attach --input flow_id=upgrade` work (tests 12 and 6d).
 - [ ] Every shipped flow declares a department of the org.
 - [ ] A `factory:flow` step runs another flow's steps in the same run, in a session (`tests/test_callflow.py`, test 16) and in the engine (`engine/tests/test_flows_desk.py`, test 16a); no file under `engine/engine/workflows/` changes.
 - [ ] The flow page and the run page draw the flow with `ui.flowchart`: left to right from Start to Done, wrapping at
-  any width with no sideways scroll, stage captions, outlines with words per kind, loops back in words, a called flow
+  any width with no sideways scroll, each stage starting a new line under its name, outlines with words per kind,
+  loops back in words naming their target, a called flow
   openable in place, the run's state on each step (tests 19 and 20).
 - [ ] A step's box holds its number, a short name and one line; model, commands, cost and outputs are in its panel.
-- [ ] A project's settings open in a 420 px panel (full width on a phone): state first, one block per setting, a set
-  one folded behind "Change", a missing one open and said in words.
+- [ ] A missing setting is open and said "Needs setup" in words; a set one is folded behind "Change"; one the desk
+  can't write in place says where to change it.
 - [ ] `/flows` shows cards with each flow's shape and what it calls or is called by, under a key of the shapes, in collapsible departments, one column at 390 px with 40 flows (test 21).
 - [ ] A flow that calls another is added from the Desk's Add a step, and lands as a PR.
 - [ ] No inline style in any page; a kind and a state never rest on colour alone.
@@ -2453,11 +2617,11 @@ Every test is red before its change.
 
 - [ ] Should ticking apply at once, with no confirm page? Recommended: keep one confirm page for all the ticks, because
   unticking takes a flow away and each change opens a PR.
-- [ ] Should the dropdown also sit on every card of `/flows`? Recommended: no, only on the flow's page, one click from
-  the card; dozens of cards with a dropdown each would bury the shapes.
-- [ ] Which settings should the panel change? Recommended: the two that shipped flows need (the verify commands and the
+- [ ] Should the project list also sit on every card of `/flows`? Recommended: no, only on the flow's page, one click
+  from the card; dozens of cards with a list each would bury the shapes.
+- [ ] Which settings should the picker's rows change? Recommended: the two that shipped flows need (the verify commands and the
   CI gate job). A value already spread over several lines in `.factory.toml` is shown read only.
-- [ ] Should products' frontend practice carry the dropdown rule too? Recommended: no; it is the factory's design
+- [ ] Should products' frontend practice carry the picker rule too? Recommended: no; it is the factory's design
   system, and a product can adopt it in its own.
 - [ ] Should a project's own flow be attachable to another project? Recommended: no, library flows only, because an own
   flow runs that repo's skills. Sharing is a PR to the factory's library.
@@ -2474,9 +2638,9 @@ Every test is red before its change.
   follow-up task, because it renames step ids that projects' changed copies and trust records name.
 - [ ] Should a flow hand inputs to the flow it calls? Recommended: not now; a called flow uses its own steps' outputs
   and the run's data. It is added when a flow needs it.
-- [ ] The panel of a changed or copied action flow holds "Drop changes…" (a `flow.detach`), a button outside the
-  dropdown that the Constraints name as the only way to attach or detach. Keep it? Recommended: yes, because the
-  project keeps the flow and only loses its changes, and that flow's dropdown rows are all disabled.
+- [ ] The row of a changed or copied action flow links "Drop changes…" (a `flow.detach`), outside the ticks that the
+  Constraints name as the only way to attach or detach. Keep it? Recommended: yes, because the project keeps the flow
+  and only loses its changes, and that flow's boxes are all disabled.
 - [ ] `sdlc-init` and `draft-publish` change repos without a flow run (CLAUDE.md rule 9, older than this task).
   Recommended: file a task to move the editor onto a catalog action (`flow.edit`, a one-step flow like `flow-apply`),
   named in D-54 as this change's dependency. This task adds no new setting to that path;
@@ -2486,13 +2650,27 @@ Every test is red before its change.
 - [ ] Should `.factory/actions.toml` (which flow each kind starts) be edited from the Flows page? Recommended: a
   follow-up task; "attached" in this task means to a project.
 - [x] "Boxes smaller, horizontal, even if going a step down, for several sizes" (approval, 2026-12-17): a wrapping
-  left-to-right line of 148 px boxes; phone two a line. See "The flow picture".
+  left-to-right line of 148 px boxes, each stage a step down on a line of its own; desk six a line, phone two. See
+  "The flow picture" and its table of sizes.
+- [x] "The sidebar for config of the project↔flow is not great" (approval, 2026-12-17): the gear, the drawer and the
+  second table are gone; one list always in view, the setting in place under a ticked row, sent with the attach in
+  one PR. See "Attaching and detaching".
 - [x] "Each kind a different shape, a calmer palette" (approval, 2026-12-17): pill, square, hexagon, octagon, stacked;
   greys, with colour only for a run's state.
-- [x] "Check how monday.com and n8n draw flows" (approval, 2026-12-17): see "How other tools draw flows".
+- [x] "Check how monday.com and n8n draw flows" (approval, 2026-12-17): read from their docs, with Zapier; see "How
+  other tools draw flows". monday.com's help pages refused automated reads, so its row rests on its developer docs and
+  search summaries.
 - [ ] Should the calmer palette apply to the whole Desk? Recommended: yes, because colours have one owner
   (`ui/tokens.py`); a second palette for flows alone would split it.
 - [ ] Should a loop back also be drawn as a line? Recommended: no, words only, because a line cannot follow a wrapping
   row without scripts.
 - [ ] The mockup could not be checked by eye: no browser runs in the design step's sandbox. Recommended: open
   `mockup.html` in your browser before approving, and say what still looks wrong.
+- [ ] All three tools open a step's settings in a side panel. Should a project's setup for a flow use one too?
+  Recommended: no; it goes in place under the project's row, because it is filled while deciding to attach and goes
+  in the same PR, and a drawer hid it behind a gear. A step's own settings stay in the flow page's side panel.
+- [ ] A project being attached whose flow needs two unset settings: the first rides in the attach PR, the second is a
+  `flow.configure` PR of its own. Recommended: accept; no shipped library flow needs two, and an action takes a fixed
+  set of inputs.
+- [ ] Each stage starts a new line, so a flow of three short stages is three short lines. Recommended: keep, because
+  a stage's name then always heads its steps, at 2 steps or 19; a flow without stages stays one wrapping line.
