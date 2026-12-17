@@ -117,6 +117,7 @@ A discovery that differs between shards, a shard that did not run, a unit assign
 - [x] adapters (`unittest`, `command`), timings file, verify
 - [x] `[ci.suites]` settings and reference
 - [x] `factory ci shard count | run | verify`
-- [ ] reusable workflow written by `factory ci init`; `factory ci check` covers suites
-- [ ] this repo's tests, runtime and engine suites on it; #337 closed
+- [x] reusable workflow written by `factory ci init`; `factory ci check` covers suites
+- [x] the engine suite on it, #337 closed
+- [ ] the root and runtime suites on it
 - [ ] CI pages and the finding
