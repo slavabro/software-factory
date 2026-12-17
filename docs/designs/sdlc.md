@@ -129,8 +129,9 @@ The tower's gate enforces the merge gate. Its FamilyOffice-specific constants mo
 | **Library** | every block, each with its card | add it to a process |
 | **Triggers** | the week's schedules across projects, and which events start which processes | open a process; pause a trigger |
 
-Built so far (F-61): **Projects** lists each project's flows with **Add a flow…** (`factory sdlc init`), and a
-**Flow** page shows one flow's steps with their spend and changes a step's model by PR. Every page follows
+Built so far (F-61, and #346's library): **Projects** counts each project's flows and offers **New flow…**
+(`factory sdlc init`), **Flows** lists and attaches them, and a **Flow** page draws one flow with its spend and
+changes it by PR ([desk.md](desk.md)). Every page follows
 `/factory:data-presentation`.
 
 Every state is a word and a shape, never colour alone. The pages are server-rendered forms, like the rest of the

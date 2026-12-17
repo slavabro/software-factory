@@ -27,6 +27,7 @@ factory sdlc blocks [--json]             # every block the project can use
 factory sdlc block REF [--json]          # one block's card: what it does, where it runs, what it needs, where used
 factory sdlc show PROCESS [--json]       # a process with each step's settings resolved and where each came from, its guidance and the block replacing it
 factory sdlc starters                    # the factory's ready-made flows
+factory engine get /flows                # every flow of every project and the library, by department
 factory sdlc new PROCESS --from STARTER  # copy a starter into <dir>/processes/ (validated; never overwrites; records copied_from)
 factory sdlc new PROCESS --extends factory:ID   # a flow that patches a shipped one and keeps following it
 factory sdlc detach PROCESS              # turn a patch flow into a copy of what it is today
@@ -56,7 +57,7 @@ factory sdlc run answer RUN STEP OUTCOME                  # a human step's answe
 is, `skill:<name>`: no block file restates it); with `--pr` it does that on a branch off the default branch and opens a PR. Steps are the
 repo's skills in order; `skill:model` gives a step its own context on that model; `approve` is a person's decision
 (changes go back to the first step) and `verify` the repo's `[verify]` commands (a failure goes back to the agent
-step before it). The Desk's **Add a flow…** page is the same, with a preview before the PR.
+step before it). The Desk's **New flow…** is the same, with a preview before the PR.
 
 `diff` says what a change does to the SDLC (F-62). **settings**: only a step's `model`, `budget_minutes`,
 `description` or `stage`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same commands
@@ -218,11 +219,12 @@ port is read from the project itself: `attachable_flows`, `detachable_flows`, `c
 ## Blocks
 
 A block is one thing a step can do, of one of three kinds (D-31): **agent** (an AI runs a skill), **script** (code
-runs) or **human** (a person decides, shown as "You decide"). Its file name is its id. A project's skill is a block as it is
+runs) or **human** (a person decides, shown as "You decide"). The one other kind is the factory's own `factory:flow`
+(`kind = "flow"`), whose step runs another flow's steps ("A step that runs a flow", below). Its file name is its id. A project's skill is a block as it is
 (`skill:<name>`); a project's own block file (`repo:<id>`) is for defaults of its own on top of a skill.
 
 ```toml
-kind = "agent"                   # agent | script | human
+kind = "agent"                   # agent | script | human (`flow` is factory:flow's alone)
 name = "Upgrade agent"
 does = "One paragraph in plain words."
 skill = "upgrade"                # agent: the skill it runs
@@ -301,6 +303,7 @@ model = "sonnet"
 | agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes`, `inputs` |
 | script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `transient_exits`, `transient_retries` (a failure the world caused runs the step again: below); `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs` |
 | human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `binds` (`none` or `head`: below), `trusted_since` (with `until-trusted`), `review` (what it shows: below) |
+| flow | `flow`: the id of the flow it runs |
 
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
 order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,
