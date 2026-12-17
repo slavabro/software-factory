@@ -40,7 +40,7 @@ from engine import factory
 from engine.activities.agent import slept_in_budget, slept_marker
 from engine import settings as settings_mod
 from engine.recorded import recorded
-from engine.factory import config, identity
+from engine.factory import config, identity, install
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
@@ -125,6 +125,14 @@ class FlowActivities:
             subprocess.run(["git", "fetch", "--quiet", "origin", branch], cwd=ref.repo, capture_output=True, timeout=120)
             if not config.committed(Path(ref.repo), f"origin/{branch}"):
                 return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {branch}")
+            try:
+                with merged(ref):
+                    pass
+            except Exception as e:  # noqa: BLE001 — a refused key, a flow field: the reader's own words
+                if install.newer_reads(Path(ref.repo), f"origin/{branch}"):
+                    return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build: "
+                                     "it waits for the deploy that puts it right (" + str(e)[:200] + ")")
+                raise
             with merged(ref) as project:
                 if ref.process not in project.processes:
                     return FlowStart(ok=False, reason=f"no flow {ref.process} on {branch}")

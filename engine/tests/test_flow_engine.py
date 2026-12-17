@@ -25,7 +25,7 @@ from engine import ops, schedules
 from engine.cli import COMMANDS, parser
 from engine.factory import brief, install, runlog, tasks_model, tasks_store
 from engine.factory import flow as factory_flow
-from engine.models import CiControlResult, SweepResult
+from engine.models import CiControlResult, FlowRef, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
@@ -261,6 +261,29 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         runlog.finish(other.id, "interrupted")  # ended with no step cut short: nothing to go on from
         with self.assertRaisesRegex(ops.OpError, "machine's sleep cut short"):
             ops.resume_preview(self.settings, other.id)
+
+    async def test_a_repo_ahead_of_the_build_makes_a_start_wait_not_fail_and_a_repo_mistake_still_fails(self):
+        from engine.activities.flows import FlowActivities
+        from engine.models import FlowInput
+
+        other = self.base / f"ahead-{uuid.uuid4().hex[:6]}"
+        git("clone", "-q", str(self.base / "origin.git"), str(other), cwd=self.base)
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git("config", key, value, cwd=other)
+        with (other / ".factory.toml").open("a") as f:
+            f.write("\n[a_section_this_build_predates]\nkey = 1\n")
+        git("commit", "-qam", "a setting this build cannot read", cwd=other)
+        git("push", "-q", "origin", "main", cwd=other)
+        inp = FlowInput(ref=FlowRef(repo=str(self.repo), project_id="local/demo", process="demo"), target="task",
+                        subject="T-9", who="cli")
+        acts = FlowActivities(None, self.settings)  # type: ignore[arg-type]
+        with mock.patch("engine.activities.flows.install.newer_reads", return_value=True):
+            got = await acts.flow_start(inp)
+        self.assertEqual((got.ok, got.behind), (False, True))
+        self.assertIsNone(runlog.busy("local/demo", "demo", "task", "T-9"))  # no run was opened: nothing to fail
+        with mock.patch("engine.activities.flows.install.newer_reads", return_value=False):
+            with self.assertRaises(Exception):  # the repo's own mistake: refused, as before
+                await acts.flow_start(inp)
 
     async def test_a_human_rejection_ends_the_run_and_events_reach_listeners_by_hand(self):
         async with self.worker:
