@@ -132,6 +132,10 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
   process of its own, reads the same ref without a refusal, so the problem is "the engine is older than the factory it was
   built from" and the fix is a deploy. It asks the code, never the error's words, so it holds for any key, section or flow
   field the factory adds; with no recorded source, or a source at the running commit, the refusal stays the repo's.
+  **Landing a new setting: reader first.** A new key, section or flow field lands in two merges: the code that reads
+  it, then (once the engine has deployed that merge, which delivery does by itself) the config that uses it. Landing
+  both together leaves a window in which the engine's own build refuses the repo and runs on it fail; the rescue
+  (D-52) closes that window faster but cannot remove it.
   **The engine's own release is not upkeep:** it is a rollout of delivery control, like any product's (§6, "The deploy
   source" and "How the engine ships"); there is no schedule for it (`reconcile` removes an older engine's
   `upkeep/auto-deploy`). An unchanged schedule is left alone and not reported: the server keeps a cron as calendars, so

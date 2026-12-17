@@ -70,6 +70,7 @@ isolation = "sandbox"         # how the agent is fenced. "sandbox" (default for 
 isolation_args = ["--settings", "{settings}", "--permission-mode", "dontAsk"]  # appended in a sandbox; {settings} = the run's file
 dir_args = ["--add-dir", "{dir}"]    # appended once per folder outside the worktree a step is told to save files in (the run's output folders); [] for a client with no such flag
 model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
+plugin_args = ["--plugin-dir", "{plugin}"]   # appended in an engine run: the engine build's plugin, instead of the installed copy ([] by default with your own `command`)
 result = "claude-stream"      # how its output is read (sfactory/agentresult.py; default `claude -p --output-format stream-json --verbose`, `claude-json` for the one-object mode): its last message (the run's digest) and the
                               # commands it was refused; the default command prints claude's JSON. A `command` you set here
                               # reads as "text" (no refusals known) unless this names a format
@@ -546,6 +547,10 @@ in the shared usage format (`sfactory/usage.py` `USAGE_FIELDS`: `ts`, `model` re
 `agent`, `process`, `task`, `run_id`, the four token counts, `cost_usd` or null to price from the tokens). `{since}`
 is replaced by the window start (ISO 8601, shell-quoted). The costs page groups it by the product's own departments
 in its **Run** section; it is never added to agent spend. A failing command is reported by its exit code only.
+
+A project whose dependency manifests (`pyproject.toml`, `requirements*.txt`, `package.json`, at the top or one folder
+down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a note on the costs page and in
+`factory cost`: its own model spend is unknown, not zero.
 
 ## Safety model for unattended runs
 
