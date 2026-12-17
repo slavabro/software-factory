@@ -144,9 +144,13 @@ def runtime_records(settings: Settings, since: dt.datetime) -> list[UsageRecord]
     """Every project's runtime usage that names a command ([efficiency] runtime_usage)."""
     out: list[UsageRecord] = []
     for project, cfg in sorted(settings.projects.items()):
-        if not cfg.runtime_usage:
-            continue
         root = settings.roots.get(project)
+        if not cfg.runtime_usage:
+            sdk = usage.model_sdk(Path(root)) if root else ""
+            if sdk:
+                settings.notes.append(f"{project}: depends on {sdk} but reports no runtime usage ([efficiency] "
+                                      "runtime_usage): its own model spend is unknown, not zero")
+            continue
         try:
             out += usage.runtime_records(cfg.runtime_usage, project, since, cwd=Path(root) if root else None,
                                          prices=settings.prices(project))
