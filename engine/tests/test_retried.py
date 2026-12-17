@@ -1,0 +1,67 @@
+"""Every activity of a flow may be run twice (a timeout the machine's sleep caused, a worker that stopped before it
+answered), so each one says here why that is safe (engineering rules §4). A new activity fails this until it does."""
+
+from __future__ import annotations
+
+import inspect
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from engine.activities.flows import FlowActivities
+from engine.desk import overview
+from engine.factory import runlog
+
+TWICE = {
+    "flow_start": "runlog.start gives an execution its own run back",
+    "flow_resume": "an open run is left as it is",
+    "flow_next": "advance holds the run's lock and returns the open step again",
+    "flow_hold": "writes the current state of the switch",
+    "flow_begin": "names its attempt: flow.begin",
+    "flow_end": "names its attempt: flow.end",
+    "flow_exec": "names its attempt: flow.execute; its events carry ids",
+    "flow_wait": "keeps the decision again; the step opens once",
+    "flow_answer": "flow.answer(again=True) on a second try",
+    "flow_close": "pausing a paused schedule changes nothing",
+    "flow_fail": "an ended run is left as it is",
+    "emit_event": "the event's id starts each listener once",
+    "poll_events": "an event is marked seen before it starts anything",
+}
+
+
+class EveryActivityMayRunTwice(unittest.TestCase):
+    def test_each_says_why(self):
+        named = {getattr(f, "__temporal_activity_definition").name
+                 for _, f in inspect.getmembers(FlowActivities, inspect.isfunction)
+                 if hasattr(f, "__temporal_activity_definition")}
+        self.assertEqual(named, set(TWICE))
+
+
+class AFailedRunIsShown(unittest.TestCase):
+    """What failed is in "Needs you" with why, and leaves once a newer run takes up the work."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(tmp.name) / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def listed(self) -> list:
+        return overview.failed_runs(overview.Reads(live=None, runs=runlog.recent()), "f")  # type: ignore[arg-type]
+
+    def test_with_why_and_a_way_on_until_the_work_is_taken_up_again(self):
+        run = runlog.start("local/demo", "", "fix", target="task", subject="T-1", executor="engine")
+        runlog.finish(run.id, "failed", says="the engine failed this run: it <broke>")
+        [shown] = self.listed()
+        said = str(shown)
+        self.assertIn("it &lt;broke&gt;", said)
+        self.assertIn("flow-resume", said)
+        runlog.start("local/demo", "", "fix", target="task", subject="T-1", executor="engine")
+        self.assertEqual(self.listed(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

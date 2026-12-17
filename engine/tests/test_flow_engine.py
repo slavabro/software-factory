@@ -234,6 +234,18 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((ended["state"], ended["summary"].count("cannot be read")), ("failed", 1))
             run = runlog.get(second["run_id"])
             self.assertEqual((run.result, bool(run.ended), run.open_step), ("failed", True, None))  # closed: the Desk does not say Running
+            # no step is to blame: the run keeps why, and goes on from where it was once the engine can
+            self.assertIn("cannot be read", runlog.why(run))
+            said = await ops.resume_run(self.client, self.settings, run.id)
+            self.assertEqual(said["after"], "approve")
+            asked = await self.result(f"flow/local/demo/demo/{run.id}/resume-2")
+            self.assertEqual((asked["state"], asked["run_id"]), ("waiting", run.id))
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run.id, "approve", "approved", ticked={0, 1}))
+            self.assertEqual(done["state"], "ok")
+            self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps], [
+                ("plan", "ok"), ("approve", "failed"), ("approve", "approved")])  # the engine failed under the approval: asked again
+            with self.assertRaisesRegex(ops.OpError, "ended ok on its own"):
+                ops.resume_preview(self.settings, run.id)
             third = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-2"))
             self.assertNotEqual(third["state"], "skipped")  # and the work can be run again
 

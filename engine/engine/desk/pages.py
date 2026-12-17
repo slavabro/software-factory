@@ -25,7 +25,7 @@ from engine import readings
 from engine.readings import Reading
 from engine.factory import deploy_policy, enginesource, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_fmt
 from engine.factory import targets as factory_targets
-from engine.settings import NAMESPACE, EngineSettings
+from engine.settings import NAMESPACE, EngineSettings, config_path
 
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
@@ -210,10 +210,10 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "template-override", "ci-use", "ci-tick", "ci-settings",
+           "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
-           "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop",
+           "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "tasks-settings")
 
 
@@ -275,6 +275,8 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
     current = ' aria-current="page"'
     nav = "".join(f'<a href="{href}"{current if href == here else ""}>{e(name)}</a>' for href, name in NAV)
     top = ""
+    if lost := install.settings_problem(config_path()):
+        body = f'<p class="alert">{mark("failed", "Settings missing")} {e(lost)}</p>' + body
     if live is not None:
         key, word, why = health(live)
         top = f'<div class="health"><a href="/engine">{mark(key, word)}</a></div>'
@@ -1400,7 +1402,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
             f'<span class="note">({e(run["billing"])})</span> · {count(run["tokens"])} tokens.')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.project_id), project_label(view.project_id))}'
               f' › {link(flow_url(view.project_id, view.process), view.name)} › {e(run["subject"] or run["id"])}</p>')
-    body = lede(head_line) + part("Steps", table([Col("#", num=True, phone=False), Col("Step", phone=False),
+    why = f'<p class="alert">{mark("failed", "Why it ended")} {e(run["why"])}</p>' if run.get("why") else ""
+    body = lede(head_line) + why + part("Steps", table([Col("#", num=True, phone=False), Col("Step", phone=False),
                                                    Col("Kind"), Col("Started"), Col("Took", num=True), Col("Model"),
                                                    Col("Tokens", num=True), Col("Cost", num=True), Col("Result")], rows))
     explain = info(f"Run <code>{e(run['id'])}</code>. A step's tokens and cost are its session's turns while the step "
@@ -1410,6 +1413,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     body = body.replace("</div><section>", f" {explain}</div><section>", 1)
     if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
         body += f'<p>{link("/log?" + urlencode({"run": run["id"]}), "The run’s log")}</p>'
+    if run.get("resumable"):
+        body += actions(confirm_button("flow-resume", {"run": run["id"]}, "Resume…"))
     if not run["ended"]:  # quiet: ending a run is never the page's main thing
         body += actions(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
     return layout(f"Run · {run['subject'] or run['id']}", "/projects", settings, None, body, crumbs)
@@ -1949,6 +1954,14 @@ def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, 
             f", now at <strong>{e(said['at'])}</strong>. Then {e(said['then'])}.</p>")
     return confirm_page(settings, f"Stop run {said['run']}?", body, "flow-stop", {"run": said["run"]}, "Stop the run",
                         form, back)
+
+
+def confirm_resume_run(settings: EngineSettings, said: dict[str, Any], form: str, back: str) -> str:
+    body = (f"<p>Resume the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in "
+            f"{e(project_label(said['project']))}, after <strong>{e(said['after'])}</strong>. Then {e(said['then'])}.</p>"
+            f'<p class="note">{e(said["why"])}</p>')
+    return confirm_page(settings, f"Resume run {said['run']}?", body, "flow-resume", {"run": said["run"]},
+                        "Resume the run", form, back)
 
 
 def confirm_flow_run(settings: EngineSettings, project_id: str, process: str, form: str,

@@ -34,7 +34,7 @@ from typing import Any
 
 from . import config as config_mod
 from . import lenses
-from . import closed, outputs, runenv, runlog, sdlc, sources, targets, templates
+from . import closed, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -180,6 +180,8 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
         return ("end", "interrupted")
     if result == "skipped":  # its `when` wasn't set: the run goes on
         return _following(order, last.step) or ("end", "ok")
+    if last.cause == runlog.ENGINE:  # a resumed run: the step the engine failed under runs again
+        return last.step
     if kind == "human":
         target = (entry.get("exits") or {}).get(result, "next" if result == "approved" else "end")
         if target == "end":
@@ -209,9 +211,32 @@ def _view(entry: dict[str, Any], attempt: int, opened: bool) -> dict[str, Any]:
     return {"state": "step", "how": _how(entry), "attempt": attempt, "open": opened, "step": entry}
 
 
+def _one(run_id: str, step: str = "", attempt: int = 0) -> contextlib.AbstractContextManager[int]:
+    """One worker at a time on a step attempt (or, with no step, on moving the run on): an engine tries again while the
+    first try may still be running (a timeout the machine's sleep caused), and the second must wait, then find it done."""
+    return locks.held(runlog.db_path().parent / "locks" / f"{run_id}.{step}.{attempt}")
+
+
+def _ended(run: runlog.Run, step: str, attempt: int) -> runlog.StepRow | None:
+    """The step attempt's row once it has ended (0: no attempt named, so none): what a try of it run again returns."""
+    return next((s for s in run.steps if s.step == step and s.attempt == attempt and s.ended), None)
+
+
+def _recorded(run: runlog.Run, row: runlog.StepRow) -> dict[str, Any]:
+    """What an ended step attempt did, from the run log: running it again changes nothing and says the same."""
+    found = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), {})
+    return {"step": row.step, "ok": row.result == "ok", "result": row.result, "attempt": row.attempt, "already": True,
+            "hooks": [], "outputs": found, "model": row.model}
+
+
 def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     """What the run does next. A step still open is returned again (a run resumes where it stopped); a human step
     that asks `never` passes on its own; the end of the process finishes the run."""
+    with _one(run.id):
+        return _advance(project, _reload(run.id))
+
+
+def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     entries = plan(project, run.process)
     by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
     while True:
@@ -619,10 +644,18 @@ def cause_line(tail: list[str]) -> str:
     return cause if cause == text[-1] else f"{cause} | ... | {text[-1]}"
 
 
-def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False) -> dict[str, Any]:
+def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False,
+          attempt: int = 0) -> dict[str, Any]:
     """An agent step starts: recorded with its model (its own on a subagent or in a session of its own, as every
     engine step is; else the conversation's, as given), then its `before` actions run. A blocking failure ends the
-    step as failed."""
+    step as failed. `attempt` names the try that is meant (the engine's): run again, it changes nothing."""
+    with _one(run_id, step, attempt):
+        if row := _ended(_reload(run_id), step, attempt):
+            return {**_recorded(_reload(run_id), row), "ok": False}  # already closed: no agent to start
+        return _begin(project, run_id, step, model, own_session)
+
+
+def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_session: bool) -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("agent",))
     if (open_row := run.open_step) is not None:
@@ -645,11 +678,19 @@ def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_se
             **({"outputs": found} if found else {}), **({"problem": problem} if problem else {})}
 
 
-def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "") -> dict[str, Any]:
+def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "",
+        attempt: int = 0) -> dict[str, Any]:
     """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed.
     `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it)."""
     if result not in ("ok", "failed", "interrupted"):
         raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
+    with _one(run_id, step, attempt):
+        if row := _ended(_reload(run_id), step, attempt):
+            return _recorded(_reload(run_id), row)
+        return _end(project, run_id, step, result, problem)
+
+
+def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str) -> dict[str, Any]:
     run = _reload(run_id)
     open_step = run.open_step
     if open_step is None or open_step.step != step:
@@ -671,11 +712,24 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str
 Act = Callable[[dict[str, Any], runlog.Run, dict[str, str]], tuple[bool, str]]  # (entry, run, inputs) → (ok, summary)
 
 
-def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = None) -> dict[str, Any]:
+def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = None,
+            attempt: int = 0) -> dict[str, Any]:
     """A script step: its commands, in order, in the repo's root; ok when all pass. What it announces is the
     engine's to deliver (the entry's `announce`), once the step is ok. A production step runs no commands: `act`,
     the engine's, does it through the deploy record, once the safety rule lets it (`production_refusal`); with no
-    `act` (a session) it fails, saying only the engine does that. Its summary is the step's result."""
+    `act` (a session) it fails, saying only the engine does that. Its summary is the step's result. `attempt` names
+    the try that is meant (the engine's): run again, even while the first still runs, its commands run once."""
+    with _one(run_id, step, attempt):
+        run = _reload(run_id)
+        if row := _ended(run, step, attempt):
+            entry = {e["id"]: e for e in plan(project, run.process)}[step]
+            ok = row.result == "ok"
+            return {**_recorded(run, row), "announce": entry.get("announce", "") if ok else "",
+                    "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)) if ok else []}
+        return _execute(project, run_id, step, act)
+
+
+def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None) -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("script",))
     row = run.open_step
@@ -773,22 +827,31 @@ NOTE_LIMIT = 4000  # characters of a person's note with their answer
 
 
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
-           person: bool = False, note: str = "") -> dict[str, Any]:
+           person: bool = False, note: str = "", again: bool = False) -> dict[str, Any]:
     """A human step's answer: one of the catalog's outcomes, which picks the step's exit; recorded with who gave it
     and whether a person did (what a production step relies on). `note`: the person's words, kept with the step for
-    the one that runs again (`reentry`)."""
+    the one that runs again (`reentry`). `again`: the engine is trying the same answer a second time, so one already
+    recorded stands."""
     if outcome not in project.catalog.human_outcomes:
         raise FlowError(f"an answer is one of {', '.join(project.catalog.human_outcomes)}")
     run = _reload(run_id)
+    if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
+        _keep_words(run_id, last, step, note)
+        return {"step": step, "ok": True, "result": outcome}
     entry = _expect(project, run, step, ("human",))
     if run.open_step is None:
         runlog.begin(run_id, step)
     basis = version(run) if entry.get("binds") == "head" else ""
     row = runlog.end(run_id, outcome, who=who, person=person, basis=basis)
+    _keep_words(run_id, row, step, note)
+    return {"step": step, "ok": True, "result": outcome}
+
+
+def _keep_words(run_id: str, row: runlog.StepRow, step: str, note: str) -> None:
+    """The person's words with their answer, kept with the step."""
     if note.strip():
         runlog.output_begin(run_id, row.seq, step, row.attempt, "")
         runlog.output_end(run_id, row.seq, note=note.strip()[:NOTE_LIMIT])
-    return {"step": step, "ok": True, "result": outcome}
 
 
 # ---- spend per step ------------------------------------------------------------------------------------------------
@@ -915,7 +978,8 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
             total_cost, total_tokens = total_cost + cost, total_tokens + tokens
             steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens, "outputs": left.get(s.seq),
                           "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
-        out.append({**{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
+        out.append({"why": runlog.why(run), "resumable": run.executor == "engine" and runlog.resumable(run),
+                    **{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
                                                      "billing", "executor")},
                     "steps": steps, "cost": round(total_cost, 4), "tokens": total_tokens})
     return out

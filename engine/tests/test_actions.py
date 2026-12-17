@@ -17,6 +17,7 @@ import asyncio
 from typing import Any
 
 from temporalio.client import WorkflowExecutionStatus
+from temporalio.testing import ActivityEnvironment
 
 from engine import actions, ops, tokens
 from engine.activities import flows as flow_acts
@@ -265,11 +266,14 @@ class StartTest(Base):
         install.SETTINGS.write_text("unattended = false\n")  # the tests' own engine.toml (tests/__init__.py)
         self.addCleanup(install.SETTINGS.unlink)
         ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="watch")
-        got = asyncio.run(flow_acts.FlowActivities(None, settings).flow_start(  # type: ignore[arg-type]
-            FlowInput(ref=ref, trigger="event", event="rollout.failed", target="environment", subject="production",
-                      who="factory")))
+        start = flow_acts.FlowActivities(None, settings).flow_start  # type: ignore[arg-type]
+        asked = FlowInput(ref=ref, trigger="event", event="rollout.failed", target="environment", subject="production",
+                          who="factory")
+        env = ActivityEnvironment()
+        got = asyncio.run(env.run(start, asked))
         self.assertFalse(got.ok)
         self.assertIn("the spend switch is off", got.reason)
+        asyncio.run(env.run(start, asked))  # tried again: still recorded once
         [run] = runlog.runs(PROJECT, "watch")
         self.assertEqual((run.result, run.trigger, run.subject, run.says),
                          ("skipped", "event", "production", got.reason))
