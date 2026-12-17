@@ -316,10 +316,36 @@ class RescueTest(unittest.TestCase):
         self.assertEqual(feedkinds.rescue(self.settings), [])
         self.assertEqual(self.started, [self.NEWER])
 
+    def test_a_stale_source_is_fetched_before_a_repo_is_judged_wrong_or_ahead(self):
+        # The real case (a new [ci.suites] key): the repo is refused, and the deploy source's tree was last fetched before the
+        # merge, so it cannot read the key either: judged now, the repo is "merely wrong" and nothing would ever fetch.
+        # The source must be brought up to date first, and the judgement made against what it then has.
+        fetched = []
+        self.behind_after_fetch = True
+        def desired(settings: Any) -> Any:
+            want = self.schedules.Wanted()
+            behind = fetched and self.behind_after_fetch
+            want.unreadable["/r"] = ("x/y", self.schedules.behind("a key it predates") if behind
+                                     else self.schedules.Problem("settings", "refused", "bad", "fix it"))
+            return want
+        refresh = feedkinds.install.deploy_source().refresh
+        with mock.patch.object(self.schedules, "desired", desired), \
+                mock.patch.object(feedkinds.install, "deploy_source", lambda cfg=None: mock.Mock(
+                    root=Path("/clone"), refresh=lambda: (fetched.append(1), refresh())[1], head=lambda: self.head,
+                    branch=lambda: "main")):
+            said = feedkinds.rescue(self.settings)
+        self.assertEqual((fetched, self.started), ([1], [self.NEWER]))  # fetched, then judged, then shipped
+        self.assertIn("ahead of the engine", said[0])
+
     def test_it_does_nothing_while_no_repo_is_ahead_and_a_repo_that_is_merely_wrong_is_left_to_its_owner(self):
-        self.behind = False  # unreadable, but the deploy source refuses it too: the repo's own mistake
+        self.behind = False  # unreadable, and the deploy source (fetched to be sure) refuses it too: the repo's own mistake
         self.assertEqual(feedkinds.rescue(self.settings), [])
-        self.assertEqual((self.started, self.refreshed), ([], 0))  # not even a fetch: nothing asked for newer code
+        self.assertEqual((self.started, self.refreshed), ([], 1))  # one fetch to be sure, and nothing shipped
+
+    def test_while_every_repo_reads_nothing_is_fetched_and_nothing_is_asked_of_anyone(self):
+        with mock.patch.object(self.schedules, "desired", lambda settings: self.schedules.Wanted()):
+            self.assertEqual(feedkinds.rescue(self.settings), [])
+        self.assertEqual((self.started, self.refreshed), ([], 0))  # the usual case costs nothing
 
     def test_it_waits_for_checks_and_never_ships_what_runs_or_goes_back(self):
         self.ci = [mock.Mock(version=self.NEWER, ci="running"), mock.Mock(version=self.RUNNING, ci="passed")]
