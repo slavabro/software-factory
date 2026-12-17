@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from temporalio import activity
-from temporalio.client import Client
+from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
@@ -38,6 +38,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import factory
 from engine.activities.agent import slept_in_budget, slept_marker
 from engine import settings as settings_mod
+from engine.recorded import recorded
 from engine.factory import config, identity
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
@@ -453,6 +454,22 @@ async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = Fals
                                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once
                                 else WorkflowIDReusePolicy.ALLOW_DUPLICATE)
     return workflow_id
+
+
+async def started(client: Client, workflow_id: str) -> str:
+    """Wait until the run a face just started is in the run log, so the next read shows it. Returns "" once it is (or
+    when it is still on its way), else why it made no run: the flow refused to start."""
+    from engine.workflows.flow import FlowWorkflow
+
+    handle = client.get_workflow_handle_for(FlowWorkflow.run, workflow_id)
+    execution = (await handle.describe()).run_id
+    if await recorded(lambda: runlog.started_by(execution) is not None, client, workflow_id):
+        return ""
+    described = await handle.describe()
+    if described.status != WorkflowExecutionStatus.COMPLETED:
+        return ""
+    ended = await handle.result()
+    return ended.summary if ended.state in ("skipped", "failed") else ""
 
 
 async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> EmitResult:

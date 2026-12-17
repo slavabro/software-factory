@@ -315,6 +315,16 @@ def set_subject(run_id: str, target: str, subject: str) -> None:
     _set(run_id, target=target, subject=subject)
 
 
+def started_by(execution: str) -> Run | None:
+    """The run the engine's workflow execution `execution` started (Temporal's run id); None while it has not."""
+    con = connect()
+    try:
+        row = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE execution=?", (execution,)).fetchone()
+        return _load(con, row) if row else None
+    finally:
+        con.close()
+
+
 def set_workflow(run_id: str, workflow: str) -> None:
     """The engine's workflow that runs it (a signal reaches the run through it)."""
     _set(run_id, workflow=workflow)

@@ -246,4 +246,6 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
         raise
     ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
                    {"flow": checked.flow, "workflow": workflow_id, "given": checked.given})
+    if refused := await flow_acts.started(client, workflow_id):
+        raise ops.OpError(f"{checked.flow} did not start: {refused}")
     return Acted(plan=checked, workflow_id=workflow_id)

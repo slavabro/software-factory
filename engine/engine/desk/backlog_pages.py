@@ -525,7 +525,9 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
             return notice("running", "Started", f"{what}: {flow} runs now. It asks you in the Inbox when it needs you.")
         return notice("running", "Started", f"{what}: {flow} runs now. The board shows it as it moves.")
     if args.get("done") == "task-sync":
-        return notice("running", "Reading", "the tracker is being read now; reload in a moment.")
+        if args.get("read"):
+            return notice("done", "Read", "the tracker was read just now.")
+        return notice("running", "Reading", "the tracker is still being read.")
     if args.get("done") == "tasks-settings":
         return notice("active", "PR opened", "the settings change once it merges: " + args.get("pr", ""))
     return ""
