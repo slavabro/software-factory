@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mockup: what ran again and what was kept</title>
+<style>
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);--radius:8px}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%)}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+.banner{background:var(--fg);color:var(--bg);text-align:center;padding:6px;font-weight:600;font-size:13px}
+main{max-width:1000px;margin:0 auto;padding:16px;display:grid;gap:24px;grid-template-columns:1fr 1fr}
+@media (max-width:760px){main{grid-template-columns:1fr}}
+section{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:16px;min-width:0}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:0 0 12px}
+textarea{width:100%;min-height:90px;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px}
+label.box{display:flex;gap:8px;align-items:flex-start;margin:12px 0;min-height:44px}
+label.box input{width:20px;height:20px;margin-top:2px}
+.hint{color:var(--muted);font-size:13px}
+button{font:inherit;font-weight:600;color:var(--bg);background:var(--fg);border:0;border-radius:var(--radius);min-height:44px;padding:0 16px}
+ol{list-style:none;margin:0;padding:0}
+li{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:10px 0;border-top:1px solid var(--border)}
+li:first-child{border-top:0}
+.tag{font-size:12px;font-weight:600;padding:0 8px;border-radius:999px;border:1px solid var(--border);white-space:nowrap;align-self:start}
+.ran{border:2px solid var(--fg)}
+.kept{border:1px dashed var(--muted);color:var(--muted)}
+.skipped{border:1px dotted var(--muted);color:var(--muted)}
+.why{grid-column:2;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.name{font-weight:600}
+.cost{float:right;color:var(--muted);font-weight:400;font-size:13px}
+</style></head><body>
+<div class="banner">MOCKUP: not production code</div>
+<main>
+<section aria-labelledby="a">
+<h2 id="a">Your answer at "Approve the design"</h2>
+<p><strong>Task 363</strong> design, round 2. Say what to change.</p>
+<textarea aria-label="What to change">Reword the section on the re-run policy, and add a note about the merge loop to the mockup.</textarea>
+<label class="box"><input type="checkbox"><span>Run every step again<br><span class="hint">Ignore what was kept and every plan: design, review and report run in full, as they did before this setting existed.</span></span></label>
+<button>Ask for changes</button>
+</section>
+<section aria-labelledby="b">
+<h2 id="b">What the run did after your answer</h2>
+<ol>
+<li><span class="tag skipped">Skipped</span><span class="name">Triage <span class="cost">$0.00</span></span><span class="why">first pass: it only runs when the run comes back (round 1)</span></li>
+<li><span class="tag ran">Ran</span><span class="name">Triage <span class="cost">$0.03</span></span><span class="why">plan: partial. Review the designer part and the report; "the wording and a mockup note touch no code".</span></li>
+<li><span class="tag ran">Ran</span><span class="name">Design <span class="cost">$1.10</span></span><span class="why">always runs; it was told your words and what changed since its last run</span></li>
+<li><span class="tag ran">Ran, 1 of 3 parts</span><span class="name">Design review <span class="cost">$1.60</span></span><span class="why">the designer lens ran. Architect and code lens verdicts from attempt 1 stand (partial pass 1 of 2 before a full one).</span></li>
+<li><span class="tag ran">Ran</span><span class="name">Write the report <span class="cost">$0.40</span></span><span class="why">its reads changed: the design folder</span></li>
+<li><span class="tag ran">Waiting for you</span><span class="name">Approve the design</span><span class="why">always asks</span></li>
+</ol>
+<h2 style="margin-top:20px">A round where nothing changed</h2>
+<ol>
+<li><span class="tag ran">Ran</span><span class="name">Design <span class="cost">$0.90</span></span><span class="why">answered your question; the files are identical</span></li>
+<li><span class="tag kept">Kept</span><span class="name">Design review <span class="cost">$0.00</span></span><span class="why">its reads are the same as at attempt 2 (design folder); the result of step 4 stands</span></li>
+<li><span class="tag kept">Kept</span><span class="name">Write the report <span class="cost">$0.00</span></span><span class="why">its reads are the same as at attempt 2 (design folder, review findings)</span></li>
+</ol>
+</section>
+</main></body></html>
