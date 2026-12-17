@@ -44,7 +44,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
-from urllib.parse import unquote, parse_qs, urlencode, urlsplit
+from urllib.parse import unquote, parse_qs, parse_qsl, urlencode, urlsplit
 
 from temporalio.client import Client
 
@@ -908,6 +908,7 @@ class Desk:
             raise ops.OpError(f"no such change: {action}")
         given = changed_only(fields) if action == "act" else dict(fields)
         then = given.pop("then", "") if action == "answer" else ""
+        keep = dict(parse_qsl(given.pop("keep", ""))) if action == "answer" else {}
         if action == "answer" and given.get("outcome") == "changes" and not given.get("note", "").strip():
             raise ops.OpError("say what to change: the step that runs again reads your words")
         ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op))
@@ -916,7 +917,8 @@ class Desk:
         except api.Refused as e:
             raise ops.OpError(str(e)) from e
         where = self.after(action, given, result, settings)
-        return where + "&" + urlencode({"open": then}) if then else where
+        keep = {k: v for k, v in keep.items() if k in dict(inbox_pages.FILTERS)} | ({"open": then} if then else {})
+        return where + "&" + urlencode(keep) if keep else where
 
     def after(self, action: str, f: dict[str, str], result: Any, settings: EngineSettings) -> str:
         """Where the Desk goes once a change is made, with what to read again behind the pages."""

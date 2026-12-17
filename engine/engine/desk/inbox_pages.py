@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from engine.factory import ui
 from engine.settings import EngineSettings
 
-from .pages import (INBOX, OUTCOME_LABELS, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, note_field, part, project_label,
+from .pages import (INBOX, OUTCOME_LABELS, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, note_field, project_label,
                     report_url, run_url_of, since_words, subject_html, trust_words)
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))
@@ -36,7 +36,33 @@ def title_of(item: dict[str, Any], titles: dict[tuple[str, str], str]) -> str:
             or (f'{item["step_name"]}: #{subject}' if subject.isdigit() else subject) or item["step_name"])
 
 
-def _row(item: dict[str, Any], titles: dict[tuple[str, str], str], href: str, current: bool) -> ui.QueueRow:
+def _form(item: dict[str, Any], form: str, then: str, keep: str, outcome: str, inner: str, label: str,
+          css: str = "") -> str:
+    fields = {"run": item["run"], "step": item["step"], "outcome": outcome, "then": then, "keep": keep, "form": form}
+    return (f'<form method="post" action="/act/answer">{hidden(fields)}{inner}'
+            f'<button type="submit"{css}>{e(label)}</button></form>')
+
+
+def _choices(item: dict[str, Any], form: str, then: str = "", keep: str = "", at: str = "",
+             css: str = "") -> str:
+    """The answers one decision takes: Approve is one press; a change needs its words; Reject asks again. `css`: how
+    Approve looks (quiet on a row, the page's main action in a panel); `at`: tells a row's fields from the panel's."""
+    outcomes = [o for o in ANSWERS if o in item.get("outcomes", [])]
+    out = ""
+    if "approved" in outcomes and not item.get("boxes"):  # a form's boxes are ticked on its page
+        out += _form(item, form, then, keep, "approved", "", OUTCOME_LABELS["approved"], css)
+    if "changes" in outcomes:
+        words = note_field(at + item["run"]).replace("<textarea ", "<textarea required ")
+        out += ui.reveal("Ask for changes…", _form(item, form, then, keep, "changes", words,
+                                                   OUTCOME_LABELS["changes"]))
+    if "rejected" in outcomes:
+        sure = f'<p>Reject “{e(item["step_name"])}” for this run?</p>'
+        out += ui.reveal("Reject…", _form(item, form, then, keep, "rejected", sure, "Yes, reject", " class=danger"))
+    return out
+
+
+def _row(item: dict[str, Any], titles: dict[tuple[str, str], str], href: str, current: bool, form: str,
+         keep: str) -> ui.QueueRow:
     meta = [item["step_name"], item["name"], project_label(item["project"])]
     if item.get("subject", "").isdigit():
         meta.append(f'#{item["subject"]}')
@@ -44,16 +70,23 @@ def _row(item: dict[str, Any], titles: dict[tuple[str, str], str], href: str, cu
         meta.append("answered in a developer’s session")
     elif item.get("boxes"):
         meta.append(f'{len(item["boxes"])} boxes to tick')
+    acts = ""
+    if item.get("executor") == "engine" and form:
+        if item.get("boxes"):
+            acts = link(decide_url(item["run"], item["step"]), "Review and approve…")
+        acts += _choices(item, form, keep=keep, at="row-", css=" class=secondary")
     return ui.QueueRow(title_of(item, titles), href, since_words(item.get("since")),
-                       item.get("case", {}).get("headline") or item.get("shows", ""), meta, current)
+                       item.get("case", {}).get("headline") or item.get("shows", ""), meta, current, acts)
 
 
 def inbox_html(items: list[dict[str, Any]], linked: bool = True, titles: dict[tuple[str, str], str] | None = None,
-               chosen: dict[str, str] | None = None, current: str = "", total: int = 0) -> str:
-    """Waiting for you: one row for each decision, oldest first; a row opens its panel on the Inbox."""
+               chosen: dict[str, str] | None = None, current: str = "", total: int = 0, form: str = "") -> str:
+    """Waiting for you: one row for each decision, oldest first, answered in place or opened in its panel."""
     if not items:
         return ""  # the page's finding says nothing waits
-    rows = [_row(i, titles or {}, inbox_url(chosen or {}, key_of(i)), key_of(i) == current) for i in items]
+    keep = urlencode({k: v for k, v in (chosen or {}).items() if v})  # an answer from a row keeps the filter
+    rows = [_row(i, titles or {}, inbox_url(chosen or {}, key_of(i)), key_of(i) == current, form, keep)
+            for i in items]
     title = link(INBOX, "Waiting for you") if linked else "Waiting for you"  # elsewhere than the Inbox: its link
     return (f'<section class="inbox"><h2>{title} <span class="count">{total or len(items)}</span></h2>'
             f'{ui.queue(rows, "" if linked else "Search what waits")}</section>')
@@ -130,22 +163,7 @@ def _answers(item: dict[str, Any], form: str, then: str) -> str:
         return f'<p>This run is in a developer’s session: answer it there.</p>{page}'
     if not form:
         return page
-    fields = {"run": item["run"], "step": item["step"], "then": then, "form": form}
-
-    def one(outcome: str, inner: str, label: str, css: str) -> str:
-        return (f'<form method="post" action="/act/answer">{hidden(fields | {"outcome": outcome})}{inner}'
-                f'<button type="submit"{css}>{e(label)}</button></form>')
-
-    outcomes = [o for o in ANSWERS if o in item.get("outcomes", [])]
-    out = ""
-    if "approved" in outcomes and not item.get("boxes"):  # a form's boxes are ticked on its page
-        out += one("approved", "", OUTCOME_LABELS["approved"], "")
-    if "changes" in outcomes:
-        words = note_field(item["run"]).replace("<textarea ", "<textarea required ")
-        out += ui.reveal("Ask for changes…", one("changes", words, OUTCOME_LABELS["changes"], ""))
-    if "rejected" in outcomes:
-        sure = f'<p>Reject “{e(item["step_name"])}” for this run?</p>'
-        out += ui.reveal("Reject…", one("rejected", sure, "Yes, reject", " class=danger"))
+    out = _choices(item, form, then)
     return f'<div class="answers">{out}</div><p class="note">{page}</p>'
 
 
@@ -196,11 +214,11 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: 
     oldest = since_words(items[0].get("since")) if items else ""
     finding = ("Nothing waits for you." if not items else f"1 decision waits for you, asked {e(oldest)}."
                if len(items) == 1 else f"{len(items)} decisions wait for you; the oldest was asked {e(oldest)}.")
-    explain = info("A flow run that reaches a “You decide” step saves its place and waits here. Open a row to read "
-                   "and answer it; the next one opens after your answer. Keys: j and k move, Esc closes.")
+    explain = info("A flow run that reaches a “You decide” step saves its place and waits here. Answer from its row, or "
+                   "open it to read first; answered from its panel, the next one opens. Keys: j and k move, Esc closes.")
     body = (notice_html + lede(f"{finding} {explain}") + filters_html(items, chosen)
-            + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_))
-    body += part("Answered lately", answered_html(answered, settings))
+            + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_, form=form))
+    body += details("Answered lately", answered_html(answered, settings), str(len(answered)))
     found = next((i for i in shown if key_of(i) == open_), None)
     if found is not None:
         body += panel(found, detail or {}, shown, chosen, titles, form)
