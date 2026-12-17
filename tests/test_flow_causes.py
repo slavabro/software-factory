@@ -265,3 +265,39 @@ class SleepTests(Cases):
 
     def test_the_setting_is_checked(self):
         self.assertGreaterEqual(sdlc.load_catalog().sleep_retries, 1)
+
+
+class GoneStepTests(Cases):
+    """A flow edited while a run was down can lose the step the run stopped at: resuming goes on after the last step
+    done that the flow still has, and a resume that failed can be tried again."""
+
+    def stopped_at_a_step_the_flow_lost(self):
+        repo = self.project(process(), "true")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            runlog.begin(run.id, "a-step-since-removed")
+            runlog.end(run.id, "interrupted")
+            runlog.finish(run.id, "interrupted")
+            runlog.reopen(run.id)
+            return p, run
+
+    def test_a_resumed_run_goes_on_after_the_last_step_done_that_the_flow_still_has(self):
+        p, run = self.stopped_at_a_step_the_flow_lost()
+        nxt = flow.advance(p, runlog.get(run.id))
+        self.assertEqual((nxt["state"], nxt["step"]["id"]), ("step", "approve"))  # design is done; approve follows it
+
+    def test_a_run_nobody_resumed_still_ends_failed_when_its_step_is_gone(self):
+        repo = self.project(process(), "true")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            runlog.begin(run.id, "a-step-since-removed")
+            runlog.end(run.id, "ok")
+            end = flow.advance(p, runlog.get(run.id))
+        self.assertEqual((end["state"], end["result"]), ("done", "failed"))
+
+    def test_a_resume_that_failed_can_be_tried_again(self):
+        _, run = self.stopped_at_a_step_the_flow_lost()
+        runlog.finish(run.id, "failed")
+        self.assertTrue(runlog.resumable(runlog.get(run.id)))

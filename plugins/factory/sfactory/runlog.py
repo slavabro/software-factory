@@ -487,7 +487,8 @@ def resumable(run: Run) -> bool:
         return False
     if run.result == "interrupted":
         return last is not None and last.result == "interrupted"
-    return run.result == "failed" and (last is None or last.cause == ENGINE or last.result not in ("failed", "interrupted"))
+    return run.result == "failed" and (last is None or last.cause in (ENGINE, RESUMED)
+                                       or last.result not in ("failed", "interrupted"))
 
 
 def reopen(run_id: str) -> Run:

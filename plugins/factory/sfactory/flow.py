@@ -175,6 +175,11 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
     last = run.steps[-1]
     entry = by.get(last.step)
     if entry is None:
+        if last.cause in (runlog.RESUMED, runlog.ENGINE):
+            # the flow lost the step the run stopped at (it was edited while the run was down): a person resumed it, so
+            # it goes on after the last step done that the flow still has
+            done = next((s.step for s in reversed(run.steps) if s.step in by and s.result in ("ok", "approved", "skipped")), "")
+            return (_following(order, done) or ("end", "ok")) if done else order[0]
         return ("end", "failed")  # the process changed under the run
     result, kind = last.result or "", entry["kind"]
     if last.cause == runlog.RESUMED:  # a person resumed a run the machine's sleep cut short: that step runs again
