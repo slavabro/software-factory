@@ -115,6 +115,8 @@ class DesignSystemTest(unittest.TestCase):
         out = ui.queue([row] * 8, "Search what waits")
         self.assertIn('data-filter=".queue li"', out)
         self.assertIn("T &lt;1&gt;", out)
+        self.assertNotIn("q-acts", out)
+        self.assertIn('<div class="q-acts"><b>', ui.queue([ui.QueueRow("T", "/x", actions="<b>")]))
         self.assertNotIn("<input", ui.queue([row], "Search what waits"))
         opened = ui.panel("d", "k", "Title", "<p>b</p>", close="/x", opened=True)
         self.assertIn('<aside class="drawer is-open" id="d"', opened)

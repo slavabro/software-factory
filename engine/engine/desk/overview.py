@@ -635,7 +635,7 @@ def waiting_part(r: Reads, settings: EngineSettings, form: str) -> str:
         return ""
     more = len(r.waiting) - WAITING_SHOWN
     rest = f'<p>{link(pages.INBOX, plural(more, "more decision") + " in the Inbox")}</p>' if more > 0 else ""
-    return inbox_html(r.waiting[:WAITING_SHOWN], titles=task_titles(r), total=len(r.waiting)) + rest
+    return inbox_html(r.waiting[:WAITING_SHOWN], titles=task_titles(r), total=len(r.waiting), form=form) + rest
 
 
 def needs_html(broken: list[Problem]) -> str:

@@ -335,14 +335,17 @@ class InboxRenderTest(unittest.TestCase):
     def page(self, items, open_="", chosen=None, form="tok"):
         return inbox_pages.inbox_page(self.settings, items, [], form, "", chosen or {}, open_, self.detail)
 
-    def test_a_row_says_what_is_decided_and_opens_it_and_holds_no_buttons(self):
+    def test_a_row_says_what_is_decided_opens_it_and_answers_in_place(self):
         html = self.page([self.item, dict(self.item, run="demo-2", executor="session")])
         self.assertIn('<span class="count">2</span>', html)
         self.assertIn('href="/inbox?open=demo-1.approve"', html)
         self.assertIn('<span class="q-title">CSV export &lt;b&gt;</span>', html)
         self.assertIn("Adds a CSV export button", html)
         self.assertIn("answered in a developer’s session", html)
-        self.assertNotIn('action="/act/answer"', html)  # nothing is answered unread
+        self.assertEqual(html.count('action="/act/answer"'), 3)  # the engine run's approve, changes, reject
+        self.assertIn('<summary>Reject…</summary>', html)
+        narrow = self.page([self.item], chosen={"project": "demo"})
+        self.assertIn('name="keep" value="project=demo"', narrow)  # an answer from a row keeps the filter
         self.assertNotIn("context.json", html)
         self.assertIn('<a href="/inbox">Waiting for you</a>', inbox_pages.inbox_html([self.item]))  # elsewhere
         self.assertEqual(inbox_pages.inbox_html([]), "")  # nothing waits: the overview's finding says so

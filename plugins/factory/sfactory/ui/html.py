@@ -230,20 +230,21 @@ class QueueRow:
     lead: str = ""
     meta: Sequence[str] = ()
     current: bool = False
+    actions: str = ""  # its quick answers (HTML: quiet forms, `reveal` for one that needs a second step)
 
 
 def queue(rows: Sequence[QueueRow], search: str = "", search_from: int = 8) -> str:
-    """Things that wait, one row each, to scan: the whole row opens its panel and holds no action, so nothing is
-    answered unread. A long queue gets a box to search it (`search` names it)."""
+    """Things that wait, two tight lines each, so dozens are scanned at a glance: the text opens the row's panel, its
+    quick actions sit beside it. A long queue gets a box to search it (`search` names it)."""
     if not rows:
         return ""
     items = ""
     for r in rows:
         here = ' aria-current="true"' if r.current else ""
-        items += (f'<li><a class="queue-row" href="{e(r.href)}"{here}><span class="q-title">{e(r.title)}</span>'
-                  f'<span class="q-age">{e(r.age)}</span>'
-                  + (f'<span class="q-lead">{e(r.lead)}</span>' if r.lead else "")
-                  + f'<span class="q-meta">{" · ".join(e(m) for m in r.meta)}</span></a></li>')
+        under = " · ".join(e(m) for m in [*r.meta, r.age] if m)
+        items += (f'<li{here}><a class="queue-row" href="{e(r.href)}"><span class="q-title">{e(r.title)}</span>'
+                  f'<span class="q-lead">{e(r.lead)}</span><span class="q-meta">{under}</span></a>'
+                  + (f'<div class="q-acts">{r.actions}</div>' if r.actions else "") + "</li>")
     box = (f'<input type="search" class="filter" data-filter=".queue li" placeholder="{e(search)}" '
            f'aria-label="{e(search)}" hidden>' if search and len(rows) >= search_from else "")
     return f'{box}<ul class="queue">{items}</ul>'
@@ -613,17 +614,21 @@ min-width:44px;min-height:44px;font-size:var(--size-title);color:var(--fg);text-
 .drawer-head .close:hover{background:var(--track)}
 h2 .count{font-size:var(--size-note);font-weight:600;border:1px solid var(--border);border-radius:var(--radius);padding:0 8px}
 ul.queue{list-style:none;padding:0;margin:0;border-top:1px solid var(--border)}
-ul.queue li{border-bottom:1px solid var(--border)}
+ul.queue li{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-m);border-bottom:1px solid var(--border);
+padding:0 var(--space-s)}
 ul.queue li[hidden]{display:none}
-a.queue-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px var(--space-m);padding:var(--space-m) var(--space-s);
-color:var(--fg);text-decoration:none;min-height:var(--tap)}
-a.queue-row:hover,a.queue-row:focus-visible{background:var(--track)}
-a.queue-row[aria-current]{box-shadow:inset 3px 0 0 var(--ink);background:var(--track)}
+ul.queue li:hover{background:var(--track)}
+ul.queue li[aria-current]{box-shadow:inset 3px 0 0 var(--ink);background:var(--track)}
+a.queue-row{flex:1 1 0;min-width:0;display:block;padding:var(--space-s) 0;color:var(--fg);text-decoration:none}
+.q-title,.q-lead,.q-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:78ch}
 .q-title{font-weight:600}
-.q-age,.q-meta{font-size:var(--size-note);color:var(--muted)}
-.q-age{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.q-lead{grid-column:1/-1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.q-meta{grid-column:1/-1}
+.q-lead,.q-meta{font-size:var(--size-note);color:var(--muted)}
+.q-lead{color:var(--fg)}
+.q-lead:empty{display:none}
+.q-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--space-s)}
+.q-acts form{margin:0}
+.q-acts:has(details[open]){flex:1 1 100%;justify-content:flex-start;padding-bottom:var(--space-s)}
+.q-acts button,.q-acts details.answer>summary{min-height:36px;padding:0 12px}
 nav.filters{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);margin:0 0 var(--space-s)}
 nav.filters a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:36px;padding:0 10px;
 border:1px solid var(--border);border-radius:var(--radius);text-decoration:none}
@@ -666,6 +671,11 @@ ol.rail{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr))}
 .rail-stage:nth-child(n+5){border-top:1px solid var(--border)}
 }
 @media (max-width:640px){
+a.queue-row{flex-basis:100%}
+.q-title,.q-lead{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.q-meta{white-space:normal}
+.q-acts{flex:1 1 100%;justify-content:flex-start;padding-bottom:var(--space-s)}
+.q-acts button,.q-acts details.answer>summary{min-height:var(--tap)}
 .tiles.two{grid-template-columns:minmax(0,1fr)}
 ul.shares{grid-template-columns:minmax(0,max-content) minmax(60px,1fr);row-gap:0}
 ul.shares li>.note{grid-column:2;margin-bottom:var(--space-xs)}
