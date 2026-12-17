@@ -28,7 +28,7 @@ reports_to = "cos"
 [[org.departments]]
 id = "design"
 name = "Design"
-description = "UX and technical design of a task, its review and compaction"
+description = "UX and technical design of a task, and its review"
 reports_to = "cos"
 agents = ["Plan"]
 

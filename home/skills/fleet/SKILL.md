@@ -107,7 +107,7 @@ Next: approve 1.98? answer 0.33? merge the ledger fix?
   (push, deploy, send, publish) or touching prod/`.env`.
 - For a done agent: the result in one line, plus the **proposed next step**. In a repo whose
   CLAUDE.md defines a task pipeline (for example `/design-task → /review-design →
-  /compact-design → /implement-feature → /sync-docs → /complete-feature`), that's the next
+  /implement-feature → /sync-docs → /complete-feature`), that's the next
   stage. After the last stage it's the PR.
 - If a repo's default-branch CI is failing, say so on the first line. New branches
   inherit the failure.

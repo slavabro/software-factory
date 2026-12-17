@@ -80,7 +80,7 @@ A project starts from what it does today. FamilyOffice's pipeline is its own ski
 those are still planned.
 
 **Which steps run with their own context** (`fresh_context`) is the project's call. A step that talks to the
-principal (FamilyOffice's `design-task` asks questions) runs in the conversation. A step that only works (compact,
+principal (FamilyOffice's `design-task` asks questions) runs in the conversation. A step that only works (review,
 implement, docs) runs as a subagent of its own. That matters for the setting in section 6.
 
 ## 5. Spend per step, from the data that already exists
