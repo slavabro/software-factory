@@ -36,8 +36,7 @@ that F-11 will move):
   with ADDED / MODIFIED (full new sentence and its proving tests) and REMOVED (why), replacing the behavioural part
   of Acceptance Criteria.
 - REVIEW: a "Promises that change" section, so the principal approves promises, not code.
-- Review-design: every ADDED or MODIFIED requirement has a proving test in the test plan. Compact-design keeps the
-  section.
+- Review-design: every ADDED or MODIFIED requirement has a proving test in the test plan.
 - Implement: edits `specs/` in the same PR as the code and tests. There is no archive step: the task system's
   `complete` already moves the change folder, and git's three-way merge is the conflict detector.
 - Sync-docs: behaviour sentences that a spec now owns leave the directory CLAUDE.md files.

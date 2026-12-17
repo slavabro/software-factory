@@ -5,7 +5,7 @@ breaking down, designing, building, reviewing, landing and upkeep, and asks only
 It works across every repo the principal owns, on any laptop, the same way.
 
 FamilyOffice is the first repo it serves; today the factory's parts there are hand-run skills (`/design-task` →
-`/review-design` → `/compact-design` → `/implement-feature` → `/sync-docs` → `/complete-feature` → `/land`) plus the
+`/review-design` → `/implement-feature` → `/sync-docs` → `/complete-feature` → `/land`) plus the
 tower that watches the agents. The direction is to make that pipeline the factory's own product: generic, driven by
 the factory instead of by the principal typing each step, and with its quality checked by machines rather than
 remembered.
@@ -80,7 +80,7 @@ Every process that merges or deploys passes the project's two gates. Upkeep team
 | Intake | intake agent | idea recorded in the repo's task system, verbatim | — |
 | Shape | product agent | problem, users and success measure; scope fixed; split into small vertical tasks with dependencies; roadmap kept current | answers questions, approves the split |
 | UX design | UX designer | flows, screens and a mockup, reviewed against the repo's design rules | approves screens that change what users see |
-| Technical design | architect + domain reviewers (fresh context each) | design per task, reviewed, compacted | approves designs above a size threshold |
+| Technical design | architect + domain reviewers (fresh context each) | design per task, reviewed | approves designs above a size threshold |
 | Build | implementer | code + tests on a branch, `make ci` green | — |
 | Review | code / architect / designer lenses (fresh context) | gate block: fixed or rebutted findings | — |
 | QA | QA agent | the app run end to end against the acceptance criteria | — |

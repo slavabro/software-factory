@@ -1,6 +1,6 @@
 {
   "name": "Feature delivery",
-  "description": "A task from design to main: in progress, design, review, compact, your approval of the design, build, docs, the project's gate, complete, the review gate, the PR (opened held, it closes the task), your yes to the merge and landing it.",
+  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, the project's gate, complete, the review gate, the PR (opened held, it closes the task), your yes to the merge and landing it.",
   "department": "engineering",
   "runs_in": [
     "engine",
@@ -44,13 +44,6 @@
       "description": "Design review",
       "model": "opus",
       "budget_minutes": 60
-    },
-    {
-      "id": "compact",
-      "block": "factory:compact-design",
-      "description": "Compact design",
-      "model": "sonnet",
-      "budget_minutes": 20
     },
     {
       "id": "report",
