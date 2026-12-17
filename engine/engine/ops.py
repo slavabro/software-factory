@@ -1623,13 +1623,15 @@ def decision_case(run_id: str, brief: dict[str, Any]) -> dict[str, Any]:
 
 
 def inbox_detail(run_id: str, step: str) -> dict[str, Any]:
-    """What the one decision being read also shows: the files its run left and the views of its brief. Read only for
+    """What the one decision being read also shows: the files under review, the views of its brief and the files its run
+    left. Read only for
     the open one, so a list of dozens stays quick."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
     kept = factory_brief.load(run_id, step) or {}
-    return {"outputs": factory_brief.deliverables(run), "views": kept.get("views", [])}
+    return {"outputs": factory_brief.deliverables(run), "views": kept.get("views", []),
+            "files": kept.get("files", [])}
 
 
 def inbox(settings: EngineSettings) -> list[dict[str, Any]]:

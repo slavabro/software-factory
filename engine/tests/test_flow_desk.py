@@ -330,7 +330,9 @@ class InboxRenderTest(unittest.TestCase):
     detail = {"outputs": {"kept": [{"name": "context.json", "from": "report", "seq": 3}],
                           "documents": [{"path": "docs/x/design.md", "title": "The export design", "kind": "text"}],
                           "other": 2},
-              "views": [{"name": "Risks", "applies": True, "text": "- a <script> risk"}]}
+              "views": [{"name": "Risks", "applies": True, "text": "- a <script> risk"}],
+              "files": [{"name": "draft.md", "from": "check", "seq": 2, "missing": False,
+                         "text": "# The drafted task\n\nthe <script> body"}]}
 
     def page(self, items, open_="", chosen=None, form="tok"):
         return inbox_pages.inbox_page(self.settings, items, [], form, "", chosen or {}, open_, self.detail)
@@ -356,11 +358,13 @@ class InboxRenderTest(unittest.TestCase):
     def test_the_open_decision_leads_with_the_case_and_folds_the_machines_files(self):
         html = self.page([self.item, dict(self.item, run="demo-2")], "demo-1.approve")
         panel = html[html.index('<aside class="drawer is-open" id="decision"'):]
-        order = ["Adds a CSV export button", "Build it?", "Approve as written", "The export design",
+        order = ["Adds a CSV export button", "Build it?", "Approve as written", "The drafted task",
+                 "The export design",
                  "Not known yet", "Risks", "Files the steps kept", "context.json", 'class="panel-foot"']
         self.assertEqual(sorted(order, key=panel.index), order)
         self.assertIn("★ Recommended", panel)
         self.assertIn("a &lt;script&gt; risk", panel)
+        self.assertIn("the &lt;script&gt; body", panel)  # what is reviewed is read in the panel, not linked
         self.assertIn('<a href="/changed?run=demo-1&amp;path=docs%2Fx%2Fdesign.md">The export design</a>', panel)
         self.assertEqual(panel.count('action="/act/answer"'), 3)  # approve, changes, reject
         self.assertIn('<textarea required ', panel)
