@@ -4,11 +4,9 @@
 
 ## Description
 
-Flows are the core of the factory, but the Desk shows them as one comma-separated line per project, and there is no
-view of all of them; a flow's own page is a grid of boxes that doesn't read as a flow, and one flow can't use another.
-This adds a **Flows** page that stays readable with dozens of flows, **draws every flow as a flow** (nodes, connectors,
-branches, loops back, live state on a run), makes **calling a flow a step** of another flow, and lets you attach a
-library flow to projects or detach it (each change a flow run that opens a PR).
+The Desk has no view of all flows, a flow's page doesn't read as a flow, and one flow can't use another. This adds a
+**Flows** page that holds dozens of flows, **draws every flow as a flow** (live on a run), and makes **calling a flow a
+step**. It also attaches a library flow to projects or detaches it, each change a flow run that opens a PR.
 
 ## Files to Create/Modify
 
@@ -68,13 +66,12 @@ a project's own flow (any other id) belongs to that one project
 | Run twice | Branch `factory/flows/<verb>/<id>/<run id>`; an existing PR for it is returned |
 | "Sent, not merged" | Open PRs whose branch `flowlib.pending` recognises, read from GitHub |
 | Where the catalogue is read | `ops.flows_view`, per repo through `flow.at_ref` (cached per commit), not inside `schedules.read_committed` |
-| Department | The flow's declared `department`; none, or an id the org doesn't have, reads "No department". One owner, `flowlib.department`: a library flow's is the library's, changed by PR to the factory, and a project's patch or copy can't move it (`sdlc check` warns on one that tries); a project's own flow states it in its file. No editor setting in this task: the editor still publishes without a flow run (Open Questions) |
+| Department | The flow's declared `department`; none, or an id the org doesn't have, reads "No department". One owner, `flowlib.department`: a library flow's is the library's, changed by PR to the factory, and a project's patch or copy can't move it (`sdlc check` warns on one that tries); a project's own flow states it in its file. No editor setting for it |
 | What Detach is called | By what the project loses (`flowlib.detach_words`): an attached library flow "Detach…"; a changed or copied action flow "Drop changes…" (back to the library's); a project's own flow "Delete…" (gone from that project) |
 | Turning a flow off | Not added; schedules pause as today, detach removes |
 | Calling a flow | A step: `{"id": "land", "block": "factory:flow", "flow": "land-change"}`. Its steps run **inside the caller's run** (same worktree, branch, budget, run log), not as a second run |
-| Why not a child run | A child run needs a second worktree on the same branch, a way to wake the caller after days at a decision, and a second run on an exclusive task. Expansion needs none, works in a session and the engine alike, and changes no workflow code |
-| Which definition a call runs | The project's flow of that id, else the library's (so a project that changed the called flow gets its change, and a library flow can be called without attaching it) |
-| The picture | One component (`ui.flowchart`) for the flow page, the run page (with each step's state) and the library; `ui.flowline` is its one-line form on a card. HTML and CSS only: the Desk's CSP allows no inline style and the page works without scripts |
+| Which definition a call runs | The project's flow of that id, else the library's |
+| The picture | One component (`ui.flowchart`) for the flow page, the run page (with each step's state) and the library; `ui.flowline` is its one-line form on a card. HTML and CSS only, no scripts, no inline style |
 | Dozens of flows | Cards in collapsible department sections, three across on a desk and one on a phone, each with its shape, size and what it calls; chips and the filter box narrow them |
 
 ### Data flow
@@ -109,8 +106,7 @@ run plan, needs, events, production and gate rules, the picture) reads its resul
   `catalog.call_depth` (3) deep. Its `triggers`, `limits`, `department` and `parallel` are ignored in a call.
 - A decision's trust (D-7, D-8) belongs to the flow that defines the step (`home`), however it is reached; a called
   step's settings are changed in the called flow, never from the caller's page.
-- No shipped flow is split to call another in this task (Open Questions): the first users are the flows a project
-  composes in the editor, and the contract tests' fixtures.
+- No shipped flow is split to call another.
 
 ### The flow picture
 
@@ -301,7 +297,7 @@ def _call(project: Any, step: dict[str, Any], caller: Mapping[str, Any], stack: 
     return inner
 ```
 
-The other changes, each a small edit at a named function:
+The other changes:
 
 ```python
 # plugins/factory/sfactory/sdlc.py
@@ -1763,15 +1759,14 @@ Every test is red before its change.
 ## Open Questions
 
 - [ ] Should a project's own flow be attachable to another project? Recommended: no, library flows only, because an own
-  flow runs that repo's skills and a copy would drift. Sharing is a PR to the factory's library.
+  flow runs that repo's skills. Sharing is a PR to the factory's library.
 - [ ] Should the Desk author a new library flow? Recommended: not now; like a new reusable agent (D-12) it lands by PR
   in the factory, and the Desk attaches it once it ships.
 - [ ] Should a flow also be switchable off without removing it? Recommended: no; pause its schedule, or detach it.
 - [ ] Split this task, now larger than one build step? Recommended: yes, before the build, three sub-tasks in order,
   each usable alone: (1) a flow calls a flow (checklist 1–4, with `is_step_ref` and `step_face`); (2) the picture and
   the Flows page (5, 13–18's read and draw parts); (3) attach and detach (6–12 and the rest). Approving the design as it
-  is builds all three in one run, which may not fit the build step's 120 minutes. This design covers the whole task; an
-  unattended run files no sub-tasks.
+  is builds all three in one run, which may not fit the build step's 120 minutes. No sub-tasks are filed.
 - [ ] Should a called flow run as its own run, with its own entry in Runs? Recommended: no; its steps run inside the
   caller's run (same code, budget and decisions), and the run page draws them under the flow they come from.
 - [ ] Should feature-delivery's landing steps become a shared "Land a change" flow that others call? Recommended: a
@@ -1780,9 +1775,8 @@ Every test is red before its change.
   and the run's data. It is added when a flow needs it.
 - [ ] `sdlc-init` and `draft-publish` change repos without a flow run (CLAUDE.md rule 9, older than this task).
   Recommended: file a task to move the editor onto a catalog action (`flow.edit`, a one-step flow like `flow-apply`),
-  named in D-54 as this change's dependency. Applied here: the department setting is left out (a flow states its
-  department in its file, by PR), so this task adds no new setting to that path. "Add a step → Flows" stays: it is one
-  more option in the editor's existing step list, no new write path; it moves onto the action with the rest of the editor.
+  named in D-54 as this change's dependency. This task adds no new setting to that path;
+  "Add a step → Flows" uses the editor's existing step list.
 - [ ] Existing copies of a shipped starter will be told "the factory has moved on" once, because the starters gain a
   `department`. Recommended: accept; the warning is true.
 - [ ] Should `.factory/actions.toml` (which flow each kind starts) be edited from the Flows page? Recommended: a
