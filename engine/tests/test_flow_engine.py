@@ -249,6 +249,19 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
             third = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-2"))
             self.assertNotEqual(third["state"], "skipped")  # and the work can be run again
 
+    async def test_a_run_the_machines_sleep_cut_short_can_be_resumed_and_says_its_step_runs_again(self):
+        run = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-9", executor="engine")
+        runlog.begin(run.id, "build", "")
+        runlog.end(run.id, "interrupted")
+        runlog.finish(run.id, "interrupted")
+        said = ops.resume_preview(self.settings, run.id)
+        self.assertEqual(said["after"], "build")
+        self.assertIn("runs again", said["then"])
+        other = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-10", executor="engine")
+        runlog.finish(other.id, "interrupted")  # ended with no step cut short: nothing to go on from
+        with self.assertRaisesRegex(ops.OpError, "machine's sleep cut short"):
+            ops.resume_preview(self.settings, other.id)
+
     async def test_a_human_rejection_ends_the_run_and_events_reach_listeners_by_hand(self):
         async with self.worker:
             await self.current()

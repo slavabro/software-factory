@@ -106,7 +106,8 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
   finishing only when it is gone (`WAIT_CANCELLATION_COMPLETED`), so `clean` never removes a worktree under a live
   agent; an agent stopped by a signal (a shutdown) is retried, not failed;
 - a timeout during which the machine slept anyway (lid closed on battery) ends the step **interrupted**: no verdict,
-  and it doesn't count toward the failures that pause a flow. The evidence is a sleep the session noticed
+  and it doesn't count toward the failures that pause a flow. The step runs again (the catalog's `sleep_retries`, 3);
+  past that the run ends `interrupted` and a person resumes it, and the step runs again with the retries restored. The evidence is a sleep the session noticed
   (wall-clock time moved on, the monotonic clock did not) and marked next to the run's log, with the machine awake
   for less than the budget (`slept_in_budget`); any other timeout (a hung or over-budget agent) is a failure.
 

@@ -86,7 +86,8 @@ recorded): any flow's on a task, the same flow's on an environment or the projec
 back. An open run stops where it is with `factory engine flow stop RUN` (the run page's Stop…). The run log keeps
 who started a run, what (`trigger`: manual, schedule, event) and whether a person did (a person's API token is
 made `--kind person`). An agent session that times out while the machine
-slept ends the run `interrupted` (no verdict on the step: it neither fails nor counts). A run that had an agent step
+slept has no verdict (it neither fails nor counts): the step runs again, up to the catalog's `sleep_retries` times,
+then the run ends `interrupted` and a person resumes it (`factory engine flow resume`: that step runs again). A run that had an agent step
 delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
 schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
 --repo R --flow P`; `pause` likewise). A schedule starts paused until the flow has run once by hand (**Run once
@@ -204,7 +205,7 @@ The vocabularies every other layer uses. Only what an executor runs is here: a k
 | `asks` | how a human step asks: `always`, `until-trusted`, `never` |
 | `executors` | where a process may run: `session`, `engine` |
 | `human_outcomes` | a human step's exits |
-| `trust_after`, `max_retries`, `chain_depth` | defaults and limits |
+| `trust_after`, `max_retries`, `sleep_retries`, `chain_depth` | defaults and limits |
 | `unattended` | one standing note the engine adds to every agent step it runs: nobody is there to answer, so a question goes under *Open Questions* with a recommended answer |
 | `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production": `production` only the factory's production blocks may touch), the events the factory delivers |
 | `[defaults.<kind>]` | settings a step takes when neither it nor its block sets them |

@@ -169,15 +169,18 @@ def _following(order: list[str], step: str) -> str | None:
     return order[i + 1] if i + 1 < len(order) else None
 
 
-def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> str | tuple[str, str]:
+def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
+           sleep_retries: int) -> str | tuple[str, str]:
     """The step after the run's last ended step, or ("end", result)."""
     last = run.steps[-1]
     entry = by.get(last.step)
     if entry is None:
         return ("end", "failed")  # the process changed under the run
     result, kind = last.result or "", entry["kind"]
-    if result == "interrupted":  # the machine slept, not the step: the run ends without a verdict on it
-        return ("end", "interrupted")
+    if last.cause == runlog.RESUMED:  # a person resumed a run the machine's sleep cut short: that step runs again
+        return last.step
+    if result == "interrupted":  # the machine slept, not the step: it runs again, then the run ends without a verdict
+        return last.step if run.interruptions(last.step) <= sleep_retries else ("end", "interrupted")
     if result == "skipped":  # its `when` wasn't set: the run goes on
         return _following(order, last.step) or ("end", "ok")
     if last.cause == runlog.ENGINE:  # a resumed run: the step the engine failed under runs again
@@ -244,7 +247,7 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             return {"state": "done", "result": run.result, "run": run.id}
         if (open_step := run.open_step) is not None:
             return _view(by[open_step.step], open_step.attempt, True)
-        target = order[0] if not run.steps else _after(run, by, order)
+        target = order[0] if not run.steps else _after(run, by, order, project.catalog.sleep_retries)
         if isinstance(target, tuple):
             run = runlog.finish(run.id, target[1])
             miss(run, by)
