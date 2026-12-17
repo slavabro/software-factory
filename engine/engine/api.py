@@ -23,6 +23,7 @@ from temporalio.client import Client
 
 from engine import actions, backlog, feeds, ops, production, registry, tokens
 from engine.factory import board as factory_board
+from engine.factory import config as factory_config
 from engine.factory import deploy_policy
 from engine.factory import gh as factory_gh
 from engine.readings import Readings
@@ -414,10 +415,14 @@ def _ticks(f: dict[str, str]) -> tuple[str, str, frozenset[str], frozenset[str],
         return frozenset(k.removeprefix(prefix) for k, v in f.items() if k.startswith(prefix) and v)
 
     said: dict[tuple[str, str], str] = {}
-    for k, v in f.items():  # set.<project>.<setting>
-        if k.startswith("set.") and k.count(".") >= 2:
-            project, name = k.removeprefix("set.").rsplit(".", 1)
-            said[(project, name)] = v
+    for k, v in f.items():  # set.<project>.<setting>: both may hold dots (git.example.com/app, ci.gate)
+        if not k.startswith("set."):
+            continue
+        rest = k.removeprefix("set.")
+        for name in factory_config.WRITABLE_FACTS:
+            if rest.endswith(f".{name}"):
+                said[(rest.removesuffix(f".{name}"), name)] = v
+                break
     return flow_id, f.get("home", ""), ticked("pick."), ticked("was."), said
 
 

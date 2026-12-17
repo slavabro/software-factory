@@ -69,6 +69,11 @@ class JsonFieldsTest(unittest.TestCase):
         with self.assertRaises(api.Refused):
             api.fields_of({"order": ["pool", "hosted"]})
 
+    def test_a_setting_typed_in_the_flow_picker_reaches_its_project_even_when_both_hold_dots(self):
+        _, _, _, _, said = api._ticks({"flow_id": "land-pr", "set.git.example.com/team/app.ci.gate": "build",
+                                       "set.local/api.verify": "make test", "set.local/api.nope": "x"})
+        self.assertEqual(said, {("git.example.com/team/app", "ci.gate"): "build", ("local/api", "verify"): "make test"})
+
 
 class ServedApiTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
