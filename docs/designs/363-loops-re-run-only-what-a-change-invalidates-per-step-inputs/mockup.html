@@ -2,54 +2,152 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mockup: what ran again and what was kept</title>
 <style>
-:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);--radius:8px}
-@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%)}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
-.banner{background:var(--fg);color:var(--bg);text-align:center;padding:6px;font-weight:600;font-size:13px}
-main{max-width:1000px;margin:0 auto;padding:16px;display:grid;gap:24px;grid-template-columns:1fr 1fr}
-@media (max-width:760px){main{grid-template-columns:1fr}}
-section{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:16px;min-width:0}
-h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:0 0 12px}
+/* tokens copied from plugins/factory/sfactory/ui/tokens.py */
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);
+--warn:hsl(36 92% 40%);--ink:hsl(213 53% 45%);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+--size-title:26px;--size-finding:19px;--size-body:15px;--size-note:13px;--size-label:12px;
+--space-s:8px;--space-m:14px;--space-l:22px;--radius:10px;--radius-s:4px;--tap:44px;--page-width:1100px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);
+--border:hsl(0 0% 20%);--warn:hsl(38 92% 55%);--ink:hsl(213 60% 62%)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans)}
+.banner{background:var(--fg);color:var(--bg);text-align:center;padding:6px;font-weight:600;font-size:var(--size-note)}
+.bar{max-width:var(--page-width);margin:0 auto;padding:var(--space-m) 16px 0;display:flex;gap:var(--space-s);align-items:center;flex-wrap:wrap}
+.bar button{font:inherit;min-height:var(--tap);padding:0 var(--space-m);border:1px solid var(--border);border-radius:var(--radius);
+background:var(--bg);color:var(--fg)}
+.bar button[aria-pressed=true]{background:var(--fg);color:var(--bg);font-weight:600}
+.frame{max-width:var(--page-width);margin:0 auto;padding:0 16px 40px}
+.frame.phone{max-width:390px;border-left:1px dashed var(--border);border-right:1px dashed var(--border)}
+h1{font-family:var(--serif);font-size:var(--size-title);font-weight:600;margin:20px 0 8px}
+h2{font-size:var(--size-label);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:var(--space-l) 0 var(--space-s)}
+.lede{font-family:var(--serif);font-size:var(--size-finding);line-height:1.45;max-width:62ch;margin:4px 0 18px}
+.note{color:var(--muted);font-size:var(--size-note)}
+code{font:var(--size-note) var(--mono)}
+a{color:var(--ink)}
+section.part{border-top:1px solid var(--border);padding-top:var(--space-m);margin-top:var(--space-l)}
+/* the decide form */
+form{display:grid;gap:var(--space-s);max-width:640px}
 textarea{width:100%;min-height:90px;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px}
-label.box{display:flex;gap:8px;align-items:flex-start;margin:12px 0;min-height:44px}
-label.box input{width:20px;height:20px;margin-top:2px}
-.hint{color:var(--muted);font-size:13px}
-button{font:inherit;font-weight:600;color:var(--bg);background:var(--fg);border:0;border-radius:var(--radius);min-height:44px;padding:0 16px}
-ol{list-style:none;margin:0;padding:0}
-li{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:10px 0;border-top:1px solid var(--border)}
-li:first-child{border-top:0}
-.tag{font-size:12px;font-weight:600;padding:0 8px;border-radius:999px;border:1px solid var(--border);white-space:nowrap;align-self:start}
-.ran{border:2px solid var(--fg)}
-.kept{border:1px dashed var(--muted);color:var(--muted)}
-.skipped{border:1px dotted var(--muted);color:var(--muted)}
-.why{grid-column:2;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-.name{font-weight:600}
-.cost{float:right;color:var(--muted);font-weight:400;font-size:13px}
+fieldset.changes{border:1px solid var(--border);border-radius:var(--radius);padding:var(--space-s) var(--space-m);margin:0}
+fieldset.changes legend{font-size:var(--size-label);color:var(--muted);padding:0 4px}
+label.box{display:flex;gap:8px;align-items:flex-start;min-height:var(--tap);padding-top:8px}
+label.box input{width:20px;height:20px;margin:2px 0 0}
+.buttons{display:flex;flex-wrap:wrap;gap:var(--space-s)}
+.buttons button{font:inherit;font-weight:600;min-height:var(--tap);padding:0 16px;border-radius:var(--radius);border:1px solid var(--fg);background:var(--bg);color:var(--fg)}
+.buttons button.primary{background:var(--fg);color:var(--bg)}
+/* the run page's table (sfactory/ui/html.py `table`) */
+.scroll{overflow-x:auto}
+table.t{width:100%;border-collapse:collapse;font-size:var(--size-body)}
+table.t th{text-align:left;font-size:var(--size-label);font-weight:600;color:var(--muted);border-bottom:1px solid var(--border);padding:8px}
+table.t td{border-bottom:1px solid var(--border);padding:8px;vertical-align:top}
+table.t .num{text-align:right;font-variant-numeric:tabular-nums}
+table.t tfoot td{font-weight:600;border-bottom:0}
+.why{display:block;color:var(--muted);font-size:var(--size-note);max-width:46ch}
+.mark{white-space:nowrap}
+.mark .g{display:inline-block;width:1.1em;text-align:center;margin-right:.2em}
+.mark.attention{color:var(--warn)}
+.phone table.t thead{display:none}
+.phone table.t,.phone table.t tbody,.phone table.t tfoot{display:block}
+.phone table.t tr{display:block;padding:10px 0;border-bottom:1px solid var(--border)}
+.phone table.t td{display:block;border:0;padding:2px 0;text-align:left}
+.phone table.t td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:var(--size-label)}
+.phone table.t td.desk-only{display:none}
 </style></head><body>
 <div class="banner">MOCKUP: not production code</div>
-<main>
-<section aria-labelledby="a">
-<h2 id="a">Your answer at "Approve the design"</h2>
-<p><strong>Task 363</strong> design, round 2. Say what to change.</p>
-<textarea aria-label="What to change">Reword the section on the re-run policy, and add a note about the merge loop to the mockup.</textarea>
-<label class="box"><input type="checkbox"><span>Run every step again<br><span class="hint">Ignore what was kept and every plan: design, review and report run in full, as they did before this setting existed.</span></span></label>
-<button>Ask for changes</button>
+<div class="bar" role="group" aria-label="Width">
+  <button type="button" aria-pressed="true" data-w="desk">Desk width</button>
+  <button type="button" aria-pressed="false" data-w="phone">Phone, 390 px</button>
+</div>
+<main class="frame" id="frame">
+
+<h1>Approve the design</h1>
+<p class="lede">Feature delivery on <strong>task 363</strong> is waiting for you: the design, round 2.</p>
+
+<section class="part" aria-labelledby="f">
+<h2 id="f">Your answer (the decide form)</h2>
+<form onsubmit="return false">
+  <label for="note" class="note">What you say goes with your answer</label>
+  <textarea id="note">Reword the section on the re-run policy, and add a note about the merge loop to the mockup.</textarea>
+  <fieldset class="changes">
+    <legend>With Ask for changes</legend>
+    <label class="box"><input type="checkbox" name="rerun" value="all"><span>Run every step again<br>
+      <span class="note">Nothing is kept and no triage plan is used: design, review and report run in full.</span></span></label>
+  </fieldset>
+  <div class="buttons">
+    <button class="primary">Approve</button><button>Ask for changes</button><button>Reject</button>
+  </div>
+  <p class="note">In the inbox, the same box sits inside the "Ask for changes…" reveal, under the note.</p>
+</form>
 </section>
-<section aria-labelledby="b">
-<h2 id="b">What the run did after your answer</h2>
-<ol>
-<li><span class="tag skipped">Skipped</span><span class="name">Triage <span class="cost">$0.00</span></span><span class="why">first pass: it only runs when the run comes back (round 1)</span></li>
-<li><span class="tag ran">Ran</span><span class="name">Triage <span class="cost">$0.03</span></span><span class="why">plan: partial. Review the designer part and the report; "the wording and a mockup note touch no code".</span></li>
-<li><span class="tag ran">Ran</span><span class="name">Design <span class="cost">$1.10</span></span><span class="why">always runs; it was told your words and what changed since its last run</span></li>
-<li><span class="tag ran">Ran, 1 of 3 parts</span><span class="name">Design review <span class="cost">$1.60</span></span><span class="why">the designer lens ran. Architect and code lens verdicts from attempt 1 stand (partial pass 1 of 2 before a full one).</span></li>
-<li><span class="tag ran">Ran</span><span class="name">Write the report <span class="cost">$0.40</span></span><span class="why">its reads changed: the design folder</span></li>
-<li><span class="tag ran">Waiting for you</span><span class="name">Approve the design</span><span class="why">always asks</span></li>
-</ol>
-<h2 style="margin-top:20px">A round where nothing changed</h2>
-<ol>
-<li><span class="tag ran">Ran</span><span class="name">Design <span class="cost">$0.90</span></span><span class="why">answered your question; the files are identical</span></li>
-<li><span class="tag kept">Kept</span><span class="name">Design review <span class="cost">$0.00</span></span><span class="why">its reads are the same as at attempt 2 (design folder); the result of step 4 stands</span></li>
-<li><span class="tag kept">Kept</span><span class="name">Write the report <span class="cost">$0.00</span></span><span class="why">its reads are the same as at attempt 2 (design folder, review findings)</span></li>
-</ol>
+
+<section class="part" aria-labelledby="r">
+<h2 id="r">Steps (the run page, after your answer)</h2>
+<div class="scroll">
+<table class="t">
+<thead><tr><th class="num">#</th><th>Step</th><th>Kind</th><th>Started</th><th class="num">Took</th><th>Model</th><th class="num">Tokens</th><th class="num">Cost</th><th>Result</th></tr></thead>
+<tbody>
+<tr id="s3"><td class="num desk-only">3</td><td><strong>Design review</strong>
+  <span class="why">Every part ran.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:02</td><td class="num" data-label="Took">18 min</td><td data-label="Model">Opus</td><td class="num" data-label="Tokens">412,300</td><td class="num" data-label="Cost">$4.80</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<tr><td class="num desk-only">6</td><td><strong>Decide what the changes need again</strong> <span class="note">(triage)</span>
+  <span class="why">The run came back to it after your answer. Plan: partial, the designer lens and the report; "the wording and a mockup note touch no code".</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:31</td><td class="num" data-label="Took">40 s</td><td data-label="Model">Haiku</td><td class="num" data-label="Tokens">9,800</td><td class="num" data-label="Cost">$0.03</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<tr><td class="num desk-only">7</td><td><strong>Design</strong> <span class="note">(attempt 2)</span>
+  <span class="why">Runs every time. It was told your words and what changed since attempt 1.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:32</td><td class="num" data-label="Took">9 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">96,100</td><td class="num" data-label="Cost">$1.10</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<tr><td class="num desk-only">8</td><td><strong>Design review</strong> <span class="note">(attempt 2)</span>
+  <span class="why">Ran 1 of 4 parts the triage plan named (designer); the others' verdicts from <a href="#s3">attempt 1</a> stand. Partial pass 1 of 2 before a full one.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:41</td><td class="num" data-label="Took">6 min</td><td data-label="Model">Opus</td><td class="num" data-label="Tokens">131,000</td><td class="num" data-label="Cost">$1.60</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<tr><td class="num desk-only">9</td><td><strong>Write the report</strong> <span class="note">(attempt 2)</span>
+  <span class="why">What it reads changed: design.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:47</td><td class="num" data-label="Took">3 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">31,400</td><td class="num" data-label="Cost">$0.40</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<tr><td class="num desk-only">10</td><td><strong>Approve the design</strong> <span class="note">(attempt 2)</span>
+  <span class="why">Asks every time.</span></td>
+  <td data-label="Kind">✋ You decide</td><td data-label="Started">14:50</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark attention"><span class="g" aria-hidden="true">‖</span>Waiting for you</span></td></tr>
+</tbody>
+<tfoot><tr><td class="desk-only"></td><td>Round 2</td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td>
+  <td class="num" data-label="Cost">$3.13</td><td class="desk-only"></td></tr></tfoot>
+</table>
+</div>
+<p class="note">Round 1's first pass also has the row "Decide what the changes need again: Skipped. Runs only after you ask for changes."</p>
 </section>
-</main></body></html>
+
+<section class="part" aria-labelledby="k">
+<h2 id="k">A round where nothing changed (you asked a question the design answers)</h2>
+<div class="scroll">
+<table class="t">
+<thead><tr><th class="num">#</th><th>Step</th><th>Kind</th><th>Started</th><th class="num">Took</th><th>Model</th><th class="num">Tokens</th><th class="num">Cost</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td class="num desk-only">13</td><td><strong>Design</strong> <span class="note">(attempt 3)</span>
+  <span class="why">Runs every time. It answered your question; the files came back identical.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:20</td><td class="num" data-label="Took">7 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">78,900</td><td class="num" data-label="Cost">$0.90</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<tr><td class="num desk-only">14</td><td><strong>Design review</strong> <span class="note">(attempt 3)</span>
+  <span class="why">What it reads is the same as at <a href="#s3">attempt 2</a>; that verdict stands.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:27</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">≡</span>Kept</span></td></tr>
+<tr><td class="num desk-only">15</td><td><strong>Write the report</strong> <span class="note">(attempt 3)</span>
+  <span class="why">What it reads is the same as at attempt 2; that verdict stands.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:27</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">≡</span>Kept</span></td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">"—" means nothing ran, so nothing was measured; it is never a zero. The round's cost is the rows that ran: $0.90.</p>
+</section>
+</main>
+<script>
+document.querySelectorAll('.bar button').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.bar button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  document.getElementById('frame').classList.toggle('phone', b.dataset.w === 'phone');
+}));
+</script>
+</body></html>
