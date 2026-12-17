@@ -95,13 +95,16 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 `~/.local/state/software-factory/worktrees/<repo>/flow-<process>/<run id>`, log and report under
 `logs/<repo>/flow-<process>/`. An answer continues in the same worktree.
 
+**The worker keeps the machine awake while it does work** (`engine/awake.py`; `caffeinate -i -w <pid>` on macOS,
+`systemd-inhibit` on Linux): Temporal's timeouts are server wall-clock timers, so a laptop that sleeps mid-run would
+come back to timeouts that already fired. Every activity of every workflow that is not upkeep holds it, so agent
+sessions, script steps and whatever comes next are covered alike, and the hold outlives the last activity by 90 s so
+no gap between steps lets the machine sleep. A run waiting for a person has no activity and holds nothing.
+
 **The agent session is a supervised process,** not model calls inside workflow code. The activity:
 - starts the agent CLI through the existing runner (`sfactory/runner.py`) on the step's model, in **its own process
   group**, with a pidfile and a lock in the worktree, so a worker that died can't leave a second agent writing to
   the same branch;
-- keeps the machine awake while it runs (`caffeinate -i -w <pid>` on macOS, `systemd-inhibit` on Linux): Temporal's
-  timeouts are server wall-clock timers, so a laptop that sleeps mid-run would otherwise come back to timeouts that
-  already fired;
 - heartbeats every 30 s with progress, which is also how a cancel reaches it, and kills the process group on cancel,
   finishing only when it is gone (`WAIT_CANCELLATION_COMPLETED`), so `clean` never removes a worktree under a live
   agent; an agent stopped by a signal (a shutdown) is retried, not failed;
