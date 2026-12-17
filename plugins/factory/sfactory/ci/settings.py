@@ -24,6 +24,14 @@
     [ci.checks]                     # what a job proves, by name (glob): shown beside it
     "Python Lint*" = "lint, then the standalone tests"
 
+    # A check that is a test suite, split across parallel jobs by measured time (docs/designs/test-sharding.md).
+    [ci.suites.engine]
+    check = "Engine (Temporal workflows)"   # the job it is; its shards are its variants
+    kind = "unittest"               # how units are found and some run (sfactory/ci/suites.py ADAPTERS)
+    workdir = "engine"
+    budget_seconds = 90             # what one shard may take: the shard count follows from it
+    max_shards = 6                  # the ceiling: each shard also pays its setup
+
 Without `[ci]` a project has one target, `hosted`, with the labels above. The live order (set from the Desk or
 `factory ci use`) overrides `order` until it is reset; reference: docs/factory-toml.md#ci.
 """
@@ -36,10 +44,12 @@ from pathlib import Path
 
 from .. import identity
 from .model import Kind, Target
+from .suites import ADAPTERS, Suite
 
 PROVIDER = "github-actions"
 HOSTED_LIGHT, HOSTED_HEAVY = "ubuntu-slim", "ubuntu-latest"
-KEYS = {"provider", "order", "gate", "fail_over_minutes", "stall_minutes", "targets", "stages", "checks", "plumbing"}
+KEYS = {"provider", "order", "gate", "fail_over_minutes", "stall_minutes", "targets", "stages", "checks", "plumbing",
+        "suites"}
 TARGET_KEYS = {Kind.HOSTED: {"kind", "light", "heavy"}, Kind.POOL: {"kind", "label"}}
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 LABEL = re.compile(r"^[A-Za-z0-9._-]{1,41}$")
@@ -70,6 +80,7 @@ class CiSettings:
     stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (name, job globs), in order
     checks: tuple[tuple[str, str], ...] = ()  # (job glob, what it proves), first match wins
     plumbing: tuple[str, ...] = ()  # workflow or job globs that only run CI itself
+    suites: dict[str, Suite] = field(default_factory=dict)  # the checks that are test suites, split in shards
     declared: bool = False  # the project has a [ci] table
 
     def target(self, name: str) -> Target:
@@ -135,7 +146,65 @@ def parse(raw: object, path: Path | str, project: str) -> CiSettings:
         minutes[key] = value
     return CiSettings(provider=provider, order=order, gate=gate.strip(), targets=targets, declared=True,
                       stages=_stages(raw.get("stages", []), path), checks=_checks(raw.get("checks", {}), path),
-                      plumbing=_globs(raw.get("plumbing", []), f"{path}: ci.plumbing"), **minutes)
+                      plumbing=_globs(raw.get("plumbing", []), f"{path}: ci.plumbing"),
+                      suites=_suites(raw.get("suites", {}), path), **minutes)
+
+
+SUITE_KEYS = {"check", "kind", "workdir", "start", "top", "list", "run", "setup", "budget_seconds", "max_shards"}
+SUITE_KIND_KEYS = {"unittest": {"start", "top"}, "command": {"list", "run"}}  # what only one kind takes
+
+
+def _inside(value: object, where: str) -> str:
+    """A folder inside the project: relative, never `..` (a suite runs where its project is)."""
+    if not isinstance(value, str) or not value.strip() or value.startswith("/") or ".." in Path(value).parts:
+        raise CiSettingsError(f"{where} must be a folder inside the project (relative, without ..)")
+    return value.strip()
+
+
+def _suites(raw: object, path: Path | str) -> dict[str, Suite]:
+    if not isinstance(raw, dict):
+        raise CiSettingsError(f"{path}: ci.suites must be [ci.suites.<name>] tables")
+    out: dict[str, Suite] = {}
+    for name, body in raw.items():
+        where = f"{path}: ci.suites.{name}"
+        if not NAME.match(name):
+            raise CiSettingsError(f"{where}: a suite's name is lowercase letters, digits and dashes")
+        if not isinstance(body, dict):
+            raise CiSettingsError(f"{where} must be a table")
+        extra = set(body) - SUITE_KEYS
+        if extra:
+            raise CiSettingsError(f"{where}: {', '.join(sorted(extra))} is not a key of a suite (known: {', '.join(sorted(SUITE_KEYS))})")
+        check = body.get("check")
+        if not isinstance(check, str) or not check.strip():
+            raise CiSettingsError(f"{where}.check is required: the job (check) this suite is")
+        if check.strip() in {s.check for s in out.values()}:
+            raise CiSettingsError(f"{where}.check: another suite is already {check.strip()!r}")
+        kind = body.get("kind", "unittest")
+        if kind not in ADAPTERS:
+            raise CiSettingsError(f"{where}.kind must be one of {', '.join(sorted(ADAPTERS))}")
+        foreign = (set().union(*SUITE_KIND_KEYS.values()) - SUITE_KIND_KEYS[kind]) & set(body)
+        if foreign:
+            raise CiSettingsError(f"{where}: {', '.join(sorted(foreign))} is not a key of a {kind} suite")
+        if kind == "command":
+            for key in ("list", "run"):
+                if not isinstance(body.get(key), str) or not body[key].strip():
+                    raise CiSettingsError(f"{where}.{key} is required for a command suite")
+            if "{units}" not in body["run"]:
+                raise CiSettingsError(f"{where}.run must say where the shard's units go: {{units}}")
+        setup = body.get("setup", [])
+        if not isinstance(setup, list) or not all(isinstance(c, str) and c.strip() for c in setup):
+            raise CiSettingsError(f"{where}.setup must be a list of commands")
+        numbers = {}
+        for key, low, high, default in (("budget_seconds", 10, 3600, 90), ("max_shards", 1, 32, 6)):
+            value = body.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                raise CiSettingsError(f"{where}.{key} must be a whole number from {low} to {high}")
+            numbers[key] = value
+        out[name] = Suite(name, check.strip(), kind, _inside(body.get("workdir", "."), f"{where}.workdir"),
+                          _inside(body.get("start", "tests"), f"{where}.start"), _inside(body.get("top", "."), f"{where}.top"),
+                          str(body.get("list", "")).strip(), str(body.get("run", "")).strip(),
+                          tuple(c.strip() for c in setup), **numbers)
+    return out
 
 
 def _globs(value: object, where: str) -> tuple[str, ...]:
