@@ -166,3 +166,9 @@ Acceptance criteria:
   in the commit is also the record of what the change was.
 - [ ] (build) `production.py` imports `settings_change` inside `policy_save`, as `ops.py` does: at module level it
   made a cycle (ops → activities → production → settings_change → actions → ops). Recommended: keep it.
+- [ ] (repair) The flow-editing follow-up is filed as #361. Until it lands, `tests/test_settings_kinds.py` names the
+  callers of `flow.publish` and `flow.publish_init` as the only exceptions to "no face opens a PR itself".
+- [ ] (repair) `git merge origin/main` cannot run inside the build's sandbox, which refuses to write `.factory.toml`.
+  The one conflict, in `engine/engine/factory.py`, resolves to main's `os.environ[install.CODE_VAR] = str(PLUGIN)` line
+  followed by this branch's `__all__` (with `settingskinds` and `tasks_form`). Recommended: the factory's commit step
+  (outside the sandbox) runs the merge with that resolution; it also clears open-pr's `unknown key ci.suites`.

@@ -25,7 +25,7 @@ from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
 from engine.desk.act_pages import input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
-from engine.desk.pages import (Col, actions, ago, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, change_started, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
@@ -531,8 +531,7 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
         return notice("running", "Reading", "the tracker is being read now; reload in a moment.")
     if args.get("done") == "tasks-settings":
         if not args.get("pr"):  # the settings.change run still going when the page came back
-            return notice("running", "Started", "the change runs now; its PR is opened in a moment (Running now "
-                          "shows the run); the settings change once it merges.")
+            return change_started()
         return notice("active", "PR opened", "the settings change once it merges: " + args.get("pr", ""))
     return ""
 

@@ -115,13 +115,22 @@ class Fixture(unittest.TestCase):
         return set(git("diff", "--name-only", "origin/main", f"origin/{branch}", cwd=self.repo).split())
 
 
-class NoFaceCallsPublishChange(unittest.TestCase):
-    def test_only_the_flow_module_and_the_registry_name_publish_change(self):
+OPENS_A_PR = re.compile(r"\b(publish_change|_open_pr|publish_init|publish)\b(?=\()")  # flow.py's ways to open a PR
+FLOW_EDITS_UNTIL_361 = {  # flow definitions still open their own PR: #361 moves them onto a flow run, then empties this
+    ("engine/engine/ops.py", "publish"), ("engine/engine/ops.py", "publish_init"),
+    ("plugins/factory/sfactory/sdlc.py", "publish"), ("plugins/factory/sfactory/sdlc.py", "publish_init"),
+}
+
+
+class NoFaceOpensAPrItself(unittest.TestCase):
+    def test_only_the_flow_module_and_the_registry_open_a_pr_with_flow_edits_named_until_361(self):
         allowed = {ROOT / "plugins/factory/sfactory/flow.py", ROOT / "plugins/factory/sfactory/settingskinds.py"}
-        found = sorted(str(p.relative_to(ROOT)) for folder in ("plugins/factory/sfactory", "engine/engine")
-                       for p in (ROOT / folder).rglob("*.py")
-                       if p not in allowed and re.search(r"\bpublish_change\b", p.read_text()))
-        self.assertEqual(found, [], "a face publishes by itself: start the settings.change action instead")
+        found = {(str(p.relative_to(ROOT)), m.group(1)) for folder in ("plugins/factory/sfactory", "engine/engine")
+                 for p in (ROOT / folder).rglob("*.py") if p not in allowed
+                 for m in re.finditer(r"\b\w*flow\w*\." + OPENS_A_PR.pattern, p.read_text())}
+        self.assertEqual(sorted(found - FLOW_EDITS_UNTIL_361), [],
+                         "a face opens a PR by itself: start the settings.change action instead")
+        self.assertEqual(sorted(FLOW_EDITS_UNTIL_361 - found), [], "an exception no longer needed: drop it")
 
 
 class EveryKindKeepsOneContract(Fixture):

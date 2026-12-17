@@ -1854,11 +1854,19 @@ def _templates_main(args: argparse.Namespace, cfg: Config, project: Project) -> 
         print(f"`{args.name}` is this project's own template: there is no factory one to override", file=sys.stderr)
         return 1
     rel = f"{cfg.sdlc.dir}/templates/{args.name}.md"
-    if args.pr:  # a change is a flow run (CLAUDE.md rule 9): the engine's settings.change opens the PR
+    if args.pr:  # a change is a flow run (CLAUDE.md rule 9): the engine's template-override action starts settings.change
         from . import engine
 
-        return engine.main(["act", "--project", cfg.project, "--action", "settings.change",
-                            "--input", "kind=template", "--input", f"name={args.name}"])
+        answer = engine.do("template-override", {"project": cfg.project, "name": args.name})
+        if "error" in answer:
+            print(f"not opened: {answer['error'].get('message', '')}", file=sys.stderr)
+            return 1
+        made = answer.get("data") or {}
+        if made.get("url"):
+            print(f"opened {made['url']}: this project's copy of the factory's {args.name} template, once merged")
+        else:  # its run still going after the short wait: it opens the PR
+            print(f"started {made.get('workflow', '')}: its run opens the PR in a moment (the Desk's Runs shows it)")
+        return 0
     target = cfg.root / rel
     if target.exists():
         print(f"{rel} exists already: edit it there", file=sys.stderr)

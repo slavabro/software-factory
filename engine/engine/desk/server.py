@@ -582,13 +582,13 @@ class Desk:
                     "production-pause": "Paused: its deployer starts no rollout until it is resumed.",
                     "production-resume": "Resumed.",
                     "production-retire": "Retired: nothing ships to it again; its history stays.",
-                    "production-settings": (f"PR opened ({args['pr']}); the change applies once you merge it."
-                                            if args.get("pr") else "Started: the change runs now; its PR is opened "
-                                            "in a moment (Running now shows the run); it applies once you merge it.")
                     }.get(args.get("done", ""), "")
             costs = self.readings.ask("costs", "costs", lambda: ops.costs_view(settings))  # never waits for it
             started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
                                     "now; Running now shows where it is.") if args.get("done") == "act" else "")
+            if args.get("done") == "production-settings":  # a PR, or its settings.change run still going: not Done
+                started = (pages.notice("running", "PR opened", f"{args['pr']}; the change applies once you merge it.")
+                           if args.get("pr") else pages.change_started())
             return Response(200, pages.product_production_page(
                 settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else started,
                 fleet=fleet, spend=costs,

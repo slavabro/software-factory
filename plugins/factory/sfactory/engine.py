@@ -572,6 +572,24 @@ def engine_cli(python: Path, *args: str, capture: bool = False) -> subprocess.Co
     return _run([str(python), "-m", "engine.cli", *args], env=env, capture_output=capture)
 
 
+def do(action: str, values: dict[str, str]) -> dict:
+    """One action of the engine's one table (engine/api.py) on the current build, as the API answers it: {"data": …}
+    or, when refused, {"error": {"code", "message"}}. A face's CLI reads what the action did from it."""
+    build = current_build()
+    if build is None:
+        raise SystemExit("factory engine: not installed; run `factory engine install --repo PATH`")
+    proc = engine_cli(BUILDS / build / ".venv" / "bin" / "python", "do", action,
+                      *(f"{k}={v}" for k, v in values.items()), capture=True)
+    try:
+        answer = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        answer = None
+    if not isinstance(answer, dict):
+        said = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise SystemExit(f"factory engine: {action}: {said[-1] if said else 'no answer'}")
+    return answer
+
+
 def current_build() -> str | None:
     return CURRENT.read_text().strip() if CURRENT.is_file() else None
 

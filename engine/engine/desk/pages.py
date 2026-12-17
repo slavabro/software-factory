@@ -269,6 +269,14 @@ def notice(key: str, word: str, text: str) -> str:
     return f'<p class="notice" role="status">{mark(key, word)} {e(text)}</p>'
 
 
+def change_started(subject: str = "") -> str:
+    """A settings change whose settings.change run was still going when the page came back: it is started, not done,
+    and Runs shows its run. The one wording for every page that saves settings through a PR."""
+    lead = f"{e(subject)}: " if subject else ""
+    return (f'<p class="notice" role="status">{mark("running", "Started")} {lead}the change runs now; its PR is '
+            f'opened in a moment (<a href="/runs">Runs</a> shows its run); it applies once you merge it.</p>')
+
+
 # ---- page frame ---------------------------------------------------------------------------------------------------
 
 def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str, crumbs: str = "") -> str:
@@ -408,8 +416,7 @@ def confirm_template_override(settings: EngineSettings, project_id: str, name: s
 
 def template_notice(args: dict[str, str]) -> str:
     if not args.get("pr"):  # the settings.change run still going when the page came back
-        return notice("running", "Started", f"{args.get('name', '')}: the change runs now; its PR is opened in a "
-                      "moment (Running now shows the run); it applies once merged.")
+        return change_started(args.get("name", ""))
     return notice("running", "PR opened", f"{args.get('name', '')}: the override is opened as {args.get('pr', '')}; "
                   "it applies once merged.")
 

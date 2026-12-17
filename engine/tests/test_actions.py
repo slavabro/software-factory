@@ -456,5 +456,62 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
             [failed] = [r for r in runlog.runs(PROJECT, "settings-change") if r.id != run.id]
             self.assertEqual(failed.result, "failed")
 
+
+class TheFacesOwnSavesOpenTheKindsPR(Base):
+    """#311: the CI and Tasks faces' own save functions (ops.ci_settings_save, backlog.settings_save), with the
+    settings.change run here (the real settingskinds.publish and a fake `gh`): the PR is on the kind's branch and
+    changes only the kind's files, the action log keeps the run, and a change to nothing is refused, with no PR."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = self.settings()
+        self.repo = Path(self.s.repos[0])
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text(SETTINGS_GH)
+        (bin_dir / "gh").chmod(0o755)
+        path = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+        settings_change_here(self)
+
+    def changed(self, branch: str) -> list[str]:
+        return subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,
+                              capture_output=True, text=True, check=True).stdout.split()
+
+    def merged(self, branch: str) -> None:
+        """The PR merged: origin's main is its branch, and the checkout follows."""
+        git("push", "-q", "origin", f"origin/{branch}:refs/heads/main", cwd=self.repo)
+        git("pull", "-q", "--ff-only", "origin", "main", cwd=self.repo)
+
+    def logged(self, action: str) -> list[Any]:
+        return [c.after for c in ops.read_actions(self.s) if c.action == action]
+
+    def test_a_ci_save_opens_its_pr_on_the_ci_branch_and_refuses_a_change_to_nothing(self):
+        made = asyncio.run(ops.ci_settings_save(None, self.s, PROJECT, {"stall_minutes": "17"}, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(made, {"url": "https://github.com/o/demo/pull/7",
+                                "workflow": f"flow/{PROJECT}/settings-change/run-1"})
+        self.assertIn(".factory.toml", self.changed("factory/ci-settings-run-1"))
+        self.assertEqual(self.logged("ci-settings"), [{"pr": made["url"], "workflow": made["workflow"]}])
+        self.merged("factory/ci-settings-run-1")
+        with self.assertRaisesRegex(ops.OpError, "nothing to change: the form matches the project's \\[ci\\]"):
+            asyncio.run(ops.ci_settings_save(None, self.s, PROJECT, {"stall_minutes": "17"}, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(len(self.logged("ci-settings")), 1)  # a refusal logs nothing
+
+    def test_a_tasks_save_opens_its_pr_on_the_tasks_branch_and_refuses_a_change_to_nothing(self):
+        from engine import backlog
+
+        form = {"tracker_kind": "github", "tracker.repo": "o/demo"}
+        made = asyncio.run(backlog.settings_save(None, self.s, PROJECT, form, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(made["url"], "https://github.com/o/demo/pull/7")
+        self.assertEqual(self.changed("factory/tasks-settings-run-1"), [".factory/tasks.toml"])
+        self.assertEqual(self.logged("tasks-settings"), [{"pr": made["url"], "workflow": made["workflow"]}])
+        self.merged("factory/tasks-settings-run-1")
+        settings_change_here(self, "run-2")  # the next save is its own run (the same key is a retry of the first)
+        with self.assertRaisesRegex(ops.OpError, "nothing to change: the form matches .factory/tasks.toml"):
+            asyncio.run(backlog.settings_save(None, self.s, PROJECT, form, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(len(self.logged("tasks-settings")), 1)  # a refusal logs nothing
+
+
 if __name__ == "__main__":
     unittest.main()
