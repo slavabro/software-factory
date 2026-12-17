@@ -243,6 +243,30 @@ class Inputs(unittest.TestCase):
         self.assertIn("merged-prs-since-release", factory_cli("sdlc", "sources", cwd=self.repo).stdout)
         self.assertIn("release-notes", factory_cli("sdlc", "starters", cwd=self.repo).stdout + "release-notes")
 
+    def test_an_override_as_a_pr_is_the_engines_action_and_says_its_pr_its_run_or_its_refusal(self):
+        from sfactory import engine
+
+        cfg = config.load(self.repo)
+
+        def override(answer: dict) -> tuple[int, str, str, mock.MagicMock]:
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(engine, "do", return_value=answer) as do, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = sdlc.main(["template", "override", "release-notes", "--pr"], cfg)
+            return code, out.getvalue(), err.getvalue(), do
+        code, out, _, do = override({"api": 1, "data": {"url": "https://github.com/o/r/pull/7", "workflow": "w"}})
+        do.assert_called_once_with("template-override", {"project": cfg.project, "name": "release-notes"})
+        self.assertEqual(code, 0)
+        self.assertIn("opened https://github.com/o/r/pull/7", out)
+        self.assertFalse((self.repo / cfg.sdlc.dir / "templates" / "release-notes.md").exists())  # the PR, not here
+        code, out, _, _ = override({"api": 1, "data": {"url": "", "workflow": "flow/o/r/settings-change/1"}})
+        self.assertEqual(code, 0)
+        self.assertIn("started flow/o/r/settings-change/1: its run opens the PR", out)
+        code, _, err, _ = override({"api": 1, "error": {"code": "refused", "message": "o/r has its own release-notes "
+                                                                                       "already: change it in the repo"}})
+        self.assertEqual(code, 1)
+        self.assertIn("not opened: o/r has its own release-notes already", err)
+
     def test_fill_a_template_is_an_agent_that_takes_a_template(self):
         project = sdlc.load(config.load(self.repo))
         block = project.blocks["factory:fill-template"]

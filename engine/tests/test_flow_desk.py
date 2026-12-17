@@ -25,6 +25,7 @@ from engine.factory import install, runlog
 from engine.factory import sdlc as factory_sdlc
 from tests import STATE
 from tests.repo_fixture import git, make_repo
+from tests.test_actions import settings_change_here
 from tests.test_desk import Isolated, Served
 
 usage = sys.modules["sfactory.usage"]
@@ -776,6 +777,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
 
 
     def test_templates_listed_previewed_and_overridden_through_a_pr(self):
+        settings_change_here(self)  # the settings.change run, here: no Temporal server
         status, _, body = self.get("/templates?project=local/demo")
         self.assertEqual(status, 200, body)
         self.assertIn("10 templates, all the factory’s.", body)

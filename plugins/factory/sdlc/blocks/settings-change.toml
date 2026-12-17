@@ -1,0 +1,6 @@
+kind = "script"
+name = "Publish the settings change"
+does = "Opens the run's settings change (its kind, name and values) as one PR off the default branch; only the kind's own files change."
+run = ["factory step settings-change"]
+runs_in = ["session", "engine"]
+checkout = false

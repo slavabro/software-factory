@@ -31,6 +31,7 @@ from engine.settings import EngineSettings
 
 Who = ops.Who
 ACTIONS_LOG = "act"
+LIGHT_RUN_WAIT = 15.0  # seconds a light run (no checkout needed, nothing spent) is waited for before the next page
 
 
 @dataclass(frozen=True)

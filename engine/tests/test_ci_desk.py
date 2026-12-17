@@ -3,6 +3,7 @@ shape, no inline style (the CSP), names escaped, and the order changed only thro
 
 from __future__ import annotations
 
+import asyncio
 import os
 import unittest
 from unittest import mock
@@ -161,7 +162,8 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         self.sign_in()
         for name, fake in (("ci_snapshot", lambda settings, name: snap()),
                            ("ci_settings_preview", mock.MagicMock(return_value=[("Stuck after (minutes)", "10", "15")])),
-                           ("ci_settings_save", mock.MagicMock(return_value={"url": "https://example.com/pr/9"})),
+                           ("ci_settings_save", mock.AsyncMock(return_value={"url": "https://example.com/pr/9",
+                                                                             "workflow": "w"})),
                            ("ci_use", mock.MagicMock(return_value=["order: hosted → pool"])),
                            ("ci_tick", mock.MagicMock(return_value=[]))):
             patch = mock.patch.object(ops, name, fake)
@@ -209,15 +211,23 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(ops.ci_use.call_args.args[2], None)  # type: ignore[attr-defined]
 
     def test_ci_settings_open_a_pr_only_after_the_review_and_as_the_desk(self):
+        from engine.desk import server
+        engine = mock.patch.object(server.Desk, "on_engine", lambda desk, settings, op, *a: asyncio.run(op(None)))
+        engine.start()  # the save runs on the engine (its settings.change run): here, with no client
+        self.addCleanup(engine.stop)
         status, headers, _ = self.post("ci-settings", project="local/demo", stall_minutes="15")
         self.assertEqual(status, 303)
         _, _, review = self.get(headers["location"])
         self.assertIn("Stuck after (minutes)", review)
         ops.ci_settings_save.assert_not_called()  # type: ignore[attr-defined]
         page = self.follow("ci-settings", project="local/demo", stall_minutes="15", confirmed="yes")
-        ops.ci_settings_save.assert_called_once_with(self.settings, "local/demo", {"stall_minutes": "15"}, who="desk")  # type: ignore[attr-defined]
+        ops.ci_settings_save.assert_called_once_with(None, self.settings, "local/demo", {"stall_minutes": "15"},  # type: ignore[attr-defined]
+                                                     who="desk", person=True)
         self.assertIn("PR opened", page)
         self.assertIn("https://example.com/pr/9", page)
+        ops.ci_settings_save.return_value = {"url": "", "workflow": "w"}  # type: ignore[attr-defined]
+        page = self.follow("ci-settings", project="local/demo", stall_minutes="15", confirmed="yes")
+        self.assertIn("its PR is opened in a moment", page)  # the run still going: started, with no PR link yet
         ops.ci_settings_preview.return_value = []  # type: ignore[attr-defined]
         status, headers, _ = self.post("ci-settings", project="local/demo", stall_minutes="10")
         self.assertIn("Nothing to change", self.get(headers["location"])[2])

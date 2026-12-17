@@ -39,7 +39,7 @@ factory sdlc templates                   # document templates: the factory's, ov
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
 factory sdlc init --steps a,b:opus,approve,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills, ending in open-pr
-factory step open-pr | publish-release | add-to-file | production-facts   # the delivery Scripts, as a step runs them (below)
+factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
@@ -441,7 +441,14 @@ The factory ships ten (`plugins/factory/templates/`): release-notes, changelog, 
 design-doc, decision-record, design-review, pr-review and incident-report. A project's
 `<dir>/templates/<name>.md` wins by name, or adds its own. `factory sdlc template override NAME` copies the
 factory's with a marker naming the version it copied, so the Desk's Templates page can say when the factory's has
-changed since.
+changed since. With `--pr` (and on the Desk) the copy is a PR opened by the engine's `settings.change` run.
+
+**A settings change is a flow run.** The Desk's Tasks settings, CI settings, delivery policy and template override
+check and preview the change, then start the catalog's `settings.change` action (inputs `kind`, `name`, `values`: the
+fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
+settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
+opens no second PR. The kinds (`tasks`, `ci`, `deploy-policy`, `template`) live in `sfactory/settingskinds.py`: each
+takes fields, never a path, and touches only its own files.
 
 **Ready-made steps:**
 - `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,
@@ -606,7 +613,7 @@ then changes like any flow of its own:
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `feature-delivery` (start → design →
 design review → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
 held → name the task → **you approve the merge** → release → merge gate → merge → watch; its stage skills, reviewers and
-hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`.
+hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`, `settings-change`.
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
 

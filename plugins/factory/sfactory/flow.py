@@ -1416,22 +1416,41 @@ def _open_pr(cfg: Config, branch: str, change: Any, gh: str) -> dict[str, str]:
         if not touched or not touched <= set(allowed):
             raise FlowError(f"the change touched {', '.join(sorted(touched - set(allowed))) or 'nothing'}")
         _git(["add", "--", *sorted(touched)], tree)
-        _git(["commit", "--quiet", "-m", title], tree)
+        _git(["commit", "--quiet", "-m", title, "-m", body], tree)  # the body too: a retry opens the PR from it
         _git(["push", "--quiet", "-u", "origin", branch], tree)
-        made = subprocess.run([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
-                               "--body", body], cwd=tree, capture_output=True, text=True)
-        if made.returncode:
-            raise FlowError(f"the branch {branch} is pushed, but the PR could not be opened: "
-                            f"{(made.stderr or made.stdout).strip()[-300:]}")
-        return {"url": made.stdout.strip().splitlines()[-1], "branch": branch, "title": title}
+        return _create_pr(cfg, branch, title, body, gh, tree)
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=root, capture_output=True)
         subprocess.run(["git", "branch", "-D", branch], cwd=root, capture_output=True)
 
 
-def publish_change(cfg: Config, prefix: str, change: Any, *, gh: str = "gh") -> dict[str, str]:
-    """`change(tree) -> (repo paths it may touch, title, body)` as a PR off origin's default branch."""
-    return _open_pr(cfg, f"{prefix}-{_stamp()}", change, gh)
+def _create_pr(cfg: Config, branch: str, title: str, body: str, gh: str, cwd: Path) -> dict[str, str]:
+    made = subprocess.run([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
+                           "--body", body], cwd=cwd, capture_output=True, text=True)
+    if made.returncode:
+        raise FlowError(f"the branch {branch} is pushed, but the PR could not be opened: "
+                        f"{(made.stderr or made.stdout).strip()[-300:]}")
+    return {"url": made.stdout.strip().splitlines()[-1], "branch": branch, "title": title}
+
+
+def publish_change(cfg: Config, prefix: str, change: Any, key: str, *, gh: str = "gh") -> dict[str, str]:
+    """`change(tree) -> (repo paths it may touch, title, body)` as a PR off origin's default branch, on the branch
+    `<prefix>-<key>`. Safe to run again under the same key (a retried step): an open PR for the branch is returned as it
+    is, and a branch pushed without one gets only its PR, from the commit it holds."""
+    branch = f"{prefix}-{key}"
+    listed = subprocess.run([gh, "pr", "list", "--head", branch, "--state", "open", "--json", "url,title",
+                             "--limit", "1"], cwd=cfg.root, capture_output=True, text=True)
+    try:
+        found = json.loads(listed.stdout) if listed.returncode == 0 and listed.stdout.strip() else []
+    except json.JSONDecodeError:
+        found = []
+    if found and isinstance(found[0], dict) and found[0].get("url"):
+        return {"url": str(found[0]["url"]), "branch": branch, "title": str(found[0].get("title", ""))}
+    if _git(["ls-remote", "--heads", "origin", branch], cfg.root):
+        _git(["fetch", "--quiet", "origin", branch], cfg.root)
+        title, _, body = _git(["log", "-1", "--format=%B", "FETCH_HEAD"], cfg.root).partition("\n")
+        return _create_pr(cfg, branch, title.strip(), body.strip(), gh, cfg.root)
+    return _open_pr(cfg, branch, change, gh)
 
 
 def _stamp() -> str:

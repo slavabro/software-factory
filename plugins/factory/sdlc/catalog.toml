@@ -237,6 +237,17 @@ flow = "move-tasks"
 needs = "create"
 inputs = [{ name = "from", label = "File", type = "text", required = true, help = "a JSON file on the engine's machine: {\"tasks\": [{marker, title, body, kind, bucket, priority, size, status, parent, blocked_by}]}" }]
 
+[actions."settings.change"]
+name = "Change settings"
+does = "opens a PR that changes one kind of the project's settings (tasks, ci, deploy-policy, template), from the fields a page checked"
+on = "project"
+flow = "settings-change"
+inputs = [
+  { name = "kind", label = "Kind", type = "text", required = true, help = "tasks, ci, deploy-policy or template" },
+  { name = "name", label = "Name", type = "text", help = "the template's name, for a template override" },
+  { name = "values", label = "Values", type = "long", help = "the fields, as a JSON object of text" },
+]
+
 [actions."environment.incident"]
 name = "Write up an incident"
 does = "writes an incident report from the environment's production facts (its releases, rollouts and health), asks you to approve it, then adds it to the repo as a PR; it can hold releases once you approve"

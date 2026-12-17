@@ -18,6 +18,7 @@ from engine.factory import install
 from engine.readings import Reading, Readings
 from tests import STATE
 from tests.repo_fixture import make_repo
+from tests.test_actions import settings_change_here
 from tests.test_desk import Isolated, Served
 
 def spent(project: str = "local/demo", this: float = 0.0, before: float = 0.0) -> ops.CostsView:
@@ -532,21 +533,29 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertNotIn("Bake time", confirm)  # unchanged: not listed
         made: dict = {}
 
-        def publish(cfg, prefix, change):
+        def publish(cfg, prefix, change, key, gh="gh"):
+            made["branch"] = f"{prefix}-{key}"
             with tempfile.TemporaryDirectory() as tree:
                 (Path(tree) / ".factory.toml").write_text((self.repo / ".factory.toml").read_text())
                 made["paths"], made["title"], made["body"] = change(Path(tree))
                 made["text"] = (Path(tree) / ".factory.toml").read_text()
             return {"url": "https://example/pull/7"}
 
+        settings_change_here(self)  # the settings.change run, here: no Temporal server
         with mock.patch.object(flow, "publish_change", publish):
             done = self.follow("production-settings", project="local/demo", confirmed="yes",
                                **{"production.gate": "auto"})
-        self.assertIn("PR opened (https://example/pull/7)", done)
+        self.assertIn("https://example/pull/7; the change applies once you merge it", done)
+        self.assertNotIn("Done", done)  # a PR to merge, not a finished change
+        going = self.get("/production/project?" + urlencode({"project": "local/demo", "done": "production-settings"}))[2]
+        self.assertIn("its PR is opened in a moment", going)  # its run still going when the page came back: started,
+        self.assertIn('<a href="/runs">Runs</a> shows its run', going)  # with where to see it,
+        self.assertNotIn("Done", going)  # and not done
         self.assertEqual((made["paths"], made["title"]), ([".factory.toml"], "deploy(production): release gate → "
                                                                               "ships by itself"))
         self.assertIn('gate = "auto"', made["text"])
         self.assertIn("Waits for your yes → Ships by itself", made["body"])
+        self.assertEqual(made["branch"], "factory/deploy-policy-run-1")  # under the run's key: a retry opens no other
         refused = self.get("/confirm?" + urlencode({"action": "production-settings", "project": "local/demo",
                                                    "production.gate": "ask"}))
         self.assertEqual(refused[0], 409)  # nothing to change
