@@ -31,6 +31,7 @@ obeys. For development, a virtualenv with
 | `engine/workflows/events.py` | `EventPoll`: GitHub's events, read every two minutes while some flow listens for one |
 | `engine/activities/` | the flow steps (`flows.py`), and prepare, agent session, report and clean (`repo.py`, `agent.py`) |
 | `engine/process.py` | process groups, pidfile with start time, the worktree lock, keep-awake, sleep detection |
+| `engine/awake.py` | the worker holds the machine awake while any work (not upkeep) executes |
 | `engine/steps.py` | prepare in a child process, so a cancel can stop the repo's setup |
 | `engine/infra/` | the Docker Compose project: Temporal server, Postgres, UI, one-shot setup |
 | `engine/schedules.py` | Temporal Schedules reconciled from each repo's flows (`schedule:` triggers) |

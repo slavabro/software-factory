@@ -174,6 +174,14 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
     """The step after the run's last ended step, or ("end", result)."""
     last = run.steps[-1]
     entry = by.get(last.step)
+    if entry is None and (last.cause in (runlog.RESUMED, runlog.ENGINE)
+                          or run.executor == "engine" and last.result in ("ok", "skipped")):
+        # a resumed run reads the flow as merged now, which no longer has the step it stopped after: there is nothing
+        # to run again, so it goes on from the last step done that the flow still has
+        kept = next((s for s in reversed(run.steps) if s.step in by), None)
+        if kept is None:
+            return order[0]
+        last, entry = kept, by[kept.step]
     if entry is None:
         return ("end", "failed")  # the process changed under the run
     result, kind = last.result or "", entry["kind"]

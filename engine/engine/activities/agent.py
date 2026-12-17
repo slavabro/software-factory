@@ -4,7 +4,7 @@
   (the pidfile names it, with its start time) is stopped before the new one starts.
 - Its own process group, killed as a group on cancel; the activity ends only once the group is gone (the workflow
   waits: WAIT_CANCELLATION_COMPLETED).
-- The machine stays awake while it runs; Temporal's timeouts are server wall-clock timers.
+- Temporal's timeouts are server wall-clock timers; the worker keeps the machine awake meanwhile (engine/awake.py).
 - A heartbeat every 30 s with progress, which is also how a cancel arrives. If the machine slept anyway (lid closed
   on battery), a marker next to the run's log says so, and the run is recorded as interrupted, not failed.
 - The flow's budget is checked in that same loop, on a monotonic clock (a sleep does not spend it): past it the agent is
@@ -123,7 +123,6 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 *argv, cwd=worktree, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
             )
         await asyncio.to_thread(process.write_pidfile, worktree, proc.pid)
-        awake = process.keep_awake(proc.pid)
         watch = _resume_watch()
         try:
             while True:
@@ -152,7 +151,6 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             # Background processes the agent left behind (a dev server, a watcher) go with the session.
             await asyncio.to_thread(process.kill_group, proc.pid, 10.0 if stop is None else 0.0)
             await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)
-            await asyncio.to_thread(process.stop, awake)
     finally:
         lock.release()
     if stop == "budget":

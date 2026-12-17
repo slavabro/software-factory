@@ -257,6 +257,27 @@ class SleepTests(Cases):
             flow.end(p, run.id, "design", "interrupted")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "step")
 
+    def test_a_resumed_run_whose_cut_step_the_flow_has_since_dropped_goes_on_after_the_last_one_it_kept(self):
+        """A resume reads the flow as merged now: a step removed meanwhile is not a failed run."""
+        retries = sdlc.load_catalog().sleep_retries
+        repo = self.project(process(), "true")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            for _ in range(retries + 1):
+                flow.begin(p, run.id, "build")
+                flow.end(p, run.id, "build", "interrupted")
+            flow.advance(p, runlog.get(run.id))
+        dropped = process()
+        dropped["steps"] = [s for s in dropped["steps"] if s["id"] != "build"]
+        dropped["steps"][-1].pop("on_fail")  # it went back to the step that is gone
+        runlog.reopen(run.id)
+        with self.merged(self.project(dropped, "true")) as now:
+            nxt = flow.advance(now, runlog.get(run.id))
+        self.assertEqual((nxt["state"], nxt["step"]["id"]), ("step", "verify"))
+
     def test_an_interrupted_run_whose_last_step_was_not_cut_short_is_not_resumable(self):
         repo = self.project(process(), "true")
         run = runlog.start(SHOP, str(repo), "feature")
