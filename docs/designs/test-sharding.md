@@ -84,6 +84,19 @@ A discovery that differs between shards, a shard that did not run, a unit assign
 - The CI pages show a suite as one check with its shard variants, the slowest shard against its budget, and a finding when
   the slowest shard exceeded the budget in the last runs with the count already at `max_shards`: "raise it, or speed a unit".
 
+## 6a. What it costs, measured
+
+The first warm run on this repo (engine suite, 89 units, 3 shards, balanced to within 8%: 1m48 / 1m45 / 1m53) took **251 s end to
+end, no faster than the 246 s inline job it replaced**, because the two jobs around the shards added two minutes of fixed cost:
+`plan` 31 s and `verify` 88 s, of which the factory's own work was 5 s; the rest was fetching the repository and, above all,
+downloading Python 3.15 (19 to 56 s per job: it is not on GitHub's hosted images). So the workflow checks out only the factory's
+files in those two jobs, and restores the interpreter from a cache keyed on `.python-version`. Two consequences for how it is used:
+
+- Sharding pays when a suite's time is well over the budget (the fixed cost is paid once, the saving grows with the suite). A suite
+  under its budget gains nothing and loses the fixed cost: leave it as an ordinary job and declare it when it grows.
+- The cost is per run, not per test: ten times the tests is about the same overhead and the same wall-clock (more shards, the
+  ceiling permitting), which is the point of deriving the count.
+
 ## 7. Files
 
 | File | What |
