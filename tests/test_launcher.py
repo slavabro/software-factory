@@ -34,7 +34,9 @@ class Pinned(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.build = Path(self.tmp.name) / "build"
-        (self.build / "sfactory").mkdir(parents=True)
+        for package in ("sfactory", "skillcheck"):  # real packages, as a build's are: a run's gate runs these tests
+            (self.build / package).mkdir(parents=True)  # with the factory's own on PYTHONPATH, which would win
+            (self.build / package / "__init__.py").write_text("")  # over a folder that is not one
         (self.build / "sfactory" / "__main__.py").write_text("print('the pinned build')\n")
 
     def run_factory(self, pin):
@@ -60,7 +62,6 @@ class Pinned(unittest.TestCase):
         env = {**os.environ, "FACTORY_CODE": str(self.build), "FACTORY_RUN": "r",
                "CLAUDE_PLUGIN_ROOT": str(ROOT / "plugins/factory")}
         for package in ("sfactory", "skillcheck"):
-            (self.build / package).mkdir(exist_ok=True)
             (self.build / package / "__main__.py").write_text("print('the pinned build')\n")
         (self.build / "sfactory" / "guard.py").write_text("print('the pinned build')\n")
         for command in commands:
