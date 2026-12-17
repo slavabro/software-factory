@@ -34,6 +34,7 @@ PYTHONPATH=plugins/factory python3 -m sfactory os check
 claude plugin validate --strict . && claude plugin validate --strict plugins/factory
 # runtime/ (in a virtualenv): pip install ./runtime && (cd runtime && python -m unittest discover -s tests -t .)
 # engine/ (in a virtualenv): pip install -r engine/requirements.lock -e runtime -e engine && (cd engine && python -m mypy engine && python -m unittest discover -s tests -t .)
+#   the same suite in a third of the time, as CI runs it: (cd engine && for k in 1 2 3; do python -m tests.shard $k 3 & done; wait)
 ```
 
 ## Adding

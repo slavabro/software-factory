@@ -43,19 +43,27 @@ jobs:
           python3 -c "import factory_runtime, pathlib; p = pathlib.Path(factory_runtime.__file__).parent; assert 'site-packages' in str(p), p; assert (p / 'py.typed').exists()"
           python3 -m unittest discover -s tests -t . -v
   engine:
-    name: Engine (Temporal workflows)
+    name: Engine (Temporal workflows) (shard ${{ matrix.shard }})
     needs: runner
     runs-on: ${{ fromJSON(needs.runner.outputs.heavy) }}
+    # The engine's tests are ~200 s of real work spread flat over its classes: three shards run side by side (a class is in
+    # exactly one: engine/tests/shard.py, held by engine/tests/test_shard.py), so the slowest job of the run is the
+    # runtime's, not this. Each shard is a variant of this one check (`Engine*`, docs/factory-ci.md).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
       - run: python3 -m pip install -r engine/requirements.lock -e runtime -e engine mypy==2.4.1
-      - working-directory: engine
+      - if: matrix.shard == 1  # the types of the package, once: they do not depend on the shard
+        working-directory: engine
         run: python3 -m mypy engine
       - working-directory: engine
         run: |
           git config --global user.email ci@example.com
           git config --global user.name ci
-          python3 -m unittest discover -s tests -t . -v
+          python3 -m tests.shard ${{ matrix.shard }} 3
