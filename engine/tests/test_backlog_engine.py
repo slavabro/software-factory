@@ -294,8 +294,9 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, _, page = self.get(f"/report?project={PROJECT}&subject=task-999")  # no run, no report: said, never worked out
             self.assertEqual(status, 404, page)
             self.assertIn("No report for task-999 yet", page)
-            status, _, page = self.get(f"/inbox")
-            self.assertIn("Open the report", page)
+            [waits] = ops.inbox(self.settings)
+            status, _, page = self.get(f"/inbox?open={waits['run']}.{waits['step']}")
+            self.assertIn("The full report", page)
             status, _, page = self.get("/backlog")  # every project at a glance: its figures, where, the way in
             self.assertEqual(status, 200, page)
             self.assertIn("1 waits for you", page)
@@ -345,14 +346,15 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             second = actions.plan(self.settings, PROJECT, "task.capture", given={"ask": "another"})
             self.assertEqual(second.refused, "")
             [item] = ops.inbox(self.settings)
-            self.assertEqual((item["step"], sorted(k["name"] for k in item["outputs"]["kept"])[1:2]),
+            self.assertEqual((item["step"], sorted(k["name"] for k in ops.inbox_detail(item["run"], item["step"])["outputs"]["kept"])[1:2]),
                              ("approve", ["draft.json"]))
             self.serve(self, self.settings)
             self.sign_in()
             page = self.get(f"/decide?run={waiting['run_id']}&step=approve")[2]
             self.assertIn("Possible duplicates: none found", page)  # the draft, read in full where you answer
             self.assertIn('name="note"', page)
-            self.assertIn('name="note"', self.get("/inbox")[2])
+            [waits] = ops.inbox(self.settings)
+            self.assertIn('name="note"', self.get(f"/inbox?open={waits['run']}.{waits['step']}")[2])
             answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "approve", "changes",
                                              note="make it smaller")
             self.assertEqual((await self.result(answered))["state"], "waiting")

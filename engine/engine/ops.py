@@ -57,6 +57,7 @@ from engine.factory import cost as factory_cost
 from engine.factory import identity as factory_identity
 from engine.factory import usage as factory_usage
 from engine.factory import brief as factory_brief
+from engine.factory import report_model as factory_report_model
 from engine.factory import config
 from engine.factory import deploy_releases
 from engine.factory import enginedeploy, enginesource
@@ -1600,6 +1601,33 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
     return workflow_id
 
 
+def _subject_title(project: str, target: str, subject: str) -> str:
+    """What the work is called, from its report (kept here by the engine); "" when it has none."""
+    if not subject:
+        return ""
+    try:
+        found = factory_report_model.read(factory_report_model.path_of(project, target, subject))
+    except factory_report_model.ReportError:
+        return ""
+    return str((found or {}).get("subject", {}).get("title", ""))
+
+
+def decision_case(run_id: str, brief: dict[str, Any]) -> dict[str, Any]:
+    """What the decision leads with (sfactory/brief.py `case`); empty when the run is no longer on record."""
+    run = factory_runlog.get(run_id)
+    return dict(factory_brief.case(run, brief)) if run else {}
+
+
+def inbox_detail(run_id: str, step: str) -> dict[str, Any]:
+    """What the one decision being read also shows: the files its run left and the views of its brief. Read only for
+    the open one, so a list of dozens stays quick."""
+    run = factory_runlog.get(run_id)
+    if run is None:
+        raise OpError(f"no run {run_id}")
+    kept = factory_brief.load(run_id, step) or {}
+    return {"outputs": factory_brief.deliverables(run), "views": kept.get("views", [])}
+
+
 def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
     """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer."""
     items: list[dict[str, Any]] = []
@@ -1613,8 +1641,8 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
                 item = factory_flow.waiting(project, run)
                 if item:
                     item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
-                    item["outputs"] = factory_brief.deliverables(run)
-                    item["glance"] = factory_brief.glance(factory_brief.load(run.id, item["step"]))
+                    item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
+                    item["title"] = _subject_title(run.project, run.target, run.subject)
         except Exception:  # noqa: BLE001 — one unreadable run never hides the others
             continue
         if item:
@@ -1703,8 +1731,11 @@ def answered(settings: EngineSettings, days: int = ANSWERED_DAYS) -> list[dict[s
         if len(parts) != 3 or not step:
             continue
         project, process, run_id = parts
+        run = factory_runlog.get(run_id)
+        title = _subject_title(project, run.target, run.subject) if run else ""
         out.append({"time": c.time, "who": c.who, "project": project, "process": process, "run": run_id,
-                    "step": step, "outcome": str(c.after)})
+                    "step": step, "outcome": str(c.after), "title": title,
+                    "subject": run.subject if run else ""})
     return out
 
 

@@ -31,7 +31,7 @@ from temporalio.service import RPCError
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import ops, schedules, settings as settings_mod
-from engine.desk import overview, pages, repos
+from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, make_server
@@ -94,13 +94,13 @@ class RenderTest(unittest.TestCase):
             item = {"run": "qa-2", "project": "owner/demo", "process": "qa", "name": "QA", "target": "task", "subject": "T-2",
                     "step": "approve", "step_name": "Approve", "outcomes": ["approved", "rejected"],
                     "since": NOW.isoformat(), "executor": "engine"}
-            page = pages.inbox_page(settings, [item], ops.answered(settings), form="tok")
+            page = inbox_pages.inbox_page(settings, [item], ops.answered(settings), "tok", open_="qa-2.approve")
         self.assertIn("<title>Inbox · Factory Desk</title>", page)
         self.assertIn('<a href="/inbox" aria-current="page">Inbox</a>', page)
         self.assertIn("1 decision waits for you", page)
         self.assertIn('action="/act/answer"', page)  # answered with one click
         self.assertIn("/run?project=owner%2Fdemo&amp;process=qa&amp;id=qa-1", page)  # what was answered, and its run
-        empty = pages.inbox_page(self.settings, [], [])
+        empty = inbox_pages.inbox_page(self.settings, [], [])
         self.assertIn("Nothing waits for you.", empty)
         self.assertIn("Nothing answered here in the last 7 days.", empty)
 

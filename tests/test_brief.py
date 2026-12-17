@@ -110,14 +110,12 @@ class Brief(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, "review.detail must be str"):
             config.load(self.repo)
 
-    def test_glance_quotes_the_first_line_of_the_views_that_apply(self):
-        def view(name, text, applies=True, **more):
-            return {"name": name, "text": text, "applies": applies, **more}
-        shown = {"views": [view("A", "## Adds export\nmore"), view("B", "", False), view("C", "", pending="not written"),
-                           view("D", "3 files"), view("E", "x"), view("F", "y")]}
-        self.assertEqual(brief.glance(shown), [{"name": "A", "text": "Adds export"}, {"name": "D", "text": "3 files"},
-                                              {"name": "E", "text": "x"}])
-        self.assertEqual(brief.glance(None), [])
+    def test_the_first_sentence_is_what_the_text_says_not_its_headings(self):
+        text = "Task 311 (flow quality-fix), in plain words.\n\n## Summary\n\nWhat the run changed: two **documents** only."
+        self.assertEqual(brief.first_sentence(text), "Two documents only.")
+        self.assertEqual(brief.first_sentence("```\ncode\n```\nNot applicable."), "")
+        long = "Saving opens the pull request itself, which breaks the rule. " + "word " * 100
+        self.assertEqual(brief.first_sentence(long), "Saving opens the pull request itself, which breaks the rule.")
 
     def test_deliverables_title_the_documents_and_count_the_other_changes(self):
         rec = {"outputs": [], "files": [{"path": f"src/f{i}.py"} for i in range(10)]}

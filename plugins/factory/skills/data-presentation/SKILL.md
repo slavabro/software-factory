@@ -52,6 +52,10 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
 - **A panel leads with one sentence** saying what the item is and does, then parts that each show their one key fact
   closed and open on demand. The part a person acts on comes first and opens by default; long text (a document, a
   list of dozens) is a count first, the rest one click away or on its own page.
+- **Things that wait are a queue** (`ui.queue`): one row each (what, how long, the one sentence asked), the whole row
+  opening its panel and holding no action, filters and search as it grows. The panel (`ui.panel`) leads with the
+  finding, then the choices and what each does (`ui.options`); raw files folded; actions at its foot, one that needs
+  words or a yes opening first (`ui.reveal`); answering opens the next (`ui.pager`).
 - **One primary action per section;** the rest are quiet (outlined or a link). An action repeated on every row is
   quiet, never a row of primary buttons.
 - **Controls go where the thing is shown**, with the current value, where it comes from, and a one-line hint; no
