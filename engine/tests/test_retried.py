@@ -59,7 +59,14 @@ class AFailedRunIsShown(unittest.TestCase):
         said = str(shown)
         self.assertIn("it &lt;broke&gt;", said)
         self.assertIn("flow-resume", said)
-        runlog.start("local/demo", "", "fix", target="task", subject="T-1", executor="engine")
+        runlog.reopen(run.id)  # an older run resumed clears a newer failure too
+        newer = runlog.start("local/demo", "", "fix", target="task", subject="T-2", executor="engine")
+        self.assertEqual(self.listed(), [])
+        runlog.finish(run.id, "ok")
+        older = runlog.start("local/demo", "", "fix", target="task", subject="T-3", executor="engine")
+        runlog.finish(older.id, "failed", says="it broke")
+        runlog.finish(newer.id, "ok")
+        runlog.reopen(older.id)
         self.assertEqual(self.listed(), [])
 
 
