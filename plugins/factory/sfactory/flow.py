@@ -546,7 +546,10 @@ def reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> st
             why.append(f"- {names.get(r.step, r.step)} {r.result}" + (f": {said[:700]}" if said else "") + ".")
     if not why:
         return ""
-    return "This step runs again. What sent it back:\n" + "\n".join(why[:5]) + (
+    merged = ("\nThe factory merges origin/" + project.cfg.default_branch + " into the branch before this step. Resolve any "
+              "conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
+              if run.executor == "engine" else "")
+    return "This step runs again. What sent it back:\n" + "\n".join(why[:5]) + merged + (
         "\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
         "(`factory verify`), before you report it done.")
 
@@ -580,6 +583,7 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
                    + (f" (attempt {row.attempt})" if row.attempt > 1 else "") + f": {'ok' if ok else 'failed'}.")
         made = outputs.commit(root, outputs.touched(root, record["base"], after), message)
     except OSError as e:
+        ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
     kept = outputs.kept(out)
     summary, links, problem = outputs.read_result(out)
@@ -674,9 +678,16 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
                 "out": str(outputs.folder(run.id, step, open_row.attempt)),
                 "context": context(project, entry, run, open_row.attempt)}
     used = entry["model"] if entry["runs"] == "subagent" or own_session else model
+    behind = ""
+    if run.executor == "engine" and reentry(project, run, entry):  # sent back: it works on the branch as it is now
+        try:
+            outputs.catch_up(Path(run.root), project.cfg.default_branch)
+        except OSError as e:
+            behind = str(e)
     row = runlog.begin(run_id, step, used)
-    _open_outputs(run, row)
+    _open_outputs(run, row)  # after the merge: what it brought in is not this step's change
     given, problem = prepare_inputs(project, run, entry, row.attempt)
+    problem = behind or problem
     ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "before", entry["before"],
                                                        given)
     found: dict[str, Any] = {}
