@@ -902,8 +902,9 @@ def stage_skills(project: sdlc.Project) -> set[str]:
 def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterable[runlog.Run]) -> dict[str, Any]:
     """Tokens and cost per step of one process. A turn inside a recorded run belongs to the step open at its time,
     billed as the run says; any other turn belongs to the step whose skill is its stage, on the plan. Turns in the
-    same sessions that match no step are `outside` (never dropped). Cost is split into plan (the subscription's
-    equivalent at API list rates) and billed (charged per call); the two are never added up as one bill."""
+    same sessions that match no step (a step the flow has since dropped included) are `outside` (never dropped).
+    Cost is split into plan (the subscription's equivalent at API list rates) and billed (charged per call); the two
+    are never added up as one bill."""
     entries = plan(project, pid)
     by_skill: dict[str, str] = {}
     for e in entries:
@@ -933,7 +934,7 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
             continue
         placed = False
         for begun, ended, step, billing, run_id in windows.get(root or r.session_id, ()):
-            if begun <= r.ts <= ended:
+            if begun <= r.ts <= ended and step in buckets:  # a step the flow has since dropped has no card
                 _add(buckets[step], r, billing, run_id)
                 _add(total, r, billing, run_id)
                 placed = True
