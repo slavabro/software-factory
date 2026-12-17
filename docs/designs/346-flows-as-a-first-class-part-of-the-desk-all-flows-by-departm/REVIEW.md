@@ -5,8 +5,11 @@
 ## What This Does
 
 Each flow is drawn as a flow. One flow can run another as a step. A Flows page shows all of them, even dozens, and
-lets you attach a flow to a project or detach it.
+lets you choose which projects have each one.
 
+- **Attach and detach are one dropdown of all projects.** Tick or untick, review the list of changes, confirm.
+- A small gear beside a project opens its settings for that flow in a side panel, and says "needs setup" when
+  something is missing. This is written down as a design-system rule and held by a test.
 - A flow's page is a diagram from start to done. Each kind of step has its own shape and word, and a key on the page
   explains the shapes. A loop back is drawn on the left and also said in words.
 - A run shows the same picture with each step's state. A called flow that holds the step that is running, waiting
@@ -17,8 +20,9 @@ lets you attach a flow to a project or detach it.
   called by. A flow's own entry page draws its steps too, even when no project has it yet.
 - A flow from the factory's library can be attached to any number of projects. Each project holds a one-line
   reference, so there is one definition and no copies to drift.
-- Attaching and detaching are flow runs that open a pull request; nothing changes until you merge it. The button,
-  the confirm page and the "PR open" notice all say what the project loses: "Detach…", "Drop changes…" or "Delete…".
+- Each change is a flow run that opens a pull request; nothing changes until you merge it. The confirm page says
+  what each unticked project loses.
+- Saving a setting in the panel also opens a pull request, editing the project's `.factory.toml`.
 - A project's card says "11 flows: Engineering 1, Upkeep 2 …" instead of a long line of names. Its counts match the
   Flows page.
 
@@ -26,6 +30,9 @@ lets you attach a flow to a project or detach it.
 
 - `<project>/.factory/processes/<id>.json`
   Attaching adds this file, holding only the reference; detaching removes it. No database changes.
+- `<project>/.factory.toml`
+  Saving in the side panel sets the verify commands or the CI gate job. These are commands runs execute, so they
+  take effect only once you merge.
 - The factory's ten shipped flows that lack a department get one.
 
 ## New Files
@@ -36,7 +43,7 @@ lets you attach a flow to a project or detach it.
 - `plugins/factory/sfactory/flowgraph.py`
   Lays out the picture and works out a called flow's state on a run; it draws nothing itself.
 - `plugins/factory/sfactory/flowlib.py`
-  Lists flows across projects and holds the attach and detach rules, each flow's department and the words for what
+  Lists flows across projects and holds the attach, detach and settings rules, each flow's department and the words for what
   detaching loses. It only reasons over what it is given and opens no file.
 - `plugins/factory/sfactory/flowsteps.py`
   Reads a project's flow files, builds the lists an action offers, and runs the step that makes the change and opens
@@ -57,19 +64,21 @@ lets you attach a flow to a project or detach it.
   Runs the expanded flow. A trusted decision stays the trust of the flow that defines it. A retried step opens one
   pull request.
 - `plugins/factory/sfactory/ui/html.py`
-  The diagram, the one-line shape, the cards and the shapes' key.
+  The diagram, the one-line shape, the cards, the shapes' key and the projects dropdown.
 - `plugins/factory/sfactory/targets.py`, `engine/engine/actions.py`
-  The lists of flows a project can attach or detach; such a list no longer has to pretend to be an outside system.
+  The lists of flows a project can attach, detach or set up; such a list no longer has to pretend to be an outside system.
 - `plugins/factory/sfactory/cli.py`, `engine.py`, `tasks/steps.py`, `sdlc/catalog.toml`
-  The two actions and their step; one shared way for a step to find the project's checkout.
+  The three actions and their step; one shared way for a step to find the project's checkout.
 - `engine/engine/ops.py`, `api.py`, `factory.py`
   Read every flow with its projects, and offer it in the API. This read is kept apart from schedules, so a fault in
   it can never stop a project's schedules. The departments are read once per page.
 - `engine/engine/desk/pages.py`, `server.py`
   Flows in the menu, the diagram on the flow and run pages, and the shorter project card.
-- `tests/test_design_system.py`, `docs/factory-sdlc.md`, `docs/designs/desk.md`, `docs/BACKLOG.md`
+- `plugins/factory/sfactory/tomledit.py`
+  Writes a list on one line and adds a missing section.
+- `tests/test_design_system.py`, `docs/designs/design-system.md`, `docs/factory-sdlc.md`, `docs/designs/desk.md`, `docs/BACKLOG.md`
 
-Totals: 12 new, 28 modified
+Totals: 12 new, 30 modified
 
 ## Key Decisions
 
@@ -84,6 +93,11 @@ Totals: 12 new, 28 modified
 
 ## Open Questions
 
+- Apply ticks with no confirm page? Recommended: no, keep one confirm; unticking takes a flow away.
+- Put the dropdown on every card of the Flows page too? Recommended: no, only on the flow's page.
+- Which settings can the panel change? Recommended: the verify commands and the CI gate job, the two shipped flows
+  need. A value written over several lines (this repo's verify commands) is shown read only.
+- Should products' frontend rules carry the dropdown rule too? Recommended: no; it is the factory's design system.
 - Split this into three tasks before building? Recommended: yes. (1) calling a flow, (2) the diagram and the Flows
   page, (3) attach and detach. As one task it may not fit the build step's time; no sub-tasks were filed.
 - The Desk's flow editor and setup save without a flow run. Recommended: a separate task that moves the editor onto
