@@ -70,6 +70,7 @@ COMPOSE = "engine/infra/docker-compose.yml"
 LABEL = os.environ.get("FACTORY_ENGINE_LABEL", "com.software-factory.engine")
 DESK = "desk"
 DESK_LABEL = f"{LABEL}.{DESK}"  # the Factory Desk's service: one label, always on the current build
+CODE_VAR = "FACTORY_CODE"  # the factory code a process tree runs (a plugins/factory folder); home/bin/factory obeys it
 # Passed on to every service when set, so the services find the files where this command put them.
 SERVICE_ENV = {"FACTORY_ENGINE_STATE", "FACTORY_ENGINE_HOME", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_LABEL",
                "FACTORY_ENGINE_PROJECT", "SSH_AUTH_SOCK"}
@@ -688,8 +689,9 @@ def stop_desk() -> None:
 
 def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path) -> str:
     """Run `argv` so that it outlives whoever started it, even when that is a service being restarted (the desk
-    starts the upgrade that restarts the desk), with the services' environment (hostos.spawn_detached)."""
-    return hostos.spawn_detached(name, argv, cwd, log, service_env(), _ran)
+    starts the upgrade that restarts the desk), with the services' environment (hostos.spawn_detached). It runs the
+    code `argv` names, so the starter's pin to its own build (CODE_VAR) does not go with it."""
+    return hostos.spawn_detached(name, argv, cwd, log, {**service_env(), CODE_VAR: ""}, _ran)
 
 
 def _label_present(label: str) -> bool:
