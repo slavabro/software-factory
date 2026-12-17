@@ -135,8 +135,11 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
   field the factory adds; with no recorded source, or a source at the running commit, the refusal stays the repo's.
   **Landing a new setting: reader first.** A new key, section or flow field lands in two merges: the code that reads
   it, then (once the engine has deployed that merge, which delivery does by itself) the config that uses it. Landing
-  both together leaves a window in which the engine's own build refuses the repo and runs on it fail; the rescue
-  (D-52) closes that window faster but cannot remove it.
+  both together leaves a window in which the engine's own build refuses the repo; the rescue (D-52) closes that window
+  faster but cannot remove it. A run that starts in the window **waits, it does not fail**: `flow_start` asks the code
+  (`install.newer_reads`) whether the repo is only ahead of this build, and if so the workflow says "waiting: the
+  engine is catching up with this repo", asks again every 2 minutes, and is skipped with the reason only after 2
+  hours without a deploy. A repo's own mistake still fails at once.
   **The engine's own release is not upkeep:** it is a rollout of delivery control, like any product's (§6, "The deploy
   source" and "How the engine ships"); there is no schedule for it (`reconcile` removes an older engine's
   `upkeep/auto-deploy`). An unchanged schedule is left alone and not reported: the server keeps a cron as calendars, so
