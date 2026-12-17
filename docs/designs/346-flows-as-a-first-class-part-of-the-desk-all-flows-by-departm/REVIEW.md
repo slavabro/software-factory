@@ -9,7 +9,10 @@ lets you choose which projects have each one.
 
 - **Attach and detach are one dropdown of all projects.** Tick or untick, review the list of changes, confirm.
 - A small gear beside a project opens its settings for that flow in a side panel, and says "needs setup" when
-  something is missing. This is written down as a design-system rule and held by a test.
+  something is missing. The folded dropdown counts those projects too ("Projects: 1 of 3 · 1 needs setup"), so none
+  is hidden. This is written down as a design-system rule and held by a test.
+- A project that can't be ticked says why in plain words, naming flows by their names; one whose pull request is
+  already open says so.
 - A flow's page is a diagram from start to done. Each kind of step has its own shape and word, and a key on the page
   explains the shapes. A loop back is drawn on the left and also said in words.
 - A run shows the same picture with each step's state. A called flow that holds the step that is running, waiting
@@ -40,11 +43,11 @@ lets you choose which projects have each one.
 - `plugins/factory/sfactory/callflow.py`, `plugins/factory/sdlc/blocks/flow.toml`
   The call step and its rules: a flow can't call itself, calls go at most three deep, and your decisions and the
   safety rules still apply inside a call.
-- `plugins/factory/sfactory/flowgraph.py`
+- `plugins/factory/sfactory/ui/flowgraph.py`
   Lays out the picture and works out a called flow's state on a run; it draws nothing itself.
 - `plugins/factory/sfactory/flowlib.py`
   Lists flows across projects and holds the attach, detach and settings rules, each flow's department and the words for what
-  detaching loses. It only reasons over what it is given and opens no file.
+  detaching loses. It only reasons over what it is given and opens no project file.
 - `plugins/factory/sfactory/flowsteps.py`
   Reads a project's flow files, builds the lists an action offers, and runs the step that makes the change and opens
   the pull request.
@@ -76,9 +79,15 @@ lets you choose which projects have each one.
   Flows in the menu, the diagram on the flow and run pages, and the shorter project card.
 - `plugins/factory/sfactory/tomledit.py`
   Writes a list on one line and adds a missing section.
+- `plugins/factory/sfactory/config.py`
+  The one list of settings a form may write (the verify commands, the CI gate), beside where each setting lives. The
+  CI gate is written by the same code as the Desk's CI form, so both check it the same way.
+- `plugins/factory/sfactory/board.py`, `reports/fill.py`
+  The Backlog board sees a called flow's steps, so a task waiting at a decision inside a call sits in the right column
+  and is marked as waiting for you; its flows' departments come from the same rule as the Flows page.
 - `tests/test_design_system.py`, `docs/designs/design-system.md`, `docs/factory-sdlc.md`, `docs/designs/desk.md`, `docs/BACKLOG.md`
 
-Totals: 12 new, 30 modified
+Totals: 12 new, 33 modified
 
 ## Key Decisions
 
