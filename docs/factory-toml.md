@@ -547,6 +547,10 @@ in the shared usage format (`sfactory/usage.py` `USAGE_FIELDS`: `ts`, `model` re
 is replaced by the window start (ISO 8601, shell-quoted). The costs page groups it by the product's own departments
 in its **Run** section; it is never added to agent spend. A failing command is reported by its exit code only.
 
+A project whose dependency manifests (`pyproject.toml`, `requirements*.txt`, `package.json`, at the top or one folder
+down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a note on the costs page and in
+`factory cost`: its own model spend is unknown, not zero.
+
 ## Safety model for unattended runs
 
 1. **Isolation** — every run is a fresh worktree off `origin/<default_branch>` with its own environments; the main

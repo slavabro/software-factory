@@ -454,6 +454,50 @@ class RuntimeTests(Sandbox):
         self.assertEqual(str(e.exception), "shop: the runtime usage command exited 3")
 
 
+class UnreportedRuntimeTests(Sandbox):
+    def settings_for(self, name, runtime_usage=""):
+        root = self.base / name
+        root.mkdir(exist_ok=True)
+        s = cost.Settings()
+        s.projects = {name: costconfig.CostConfig(runtime_usage=runtime_usage)}
+        s.roots = {name: str(root)}
+        return s, root
+
+    def test_a_project_calling_models_that_reports_nothing_is_unknown_not_zero(self):
+        for manifest, text in [("requirements.txt", "requests\nAnthropic>=0.40\n"),
+                               ("pyproject.toml", 'dependencies = ["openai"]'),
+                               ("package.json", '{"dependencies": {"@anthropic-ai/sdk": "1"}}')]:
+            with self.subTest(manifest):
+                s, root = self.settings_for("shop")
+                (root / manifest).write_text(text)
+                cost.runtime_records(s, NOW)
+                self.assertEqual(len(s.notes), 1)
+                self.assertIn("shop: depends on", s.notes[0])
+                self.assertIn("unknown, not zero", s.notes[0])
+                (root / manifest).unlink()
+
+    def test_a_subfolder_manifest_counts_and_a_lookalike_name_does_not(self):
+        s, root = self.settings_for("shop")
+        (root / "api").mkdir()
+        (root / "api" / "requirements.txt").write_text("anthropic==1\n")
+        cost.runtime_records(s, NOW)
+        self.assertEqual(len(s.notes), 1)
+        s, root = self.settings_for("blog")
+        (root / "requirements.txt").write_text("anthropic-helper-tools\nmyopenai-utils\n")
+        cost.runtime_records(s, NOW)
+        self.assertEqual(s.notes, [])
+
+    def test_silent_when_it_reports_or_calls_no_models(self):
+        s, root = self.settings_for("shop", runtime_usage="true")
+        (root / "requirements.txt").write_text("anthropic\n")
+        cost.runtime_records(s, NOW)
+        self.assertEqual(s.notes, [])
+        s, root = self.settings_for("plain")
+        (root / "requirements.txt").write_text("requests\n")
+        cost.runtime_records(s, NOW)
+        self.assertEqual(s.notes, [])
+
+
 class HookTests(Sandbox):
     def seed(self):
         self.git_repo("shop")
