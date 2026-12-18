@@ -565,25 +565,25 @@ No paid calls; time is not read. The visual check is a manual step of the build,
 11. [x] Modify `engine/tests/test_flow_desk.py`: add tests 9, 11 and 12, with the HTML pinned from item 1.
 12. [x] Modify `engine/tests/test_api.py`: add test 14.
 13. [x] Modify `docs/factory-sdlc.md`: the Flows page is the base scope of the flow page; the API read; add the "Write access later" paragraph.
-14. Run the Desk and look at both pages at 1280 px and 390 px, light and dark; record it in the PR.
+14. [x] Run the Desk and look at both pages at 1280 px and 390 px, light and dark; record it in the PR.
 15. [x] Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
-- [ ] `/flows/one` draws its picture and its step panels through `pages.flow_body`, the same function the project's `/flow` page uses; `flows_pages.py` holds no panel, section or drawer code (tests 1, 12).
-- [ ] `pages._panel` is the only step panel; `flow_page_panel`, `StepSubject`, `step_panel.py`, `markup.py` and `ops.entry_plan` do not exist (test 12).
-- [ ] Every non-call box of the base page has `href="#step-<id>"` and a drawer with that id; × , the backdrop and Esc close it and the address reopens it (tests 1, 10).
-- [ ] The base panel shows the step's sentence, kind, settings with their tags, skill, prompt, checks, inputs and output contract, with no project chosen (test 2).
-- [ ] In the base scope Spend, Recent runs, Access, trust and the last run are absent; one section "Depends on the project" says so and links the step in each project that follows the flow as is, and the flow in each that patched or copied it (tests 2, 3).
-- [ ] A library flow's base page shows the library's definition and called flows, and no project's patch or guidance, even with no project readable (tests 7, 13); `base_flow_view` returns `project_id == ""`, `editable` false, no spend and no draft (test 8).
-- [ ] `FlowView.editable`, set by the service, is the one switch, read by `pages.can_edit` alone: a base view never renders a form, even given a token; a project's does (test 11).
-- [ ] A project's flow page is byte-identical to before for panels and body, and keeps its project sections (test 9).
-- [ ] A called step's panel and call box link to the called flow's page in the same scope, with its home when it is a project's own flow (test 5).
-- [ ] `GET /api/v1/flows/{id}` answers the base flow view (test 14).
-- [ ] "Read only here: open it in a project to change a step." is gone from the repo (test 4).
-- [ ] `docs/factory-sdlc.md` says how write access plugs in later: the service sets `editable`; base flow by a pull request to the library, a project by a patch or its own copy.
+- [x] `/flows/one` draws its picture and its step panels through `pages.flow_body`, the same function the project's `/flow` page uses; `flows_pages.py` holds no panel, section or drawer code (tests 1, 12).
+- [x] `pages._panel` is the only step panel; `flow_page_panel`, `StepSubject`, `step_panel.py`, `markup.py` and `ops.entry_plan` do not exist (test 12).
+- [x] Every non-call box of the base page has `href="#step-<id>"` and a drawer with that id; × , the backdrop and Esc close it and the address reopens it (tests 1, 10).
+- [x] The base panel shows the step's sentence, kind, settings with their tags, skill, prompt, checks, inputs and output contract, with no project chosen (test 2).
+- [x] In the base scope Spend, Recent runs, Access, trust and the last run are absent; one section "Depends on the project" says so and links the step in each project that follows the flow as is, and the flow in each that patched or copied it (tests 2, 3).
+- [x] A library flow's base page shows the library's definition and called flows, and no project's patch or guidance, even with no project readable (tests 7, 13); `base_flow_view` returns `project_id == ""`, `editable` false, no spend and no draft (test 8).
+- [x] `FlowView.editable`, set by the service, is the one switch, read by `pages.can_edit` alone: a base view never renders a form, even given a token; a project's does (test 11).
+- [x] A project's flow page is byte-identical to before for panels and body, and keeps its project sections (test 9).
+- [x] A called step's panel and call box link to the called flow's page in the same scope, with its home when it is a project's own flow (test 5).
+- [x] `GET /api/v1/flows/{id}` answers the base flow view (test 14).
+- [x] "Read only here: open it in a project to change a step." is gone from the repo (test 4).
+- [x] `docs/factory-sdlc.md` says how write access plugs in later: the service sets `editable`; base flow by a pull request to the library, a project by a patch or its own copy.
 - [x] The Desk was viewed at desk and phone width in light and dark, by hand outside the sandbox, and the PR says so ("Visual check" below).
-- [ ] `factory verify` is green.
+- [x] `factory verify` is green.
 
 ## Open Questions
 
