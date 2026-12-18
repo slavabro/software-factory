@@ -4,57 +4,48 @@
 
 ## What This Does
 
-A step on a flow's page in the Desk (Flows) opens the same side panel as it does on a project's flow page. The panel is read only, and no project has to be picked first.
+The Flows page and a project's flow page become **one page with one step panel**, switched by scope: the base flow (the one every project follows; a project may patch or copy it) or one project. Today the Flows page has a picture whose boxes open nothing.
 
-- Every box in the flow picture becomes a link that opens its panel from the right. ×, the backdrop, Esc and the address all work as they do on the project page.
-- The panel shows:
-  - what the step does
-  - its kind
-  - its settings, and where each one comes from: set in this flow, the block's default, or the catalog's default ("a project may set its own")
-- Spend, recent runs, access and the last output belong to a project. The panel says so and links to the same step in each project that has the flow.
-- The panel says whose copy of the flow it shows, as a sentence, for example "Read from software-factory’s copy of the library flow."
-- Both pages build their panels from one shared module, so the component exists once.
+- Every box on the Flows page opens the same side panel as on a project's page: what the step does, its settings, skill, prompt, checks, inputs and what it must make.
+- The base scope is read only. That is only the first state of the scope: the forms are switched off in one place (`can_edit`), so turning them on later needs no new page, panel or assembler.
+- Spend, recent runs, access and the last output depend on a project. In a project's scope they show as today; in the base scope one section says they depend on the project and links to the same step in each project that has the flow.
+- The base flow shows the library's definition, not a project's patch.
+- The project page's output does not change (a test pins it).
+
+## Write access later (not built)
+
+- **Base flow:** a change opens a pull request to the library, through the factory's gate.
+- **A project:** a patch to that project, or its own copy of the flow when it should diverge.
+- The forms already carry the project and flow to the confirm page; the follow-up adds the scope. Drafts for the base flow need their own key: that is the follow-up's design.
 
 ## New Files
 
-- `engine/engine/desk/step_panel.py`
-  The parts both pages share: the read sections (sentence, settings, skill, what it's asked, checks, inputs, what you see, output contract) and the fixed order they appear in. Each page builds its own panel from these parts.
-- `engine/engine/desk/markup.py`
-  The small HTML helpers and word tables the shared sections use, moved out of `pages.py` so the modules never import each other in a circle.
-- `engine/tests/test_step_panel.py`
-  Checks that a step reads the same through a project's flow and through a Flows entry, using the real loaders, and that each source is named in the right words.
+None. The earlier plan for `step_panel.py` and `markup.py` is dropped: one scoped panel needs no second module, no second assembler and no read-only subject protocol.
 
 ## Modified Files
 
-- `engine/engine/ops.py`
-  `EntryPlan` (a flow's steps as the Flows page reads them) now also carries: where the flow may run, the models and decision views, which project's copy was read, and whether that project has the flow attached. A shared read-only protocol lets the panel read either a project's flow or a Flows entry.
-- `engine/engine/desk/pages.py`
-  The panel's read parts move to the new module. The project page keeps its forms and its "default" tag, and its panels stay the same.
-- `engine/engine/desk/flows_pages.py`
-  - Boxes link to their panels, with one panel per step.
-  - This page builds its own panel, adding the "Depends on the project" section and the read-from line.
-  - The "Read only here" line is replaced.
-- `engine/tests/test_flows_desk.py`, `engine/tests/test_flow_desk.py`
-  - New tests for the flow page's panels: setting sources, project links, called steps, a step with nothing filled in, and the skill link.
-  - A check that the project page keeps its sections and forms.
-- `docs/factory-sdlc.md`
-  One sentence about the Flows page.
+- `engine/engine/ops.py`: the flow view gains a base scope (no project, no spend, no draft) and `base_flow_view`; `entry_plan` is removed.
+- `engine/engine/desk/pages.py`: the page body is extracted as `flow_body`; the panel and its skill, output and settings parts read the scope; `can_edit` is the switch.
+- `engine/engine/desk/flows_pages.py`: draws `flow_body`; the "Read only here" line is gone.
+- `engine/engine/desk/server.py`: the Flows page reads the base flow view.
+- `engine/tests/test_flows_desk.py`, `engine/tests/test_flow_desk.py`: base-scope tests, the project page pin, the switch.
+- `docs/factory-sdlc.md`: one flow page in two scopes, and how write access plugs in.
 
-Totals: 3 new, 6 modified
+Totals: 0 new, 7 modified
 
 ## Key Decisions
 
-- **Why not add a read-only flag to the project panel?** The design shares one module of sections instead. The two pages differ in what they can know, not in how a step reads, and a flag would grow into a second renderer.
-- **Why no project numbers on this page?** A step belongs to the flow, but cost, runs and access belong to a project. Showing one project's values would be a guess, so the panel says these depend on the project and links to each one.
-- **Why no "Read the whole skill" link for a flow that no project has attached?** The skill page reads through an attached flow. The panel still shows the skill's name and what it does, and adding a second way to read a skill for one link is not worth it.
+- **One page, not a variant.** Both pages call one body; they differ in their furniture and in the flow view they pass.
+- **Scope is the flow view.** No project means the base; project-only sections ask that one question.
+- **Library over patch.** The base page shows what every project starts from.
 
 ## Open Questions
 
-- **Should a call box (a step that runs another flow) open a panel?** Recommended: no. Link to the called flow instead, as the project page does.
-- **Should the flow page show the last run's output?** Recommended: no. Show only what the step must make; the last run belongs to a project.
-- **Should the skill link work for a flow that no project has attached?** Recommended: no, for the reason under Key Decisions.
-- **Is there a follow-up task for editing from the flow page?** Not yet. Recommended: draft it after this one merges.
-- **Is the task fully read?** The task store could not be opened during the design run, so the ask was read from the GitHub issue. Recommended: re-read the task before building.
+- **Should "Read the whole skill" work in the base scope?** Recommended: not in this task; the skill's name and what it does show.
+- **Should a call box open a panel of its own?** Recommended: link to the called flow's page, as the project page does.
+- **Which catalog supplies the models the base panel lists?** Recommended: the holding project's, since the factory's catalog is the same everywhere.
+- **Base drafts and the library pull request.** Recommended: their own task after this merges.
+- **Is the task fully read?** The task store could not be opened in this run. Recommended: re-read it before the design review.
 
 ## Approval
 
