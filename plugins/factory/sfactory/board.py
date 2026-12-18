@@ -186,19 +186,22 @@ class Board:
         return next((c for c in self.columns if c.id == column_id), None)
 
 
-def flow_info(pid: str, process: Mapping[str, Any], blocks: Mapping[str, Any], factory: bool = False) -> FlowInfo:
-    from .sdlc import stages
+def flow_info(pid: str, process: Mapping[str, Any], project: Any, known: frozenset[str],
+              factory: bool = False) -> FlowInfo:
+    """The flow that runs (its calls expanded), each step with its block's kind, and its one department."""
+    from . import flowlib
+    from .sdlc import process_steps, stages
 
-    steps = [s for s in process.get("steps", []) if isinstance(s, dict)]
+    steps = [s for s in process_steps(project, pid, dict(process))["steps"] if isinstance(s, dict)]
     kinds: dict[str, str] = {}
     for s in steps:
         for inner in s.get("steps", [s]):
-            block = blocks.get(inner.get("block", ""))
-            kinds[str(inner.get("id"))] = getattr(block, "kind", "script")
-            if "steps" in s:
-                kinds[str(s.get("id"))] = "parallel"
+            block = project.blocks.get(inner.get("block", ""))
+            kinds[str(inner.get("id"))] = getattr(block, "kind", "script")  # the block's kind: the board waits on "human"
+        if "steps" in s:
+            kinds[str(s.get("id"))] = "parallel"
     named = [(name or str(process.get("name", pid)), tuple(ids)) for name, ids in stages(steps)]
-    return FlowInfo(id=pid, name=str(process.get("name", pid)), department=str(process.get("department", "")),
+    return FlowInfo(id=pid, name=str(process.get("name", pid)), department=flowlib.department(pid, process, known),
                     stages=tuple(named), kinds=kinds, process=process, factory=factory)
 
 
@@ -436,12 +439,13 @@ class BoardError(Exception):
     """The board can't be shown (no task settings, settings that don't hold); the message says why."""
 
 
-def flows_of(project: Any) -> dict[str, FlowInfo]:
-    """Every flow of the project that a task can be started in or run on, as the board needs it."""
+def flows_of(project: Any, known: frozenset[str]) -> dict[str, FlowInfo]:
+    """Every flow of the project that a task can be started in or run on, as the board needs it; `known` is the
+    org's department ids, loaded once by the caller (board.load already loads the org; reports/fill.py loads it)."""
     out = {}
     for pid, process in project.processes.items():
         if isinstance(process, dict):
-            out[pid] = flow_info(pid, process, project.blocks, factory=pid in project.factory_flows)
+            out[pid] = flow_info(pid, process, project, known, factory=pid in project.factory_flows)
     return out
 
 
@@ -471,7 +475,7 @@ def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] |
     departments = {d.id: d.name for d in org_mod.load().departments}
     default = project.catalog.actions.get("task.start", {}).get("flow", "")
     built = build(cfg.project, settings, store.tasks(cfg.project), store.buckets(cfg.project),
-                  store.feed(cfg.project), runlog.runs(cfg.project) if runs is None else runs, flows_of(project),
+                  store.feed(cfg.project), runlog.runs(cfg.project) if runs is None else runs, flows_of(project, frozenset(departments)),
                   bindings, default, filters, departments, source=source, link=link,
                   root=designs_root or cfg.root)
     return built, settings, bindings

@@ -1,6 +1,7 @@
 {
   "name": "Move tasks",
   "description": "The move job (D-41): a project's open work from a file into its tracker. It checks what it would make, waits for your review, then moves; a rerun skips what is already there.",
+  "department": "cos",
   "runs_in": ["engine", "session"],
   "triggers": [{"manual": true}],
   "steps": [

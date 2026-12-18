@@ -30,6 +30,8 @@ from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
+KNOWN = frozenset({"cos", "product", "design", "engineering", "quality", "release", "upkeep"})  # the org's departments
+
 TASKS_TOML = """
 [tracker]
 kind = "memory"
@@ -140,7 +142,7 @@ class Board(unittest.TestCase):
 
     def flows(self) -> dict[str, board.FlowInfo]:
         project = sdlc.load(config.load(ROOT))
-        return board.flows_of(project)
+        return board.flows_of(project, KNOWN)
 
     def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
              bindings: bindings_mod.Bindings | None = None) -> board.Board:
@@ -178,9 +180,10 @@ class Board(unittest.TestCase):
 
     def test_a_flow_outside_the_kinds_adds_its_columns_only_while_it_runs(self):
         flows = self.flows()
+        project = sdlc.load(config.load(ROOT))
         flows["own"] = board.flow_info("own", {"name": "Own", "steps": [
-            {"id": "check", "block": "factory:approve", "stage": "Sign-off"}]}, {})
-        flows["plain"] = board.flow_info("plain", {"name": "Plain", "steps": [{"id": "s", "block": "x"}]}, {})
+            {"id": "check", "block": "factory:approve", "stage": "Sign-off"}]}, project, KNOWN)
+        flows["plain"] = board.flow_info("plain", {"name": "Plain", "steps": [{"id": "s", "block": "x"}]}, project, KNOWN)
 
         def names(runs: list) -> list[str]:
             b = board.build("o/r", SETTINGS, [task("1", status="in_progress")], [], None, runs, flows,
@@ -412,11 +415,12 @@ class Migrate(unittest.TestCase):
 class SdlcParts(unittest.TestCase):
     def test_the_catalogs_actions_and_their_default_flows_are_every_projects(self):
         project = sdlc.load(config.load(ROOT))
-        self.assertEqual(sorted(project.catalog.actions), ["environment.incident", "environment.run", "project.doctor",
+        self.assertEqual(sorted(project.catalog.actions), ["environment.incident", "environment.run", "flow.attach",
+                                                           "flow.configure", "flow.detach", "project.doctor",
                                                            "settings.change", "task.capture", "task.create",
                                                            "task.drop", "task.move", "task.start", "task.update"])
         self.assertLessEqual({"feature-delivery", "quality-fix", "design-to-main", "task-apply", "move-tasks", "incident",
-                             "settings-change"}, project.factory_flows)
+                              "flow-apply", "settings-change"}, project.factory_flows)
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_task_flows_are_light_and_spend_nothing(self):

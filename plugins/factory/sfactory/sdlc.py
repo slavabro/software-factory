@@ -40,7 +40,8 @@ from .config import CONFIG_NAME, Config
 
 FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
 KNOWN_EXECUTORS = ("session", "engine")  # where a skill can run as an agent step (CI runs checks only)
-KINDS = ("agent", "script", "human")  # an AI runs a skill · code runs · a person decides (D-31)
+KINDS = ("agent", "script", "human", "flow")  # an AI runs a skill · code runs · a person decides (D-31) · a flow step runs
+# another flow's steps (callflow.py)
 ON_FAIL_WORDS = ("stop", "continue")  # a script's on_fail, besides going back: {"back_to": step, "retries": n}
 PARALLEL = "parallel"  # the kind of a step that groups `steps`: they run one after another today
 ID = re.compile(r"[a-z][a-z0-9-]*")
@@ -55,6 +56,7 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
     "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs"}),
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds"}),
+    "flow": frozenset({"flow"}),
 }
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
@@ -118,6 +120,7 @@ class Catalog:
     max_retries: int
     sleep_retries: int
     chain_depth: int
+    call_depth: int
     resources: dict[str, str]
     events: dict[str, str]
     defaults: dict[str, dict[str, Any]]
@@ -194,7 +197,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     raw = _toml(path)
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources")
     tables = ("resources", "events")
-    ints = ("trust_after", "max_retries", "sleep_retries", "chain_depth")
+    ints = ("trust_after", "max_retries", "sleep_retries", "chain_depth", "call_depth")
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
@@ -231,6 +234,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     catalog = Catalog(
         models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
         gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], max_retries=raw["max_retries"], sleep_retries=raw["sleep_retries"], chain_depth=raw["chain_depth"],
+        call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions, unattended=str(raw.get("unattended", "")).strip(),
     )
@@ -298,6 +302,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     kind = raw.get("kind")
     if kind not in KINDS:
         return None, [f"{path}: `kind` must be one of {', '.join(KINDS)}"]
+    if kind == "flow" and ref != "factory:flow":
+        return None, [f"{path}: `kind = \"flow\"` belongs to factory:flow alone"]
     derived = shipped_skill_words(raw.get("skill", "")) if kind == "agent" and ref.startswith("factory:") else None
     for key in ("name", "does"):
         if key not in raw and derived:  # a factory block of a shipped skill: the skill is the one owner of what it does
@@ -891,6 +897,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return found
     if key in HOOK_PHASES:
         return hook_problems(key, value)
+    if key == "flow":
+        return [] if isinstance(value, str) and ID.fullmatch(value) else ["flow: a flow's id"]
     if key == "on_fail":
         if value in ON_FAIL_WORDS:
             return []
@@ -992,12 +1000,13 @@ def input_shape_problems(value: Any) -> list[str]:
         elif not isinstance(given, dict) or len(set(given) & set(INPUT_KINDS)) != 1:
             found.append(f"inputs.{name}: plain text, or one of " + ", ".join(f"`{k}`" for k in INPUT_KINDS))
         elif "from" in given:
-            if set(given) != {"from", "file"} or not all(isinstance(v, str) for v in given.values()):
+            if set(given) != {"from", "file"} or not all(isinstance(v, str) for v in given.values()) \
+                    or not is_step_ref(given["from"]):
                 found.append(f"inputs.{name}: a file from an earlier step is {{\"from\": step, \"file\": name}}")
             elif not FILE_NAME.fullmatch(given["file"]):
                 found.append(f"inputs.{name}: `{given['file']}` is not a file name")
         elif "decision" in given:
-            if set(given) != {"decision"} or not (isinstance(given["decision"], str) and ID.fullmatch(given["decision"])):
+            if set(given) != {"decision"} or not is_step_ref(given["decision"]):
                 found.append(f"inputs.{name}: a person's decision is {{\"decision\": an earlier human step's id}}")
         elif "data" in given:
             if not (set(given) <= {"data", "default"} and all(isinstance(v, str) for v in given.values())
@@ -1135,8 +1144,38 @@ def _all_steps(process: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def process_problems(process: Any, project: Project, known_events: set[str]) -> list[str]:
-    """Every problem with one process definition (the factory's meaning; the runtime checks execution)."""
+def process_steps(project: "Project", pid: str, process: dict[str, Any]) -> dict[str, Any]:
+    """`process` with its calls expanded: what a reader of a flow's steps reads."""
+    from . import callflow
+
+    return {**process, "steps": callflow.expand(project, pid, process).steps}
+
+
+def needed_settings(project: "Project", pid: str) -> tuple[str, ...]:
+    """The project settings the blocks of a flow's steps need (its calls included), each once, in step order."""
+    steps = _all_steps(process_steps(project, pid, project.processes.get(pid, {})))
+    return tuple(dict.fromkeys(need for step in steps if (block := project.blocks.get(step.get("block", "")))
+                               for need in block.needs))
+
+
+def is_step_ref(value: Any) -> bool:
+    """The one test of a step reference (a step's id, `back_to`, `exits`, `requires`, `inputs.decision`,
+    `inputs.from`): an authored id, or an expanded one (ids joined by callflow.SEP). That an author never writes a
+    dot is process_problems' raw-id check below, not this test's."""
+    return isinstance(value, str) and all(ID.fullmatch(part) for part in value.split("."))
+
+
+def step_face(block: Block, value: Mapping[str, Any]) -> str:
+    """How a step is drawn and counted (flow._entry, flowlib.shape: one owner): `production` for a step that touches
+    production, including a deploy aimed at it; `gate` for a person's decision; else the block's kind."""
+    production = block.touches == PRODUCTION or (
+        block.touches == "deploy" and (value.get("env") or "production") == "production")
+    return "production" if production else {"human": "gate"}.get(block.kind, block.kind)
+
+
+def process_problems(process: Any, project: Project, known_events: set[str], pid: str = "") -> list[str]:
+    """Every problem with one process definition (the factory's meaning; the runtime checks execution); `pid` is its
+    id, for the calls it makes."""
     if not isinstance(process, dict):
         return ["must be an object"]
     cat, problems = project.catalog, []
@@ -1172,6 +1211,15 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
     steps = process.get("steps")
     if not isinstance(steps, list) or not steps:
         return problems + ["`steps` must be a non-empty list"]
+    problems += [f"step id `{s.get('id')}`: letters, digits and dashes only" for s in _all_steps(process)
+                 if "." in str(s.get("id", ""))]
+    from . import callflow
+
+    made = callflow.expand(project, pid, process)
+    problems += made.problems
+    problems += _stage_problems(steps)  # the caller's own stages
+    process = {**process, "steps": made.steps}
+    steps = made.steps
     all_ids = [s.get("id") for s in _all_steps(process)]
     top_ids = [s.get("id") for s in steps if isinstance(s, dict)]
     problems += [f"step id `{i}` is used twice" for i in sorted({i for i in all_ids if isinstance(i, str) and all_ids.count(i) > 1})]
@@ -1180,7 +1228,6 @@ def process_problems(process: Any, project: Project, known_events: set[str]) -> 
         problems += _step_problems(step, project, runs_in, earlier, top_ids, inside=False)
         if isinstance(step, dict) and isinstance(step.get("id"), str):
             earlier.append(step["id"])
-    problems += _stage_problems(steps)
     problems += input_problems(process, project)
     problems += production_problems(process, project)
     problems += gate_problems(process, project)
@@ -1192,7 +1239,7 @@ def unmet_needs(project: Project, pid: str) -> list[str]:
     flow, asked before a run starts, so a project without `[verify] commands` is told so by name, not by a failed step an
     hour in."""
     found: list[str] = []
-    for step in _all_steps(project.processes.get(pid, {})):
+    for step in _all_steps(process_steps(project, pid, project.processes.get(pid, {}))):
         block = project.blocks.get(step.get("block", ""))
         for need in (block.needs if block else []):
             got = config_mod.fact(project.cfg, need)
@@ -1332,7 +1379,7 @@ def _step_problems(step: Any, project: Project, runs_in: list[str], earlier: lis
     sid = step.get("id")
     label = f"step `{sid}`" if isinstance(sid, str) else "a step"
     found = []
-    if not isinstance(sid, str) or not ID.fullmatch(sid):
+    if not is_step_ref(sid):
         found.append("needs an `id`: lowercase letters, digits and dashes")
     if inside and "stage" in step:
         found.append("a step inside a parallel group takes the group's stage")
@@ -1400,7 +1447,8 @@ def event_cycles(project: Project) -> list[list[str]]:
         for trigger in proc.get("triggers", []) if isinstance(proc.get("triggers"), list) else []:
             if isinstance(trigger, dict) and isinstance(trigger.get("event"), str):
                 starts.setdefault(trigger["event"], set()).add(pid)
-    edges = {pid: sorted({q for e in emitted(proc, project.blocks) for q in starts.get(e, ())})
+    edges = {pid: sorted({q for e in emitted(process_steps(project, pid, proc), project.blocks)
+                          for q in starts.get(e, ())})
              for pid, proc in project.processes.items()}
     cycles, seen = [], set()
 
@@ -1438,10 +1486,10 @@ def check(cfg: Config) -> Report:
     project = load(cfg)
     report = project.report
     events = set(project.catalog.events)
-    for proc in project.processes.values():
-        events |= emitted(proc, project.blocks)
     for pid, proc in project.processes.items():
-        found = process_problems(proc, project, events)
+        events |= emitted(process_steps(project, pid, proc), project.blocks)
+    for pid, proc in project.processes.items():
+        found = process_problems(proc, project, events, pid)
         if pid in project.factory_flows:  # a flow the factory ships to every project: what it needs is asked when it starts
             found = [p for p in found if NEEDS_UNSET not in p]
         report.errors += [f"{project.paths[pid]}: {p}" for p in found]
@@ -1457,7 +1505,7 @@ def check(cfg: Config) -> Report:
                 (cfg.root / d / block.skill / "SKILL.md").is_file() for d in cfg.sdlc.skills_dirs):
             report.errors.append(f"{block.path}: skill `{block.skill}` not found in {', '.join(cfg.sdlc.skills_dirs)}")
     for pid, proc in project.processes.items():
-        for step in _all_steps(proc):
+        for step in _all_steps(process_steps(project, pid, proc)):
             for phase in HOOK_PHASES:
                 block = project.blocks.get(step.get("block", ""))
                 hooks = step.get(phase, block.defaults.get(phase, []) if block else [])
@@ -1503,6 +1551,12 @@ def check(cfg: Config) -> Report:
             report.warnings.append(f"{project.paths[pid]}: copied from the factory's `{base}` ({was}), which has changed since "
                                    f"({now}): `factory sdlc diff` shows what, or patch the shipped flow instead "
                                    "(extends)")
+    for pid, proc in project.processes.items():  # a library flow's department is the library's (flowlib.department)
+        library = shipped(pid) if pid in starters() and pid not in project.factory_flows else None
+        if library is not None and "department" in proc and proc["department"] != library.get("department"):
+            report.warnings.append(f"{project.paths[pid]}: `department` is ignored: the factory's `{pid}` is in "
+                                   f"`{library.get('department', 'no department')}`, which a project's change of it "
+                                   "can't move")
     report.errors += bindings.problems(cfg, project)
     report.errors += catalog_table_problems(project.catalog)
     for cycle in event_cycles(project):
@@ -1529,12 +1583,12 @@ def reads(project: Project, block: Block | None) -> list[dict[str, Any]]:
     return found
 
 
-def step_rows(project: Project, proc: dict[str, Any]) -> list[dict[str, Any]]:
+def step_rows(project: Project, proc: dict[str, Any], pid: str = "") -> list[dict[str, Any]]:
     """The rows `factory sdlc show` lists: each step's block, its settings and where each came from, the project
     settings it uses, and what the project changed about it (guidance added to the stage, the block it replaced).
     An unknown block gives an empty row (`check` reports it); the runnable plan is `flow.plan`."""
     rows = []
-    for step in _all_steps(proc):
+    for step in _all_steps(process_steps(project, pid, proc)):
         ref = step.get("block", "")
         block = project.blocks.get(ref)
         values = resolve(step, block, project.catalog) if block else {}
@@ -1549,8 +1603,8 @@ def step_rows(project: Project, proc: dict[str, Any]) -> list[dict[str, Any]]:
 def card(project: Project, ref: str) -> dict[str, Any]:
     """Everything the Desk and the CLI show about a block: what it is, what it needs, and where it is used."""
     block = project.blocks[ref]
-    used = [f"{pid}:{s.get('id')}" for pid, proc in project.processes.items() for s in _all_steps(proc)
-            if s.get("block") == ref]
+    used = [f"{pid}:{s.get('id')}" for pid, proc in project.processes.items()
+            for s in _all_steps(process_steps(project, pid, proc)) if s.get("block") == ref]
     return {
         "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
@@ -1579,11 +1633,11 @@ def validate_process(project: Project, pid: str, process: dict[str, Any]) -> lis
     """What is wrong with `process` as the project's `pid`, as `check` would say it; [] when it is valid."""
     if not ID.fullmatch(pid):
         return [f"`{pid}`: a process id is lowercase letters, digits and dashes"]
-    events = set(project.catalog.events) | emitted(process, project.blocks)
+    events = set(project.catalog.events) | emitted(process_steps(project, pid, process), project.blocks)
     for other, proc in project.processes.items():
         if other != pid:
-            events |= emitted(proc, project.blocks)
-    return process_problems(process, project, events)
+            events |= emitted(process_steps(project, other, proc), project.blocks)
+    return process_problems(process, project, events, pid)
 
 
 def write_process(project: Project, pid: str, process: dict[str, Any]) -> Path:
@@ -1749,7 +1803,7 @@ def main(argv: list[str], cfg: Config) -> int:
         if proc is None:
             print(f"no process `{args.process}` in {project.dir / 'processes'}", file=sys.stderr)
             return 1
-        steps = step_rows(project, proc)
+        steps = step_rows(project, proc, args.process)
         if args.json:
             print(json.dumps({"process": args.process, "name": proc.get("name"), "steps": steps}, indent=2))
         else:

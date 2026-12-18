@@ -13,6 +13,7 @@
                                            "commands" only `new --title T --body-file F [--priority P]` and
                                            `exists QUERY`, which run the repo's [tasks] new / exists
     factory sdlc ...                       the repo's SDLC: blocks, processes, gates (`factory sdlc --help`)
+    factory flows step                     the factory:flow-apply block: a run's attach, detach or setting as one PR
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
     factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
@@ -261,10 +262,10 @@ def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) ->
     if not isinstance(values, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in values.items()):
         raise delivery.DeliveryError("values: a JSON object of text fields")
     try:
-        root = task_steps.repo_root(run.project, cfg.root)
+        root = engine.checkout_of(run.project, cfg.root)
         made = settingskinds.publish(config_mod.load(root, run.project), given.get("kind", ""), given.get("name", ""),
                                      values, run.id)
-    except (settingskinds.KindError, task_steps.StepError) as e:
+    except (settingskinds.KindError, LookupError) as e:
         raise delivery.DeliveryError(str(e)) from None
     number = made["url"].rstrip("/").rsplit("/", 1)[-1]
     return f"Opened {made['title']}", [{"label": f"PR #{number}" if number.isdigit() else "PR", "url": made["url"]}]
@@ -308,6 +309,23 @@ def main(argv: list[str] | None = None) -> int:
     lead = 2 if argv[:1] == ["--repo"] else 0
     if argv[lead:lead + 1] == ["task"]:  # its own parser: options after `task` belong to it
         return task(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[lead:lead + 1] == ["flows"]:
+        import os
+
+        from . import flow, flowsteps
+
+        if argv[lead + 1:] != ["step"]:
+            print("factory flows: only `step` (the factory:flow-apply block); read every flow with "
+                  "`factory engine get /flows`", file=sys.stderr)
+            return 2
+        try:
+            print(flowsteps.apply_step(os.environ, Path.cwd()))
+        except (flow.FlowError, sdlc.SdlcError, config_mod.ConfigError, LookupError, ValueError) as e:
+            if result := os.environ.get("FACTORY_RESULT"):
+                Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
+            print(f"factory flows step: {e}", file=sys.stderr)
+            return 1
+        return 0
     if argv[lead:lead + 1] == ["report"]:  # its own parser, like task and sdlc
         from .reports import cli as report_cli
 

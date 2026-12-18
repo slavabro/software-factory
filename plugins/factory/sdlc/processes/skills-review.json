@@ -1,6 +1,7 @@
 {
   "name": "Skills review",
   "description": "Keeps the repo's skills and CLAUDE.md files true to the code.",
+  "department": "upkeep",
   "runs_in": [
     "engine",
     "session"

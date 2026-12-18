@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .. import board, flow as flow_mod, runlog
+from .. import board, flow as flow_mod, org, runlog
 from ..tasks.store import TaskStore
 from . import model
 
@@ -166,7 +166,7 @@ def refresh(project: Any, run: Any) -> Path | None:
     known = before.get("runs", [])
     if run.id in known and known[0] != run.id:
         return path  # a late event of an older run never replaces the facts of the newest
-    flows = board.flows_of(project)
+    flows = board.flows_of(project, frozenset(d.id for d in org.load().departments))
     try:
         names = {e["id"]: e["name"] for e in flow_mod.plan(project, run.process)}
     except flow_mod.FlowError:

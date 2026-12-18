@@ -12,7 +12,10 @@ holds agent steps, not runs: a plan says when its agent steps would wait for it.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import uuid
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 from dataclasses import dataclass, field
 
@@ -22,7 +25,10 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import ops
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
+from engine.factory import delivery as factory_delivery
 from engine.factory import flow as factory_flow
+from engine.factory import flowlib as factory_flowlib
+from engine.factory import org as factory_org
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import targets as factory_targets
@@ -132,7 +138,7 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             ports[needs_port.key] = needs_port
         choices = {i["name"]: factory_targets.CHOICE_BY_OF[i["of"]] for i in spec.get("inputs", [])
                    if i["type"] == "choice"}
-        ports |= {c.port.key: c.port for c in choices.values()}
+        ports |= {c.port.key: c.port for c in choices.values() if c.port is not None}
         opened: dict[str, factory_targets.Opened] = {}
         for key, port in ports.items():
             try:
@@ -143,9 +149,10 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
         inputs = []
         for i in spec.get("inputs", []):
             options: tuple[tuple[str, str], ...] = ()
-            if i["name"] in choices and choices[i["name"]].port.key in opened:
+            choice = choices.get(i["name"])
+            if choice is not None and (choice.port is None or choice.port.key in opened):
                 try:
-                    options = choices[i["name"]].options(cfg, subject)
+                    options = choice.options(cfg, subject)
                 except factory_targets.TargetError as e:
                     refused = refused or str(e)
             inputs.append(Input(name=i["name"], label=i["label"], type=i["type"], required=bool(i.get("required")),
@@ -198,10 +205,12 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             running = holder
             running_name = str(project.processes.get(holder.process, {}).get("name", holder.process))
             refused = f"{running_name} is running on {target.display(subject) or 'the project'}; it finishes first"
+        names = {d.id: d.name for d in factory_org.load().departments}  # the confirm page's department, as /flows shows it
         return Plan(
             project=project_id, action=action, action_name=spec["name"], does=spec["does"], target=target.key,
             target_label=target.label, subject=subject, subject_title=found.title if found else "", flow=chosen,
-            flow_name=str((process or {}).get("name", chosen)), flow_department=str((process or {}).get("department", "")),
+            flow_name=str((process or {}).get("name", chosen)),
+            flow_department=names.get(factory_flowlib.department(chosen, process or {}, frozenset(names)), ""),
             flow_factory=chosen in project.factory_flows, steps=steps, light=light, spends=spends,
             spend_switch=settings.unattended, inputs=tuple(inputs), given=given, refused=refused, production=touching,
             running=running, running_name=running_name, fillable=fillable)
@@ -250,3 +259,77 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
     if refused := await flow_acts.started(client, workflow_id):
         raise ops.OpError(f"{checked.flow} did not start: {refused}")
     return Acted(plan=checked, workflow_id=workflow_id)
+
+
+@dataclass(frozen=True)
+class ProjectChange:
+    """One project's part of a picker's answer, checked as its own action."""
+    project: str
+    verb: str  # attach, detach or configure
+    flow_name: str
+    means: str  # what a person loses or gains, or why it can't be done
+    plan: Plan
+    setting: str = ""  # the label of the setting the run sets, "" none
+
+
+def plan_flow_projects(settings: EngineSettings, flow_id: str, home: str, picked: frozenset[str],
+                       was: frozenset[str], said: Mapping[tuple[str, str], str]) -> tuple[ProjectChange, ...]:
+    """What the ticks and the typed settings ask for, one checked plan per run (nothing is started)."""
+    view = ops.flows_view(settings)
+    entry = next((x for x in view.entries if x.id == flow_id and x.home == home), None)
+    if entry is None:
+        raise ops.OpError(f"no such flow {flow_id}")
+    uses = {u.project: u for u in entry.uses}
+    now = {(p, n.name): n.value for p, found in entry.needs for n in found}
+    labels = {n.name: n.label for _, found in entry.needs for n in found}
+    out = []
+    for change in factory_flowlib.wanted_changes(frozenset(uses), picked, was, said, now):
+        project, verb = change.project, change.verb
+        checked = plan(settings, project, f"flow.{verb}", given=given_of(flow_id, change))
+        left = [labels.get(n, n) for (p, n), v in now.items()
+                if p == project and not v and n != change.setting]
+        found: tuple[str, str, int] | None
+        try:  # a change of this flow still open there is the model's refusal, whatever face asked
+            found = factory_flowlib.open_change(factory_delivery.open_heads(Path(view.roots[project]), "gh"), flow_id)
+        except (factory_delivery.DeliveryError, KeyError) as e:
+            found = None
+            checked = dataclasses.replace(checked, refused=checked.refused or f"GitHub could not be read: {e}")
+        if found is not None:
+            checked = dataclasses.replace(checked, refused=factory_flowlib.open_words(found))
+        if checked.refused:
+            means = f"can't: {checked.refused}"
+        elif verb == "detach":
+            means = f"{uses[project].remove[1]}; a PR you merge"
+        else:
+            sets = f"sets {labels.get(change.setting, change.setting)}; " if change.setting else ""
+            means = f"{sets}a PR you merge" + (f"; still to set: {', '.join(left)}" if verb == "attach" and left else "")
+        out.append(ProjectChange(project, verb, entry.name, means, checked, labels.get(change.setting, "")))
+    return tuple(out)
+
+
+def given_of(flow_id: str, change: factory_flowlib.Change) -> dict[str, str]:
+    """A change's action inputs: the flow, and its setting when it sets one."""
+    return {"flow_id": flow_id, **({"setting": change.setting, "value": change.value} if change.setting else {})}
+
+
+async def act_flow_projects(client: Client, settings: EngineSettings, flow_id: str, home: str, picked: frozenset[str],
+                            was: frozenset[str], said: Mapping[tuple[str, str], str],
+                            who: Who = "cli") -> tuple[Acted, ...]:
+    """One run per change: flow.attach (with its setting), flow.detach or flow.configure. One that can't start
+    doesn't stop the others; the refusal names each and how many started."""
+    changes = await asyncio.to_thread(plan_flow_projects, settings, flow_id, home, picked, was, said)
+    if not changes:
+        raise ops.OpError("nothing to change: tick, untick or set something first")
+    started, failed = [], []
+    for change in changes:
+        if change.plan.refused:  # refused by the model (an open PR of this flow there): never started
+            failed.append(f"{change.verb} in {change.project}: {change.plan.refused}")
+            continue
+        try:
+            started.append(await act(client, settings, change.project, f"flow.{change.verb}",
+                                     given=change.plan.given, who=who))
+        except ops.OpError as e:
+            failed.append(f"{change.verb} in {change.project}: {e}")
+    if failed:
+        raise ops.OpError(f"Not started: {'; '.join(failed)}. Started: {len(started)}.")
+    return tuple(started)

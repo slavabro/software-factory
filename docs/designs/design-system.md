@@ -28,7 +28,7 @@ The same faults ran across pages, so they are fixed in the base, not page by pag
 |---|---|
 | `ui/tokens.py` | every colour (light and dark), font stack, type size, space, radius (`--radius`, and `--radius-s` for what sits in a line of text), tap size, the page width (`--page-width`); `css_vars()` |
 | `ui/fmt.py` | how a figure reads: `usd`, `usd_exact`, `tokens`, `duration`, `age` (how long something has waited: `12 min`, `5 h`, `2 days`), `ago`, `plural`, `share`, `commit`, `usual`, `against` |
-| `ui/html.py` | the components and their stylesheet `CSS`: `lede`, `strip` (a label may open its page), `table` (`Col`, `Wide`, totals), `facts`, `section`, `details`, `mechanics`, `actions`, `empty`, `mark`, `reading` (a live value and how current it is: read, stale, not current, being read), `tiles` and `tile` (windows onto other pages, hairlines, never boxes), `planned` (a window not built yet: a word, a shape and its owner, never a figure), `bars` (a small series, today darkest; `hollow`, a second part outlined on top, read apart by shape; `wide`, a trend filling its window) and `legend` (what solid and hollow mean, in words), `shares` (parts of a whole as sorted bars, never a pie), `rail` and `Stage` (work moving through stages: each stage's count, its oldest item, a flag; left to right on a desk, stacked with ↓ on a phone), `split` (a main column and a side column, one under the other below 900 px), `card` (the part a page is acted from, its actions, and a confirm step: the one box), the page frame (`.wrap`: one width, the same place on every page) |
+| `ui/html.py` | the components and their stylesheet `CSS`: `lede`, `strip` (a label may open its page), `table` (`Col`, `Wide`, totals), `facts`, `section`, `details`, `mechanics`, `actions`, `empty`, `mark`, `reading` (a live value and how current it is: read, stale, not current, being read), `tiles` and `tile` (windows onto other pages, hairlines, never boxes), `planned` (a window not built yet: a word, a shape and its owner, never a figure), `bars` (a small series, today darkest; `hollow`, a second part outlined on top, read apart by shape; `wide`, a trend filling its window) and `legend` (what solid and hollow mean, in words), `shares` (parts of a whole as sorted bars, never a pie), `rail` and `Stage` (work moving through stages: each stage's count, its oldest item, a flag; left to right on a desk, stacked with ↓ on a phone), `split` (a main column and a side column, one under the other below 900 px), `card` (the part a page is acted from, its actions, and a confirm step: the one box), `picker` and `Pick` (giving a thing to some of a list, below), `flowchart`, `NodeFace`, `flowline`, `flow_cards` and `flow_key` (drawing a flow, below; the layout as data in `ui/flowgraph.py`), the page frame (`.wrap`: one width, the same place on every page) |
 | `status.py` | the states' words and shapes (`mark`, `MARK_CSS`), which `ui.CSS` includes; ▽ **Longest wait** marks where work has waited longest (a rail's bottleneck) |
 
 A page is three layers, in order:
@@ -38,6 +38,22 @@ A page is three layers, in order:
 2. **The meaning**: what happened and whether it is normal (`strip`, `table`, `facts`), each figure with what it is
    compared to.
 3. **The mechanics** (`mechanics`): IDs, hosts, paths, attempts, runners, folded behind "Technical details".
+
+## Giving a thing to some of a list
+
+Attaching a thing to members of a list, or detaching it (a flow and the projects), is one control: `ui.picker`, one
+list of every member, always in view, ticked when it has the thing, with one button to review every change. Each row
+says how the member has it and "Needs setup" in words while something is unset; what it needs is filled in place,
+under its row while it is ticked, and goes with the same review, so attaching and setting up are one step, not a
+trip to a panel and back. No page has per-row Attach or Detach buttons, a second select for the same job, a gear, or
+its own list. Changes pass the confirm step like any other change. `tests/test_design_system.py` holds it.
+
+## Drawing a flow
+
+A flow is `ui.flowchart` (one line, `ui.flowline`): left to right, wrapping at any width. A step's box holds its
+number, a short name and one line. The outline says the kind (agent pill, script square, decision hexagon, production
+octagon, called flow stacked), always with the word; colour is only a run's state. `tests/test_design_system.py` holds
+it.
 
 ## What is configuration, not code
 

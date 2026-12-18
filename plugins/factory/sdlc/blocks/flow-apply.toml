@@ -1,0 +1,6 @@
+kind = "script"
+name = "Open the flow PR"
+does = "Attaches a library flow, detaches one or sets a setting a flow needs, as a pull request."
+run = ["factory flows step"]
+runs_in = ["session", "engine"]
+checkout = false

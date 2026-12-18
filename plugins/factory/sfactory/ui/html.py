@@ -19,11 +19,11 @@ from __future__ import annotations
 
 import html as _html
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from .. import status
-from . import fmt, tokens
+from . import flowgraph, fmt, tokens
 
 
 def e(value: object) -> str:
@@ -291,6 +291,56 @@ def reveal(summary: str, body: str) -> str:
 
 
 @dataclass(frozen=True)
+class Pick:
+    """One member of a `picker`'s list: whether it has the thing, how, and what it still needs set."""
+    key: str
+    label: str
+    on: bool = False
+    locked: str = ""  # why it can't be ticked or unticked, in words; it keeps its state
+    note: str = ""  # HTML, under the label: how it has the thing ("changed here", "schedule paused")
+    links: str = ""  # HTML, at the row's end: its own links ("Open steps", "Drop changes…")
+    unset: str = ""  # a few words when something must still be set ("Needs setup")
+    setup: str = ""  # HTML: the fields of what it needs, under the row while its box is ticked
+
+
+def picks_unset_word(n: int) -> str:
+    return "needs setup" if n == 1 else "need setup"
+
+
+def picker(title: str, picks: Sequence[Pick], action: str, fields: Mapping[str, str],
+           submit: str = "Review changes…", search_from: int = 8) -> str:
+    """Giving one thing to some of a list, the one way: every member in one list always in view, ticked when it has
+    it, how it has it and what it still needs on its own row, the fields of what it needs under the row while it is
+    ticked, and one button to review every change at once (a GET to `action` with `fields`, `pick.<key>`, `was.<key>`
+    and the setup fields). `action` "" is the read-only list (no form token): the same rows with no box and no
+    fields. No script: a row's fields show while its box is ticked (CSS `:has`)."""
+    rows = ""
+    for p in picks:
+        checked = (" checked" if p.on else "") + (" disabled" if p.locked else "")
+        box = (f'<input type="checkbox" name="pick.{e(p.key)}" value="yes"{checked}>' if action
+               else f'<span class="pick-has">{"✓" if p.on else "–"}</span>')
+        was = f'<input type="hidden" name="was.{e(p.key)}" value="yes">' if action and p.on and not p.locked else ""
+        under = " · ".join(part for part in (e(p.locked), p.note) if part)
+        small = f'<span class="note">{under}</span>' if under else ""
+        state = mark("degraded", p.unset) if p.unset else ""
+        side = f'<span class="pick-side">{state}{p.links}</span>' if state or p.links else ""
+        setup = f'<div class="pick-setup">{p.setup}</div>' if p.setup and action else ""
+        rows += (f'<li><div class="pick-row"><label>{box}<span class="pick-name">{e(p.label)}{small}</span></label>'
+                 f'{was}{side}</div>{setup}</li>')
+    search = (f'<input type="search" class="filter" data-filter="ul.picks>li" placeholder="Search" '
+              f'aria-label="Search {e(title)}" hidden>' if len(picks) >= search_from else "")
+    unset = sum(bool(p.unset) for p in picks)
+    more = f" · {unset} {picks_unset_word(unset)}" if unset else ""
+    count = f'<p class="pick-count">{e(title)}: {sum(p.on for p in picks)} of {len(picks)}{e(more)}</p>'
+    if not action:
+        return f'<div class="picker">{count}<ul class="picks">{rows}</ul></div>'
+    hidden_ = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in fields.items())
+    button = (f'<button type="submit">{e(submit)}</button>' if any(not p.locked or p.setup for p in picks) else "")
+    return (f'<form class="picker" method="get" action="{e(action)}">{hidden_}{count}{search}'
+            f'<ul class="picks">{rows}</ul>{button}</form>')
+
+
+@dataclass(frozen=True)
 class Stage:
     """One stage of a rail (`rail`): its name, the page that owns it, what sits in it now (HTML, in the serif), a
     line under (HTML), and its flag (a mark: the longest wait, stuck), if any."""
@@ -458,6 +508,139 @@ def live(region: str, every: float, body: str) -> str:
     return f'<div class="live" id="live-{e(region)}" data-live data-every="{int(every)}">{body}</div>'
 
 
+# ---- a flow drawn ----------------------------------------------------------------------------------------------
+
+NODE_WORDS = {"agent": "Agent", "script": "Script", "human": "You decide", "production": "Touches production",
+              "flow": "Runs a flow"}
+# the key's and the card's small shapes, the same outlines as the flow page's boxes: pill, square, hexagon, octagon,
+# two stacked
+NODE_SHAPES = {
+    "agent": '<rect x="1" y="4" width="14" height="8" rx="4"/>',
+    "script": '<rect x="2.5" y="3.5" width="11" height="9"/>',
+    "human": '<path d="M4.5 3h7L15 8l-3.5 5h-7L1 8Z"/>',
+    "production": '<path d="M5 2h6l3 3v6l-3 3H5l-3-3V5Z"/>',
+    "flow": '<path d="M5 2.5h9.5v8"/><rect x="1.5" y="5.5" width="9.5" height="8" rx="2"/>',
+}
+# how many of a kind, in words (flowline's text): (one, many)
+NODE_COUNTS = {"agent": ("agent step", "agent steps"), "script": ("script step", "script steps"),
+               "human": ("decision", "decisions"), "production": ("step touching production", "steps touching production"),
+               "flow": ("called flow", "called flows")}
+
+
+def node_shape(kind: str) -> str:
+    return (f'<svg class="shape" viewBox="0 0 16 16" aria-hidden="true">'
+            f'{NODE_SHAPES.get(kind, NODE_SHAPES["script"])}</svg>')
+
+
+def flow_key() -> str:
+    """The shapes' key, once per page above the first flowline or flowchart: each shape with its word, so a sighted
+    reader decodes a card without a tooltip."""
+    items = "".join(f'<li>{node_shape(k)} {e(w)}</li>' for k, w in NODE_WORDS.items())
+    return f'<ul class="flow-key" aria-label="Kinds of step">{items}</ul>'
+
+
+@dataclass(frozen=True)
+class NodeFace:
+    """What a page says on a step; the shape, the kind's word, the loops back and the connectors are the
+    component's. A step's box holds its name and one short line: everything else is in the step's panel."""
+    href: str = ""  # "" for a step that opens nothing
+    sub: str = ""  # HTML: a few words after the kind (the model)
+    notes: Sequence[str] = ()  # HTML: only what changes what a person does now ("change open")
+    state: str = ""  # a status key on a run page
+    word: str = ""  # the state's word
+    open: bool = False  # a call: show its steps (the run page opens a call holding live state)
+
+
+def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node], NodeFace],
+              words: Mapping[str, str], label: str = "Steps",
+              stage_of: Callable[[flowgraph.Node], str] | None = None) -> str:
+    """A flow drawn left to right from start to done, wrapping onto the next line like text at any width; each stage
+    starts a new line under its name, each step a small box whose outline says its kind. The target of a loop back is
+    in the visible words ("back to 2"), its name in the tooltip only as extra."""
+    known = flowgraph.numbers(level)
+
+    def exits(node: flowgraph.Node) -> str:
+        out = ""
+        for outcome, target in node.exits:
+            said = e(words.get(outcome, outcome))
+            if target == "end":
+                out += f'<span class="fc-exit">✕ {said}: ends</span>'
+            elif target in known and known[target][0] <= node.number:
+                out += (f'<span class="fc-exit" title="{e(known[target][1])}">↩ {said}: back to '
+                        f'{known[target][0]}</span>')
+            elif target in known:
+                out += (f'<span class="fc-exit" title="{e(known[target][1])}">↷ {said}: on to '
+                        f'{known[target][0]}</span>')
+        return out
+
+    def step(node: flowgraph.Node) -> str:
+        face = face_of(node)
+        sub = f" · {face.sub}" if face.sub else ""
+        number = f'<span class="fc-n">{node.number}</span> ' if node.number else ""
+        state = f'<span class="fc-state">{mark(face.state, face.word or None)}</span>' if face.state else ""
+        notes = "".join(f'<span class="fc-exit">{n}</span>' for n in face.notes)
+        inside = (f'<span class="fc-face"><span class="fc-title">{number}{e(node.title)}</span>'
+                  f'<span class="fc-kind">{e(NODE_WORDS.get(node.kind, node.kind))}{sub}</span></span>')
+        attrs = f'class="fc-node kind-{e(node.kind)}" data-state="{e(face.state)}"'
+        attrs += f' title="{e(node.full)}"' if node.full else ""
+        box = f'<a {attrs} href="{e(face.href)}">{inside}</a>' if face.href else f'<div {attrs}>{inside}</div>'
+        return box + state + exits(node) + notes
+
+    def item(node: flowgraph.Node) -> str:
+        """One place on the line."""
+        if node.kind == "parallel":
+            branches = "".join(f'<li>{step(n)}</li>' for n in node.inside)
+            return f'<li class="fc-step"><ul class="fc-par" aria-label="{e(node.title)}">{branches}</ul></li>'
+        if node.kind != "flow":
+            return f'<li class="fc-step">{step(node)}</li>'
+        count = len(node.inside)
+        is_open = " open" if face_of(node).open else ""
+        return (f'<li class="fc-step fc-calls">{step(node)}<details class="fc-call"{is_open}>'
+                f'<summary>{count} step{"" if count == 1 else "s"}</summary>{row(node.inside, node.title)}</details></li>')
+
+    def head(node: flowgraph.Node) -> str:
+        """A stage's name on a line of its own, before its first step: every stage starts a new line, so a line that
+        wraps inside a long stage is still under its name. No arrow leads into it."""
+        said = (stage_of(node) if stage_of else "") or f'<h3 class="fc-stage">{e(node.title)}</h3>'
+        return f'<li class="fc-head">{said}</li>'
+
+    def row(items: Sequence[flowgraph.Node], name: str, ends: bool = False) -> str:
+        start = '<li class="fc-end">Start</li>' if ends else ""
+        body = ""
+        for n, node in enumerate(items):  # Start sits on the first line, after the first stage's name
+            lead = start if n == 0 else ""
+            body += (head(node) + lead + "".join(item(x) for x in node.inside) if node.kind == "stage"
+                     else lead + item(node))
+        done = '<li class="fc-end">Done</li>' if ends else ""
+        return f'<ol class="fc" aria-label="{e(name)}">{body}{done}</ol>'
+
+    return f'<div class="flowchart">{row(level, label, ends=True)}</div>'
+
+
+def flowline(kinds: Sequence[str]) -> str:
+    """A flow's shape in one line: its steps' shapes joined, with the count of each in words for a reader of text."""
+    said = ", ".join(f"{n} {NODE_COUNTS[k][n != 1]}" for k in NODE_COUNTS if (n := list(kinds).count(k)))
+    shapes = "".join(f'<span class="fl-node">{node_shape(k)}</span>' for k in kinds)
+    return f'<span class="flowline" role="img" aria-label="{e(said or "no steps")}" title="{e(said)}">{shapes}</span>'
+
+
+@dataclass(frozen=True)
+class FlowCard:
+    href: str
+    title: str
+    ident: str
+    kinds: Sequence[str]
+    lines: Sequence[str]  # HTML: projects, starts, what it calls
+
+
+def flow_cards(cards: Sequence[FlowCard]) -> str:
+    items = "".join(
+        f'<li class="flow-card"><a class="flow-card-title" href="{e(c.href)}">{e(c.title)}</a>'
+        f'<span class="note">{e(c.ident)}</span>{flowline(c.kinds)}'
+        + "".join(f'<span class="flow-card-line">{line}</span>' for line in c.lines) + "</li>" for c in cards)
+    return f'<ul class="flow-cards">{items}</ul>'
+
+
 JS = r"""// panels and queues (sfactory/ui/html.py): every page works without this; it adds keys, focus and search.
 // Esc closes the open panel; j and k move through a queue, or through the panel's Previous and Next.
 document.addEventListener("keydown", (ev) => {
@@ -468,7 +651,7 @@ document.addEventListener("keydown", (ev) => {
     ev.preventDefault();
     const id = panel.id;
     panel.querySelector("[data-close]")?.click();
-    document.querySelector(`a.block[href="#${id}"]`)?.focus();
+    document.querySelector(`a[href="#${id}"]`)?.focus();
     return;
   }
   if (ev.metaKey || ev.ctrlKey || ev.altKey || (ev.key !== "j" && ev.key !== "k")) return;
@@ -661,6 +844,23 @@ border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px}
 .prose h4{font-size:var(--size-body);margin:var(--space-m) 0 var(--space-xs)}
 input.filter{font:inherit;width:100%;max-width:520px;min-height:44px;padding:0 12px;margin:0 0 12px;box-sizing:border-box;
 border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--fg)}
+.picker{max-width:720px;margin:0 0 var(--space-m)}
+.pick-count{font-weight:600;margin:0 0 var(--space-xs)}
+ul.picks{list-style:none;margin:0 0 var(--space-s);padding:0;border:1px solid var(--border);border-radius:var(--radius);
+background:var(--card)}
+ul.picks>li+li{border-top:1px solid var(--border)}
+ul.picks>li[hidden]{display:none}
+.pick-row{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-s);padding:0 var(--space-s)}
+.pick-row label{flex:1 1 240px;min-width:0;display:flex;align-items:center;gap:var(--space-s);min-height:var(--tap);
+overflow-wrap:anywhere}
+.pick-name .note{display:block}
+.pick-has{width:16px;text-align:center;color:var(--muted)}
+.pick-side{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);font-size:var(--size-note);
+min-height:var(--tap)}
+.pick-setup{padding:0 var(--space-s) var(--space-s) calc(var(--space-s) + 24px)}
+ul.picks>li:has(.pick-row input[type=checkbox]:not(:checked))>.pick-setup{display:none}
+.pick-setup .setting+.setting{margin-top:var(--space-s);padding-top:var(--space-s);border-top:1px solid var(--border)}
+.pick-setup h3{margin:0 0 var(--space-xs);font-size:var(--size-note)}
 @media (prefers-reduced-motion:reduce){.drawer .scrim,.drawer-panel{transition:none}}
 """ + status.MARK_CSS + """
 @media (max-width:900px){
@@ -695,3 +895,70 @@ table.t td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);
 table.t tr.wide{padding-top:0}
 }
 """
+
+# appended to CSS (sizes and colours are the tokens')
+FLOW_CSS = """
+ul.flow-cards{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));
+gap:var(--space-m)}
+.flow-card{display:flex;flex-direction:column;gap:var(--space-xs);padding:var(--space-m);border:1px solid var(--border);
+border-radius:var(--radius);background:var(--card);position:relative;min-width:0}
+.flow-card[hidden]{display:none}
+.flow-card:hover,.flow-card:focus-within{border-color:var(--muted)}
+.flow-card-title{font-family:var(--serif);font-size:var(--size-finding);min-height:var(--tap);display:flex;align-items:center}
+.flow-card-title::after{content:"";position:absolute;inset:0}
+.flow-card-line{font-size:var(--size-note);color:var(--muted)}
+.flowline{display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--space-xs);margin:var(--space-xs) 0}
+.fl-node{display:inline-flex;align-items:center}
+.fl-node+.fl-node::before{content:"";width:var(--space-s);border-top:1px solid var(--line)}
+svg.shape{width:16px;height:16px;flex:none;fill:none;stroke:var(--muted);stroke-width:1.3}
+ul.flow-key{list-style:none;padding:0;margin:0 0 var(--space-m);display:flex;flex-wrap:wrap;gap:var(--space-s) var(--space-m);
+font-size:var(--size-note);color:var(--muted)}
+ul.flow-key>li{display:inline-flex;align-items:center;gap:var(--space-xs)}
+ol.fc{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;align-items:flex-start;row-gap:var(--space-m)}
+ol.fc>li{--at:29px;position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;
+padding-left:24px;min-width:0}
+ol.fc>li:first-child,ol.fc>li.fc-head,ol.fc>li.fc-head+li.fc-end{padding-left:0}
+ol.fc>li+li:not(.fc-head):not(.fc-head+.fc-end)::before{content:"";position:absolute;left:4px;top:var(--at);width:14px;
+border-top:1px solid var(--line)}
+ol.fc>li+li:not(.fc-head):not(.fc-head+.fc-end)::after{content:"";position:absolute;left:15px;top:calc(var(--at) - 3px);
+border:3.5px solid transparent;border-right:0;border-left:6px solid var(--line)}
+ol.fc>li.fc-head{flex-basis:100%;margin:0 0 calc(var(--space-s) - var(--space-m))}
+ol.fc>li.fc-head:not(:first-child){margin-top:var(--space-s)}
+.fc-stage{font-size:var(--size-label);font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);
+margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s)}
+ol.fc>li.fc-end{min-height:58px;justify-content:center;font-size:var(--size-label);color:var(--muted)}
+.fc-node{display:flex;width:148px;min-height:58px;color:var(--fg);text-decoration:none;--edge:var(--line);
+--fill:var(--card)}
+.fc-face{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;padding:6px 14px;
+border:1px solid var(--edge);border-radius:var(--radius-s);background:var(--fill);overflow-wrap:anywhere}
+.fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3}
+.fc-n,.fc-kind,.fc-exit{color:var(--muted);font-weight:400}
+.fc-kind,.fc-exit,.fc-state{font-size:var(--size-label);line-height:1.4}
+.fc-exit,.fc-state{max-width:148px}
+.fc-node.kind-agent .fc-face{border-radius:999px;padding:6px 18px}
+.fc-node.kind-human{--fill:var(--track)}
+.fc-node.kind-human .fc-face,.fc-node.kind-production .fc-face{position:relative;isolation:isolate;border:0;
+background:var(--edge);clip-path:var(--cut)}
+.fc-node.kind-human .fc-face::before,.fc-node.kind-production .fc-face::before{content:"";position:absolute;inset:1px;
+background:var(--fill);clip-path:var(--cut);z-index:-1}
+.fc-node.kind-human{--cut:polygon(13px 0,calc(100% - 13px) 0,100% 50%,calc(100% - 13px) 100%,13px 100%,0 50%)}
+.fc-node.kind-production{--edge:var(--muted);
+--cut:polygon(10px 0,calc(100% - 10px) 0,100% 10px,100% calc(100% - 10px),calc(100% - 10px) 100%,10px 100%,
+0 calc(100% - 10px),0 10px)}
+.fc-node.kind-flow{margin:0 0 4px}
+.fc-node.kind-flow .fc-face{border-radius:var(--radius);box-shadow:4px 4px 0 -1px var(--card),4px 4px 0 0 var(--edge)}
+a.fc-node:hover,a.fc-node:focus-visible{--edge:var(--fg)}
+.fc-node[data-state="done"]{--fill:var(--track)}
+.fc-node[data-state="running"]{--edge:var(--ink);--fill:color-mix(in srgb,var(--ink) 10%,var(--card))}
+.fc-node[data-state="waiting"]{--edge:var(--warn);--fill:color-mix(in srgb,var(--warn) 12%,var(--card))}
+.fc-node[data-state="failed"]{--edge:var(--danger);--fill:color-mix(in srgb,var(--danger) 10%,var(--card))}
+ul.fc-par{list-style:none;padding:var(--space-xs);margin:calc(-1 * var(--space-xs));display:flex;flex-direction:column;
+gap:var(--space-s);border-left:2px solid var(--line);border-right:2px solid var(--line)}
+details.fc-call>summary{cursor:pointer;min-height:var(--tap);display:flex;align-items:center;gap:var(--space-xs);
+font-size:var(--size-note);color:var(--ink)}
+ol.fc>li:has(>details.fc-call[open]){flex-basis:100%}
+details.fc-call[open]>ol.fc{border:1px dashed var(--line);border-radius:var(--radius);padding:var(--space-s) var(--space-m)}
+@media (max-width:600px){ol.fc>li.fc-step{flex:0 0 50%}ol.fc>li.fc-calls:has(>details[open]){flex-basis:100%}
+ol.fc>li.fc-end{flex-basis:100%;min-height:0}.fc-node,ul.fc-par{width:100%}.fc-exit,.fc-state{max-width:100%}}
+"""
+CSS += FLOW_CSS

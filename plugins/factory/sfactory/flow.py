@@ -34,7 +34,7 @@ from typing import Any
 
 from . import config as config_mod
 from . import lenses
-from . import closed, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
+from . import callflow, closed, delivery, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -60,14 +60,12 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
     values = sdlc.resolve(step, block, project.catalog)
     entry: dict[str, Any] = {
         "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or (block.name if block.ref.startswith("repo:")
-                                              else step["id"].replace("-", " ").capitalize()),
+                                              else step["id"].rsplit(".", 1)[-1].replace("-", " ").capitalize()),
         "does": block.does, "group": group,
         "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
     }
     value = {k: v for k, (v, _) in values.items()}
-    production = block.touches == sdlc.PRODUCTION or (
-        block.touches == "deploy" and (value.get("env") or "production") == "production")
-    entry["face"] = "production" if production else {"human": "gate"}.get(block.kind, block.kind)
+    entry["face"] = sdlc.step_face(block, value)
     entry["touches"] = (f"{block.touches}: {value.get('env') or 'production'}" if block.touches == "deploy"
                         else sdlc.PRODUCTION if block.touches == sdlc.PRODUCTION else "")
     if block.production:  # the engine runs it itself, through the deploy record (engine/production.py)
@@ -103,19 +101,25 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
 
 
 def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
-    """The process's steps in the order they run; a parallel step's steps one after another, under its id."""
+    """The steps in the order they run: calls expanded (callflow), a parallel step's steps one after another."""
     proc = project.processes.get(pid)
     if proc is None:
         raise FlowError(f"no process `{pid}` in {project.dir / 'processes'}")
+    made = callflow.expand(project, pid, proc)
+    if made.problems:
+        raise FlowError("; ".join(made.problems))
     out = []
-    for step in proc.get("steps", []):
+    for step in made.steps:
         if "steps" in step:
             out += [_entry(project, sub, step["id"]) for sub in step.get("steps", [])]
         else:
             out.append(_entry(project, step, ""))
-    for entry in out:  # D-8: a trusted step that lost its trust since asks again, with the reason
-        if entry["kind"] == "human" and entry.get("trusted_since"):
-            lost = runlog.trust_lost(project.cfg.project, pid, entry["id"])
+    for entry in out:
+        origin = made.origins[entry["id"]]
+        entry["home"] = (origin.flow, origin.step)
+        entry["calls"] = origin.calls  # () for the flow's own steps
+        if entry["kind"] == "human" and entry.get("trusted_since"):  # D-8: a trusted step that lost its trust asks again
+            lost = runlog.trust_lost(project.cfg.project, *entry["home"])
             entry["trust_lost"] = lost if lost and lost["at"][:10] >= str(entry["trusted_since"]) else None
     return out
 
@@ -302,7 +306,7 @@ def miss(run: runlog.Run, by: dict[str, dict[str, Any]]) -> list[str]:
     for row in run.steps:
         entry = by.get(row.step)
         if row.auto and entry and entry.get("asks") == "until-trusted" and row.step not in lost:
-            runlog.lose_trust(run.project, run.process, row.step,
+            runlog.lose_trust(run.project, *entry.get("home", (run.process, row.step)),
                               f"run {run.id} ended {run.result} after this step approved itself", run.id)
             lost.append(row.step)
     return lost
@@ -1402,9 +1406,10 @@ def _git(args: list[str], cwd: Path) -> str:
     return done.stdout.strip()
 
 
-def _open_pr(cfg: Config, branch: str, change: Any, gh: str) -> dict[str, str]:
+def _open_pr(cfg: Config, branch: str, change: Any, gh: str, force: bool = False) -> dict[str, str]:
     """A branch off origin's default branch, `change(tree)` applied in a temporary worktree (it returns the repo paths
-    it may touch, a title and a body), committed, pushed and opened as a PR. The checkout itself is never touched."""
+    it may touch, a title and a body), committed, pushed and opened as a PR. The checkout itself is never touched.
+    `force`: the branch is one run's own, so a push left by an earlier try is replaced."""
     root = cfg.root
     _git(["fetch", "--quiet", "origin", cfg.default_branch], root)
     tree = Path(tempfile.mkdtemp(prefix="factory-sdlc-")).resolve() / "tree"
@@ -1415,13 +1420,34 @@ def _open_pr(cfg: Config, branch: str, change: Any, gh: str) -> dict[str, str]:
         touched |= set(_git(["ls-files", "--others", "--exclude-standard"], tree).splitlines())
         if not touched or not touched <= set(allowed):
             raise FlowError(f"the change touched {', '.join(sorted(touched - set(allowed))) or 'nothing'}")
-        _git(["add", "--", *sorted(touched)], tree)
+        _git(["add", "--all", "--", *sorted(touched)], tree)
         _git(["commit", "--quiet", "-m", title, "-m", body], tree)  # the body too: a retry opens the PR from it
-        _git(["push", "--quiet", "-u", "origin", branch], tree)
+        _git(["push", "--quiet", *(["--force"] if force else []), "-u", "origin", branch], tree)
         return _create_pr(cfg, branch, title, body, gh, tree)
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=root, capture_output=True)
         subprocess.run(["git", "branch", "-D", branch], cwd=root, capture_output=True)
+
+
+def publish_once(cfg: Config, branch: str, change: Any, *, gh: str = "gh") -> dict[str, str]:
+    """`change` as a PR on `branch`, once: a branch that already has a PR (open, merged or closed) is answered with it,
+    and what a killed try left behind (its worktree, its local branch) is cleared first. The PR is looked up by
+    `delivery.pr_for`, the one lookup of a branch's PR."""
+    try:
+        pr = delivery.pr_for(cfg.root, branch, gh, "all")
+    except delivery.DeliveryError as e:
+        raise FlowError(f"GitHub could not be read: {e}") from None
+    if pr:
+        return {"url": pr["url"], "branch": branch, "title": pr["title"]}
+    held = ""
+    for line in _git(["worktree", "list", "--porcelain"], cfg.root).splitlines():
+        if line.startswith("worktree "):
+            held = line.removeprefix("worktree ")
+        elif line == f"branch refs/heads/{branch}":
+            subprocess.run(["git", "worktree", "remove", "--force", held], cwd=cfg.root, capture_output=True)
+    subprocess.run(["git", "worktree", "prune"], cwd=cfg.root, capture_output=True)
+    subprocess.run(["git", "branch", "-D", branch], cwd=cfg.root, capture_output=True)
+    return _open_pr(cfg, branch, change, gh, force=True)
 
 
 def _create_pr(cfg: Config, branch: str, title: str, body: str, gh: str, cwd: Path) -> dict[str, str]:
@@ -1757,7 +1783,8 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
     if entry is None or entry["kind"] != "human":
         return None
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),
-            "streak": runlog.streak(run.project, run.process, entry["id"]), "trust_after": entry.get("trust_after", 10),
+            "streak": 0 if entry.get("calls") else runlog.streak(run.project, run.process, entry["id"]),
+            "trust_after": entry.get("trust_after", 10),
             "trust_lost": entry.get("trust_lost"),
             "name": project.processes[run.process].get("name", run.process),
             "target": run.target, "subject": run.subject,

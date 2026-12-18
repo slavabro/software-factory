@@ -1,6 +1,7 @@
 {
   "name": "Task from your words",
   "description": "You say what you want in your own words; an agent drafts the task and looks for duplicates and conflicts; you approve it, ask for changes with a note, or reject it; approving creates it.",
+  "department": "product",
   "runs_in": ["engine", "session"],
   "parallel": true,
   "triggers": [{"manual": true}],

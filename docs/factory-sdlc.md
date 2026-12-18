@@ -27,6 +27,7 @@ factory sdlc blocks [--json]             # every block the project can use
 factory sdlc block REF [--json]          # one block's card: what it does, where it runs, what it needs, where used
 factory sdlc show PROCESS [--json]       # a process with each step's settings resolved and where each came from, its guidance and the block replacing it
 factory sdlc starters                    # the factory's ready-made flows
+factory engine get /flows                # every flow of every project and the library, by department
 factory sdlc new PROCESS --from STARTER  # copy a starter into <dir>/processes/ (validated; never overwrites; records copied_from)
 factory sdlc new PROCESS --extends factory:ID   # a flow that patches a shipped one and keeps following it
 factory sdlc detach PROCESS              # turn a patch flow into a copy of what it is today
@@ -56,7 +57,7 @@ factory sdlc run answer RUN STEP OUTCOME                  # a human step's answe
 is, `skill:<name>`: no block file restates it); with `--pr` it does that on a branch off the default branch and opens a PR. Steps are the
 repo's skills in order; `skill:model` gives a step its own context on that model; `approve` is a person's decision
 (changes go back to the first step) and `verify` the repo's `[verify]` commands (a failure goes back to the agent
-step before it). The Desk's **Add a flow…** page is the same, with a preview before the PR.
+step before it). The Desk's **New flow…** is the same, with a preview before the PR.
 
 `diff` says what a change does to the SDLC (F-62). **settings**: only a step's `model`, `budget_minutes`,
 `description` or `stage`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same commands
@@ -205,20 +206,26 @@ The vocabularies every other layer uses. Only what an executor runs is here: a k
 | `asks` | how a human step asks: `always`, `until-trusted`, `never` |
 | `executors` | where a process may run: `session`, `engine` |
 | `human_outcomes` | a human step's exits |
-| `trust_after`, `max_retries`, `sleep_retries`, `chain_depth` | defaults and limits |
+| `trust_after`, `max_retries`, `sleep_retries`, `chain_depth`, `call_depth` | defaults and limits (`call_depth`: how deep flow calls nest) |
 | `unattended` | one standing note the engine adds to every agent step it runs: nobody is there to answer, so a question goes under *Open Questions* with a recommended answer |
 | `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production": `production` only the factory's production blocks may touch), the events the factory delivers |
 | `[defaults.<kind>]` | settings a step takes when neither it nor its block sets them |
 | `[actions.<id>]` | what every face offers, each run as a flow: `name`, `does`, `on` (a target), `flow` (its default), `needs` (a capability of the port: the tracker's, the deploy record's), `inputs` |
 
+An input of `type = "choice"` names its options with `of` (`sfactory/targets.py` `CHOICES`). Most lists come from a
+port (the tracker's kinds, the deploy record's environments) and are read once the port opens; a list with no
+port is read from the project itself: `attachable_flows`, `detachable_flows`, `configurable_flows` and
+`flow_settings` (the flow actions, "The library" below).
+
 ## Blocks
 
 A block is one thing a step can do, of one of three kinds (D-31): **agent** (an AI runs a skill), **script** (code
-runs) or **human** (a person decides, shown as "You decide"). Its file name is its id. A project's skill is a block as it is
+runs) or **human** (a person decides, shown as "You decide"). The one other kind is the factory's own `factory:flow`
+(`kind = "flow"`), whose step runs another flow's steps ("A step that runs a flow", below). Its file name is its id. A project's skill is a block as it is
 (`skill:<name>`); a project's own block file (`repo:<id>`) is for defaults of its own on top of a skill.
 
 ```toml
-kind = "agent"                   # agent | script | human
+kind = "agent"                   # agent | script | human (`flow` is factory:flow's alone)
 name = "Upgrade agent"
 does = "One paragraph in plain words."
 skill = "upgrade"                # agent: the skill it runs
@@ -297,6 +304,7 @@ model = "sonnet"
 | agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes`, `inputs` |
 | script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `transient_exits`, `transient_retries` (a failure the world caused runs the step again: below); `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs` |
 | human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `binds` (`none` or `head`: below), `trusted_since` (with `until-trusted`), `review` (what it shows: below) |
+| flow | `flow`: the id of the flow it runs |
 
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
 order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,
@@ -447,8 +455,9 @@ changed since. With `--pr` (and on the Desk) the copy is a PR opened by the engi
 check and preview the change, then start the catalog's `settings.change` action (inputs `kind`, `name`, `values`: the
 fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
 settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
-opens no second PR. The kinds (`tasks`, `ci`, `deploy-policy`, `template`) live in `sfactory/settingskinds.py`: each
-takes fields, never a path, and touches only its own files.
+opens no second PR. The kinds (`tasks`, `ci`, `deploy-policy`, `verify`, `template`) live in `sfactory/settingskinds.py`:
+each takes fields, never a path, and touches only its own files. A setting the Flows page writes (`flow.configure`,
+or `flow.attach` with a setting) is written by its kind too (`config.WRITABLE_FACTS` names it).
 
 **Ready-made steps:**
 - `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,
@@ -616,6 +625,40 @@ held → name the task → **you approve the merge** → release → merge gate 
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`, `settings-change`.
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
+
+## The library
+
+The factory's flows (`plugins/factory/sdlc/{flows,processes}`) are one library, read the same on every laptop and in
+CI. The action flows are in every project already; a starter is in a project once it is attached. Attaching writes
+the one-line reference `.factory/processes/<id>.json` = `{"extends": "factory:<id>"}` (it follows the library); the
+editor's patch makes it "changed"; a whole file under a library id is the project's own copy. Any other id is that
+project's own flow, and only that project can have it. A flow's `department` (an org id; none, or one the org lacks,
+reads "No department") is the library's for a library id, changed by a PR to the factory: a patch or copy that sets
+another is ignored and `sdlc check` warns (`flowlib.department`, the one owner).
+
+Attaching, detaching and setting what a flow needs are catalog actions (`flow.attach`, `flow.detach`,
+`flow.configure`), each a light run of `flow-apply`: one step, `factory flows step`, opens one PR on the branch
+`factory/flows/<verb>/<id>/<run id>` (a second try answers that PR). A project with an open attach or detach PR of
+the flow is refused until it merges or closes. What a form may write is `config.WRITABLE_FACTS` (`verify`,
+`ci.gate`); anything else is shown read only. The Desk's Flows page lists every flow by department and applies a
+picker's ticks as one run per project; `GET /api/v1/flows` reads the same catalogue (`sfactory/flowlib.py`).
+
+### A step that runs a flow
+
+`{"id": "land", "block": "factory:flow", "flow": "land-change"}`: the called flow's steps run inside the caller's
+run (same worktree, branch, budget and run log). The project's flow of that id runs, else the library's.
+`sfactory/callflow.py` is the one place a call becomes steps; everything that reads a flow's steps reads its result.
+
+- A called step's id is `<call step>.<its id>`; an authored id never holds a dot. Its references (`on_fail.back_to`,
+  `exits`, `requires`, `inputs.from`/`decision`, `review.files.from`) get the same prefix; naming the call step means
+  its first step.
+- `end` inside a called flow ends the run; going on past its last step is the caller's next step.
+- On the call step: `stage`, `description`, `when` (skips every called step; refused if one has its own) and
+  `requires` (added to every called step). No call inside a parallel group.
+- The called flow must take what the caller acts on, its blocks must run where the caller runs, a call may not lead
+  back to itself, and calls nest at most `call_depth` (3) deep. Its `triggers`, `limits`, `department` and
+  `parallel` are ignored in a call.
+- A decision's trust belongs to the flow that defines the step; a called step is changed in the called flow.
 
 ## Who checks what
 

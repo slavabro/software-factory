@@ -50,6 +50,7 @@ from engine.recorded import recorded
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
+from engine.factory import callflow as factory_callflow
 from engine.factory import ci as factory_ci
 from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_providers as factory_ci_providers
@@ -63,6 +64,9 @@ from engine.factory import config
 from engine.factory import deploy_releases
 from engine.factory import enginedeploy, enginesource
 from engine.factory import flow as factory_flow
+from engine.factory import flowlib as factory_flowlib
+from engine.factory import flowsteps as factory_flowsteps
+from engine.factory import org as factory_org
 from engine.factory import runlog as factory_runlog
 from engine.factory import closed as factory_closed
 from engine.factory import sdlc as factory_sdlc
@@ -113,6 +117,7 @@ class RepoView:
     problem: schedules.Problem | None = None  # why it can't be read, and what puts it right
     flows: tuple[FlowSchedule, ...] = ()  # its flows' schedules, as the engine has them (kept while it is broken)
     processes: dict[str, str] = field(default_factory=dict)  # flow id → its name, as merged
+    departments: dict[str, str] = field(default_factory=dict)  # flow id → its department ("" none)
 
     @property
     def label(self) -> str:
@@ -179,6 +184,7 @@ class EngineSnapshot:
     schedules: tuple[ScheduleView, ...]  # every factory schedule, including any no configured repo claims
     builds: tuple[BuildView, ...]
     current_build: str | None
+    department_names: tuple[tuple[str, str], ...] = ()  # (id, name), the org's order, loaded once per read
 
 
 @dataclass(frozen=True)
@@ -314,10 +320,121 @@ def _committed(repo: str, fetch: bool) -> tuple[Path, str, Any]:
     return root, found.project, found.cfg
 
 
-def _repo_view(settings: EngineSettings, entry: str, scheduled: dict[str, ScheduleView]) -> RepoView:
+def _repo_view(settings: EngineSettings, entry: str, scheduled: dict[str, ScheduleView],
+               known: frozenset[str]) -> RepoView:
     repo = schedules.read_committed(Path(entry))  # never raises: one repo's problem must not fail the page
+    merged = sorted(repo.processes.items())
     return RepoView(entry, str(repo.root), repo.project, repo.problem, flow_schedules(str(repo.root), scheduled),
-                    {pid: str(proc.get("name", pid)) for pid, proc in sorted(repo.processes.items())})
+                    {pid: str(proc.get("name", pid)) for pid, proc in merged},
+                    {pid: factory_flowlib.department(pid, proc, known) for pid, proc in merged})
+
+
+def _departments() -> tuple[tuple[str, str], ...]:
+    """The org's departments, (id, name) in its order: loaded once per read, by the function that builds it."""
+    return tuple((d.id, d.name) for d in factory_org.load().departments)
+
+
+@dataclass(frozen=True)
+class FlowsView:
+    """Every flow, and the projects that have each (flowlib.catalogue), from each repo as merged."""
+    entries: tuple[factory_flowlib.Entry, ...]
+    projects: tuple[str, ...]  # readable project ids
+    roots: dict[str, str]  # project id → checkout, for its open PRs
+    departments: tuple[tuple[str, str], ...]  # (id, name), the org's order
+    unreadable: tuple[str, ...]  # "name: why", for a repo whose flows are not in the list
+
+
+def flows_view(settings: EngineSettings) -> FlowsView:
+    """The catalogue, read from each repo at its merged commit (flow.at_ref), apart from reconcile: a repo that can't
+    be read is named in `unreadable`, never a failed page."""
+    departments = _departments()
+    known = frozenset(d for d, _ in departments)
+    lib = factory_flowsteps.library()  # once per read, for every repo
+    found: dict[str, factory_flowlib.ProjectFlows] = {}
+    roots: dict[str, str] = {}
+    unreadable: list[str] = []
+    for entry in settings.repos:
+        repo = schedules.read_committed(Path(entry))
+        if repo.problem is not None:
+            unreadable.append(f"{factory_identity.label(repo.project) if repo.project else Path(entry).name}: "
+                              f"{repo.problem.what}")
+            continue
+        try:
+            with factory_flow.at_ref(repo.root, repo.ref) as project:
+                found[repo.project] = factory_flowsteps.project_flows(project, lib)
+        except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
+            unreadable.append(f"{factory_identity.label(repo.project)}: its flows can't be listed ({str(e)[:200]})")
+            continue
+        roots[repo.project] = str(repo.root)
+    return FlowsView(factory_flowlib.catalogue(found, known, lib), tuple(sorted(found)), roots, departments,
+                     tuple(unreadable))
+
+
+@dataclass(frozen=True)
+class EntryPlan:
+    """A flow's steps for the read-only picture on its Flows entry page: `flow.plan` of its definition, in the
+    project that holds it (its home, else the first project using it, else the first readable project with the
+    library definition probed in, as flowlib.unmet does), so an unattached library flow is drawn too."""
+    entries: tuple[dict[str, Any], ...] = ()
+    stages: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    calls: dict[str, str] = field(default_factory=dict)  # called flow id → its name
+    problem: str = ""  # why it can't be drawn, in words
+
+    def title_of(self, flow_id: str) -> str:
+        return self.calls.get(flow_id, flow_id)
+
+
+def _drawn(project: Any, pid: str) -> EntryPlan:
+    """A flow of a loaded project as the picture needs it: its plan, its stages over expanded ids, the flows it calls."""
+    proc = project.processes[pid]
+    entries = tuple(factory_flow.plan(project, pid))
+    stages = tuple((name, tuple(ids)) for name, ids in
+                   factory_sdlc.stages(factory_sdlc.process_steps(project, pid, proc)["steps"]))
+    return EntryPlan(entries, stages, _call_names(project, entries))
+
+
+def _call_names(project: Any, entries: Any) -> dict[str, str]:
+    """Each called flow's name, by id, as the project (or else the library) has it."""
+    out: dict[str, str] = {}
+    for e in entries:
+        for _, fid in e.get("calls", ()):
+            if fid not in out:
+                data = project.processes.get(fid) or factory_sdlc.shipped(fid) or {}
+                out[fid] = str(data.get("name", fid))
+    return out
+
+
+def entry_plan(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> EntryPlan:
+    """Reads the chosen repo at its merged commit (`flow.at_ref`), as flows_view does; a `FlowError` or an unreadable
+    repo becomes `problem` ("Its steps can't be drawn: …"), never a failed page. Data only: the page draws it."""
+    holder = entry.home or next((u.project for u in entry.uses if u.project in view.roots), "") \
+        or next(iter(view.projects), "")
+    if not holder or holder not in view.roots:
+        return EntryPlan(problem="Its steps can't be drawn: no project can be read")
+    repo = schedules.read_committed(Path(view.roots[holder]))
+    if repo.problem is not None:
+        return EntryPlan(problem=f"Its steps can't be drawn: {repo.problem.what}")
+    try:
+        with factory_flow.at_ref(repo.root, repo.ref) as project:
+            if entry.id not in project.processes:  # an unattached library flow, probed in
+                data = factory_sdlc.shipped(entry.id)
+                if data is None:
+                    return EntryPlan(problem=f"Its steps can't be drawn: {entry.id} is not in {holder}")
+                project.processes[entry.id] = dict(data)
+            return _drawn(project, entry.id)
+    except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
+        return EntryPlan(problem=f"Its steps can't be drawn: {str(e)[:200]}")
+
+
+def run_plan(settings: EngineSettings, run: Any) -> EntryPlan:
+    """A run's plan for its page's picture: `flow.plan` of the project at the commit the run pinned, so it never
+    disagrees with the steps the run took; `problem` says why it can't be drawn."""
+    try:
+        root = flow_root(settings, run.project)
+        with flow_acts.merged(FlowRef(repo=str(root), project_id=run.project, process=run.process), run.id) as project:
+            return _drawn(project, run.process)
+    except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
+        return EntryPlan(problem=f"Its steps can't be drawn: {str(e)[:200]}")
 
 
 # ---- reads --------------------------------------------------------------------------------------------------------
@@ -534,7 +651,10 @@ async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
     Only Temporal calls run on the event loop; git and file reads run in a thread."""
     scheduled = await schedule_views(client)
     by_id = {s.schedule_id: s for s in scheduled}
-    repos = await asyncio.to_thread(lambda: tuple(_repo_view(settings, entry, by_id) for entry in settings.repos))
+    names = await asyncio.to_thread(_departments)
+    known = frozenset(d for d, _ in names)
+    repos = await asyncio.to_thread(lambda: tuple(_repo_view(settings, entry, by_id, known)
+                                                  for entry in settings.repos))
     built = await builds(client)
     return EngineSnapshot(
         settings=settings,
@@ -542,6 +662,7 @@ async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
         schedules=tuple(scheduled),
         builds=tuple(built),
         current_build=next((b.build_id for b in built if b.current), None) or await asyncio.to_thread(install.current_build),
+        department_names=names,
     )
 
 
@@ -757,6 +878,11 @@ class FlowView:
     views: tuple[tuple[str, str, str, str], ...] = ()  # what a decision can show: (id, name, group, does)
     review_sets: tuple[tuple[str, str, tuple[str, ...], str], ...] = ()  # (id, name, views, detail)
     review: dict[str, Any] = field(default_factory=dict)  # .factory.toml [review]: what a decision shows by default
+    calls: dict[str, str] = field(default_factory=dict)  # called flow id → its name
+    department: str = ""  # flowlib.department's, by its name ("" none): shown, not set here
+
+    def title_of(self, flow_id: str) -> str:
+        return self.calls.get(flow_id, flow_id)
 
 
 def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
@@ -800,6 +926,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
     since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
     draft_done: tuple[Any, ...] = ()
     draft_error = ""
+    names = dict(_departments())  # once per read: the page shows the department by its name
+    known = frozenset(names)
     try:
         with factory_flow.at_ref(root, ref) as project:
             if process not in project.processes:
@@ -815,7 +943,11 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             spend = factory_flow.project_spend(project, process, since, usage) if with_spend else {}
             models = tuple(project.catalog.models)
             name = str(project.processes[process].get("name", process))
-            stages = tuple((name, tuple(ids)) for name, ids in factory_sdlc.stages(project.processes[process]["steps"]))
+            proc = project.processes[process]
+            stages = tuple((name, tuple(ids)) for name, ids in
+                           factory_sdlc.stages(factory_sdlc.process_steps(project, process, proc)["steps"]))
+            calls = _call_names(project, plan)
+            department = names.get(factory_flowlib.department(process, proc, known), "")
             triggers = tuple(t for t in project.processes[process].get("triggers", []) if isinstance(t, dict))
             runs_in = project.processes[process].get("runs_in", [])
             engine_ok, session_ok = "engine" in runs_in, "session" in runs_in
@@ -838,7 +970,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             marks.setdefault(d.op.step, "changed")
     return FlowView(project_id, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
                     session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
-                    tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review)
+                    tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
+                    calls, department)
 
 
 # What a person controls on a step and on a flow, and how each is asked: only settings an executor applies today
@@ -1335,7 +1468,8 @@ def step_choices(settings: EngineSettings, project_id: str, process: str) -> lis
     root, cfg = _sdlc_repo(settings, project_id)
     with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
         runs_in = set(project.processes.get(process, {}).get("runs_in", []))
-        blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in)]
+        blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in) and b.kind != "flow"]
+        flows = _callable(project, process)
     def group(b: Any) -> str:
         if b.ref.startswith("skill:"):
             return "Skills of this repo"
@@ -1348,12 +1482,33 @@ def step_choices(settings: EngineSettings, project_id: str, process: str) -> lis
                        key=lambda c: c.name.lower())
         if found:
             out.append((title, found))
+    if flows:
+        out.append(("Flows", flows))
     return out
+
+
+def _callable(project: Any, process: str) -> list[Choice]:
+    """The flows a step of `process` could call: the project's own and the library's, each one callflow.expand
+    accepts as a call here."""
+    proc = project.processes.get(process, {})
+    out = []
+    for fid in sorted(set(project.processes) | set(factory_sdlc.starters())):
+        if fid == process:
+            continue
+        data = project.processes.get(fid) or factory_sdlc.shipped(fid) or {}
+        probe = {**proc, "steps": [*proc.get("steps", []), {"id": "probe-call", "block": "factory:flow", "flow": fid}]}
+        try:
+            if any(p.startswith("step `probe-call") for p in factory_callflow.expand(project, process, probe).problems):
+                continue
+        except Exception:  # noqa: BLE001 — a flow that can't be read is not offered
+            continue
+        out.append(Choice(f"flow:{fid}", str(data.get("name", fid)), "flow", str(data.get("description", ""))))
+    return sorted(out, key=lambda c: c.name.lower())
 
 
 def _new_id(view: FlowView, ref: str) -> str:
     base = ref.split(":", 1)[1]
-    taken = {e["id"] for e in view.plan} | {e.get("group") for e in view.plan if e.get("group")}
+    taken = {e["id"].split(".", 1)[0] for e in view.plan} | {e.get("group") for e in view.plan if e.get("group")}
     if base not in taken:
         return base
     return next(f"{base}-{n}" for n in range(2, 100) if f"{base}-{n}" not in taken)
@@ -1363,7 +1518,8 @@ def form_ops(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
     """The changes a form asks for: settings and checks (form_changes), or the flow's structure (`op`)."""
     F = factory_flow
     op = form.get("op", "")
-    groups = [list(ids) for _, ids in view.stages]
+    # the editor works on the raw flow: a call is one step (its expanded `<call>.<id>` steps fold back into it)
+    groups = [list(dict.fromkeys(i.split(".", 1)[0] for i in ids)) for _, ids in view.stages]
 
     def at(sid: str) -> tuple[int, int]:
         for g, ids in enumerate(groups):
@@ -1375,7 +1531,8 @@ def form_ops(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
         ref = form.get("block", "")
         if not ref:
             raise OpError("choose what the new step does")
-        new: dict[str, Any] = {"id": _new_id(view, ref), "block": ref}
+        new: dict[str, Any] = ({"id": _new_id(view, ref), "block": "factory:flow", "flow": ref.split(":", 1)[1]}
+                               if ref.startswith("flow:") else {"id": _new_id(view, ref), "block": ref})
         if form.get("name", "").strip():
             new["description"] = form["name"].strip()
         if form.get("model"):

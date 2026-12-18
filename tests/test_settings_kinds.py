@@ -46,6 +46,7 @@ CASES = {
     "ci": ("", {"stall_minutes": "25"}, {"stall_minutes": "soon"}),
     "deploy-policy": ("", {"production.gate": "ask"}, {"production.nope": "x"}),
     "template": ("release-notes", {}, {"body": "anything"}),
+    "verify": ("", {"commands": "make test\nmake lint"}, {"command": "make test"}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """
