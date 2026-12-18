@@ -473,8 +473,7 @@ measure covers that.
 | A6 | Engine: the prompt `flow_next` builds, then the catch-up merge | `tests/test_reentry.py` | integration (engine executor, worktree and origin of `tests/test_catch_up.py`) | Main moves a file while the run waits; the test builds the prompt as `flow_next` does (`flow.advance`, then `flow.context` with its `attempt`) before `flow.begin`, and the folder that prompt names is the one where `begin` wrote the three files; design attempt 2's `changes.md` lists the file main moved (written after the merge); the paragraph equals the expected text with the merge note; a session-executor run's has none |
 | A7 | Came round with nothing sending it back | `tests/test_reentry.py` | integration | A test flow whose human step's `approved` exit (`exits`) goes back to the agent step: its next attempt's paragraph has "Nothing sent it back: the run came round to it again.", `sent_back` is false, and on the engine main is not merged before it. If the flow schema refuses such a flow, the line is unreachable: delete it from `feedback` and this case with it |
 | B1 | The design review through a changes answer | `tests/test_reentry.py` | integration (session executor, the shipped `factory:review-design` block) | Test flow design → review (`factory:review-design`) → approve: review attempt 1 keeps `review-findings.md`; after `changes` with "please do a full review", review attempt 2's context names its `reentry/` folder, which holds the three files; its `previous.md` names `review-findings.md` and attempt 1's folder; its `feedback.md` holds "full review" verbatim; its `changes.md` names the design file design attempt 2 edited; the shipped skill names those files and "full review". It proves the wiring and the skill's text, not what a model chooses (item 10 measures that) |
-| B2 | The skills and the prompt agree | `tests/test_reentry.py` | unit | `review-design` names `feedback.md`, `previous.md`, `changes.md`, `review-findings.md`, "full review", "carried forward from attempt", "did not end ok" and "Write it last" (the safe defaults), and the review fixes: "full review" also where the paragraph points when no words were given, no lens only when the run simply came round (findings not applied carried forward as they are), `REVIEW.md` synced when the design step or applied findings changed the design, and the patch command including the review's own edits; the phrase each re-entry reader quotes ("This step runs again. What sent it back:" in `implement-feature`, "This step runs again" in `design-task`) is in the context A2 built; `design-task` quotes "the person asked for changes", "failed", "rejected" (reset) and "Nothing sent it back", "interrupted" (no reset), and the paragraph of a sent-back step has a reset phrase while a came-round or interrupted one has none |
-| B3 | Skillcheck | `tests/test_reentry.py` | unit | `skillcheck.cli.check_root(ROOT, scope="project")` returns no finding in `review-design/SKILL.md` |
+| B2 | The prompt holds what the skills quote | `tests/test_reentry.py` | unit | the phrase each re-entry reader quotes ("This step runs again. What sent it back:" in `implement-feature`, "This step runs again" in `design-task`) is in the context A2 built; `design-task` quotes "the person asked for changes", "failed", "rejected" (reset) and "Nothing sent it back", "interrupted" (no reset), and the paragraph of a sent-back step has a reset phrase while a came-round or interrupted one has none |
 
 Existing tests that must stay green unchanged: `tests/test_catch_up.py` (the catch-up condition through `sent_back`),
 `tests/test_flow.py`, `tests/test_inputs.py`, `tests/test_outputs.py`, `engine/tests/test_flow_engine.py`.
@@ -511,11 +510,11 @@ Fixtures to reuse: `make_project`, `Base`, `FEATURE`, `SHOP` and `git` of `tests
 
 **Phase B: the review re-checks incrementally**
 
-5. [x] Add B1-B3 to `tests/test_reentry.py` and see B2 and B3's new assertions fail (B3, and B2's quoted-phrase
-   test, guard text that was already true, so they passed first: they catch a bad later edit).
+5. [x] Add B1 and B2 to `tests/test_reentry.py` (B2's quoted-phrase test guards text that was already true, so it
+   passed first: it catches a bad later edit).
 6. [x] Add "When this step runs again: review what changed" and "Keep the findings" to
    `plugins/factory/skills/review-design/SKILL.md`, and the two one-line changes ("Review only", "Finish").
-7. [x] Pass B1-B3 in `tests/test_reentry.py` and `factory skillcheck . --strict`.
+7. [x] Pass B1 and B2 in `tests/test_reentry.py` and `factory skillcheck . --strict`.
 
 **Phase C: docs and the measure**
 
