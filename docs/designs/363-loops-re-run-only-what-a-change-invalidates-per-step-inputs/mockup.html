@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mockup: what ran again and what was kept</title>
+<title>Mockup: kept steps and the force box</title>
 <style>
 /* tokens copied from plugins/factory/sfactory/ui/tokens.py */
 :root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);
@@ -61,87 +61,101 @@ table.t tfoot td{font-weight:600;border-bottom:0}
   <button type="button" aria-pressed="false" data-w="phone">Phone, 390 px</button>
 </div>
 <main class="frame" id="frame">
-
 <h1>Approve the design</h1>
-<p class="lede">Feature delivery on <strong>task 363</strong> is waiting for you: the design, round 2.</p>
+<p class="lede">Feature delivery on <strong>task 363</strong> waits for you. Round 3 kept the review and the report: your question changed nothing in the design.</p>
 
 <section class="part" aria-labelledby="f">
 <h2 id="f">Your answer (the decide form)</h2>
 <form onsubmit="return false">
-  <label for="note" class="note">What you say goes with your answer</label>
-  <textarea id="note">Reword the section on the re-run policy, and add a note about the merge loop to the mockup.</textarea>
+  <label for="note" class="note">What to change (sent with “Ask for changes”)</label>
+  <textarea id="note">The review missed the merge loop. Look at it again, all of it.</textarea>
   <fieldset class="changes">
     <legend>With Ask for changes</legend>
-    <label class="box"><input type="checkbox" name="rerun" value="all"><span>Run every step again<br>
-      <span class="note">Nothing is kept and no triage plan is used: design, review and report run in full.</span></span></label>
+    <label class="box"><input type="checkbox" name="full" value="1" checked><span>Run every step again<br>
+      <span class="note">Nothing is kept, and the reviews run in full instead of only on what changed.</span></span></label>
   </fieldset>
   <div class="buttons">
     <button class="primary">Approve</button><button>Ask for changes</button><button>Reject</button>
   </div>
-  <p class="note">In the inbox, the same box sits inside the "Ask for changes…" reveal, under the note.</p>
+  <p class="note">In the inbox, the same box sits inside the “Ask for changes…” reveal, under the note. It is refused with Approve or Reject.</p>
 </form>
 </section>
 
-<section class="part" aria-labelledby="r">
-<h2 id="r">Steps (the run page, after your answer)</h2>
-<div class="scroll">
-<table class="t">
-<thead><tr><th class="num">#</th><th>Step</th><th>Kind</th><th>Started</th><th class="num">Took</th><th>Model</th><th class="num">Tokens</th><th class="num">Cost</th><th>Result</th></tr></thead>
-<tbody>
-<tr id="s3"><td class="num desk-only">3</td><td><strong>Design review</strong>
-  <span class="why">Every part ran.</span></td>
-  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:02</td><td class="num" data-label="Took">18 min</td><td data-label="Model">Opus</td><td class="num" data-label="Tokens">412,300</td><td class="num" data-label="Cost">$4.80</td>
-  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
-<tr><td class="num desk-only">6</td><td><strong>Decide what the changes need again</strong> <span class="note">(triage)</span>
-  <span class="why">The run came back to it after your answer. Plan: partial, the designer lens and the report; "the wording and a mockup note touch no code".</span></td>
-  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:31</td><td class="num" data-label="Took">40 s</td><td data-label="Model">Haiku</td><td class="num" data-label="Tokens">9,800</td><td class="num" data-label="Cost">$0.03</td>
-  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<section class="part" aria-labelledby="r2">
+<h2 id="r2">Round 2: you asked to reword a section (the design changed)</h2>
+<div class="scroll"><table class="t"><thead><tr><th class="num">#</th><th>Step</th><th>Kind</th><th>Started</th><th class="num">Took</th><th>Model</th><th class="num">Tokens</th><th class="num">Cost</th><th>Result</th></tr></thead><tbody>
+<tr><td class="num desk-only">6</td><td><strong>Approve the design</strong>
+  </td>
+  <td data-label="Kind">✋ You decide</td><td data-label="Started">14:30</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark attention"><span class="g" aria-hidden="true">‖</span>Changes asked</span></td></tr>
 <tr><td class="num desk-only">7</td><td><strong>Design</strong> <span class="note">(attempt 2)</span>
-  <span class="why">Runs every time. It was told your words and what changed since attempt 1.</span></td>
-  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:32</td><td class="num" data-label="Took">9 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">96,100</td><td class="num" data-label="Cost">$1.10</td>
+  <span class="why">Runs every time.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:31</td><td class="num" data-label="Took">9 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">96,100</td><td class="num" data-label="Cost">$1.10</td>
   <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
 <tr><td class="num desk-only">8</td><td><strong>Design review</strong> <span class="note">(attempt 2)</span>
-  <span class="why">Ran 1 of 4 parts the triage plan named (designer); the others' verdicts from <a href="#s3">attempt 1</a> stand. Partial pass 1 of 2 before a full one.</span></td>
-  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:41</td><td class="num" data-label="Took">6 min</td><td data-label="Model">Opus</td><td class="num" data-label="Tokens">131,000</td><td class="num" data-label="Cost">$1.60</td>
+  <span class="why">Runs: what it reads changed (design). It reviewed the change and re-checked its earlier findings.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">14:40</td><td class="num" data-label="Took">7 min</td><td data-label="Model">Opus</td><td class="num" data-label="Tokens">142,000</td><td class="num" data-label="Cost">$1.70</td>
   <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
 <tr><td class="num desk-only">9</td><td><strong>Write the report</strong> <span class="note">(attempt 2)</span>
-  <span class="why">What it reads changed: design.</span></td>
+  <span class="why">Runs: what it reads changed (design, findings).</span></td>
   <td data-label="Kind">◆ Agent</td><td data-label="Started">14:47</td><td class="num" data-label="Took">3 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">31,400</td><td class="num" data-label="Cost">$0.40</td>
   <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
 <tr><td class="num desk-only">10</td><td><strong>Approve the design</strong> <span class="note">(attempt 2)</span>
-  <span class="why">Asks every time.</span></td>
+  </td>
   <td data-label="Kind">✋ You decide</td><td data-label="Started">14:50</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
-  <td data-label="Result"><span class="mark attention"><span class="g" aria-hidden="true">‖</span>Waiting for you</span></td></tr>
-</tbody>
-<tfoot><tr><td class="desk-only"></td><td>Round 2</td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td>
-  <td class="num" data-label="Cost">$3.13</td><td class="desk-only"></td></tr></tfoot>
-</table>
-</div>
-<p class="note">Round 1's first pass also has the row "Decide what the changes need again: Skipped. Runs only after you ask for changes."</p>
+  <td data-label="Result"><span class="mark attention"><span class="g" aria-hidden="true">◆</span>Waits for you</span></td></tr>
+</tbody><tfoot><tr><td class="desk-only"></td><td>Round 2</td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="num" data-label="Cost">$3.20</td><td class="desk-only"></td></tr></tfoot></table></div>
+<p class="note">Round 2's cost: $1.10 + $1.70 + $0.40 = $3.20. The review ran on the change and its earlier findings, not every lens from scratch.</p>
 </section>
 
-<section class="part" aria-labelledby="k">
-<h2 id="k">A round where nothing changed (you asked a question the design answers)</h2>
-<div class="scroll">
-<table class="t">
-<thead><tr><th class="num">#</th><th>Step</th><th>Kind</th><th>Started</th><th class="num">Took</th><th>Model</th><th class="num">Tokens</th><th class="num">Cost</th><th>Result</th></tr></thead>
-<tbody>
-<tr><td class="num desk-only">13</td><td><strong>Design</strong> <span class="note">(attempt 3)</span>
-  <span class="why">Runs every time. It answered your question; the files came back identical.</span></td>
-  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:20</td><td class="num" data-label="Took">7 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">78,900</td><td class="num" data-label="Cost">$0.90</td>
+<section class="part" aria-labelledby="r3">
+<h2 id="r3">Round 3: you asked a question (the design came back identical)</h2>
+<div class="scroll"><table class="t"><thead><tr><th class="num">#</th><th>Step</th><th>Kind</th><th>Started</th><th class="num">Took</th><th>Model</th><th class="num">Tokens</th><th class="num">Cost</th><th>Result</th></tr></thead><tbody>
+<tr><td class="num desk-only">11</td><td><strong>Approve the design</strong> <span class="note">(attempt 2)</span>
+  <span class="why"></span></td>
+  <td data-label="Kind">✋ You decide</td><td data-label="Started">15:10</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark attention"><span class="g" aria-hidden="true">‖</span>Changes asked</span></td></tr>
+<tr><td class="num desk-only">12</td><td><strong>Design</strong> <span class="note">(attempt 3)</span>
+  <span class="why">Runs every time.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:11</td><td class="num" data-label="Took">6 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">71,800</td><td class="num" data-label="Cost">$0.80</td>
   <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
-<tr><td class="num desk-only">14</td><td><strong>Design review</strong> <span class="note">(attempt 3)</span>
-  <span class="why">What it reads is the same as at <a href="#s3">attempt 2</a>; that verdict stands.</span></td>
-  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:27</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
-  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">≡</span>Kept</span></td></tr>
-<tr><td class="num desk-only">15</td><td><strong>Write the report</strong> <span class="note">(attempt 3)</span>
-  <span class="why">What it reads is the same as at attempt 2; that verdict stands.</span></td>
-  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:27</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
-  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">≡</span>Kept</span></td></tr>
-</tbody>
-</table>
-</div>
-<p class="note">"—" means nothing ran, so nothing was measured; it is never a zero. The round's cost is the rows that ran: $0.90.</p>
+<tr><td class="num desk-only">13</td><td><strong>Design review</strong> <span class="note">(attempt 3)</span>
+  <span class="why">Kept: what it reads is the same as at <a href="#s8">attempt 2</a>; that result stands.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:17</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Kept</span></td></tr>
+<tr><td class="num desk-only">14</td><td><strong>Write the report</strong> <span class="note">(attempt 3)</span>
+  <span class="why">Kept: what it reads is the same as at attempt 2; that result stands.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:17</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Kept</span></td></tr>
+<tr><td class="num desk-only">15</td><td><strong>Approve the design</strong> <span class="note">(attempt 3)</span>
+  </td>
+  <td data-label="Kind">✋ You decide</td><td data-label="Started">15:17</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark attention"><span class="g" aria-hidden="true">◆</span>Waits for you</span></td></tr>
+</tbody><tfoot><tr><td class="desk-only"></td><td>Round 3</td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="num" data-label="Cost">$0.80</td><td class="desk-only"></td></tr></tfoot></table></div>
+<p class="note">“—” means nothing ran, so nothing was measured; it is never a zero. The round’s cost is the rows that ran: $0.80.</p>
+</section>
+
+<section class="part" aria-labelledby="r4">
+<h2 id="r4">Round 4: you ticked “Run every step again”</h2>
+<div class="scroll"><table class="t"><thead><tr><th class="num">#</th><th>Step</th><th>Kind</th><th>Started</th><th class="num">Took</th><th>Model</th><th class="num">Tokens</th><th class="num">Cost</th><th>Result</th></tr></thead><tbody>
+<tr><td class="num desk-only">16</td><td><strong>Approve the design</strong> <span class="note">(attempt 3)</span>
+  <span class="why">You asked for every step to run again.</span></td>
+  <td data-label="Kind">✋ You decide</td><td data-label="Started">15:40</td><td class="num" data-label="Took">—</td><td data-label="Model">—</td><td class="num" data-label="Tokens">—</td><td class="num" data-label="Cost">—</td>
+  <td data-label="Result"><span class="mark attention"><span class="g" aria-hidden="true">‖</span>Changes asked</span></td></tr>
+<tr><td class="num desk-only">17</td><td><strong>Design</strong> <span class="note">(attempt 4)</span>
+  <span class="why">You asked for every step to run again.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:41</td><td class="num" data-label="Took">8 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">88,000</td><td class="num" data-label="Cost">$1.00</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<tr><td class="num desk-only">18</td><td><strong>Design review</strong> <span class="note">(attempt 4)</span>
+  <span class="why">You asked for every step to run again. Every lens ran in full.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">15:49</td><td class="num" data-label="Took">18 min</td><td data-label="Model">Opus</td><td class="num" data-label="Tokens">412,300</td><td class="num" data-label="Cost">$4.80</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+<tr><td class="num desk-only">19</td><td><strong>Write the report</strong> <span class="note">(attempt 4)</span>
+  <span class="why">You asked for every step to run again.</span></td>
+  <td data-label="Kind">◆ Agent</td><td data-label="Started">16:07</td><td class="num" data-label="Took">3 min</td><td data-label="Model">Sonnet</td><td class="num" data-label="Tokens">30,900</td><td class="num" data-label="Cost">$0.40</td>
+  <td data-label="Result"><span class="mark"><span class="g" aria-hidden="true">✓</span>Done</span></td></tr>
+</tbody><tfoot><tr><td class="desk-only"></td><td>Round 4</td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="desk-only"></td><td class="num" data-label="Cost">$6.20</td><td class="desk-only"></td></tr></tfoot></table></div>
+<p class="note">Round 4’s cost: $1.00 + $4.80 + $0.40 = $6.20. A first pass (attempt 1) shows no reason line, as the page does today.</p>
 </section>
 </main>
 <script>

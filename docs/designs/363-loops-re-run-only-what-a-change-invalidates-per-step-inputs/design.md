@@ -1,1287 +1,958 @@
 # #363: Loops re-run only what a change invalidates: per-step inputs, context and re-run policy in the flow model
 
-**Design:** reviewed
+**Design:** awaiting review
 
 ## Description
 
-When a person answers "changes" at an approval, the run goes back to a named step and every step after it runs again in
-full: the design review (every lens, Opus), the report, and so on. Only the step the run returns to is told what sent it
-back (`flow.reentry`); the steps after it get nothing about what changed, so they cannot do less, and the flow cannot
-tell which of them the change touched. Cost and wait grow with every round.
-
-This design adds the generic base for smart flow graphs: each step **declares what it reads and what it makes**; the
-engine **fingerprints** a step's reads when it is entered and keeps a **ledger** of what each attempt read and made; a
-per-step **re-run policy** decides, from the ledger, to run, keep or run only part of a step; a per-step **context**
-setting says what a re-entered step is told; an optional **triage** step turns the person's words into a **re-run plan**
-that can only add work, or narrow a step whose author opted in; every decision is a line in the run log; the person can
-force a full re-run. The default stays "run again": nothing is skipped unless the flow's author said so. The design
-approval loop is the first consumer, the merge approval loop the second.
+When a person answers "changes", the run goes back to a named step and every step after it runs again in full. A step
+cannot be told to keep its result when nothing it reads has changed, and a re-entered reviewer is not given what
+changed or what it found last time, so it reviews everything again. This design adds the smallest generic core: a step
+may declare `rerun: "if-changed"` and is then kept (a visible `kept` row) while its declared reads and its definition
+are byte-for-byte the same; every step that runs again gets three fixed files (the person's feedback, its previous
+output, what changed since); the review skills use them to review incrementally, as CodeRabbit and Devin do; and the
+person can tick "Run every step again". With no `rerun` setting a step runs exactly as today.
 
 ## Prior art
 
-What each system does about the same question (when is work stale, how is a loop re-entered, how is feedback carried),
-and what this design takes. Sources are the pages read for this design (2026-12-17).
+Read for this design on 2026-12-17 and 2026-12-18. Each row says what the design takes or leaves.
 
-| System | What it does | Source |
+| System | What it does | This design | Source |
+|---|---|---|---|
+| Anthropic, "Building effective agents" | Start with the simplest thing; add complexity "only when it demonstrably improves outcomes"; evaluator-optimizer when there are clear criteria. | The minimal core; everything else is in "Deliberately not built". | [building-effective-agents](https://www.anthropic.com/engineering/building-effective-agents) |
+| Anthropic, harness design for long-running apps | "Every component in a harness encodes an assumption about what the model can't do on its own"; components were removed one at a time to see which carried load; the evaluator became one pass at the end. Solo run $9 / 20 min, full harness $200 / 6 h. | Measure per-step spend before and after; add a part only when the run log shows the need. | [harness-design-long-running-apps](https://www.anthropic.com/engineering/harness-design-long-running-apps) |
+| LangGraph | Checkpoints: nodes before the re-entry point are not re-run, nodes after it are. Node cache is opt-in per node: `CachePolicy(key_func, ttl)`, key defaults to a hash of the node's input. | `if-changed` is opt-in per step and keyed by the step's declared reads; the default re-runs. | [time travel](https://docs.langchain.com/oss/python/langgraph/time-travel), [nodes: caching](https://docs.langchain.com/oss/python/langgraph/graph-api-nodes) |
+| Dagster | An asset is unsynced when its `code_version` or an input's data version changed; no code version means "assume changed". | The step's definition is part of its reads; anything unreadable means run. | [asset versioning](https://docs.dagster.io/guides/dagster/asset-versioning-and-caching) |
+| Bazel, Salsa | Content-addressed keys from declared inputs; early cutoff when a re-run produces the same output. | Reads are content digests. Early cutoff comes for free: reads are recorded when a step ends, so a re-run upstream that leaves them identical keeps the step. | [remote caching](https://bazel.build/remote/caching), [how Salsa works](https://rustc-dev-guide.rust-lang.org/salsa.html) |
+| CodeRabbit | `@coderabbitai review` "reviews the commits pushed since CodeRabbit's last review"; `full review` "reviews every file in the pull request again from scratch". | Incremental review lives in the review skills; the force box is the full review. | [review commands](https://docs.coderabbit.ai/reference/review-commands) |
+| Devin Review | On a new push it "carries earlier findings forward and checks whether the new commits fixed them", and reviews the whole PR again when the change is large. Auto-Fix triages findings into fix, validate or escalate. | The reviewer gets its previous findings and the diff and re-checks them; a large change means a full review. | [Devin Review](https://docs.devin.ai/work-with-devin/devin-review) |
+| CrewAI Flows | `@human_feedback(emit=[...])`: "the human's free-form feedback is interpreted by an LLM and collapsed into one of the specified outcomes", which picks the next `@listen`. | Not built. The person picks the outcome; if routing by words is ever wanted, this is the shape to copy (words mapped to an existing exit), not a model-written re-run plan. | [Flows](https://docs.crewai.com/en/concepts/flows) |
+| Claude Managed Agents, outcomes | A grader in a separate context returns an explanation that "is handed back to the agent for the next iteration"; `max_iterations` defaults to 3, maximum 20. | Feedback reaches the step as a file. No round cap: both loops here pass through a person's answer each round. | [define outcomes](https://platform.claude.com/docs/en/managed-agents/define-outcomes) |
+| Claude Agent SDK | "Capture the results you need ... as application state and pass them into a fresh session's prompt. This is often more robust" than resuming. | Three files for a fresh agent, not a resumed session. | [sessions](https://code.claude.com/docs/en/agent-sdk/sessions) |
+| Temporal | Logic in activities; replay re-uses recorded results; a human answer arrives as a new request. | Decisions are made in the `flow_next` activity; the workflow loop is unchanged. | [events and history](https://docs.temporal.io/workflow-execution/event) |
+| GitHub, Gerrit | Stale approvals are dismissed when the code changes (Gerrit copies them only for proven no-code changes). | A kept step never changes the head, so a `binds: head` approval stays valid exactly when the work is the same. | [protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) |
+
+A correction to the earlier version of this design: it said no source turns a person's free-text feedback into routing
+with a model. CrewAI does exactly that, and Devin Auto-Fix triages review findings with a model. Neither narrows a
+re-run set, which this design no longer tries to do.
+
+## Deliberately not built: add when the run log shows a need
+
+Each item was in the earlier version and is removed on purpose. The run log's per-step rows (with `kept` and the reason
+line) are the evidence that would justify adding one back.
+
+| Not built | Why not now | What would justify it |
 |---|---|---|
-| Temporal | **Reset** ends an execution and starts a new one with the same ID: history is copied up to the reset point, everything after is discarded, signals can be re-applied. Reset points are workflow-task boundaries only. **Continue-As-New** starts a fresh history with the same ID to bound size; signal/update handlers must drain first. | [Events and Event History](https://docs.temporal.io/workflow-execution/event), [Continue-As-New](https://docs.temporal.io/design-patterns/continue-as-new), [CLI `workflow reset`](https://docs.temporal.io/cli/workflow) |
-| Airflow | **Clear** a task with Upstream / Downstream / Recursive / Only-failed to choose the re-run set; the author does not declare staleness, the operator picks the scope at clear time. Clearing also clears setup/teardown. | [Rerun DAGs and tasks](https://www.astronomer.io/docs/learn/2.x/rerunning-dags), [Setup and teardown](https://airflow.apache.org/docs/apache-airflow/stable/howto/setup-and-teardown.html) |
-| Dagster | An asset is **unsynced** when its `code_version` differs from the one at its last materialization, or a parent has a new **data version**. Data version defaults to a hash of code version + input data versions; user code may supply its own, so an unchanged output stops propagation. No code version = assumed changed. Staleness is not transitive. | [Asset versioning and caching](https://docs.dagster.io/guides/dagster/asset-versioning-and-caching), [Assets API](https://docs.dagster.io/api/dagster/assets) |
-| Prefect | A **cache key** from a `cache_policy`: `INPUTS` (hash of runtime inputs), `TASK_SOURCE` (the task's own code), combined with `+`, subtract named inputs with `-`; default adds `RUN_ID`. | [Task caching](https://docs.prefect.io/v3/concepts/caching) |
-| Argo Workflows | **Memoization**: a template's outputs cached under a key in a ConfigMap; a hit skips the step. | [Memoization](https://argo-workflows.readthedocs.io/en/latest/memoization/) |
-| AWS Step Functions | **Redrive** restarts a failed execution from the failed state with the same input; successful states are not re-run; refused if the definition changed. | [Redrive executions](https://docs.aws.amazon.com/step-functions/latest/dg/redrive-executions.html) |
-| Bazel | An **action** declares inputs, outputs, command line and environment; the action cache maps the action hash to its result, a content-addressable store holds outputs; only whitelisted environment is part of the key; a changed input mid-build can poison the cache. Supports early cutoff. | [Remote caching](https://bazel.build/remote/caching), [Build Systems à la Carte](https://www.microsoft.com/en-us/research/publication/build-systems-a-la-carte/) |
-| Nix | Input-addressed derivations rebuild on any input change; **content-addressed derivations** add early cutoff (stop when the output is identical). Still experimental. | [CA derivations](https://wiki.nixos.org/wiki/Ca-derivations), [Tweag](https://tweag.io/blog/2021-12-02-nix-cas-4) |
-| Salsa (and Skip) | **Red-green**: one revision counter; a query is re-verified by checking whether its recorded dependencies changed, walking only as far as a dependency actually changed (**early cutoff**); an unchanged result is **backdated** so dependents do not re-run. | [How Salsa works](https://rustc-dev-guide.rust-lang.org/salsa.html), [Durable incrementality](https://rust-analyzer.github.io/blog/2023/07/24/durable-incrementality.html), [Incremental computation: the essence](https://arxiv.org/html/2312.07946v2) |
-| LangGraph | A **checkpoint** per super-step in a thread; **time travel** = replay from a checkpoint or **fork** it with modified state; `interrupt()` re-runs the whole node on resume, the resume value is its return; **reducers** merge updates into state. | [Persistence](https://docs.langchain.com/oss/python/persistence), [Time travel](https://docs.langchain.com/oss/python/langgraph/time-travel), [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) |
-| Gerrit | New patch set: approvals are **copied** when the change kind says the code did not change (`copyCondition`: `changekind:NO_CODE_CHANGE`, `TRIVIAL_REBASE`, ...), else the vote is stale and review is asked again. | [Gerrit commit: copy approvals on trivial rebase](https://opendev.org/opendev/gerrit/commit/f5c08415e0b9e71d260de3b32a2031ae85fd8136), [copyCondition](https://gerrit.googlesource.com/gerrit/+/c429ff33d944272b1f4da9f84f904f6403919ea3%5E%21) |
-| GitHub | Branch protection **dismisses stale approvals** when the diff or merge base changes (all-or-nothing; a request for "keep it if the file changes are identical" is open). Files are marked **viewed** and show "changed since last view"; review extensions offer "changes since last review". | [About protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), [Community #12876](https://github.com/orgs/community/discussions/12876), [Mark files as viewed](https://github.blog/news-insights/product-news/mark-files-as-viewed/) |
-| Agent context | Anthropic: the smallest set of high-signal tokens; **compaction**, **structured notes kept outside the window**, **sub-agents** that return a condensed summary. | [Effective context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents) |
-
-What was not found, and so is a stated gap: no source describes a person's free-text feedback being turned into a
-re-run set by a model with a safe default; Gerrit and GitHub decide by change kind or diff, not by what the reviewer
-asked. That part (triage) is this design's own, and is bounded accordingly (section "Triage").
-
-### Which choice follows or departs from which
-
-| Design choice | Follows | Departs from |
-|---|---|---|
-| Declared reads become a **fingerprint of content digests**, checked when the step is entered | Bazel (action key from declared inputs), Prefect (`INPUTS` key), Dagster (data version = hash of inputs + code) | Airflow (the operator, not the author, picks scope) |
-| Fingerprint also holds a **code version** (skill text, guidance, instructions, model) | Dagster `code_version`, Prefect `TASK_SOURCE`, Bazel (command line is part of the key) | Dagster's "no version = changed" is kept, not relaxed: unreadable = run |
-| **Verifying trace, checked in flow order** when a step is entered; no graph walk | Salsa red-green and the verifying-trace rebuilder of Build Systems à la Carte; a flow is an ordered list, so order is the topological order | Bazel's restarting scheduler (no restarts needed) |
-| **Early cutoff**: downstream compares the digest of what an upstream *made*, not whether it ran | Salsa backdating, Nix CA derivations, Bazel | Dagster, where only a user-supplied data version cuts off |
-| **Event-like inputs** (a person's words, a decision) digest their sequence number as well as content | Salsa's revision counter (a changed input is a new revision even if equal) | Prefect/Bazel pure content keys: the same words said twice must still re-run |
-| Default policy `always`; `if-changed` is opt-in per step | Dagster (unknown = changed); Step Functions refuses redrive if the definition changed | Prefect/Argo, where caching is the thing you switch on but keyed by inputs only |
-| **`scoped` re-run by part** (a lens, a file) | Dagster partitions; Airflow mapped tasks; Gerrit's change kind picks which votes survive | Dagster's gap (a new code version cannot backfill only some partitions): here the plan names the parts |
-| **Triage plan may only add work**, except on a `scoped` step whose author opted in; unsure or invalid = full | Gerrit/GitHub (stale = safe; keep only when proven), Step Functions (refuse when unsure) | Nothing found does this from free text; bounded by `full_after` and the principal's force flag |
-| **`full_after`**: after N partial passes of a step, the next is full | Video key-frames; Airflow's "recursive" full clear as the escape; not in any cited system | n/a, our own bound on drift |
-| **Kept steps are recorded rows** (result `kept`, why, which attempt stands) | Argo/Prefect cache-hit markers; LangGraph checkpoints as the history of what ran | Temporal reset, which discards history after the point; the run log keeps everything |
-| **Decisions made in the `flow_next` activity**, workflow loop unchanged | Temporal practice: logic in activities, recorded in history | Temporal Reset/Continue-As-New, which rewrite history and are not needed: the engine's workflow already ends at each human wait and a new one starts on the same run, and re-run decisions are rows in the run log, not history surgery |
-| **Context items** (words, reason, previous, delta, kept, scope, menu) by name, per step | LangGraph state with reducers (feedback merged into state), Anthropic notes + condensed summaries (the step gets files and a delta, not the history) | LangGraph `interrupt()` re-running the node blind: here a re-entered step is told what changed |
-| **Force-full flag on the answer** | Airflow "Recursive/Downstream" operator choice; Temporal reset as the operator's override | n/a |
-| Ledger beside, not instead of, the run log's `outputs` | Dagster materialization events; Bazel action cache | n/a |
+| A triage step and a model-written re-run plan (`rerun-plan.json`, plan binding, "may only add" rules) | Its only job was to narrow the review by the person's words; the reviewer can do that itself given the words and the diff. It added a model call, a JSON contract and a failure mode per round. | Rounds where the reviewer, given feedback and diff, still re-reviews everything. |
+| Scoped re-run by parts (part providers, the `lenses` provider, `scope` context) | Incremental review is a reviewer's skill (CodeRabbit, Devin); the engine need not know what a lens is. | A second step kind with parts that no skill can scope. |
+| An areas registry (`design`, `repo`) | The existing `path` input form with one variable, `{design}`, covers both. | A third named area that a path cannot express. |
+| `full_after` (a full pass after N partial ones) | Incremental reviewers re-check earlier findings, a large change triggers a full review, and the person has the force box. | A kept or partial verdict later contradicted. |
+| Policies `once`, `again`, `scoped` | `once` is `if-changed` with reads that do not change; `again` existed only for triage; `scoped` moved into the skills. | A step that needs one and cannot be written with `when` or `if-changed`. |
+| A periodic audit (a full run compared with what was kept) | Two policies and a force box; nothing to audit yet. | A step kept on reads that proved incomplete. |
+| A separate ledger table, `Ledger`/`Probe` ports, context-item registry, per-step context lists, a `writes` declaration | One store (the run log) already holds the step row; the reads go on it. Three fixed files need no registry; a file nobody reads costs one prompt line. | A second store, or a step that must not see one of the files. |
+| A max-rounds cap | Both loops go through a person's answer every round; the automatic loops already have `on_fail.retries`. | An automatic loop (no person) that can go round without end. |
 
 ## Files to Create/Modify
 
 | # | File | Action | Description |
 |---|---|---|---|
-| 1 | `plugins/factory/sfactory/rerun.py` | Create | The generic base: types, `POLICIES` (the one owner of the policy names), `fingerprint`, `decide`, plan parsing, the `Ledger` and `Probe` ports and their in-memory implementations. Pure; no I/O. |
-| 2 | `plugins/factory/sfactory/areas.py` | Create | Registry of named repo areas an input can read (`design`, `repo`); each returns path globs for a run. |
-| 3 | `plugins/factory/sfactory/contexts.py` | Create | Registry of context items (`reason`, `words`, `previous`, `delta`, `kept`, `scope`, `menu`; its keys are the one owner of the item names), each `make(...) -> str`, bounded; the part-provider registry `PARTS`. |
-| 4 | `plugins/factory/sfactory/digests.py` | Create | The real `Probe` (run log, git tree, kept files) and the table of digest functions keyed by input form; takes resolved values from `flow`, never resolves an input itself. |
-| 5 | `plugins/factory/sfactory/runlog.py` | Modify | The `ledger` table (DDL from `LEDGER_COLUMNS`) `SqlLedger` (the one store; `rerun.Ledger` implementation) and `pass_over` (a passed-over step's row and its ledger row in one transaction); `STEP_RESULTS`, the closed list of step result words, gaining `kept`. |
-| 6 | `plugins/factory/sfactory/sdlc.py` | Modify | New step settings `rerun`, `context`, `writes`; new input forms `area`, `words`; the closed name lists `CONTEXT_ITEMS`, `AREA_NAMES`, `PART_PROVIDERS` (each covered by its registry with `closed.covering`); validation against them and `rerun.POLICIES`; `factory sdlc run status` prints each row's reason in the words of `contexts.WHY_WORDS`. |
-| 7 | `plugins/factory/sfactory/flow.py` | Modify | `_advance` consults `rerun.decide` on entry and records `kept`/`skipped`; one helper pair `_ledger_open`/`_ledger_close` used by both executors (`_begin`/`_end` for agent steps, `_execute` for script steps); `_close_outputs` stores made digests and a plan; `context()` uses the registry; `answer(..., rerun=)`; `sent_back` (the catch-up predicate, kept from `reentry`); `heal`; the design folder resolved once at run start. |
-| 8 | `plugins/factory/sfactory/outputs.py` | Modify | `tree_digest(root, tree_id, globs, matches)` and `delta_patch(...)` beside `snapshot`/`changes` (one owner of git tree reads). |
-| 9 | `plugins/factory/sdlc/blocks/triage.toml` | Create | The triage block: an agent step on the cheap tier. |
-| 10 | `plugins/factory/skills/triage/SKILL.md` | Create | How to read a change request and the menu and write `rerun-plan.json`; unsure means full. |
-| 11 | `plugins/factory/skills/review-design/SKILL.md` | Modify | Honour the scope the engine gives (`scope` context: run these lenses, the others' verdicts stand). |
-| 12 | `plugins/factory/skills/review-code/SKILL.md` | Modify | Same, for the review gate (second consumer). |
-| 13 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | Declare reads, makes, policy and context on the steps of both loops; add the two triage steps; point both `changes` exits at them. |
-| 14 | `plugins/factory/sdlc/catalog.toml` | Modify | `full_after` default only (the policy and context-item names are owned by code: `rerun.POLICIES`, `sdlc.CONTEXT_ITEMS`); `human_outcomes` unchanged. |
-| 15 | `engine/engine/models.py` | Modify | `FlowInput.answer_rerun: str = ""` and `FlowStepInput.rerun: str = ""` (what `flow_answer` receives), both defaulted so recorded histories still load. |
-| 16 | `engine/engine/workflows/flow.py` | Modify | Pass `answer_rerun` to `flow_answer` (one line; workflow is pinned). |
-| 17 | `engine/engine/activities/flows.py` | Modify | `flow_answer` passes `FlowStepInput.rerun` to `flow.answer`; `flow_next` logs the kept steps it recorded (no new field on `FlowNext`, no behaviour). |
-| 18 | `engine/engine/ops.py` | Modify | `answer_flow(..., rerun="")`, refusing `rerun` with an outcome other than `changes` before `start_flow`. |
-| 19 | `engine/engine/api.py` | Modify | Answer endpoint gets a `rerun` field (`""` or `all`). |
-| 20 | `engine/engine/cli.py` | Modify | `factory engine flow answer --full`. |
-| 21 | `engine/engine/desk/inbox_pages.py` | Modify | A "Run every step again" box on the changes path of both answer forms (the inbox's "Ask for changes" reveal and the decide form). |
-| 22 | `tests/test_rerun_contract.py` | Create | Contract suites for the decision, the ledger, digests, context items. |
-| 23 | `tests/test_rerun_flow.py` | Create | The loop scenarios through the real `advance`, `begin`, `end`, `answer` on a temp run log. |
-| 24 | `tests/test_sdlc_rerun.py` | Create | Validation of the new settings and input forms; the shipped flow's declarations. |
-| 25 | `engine/tests/test_flow_rerun.py` | Create | The workflow on the test environment: a kept step never reaches the workflow; replay of a recorded history. |
-| 26 | `docs/factory-sdlc.md` | Modify | Settings table, input forms, the loop section, the run log words. |
-| 27 | `docs/designs/delivery-flow.md` | Modify | The two loops and the triage step in the flow's description. |
-| 28 | `plugins/factory/sfactory/board.py` | Modify | `design_folder(root, pattern, task)` beside `find_design`; `tasks/cli.py` `design_path` calls the same code (one owner of where a design lives). |
-| 29 | `plugins/factory/sfactory/tasks/cli.py` | Modify | `design_path` prints through `board.design_folder`. |
-| 30 | `engine/engine/desk/pages.py` | Modify | `RESULT_MARKS` gains `kept` and is held to `runlog.STEP_RESULTS` with `closed.covering`; `run_page` shows each row's reason as a muted line under the step name, and "—" for what a kept or skipped step did not measure. |
-| 31 | `engine/engine/desk/overview.py` | Modify | Reads step results through `pages.RESULT_MARKS` only (no list of its own), so `kept` renders. |
-| 32 | `plugins/factory/sfactory/status.py` | Modify | A `kept` status with its own symbol and word, distinct from Done and Skipped: `Status("kept", "Kept", "≡", NEUTRAL, _SAME)` (≡: the same as before; `_SAME` its three-bar icon). |
-| 33 | `engine/tests/histories/` | Create | Histories of the current workflow for the replay test: `flow-before-363.json` (test environment) and one or two exported from the running engine. |
-| 34 | `engine/tests/test_flow_engine.py` | Modify | Test 22: the answer path with `rerun`. |
-| 35 | `engine/tests/test_flow_desk.py` | Modify | Test 23: the answer forms' box and the run page's reason lines. |
+| 1 | `plugins/factory/sfactory/rerun.py` | Create | The decision: `POLICIES`, `Reads`, `Before`, `Decision`, `decide`, `digest`, `say` (the one wording of the six reasons). Pure; no I/O. |
+| 2 | `tests/test_rerun.py` | Create | Phase A: the decision contract (unit) and the base end to end on a temp run log (integration). Phase B: the flow wiring end to end on a temp run log and git repo (integration). |
+| 3 | `plugins/factory/sfactory/runlog.py` | Modify | `steps` gains `reads` and `why`; `StepRow` carries them; `begin(..., why)`, `end(..., reads, why)`; `passed(...)`: a passed-over row in one write. |
+| 4 | `plugins/factory/sfactory/stores.py` | Modify | `runs` store version 5 → 6 (the repo's rule for a `runlog.SCHEMA` change). |
+| 5 | `plugins/factory/sfactory/sdlc.py` | Modify | Input kind `words`; step setting `rerun` on agent and script steps; validation; the `{design}` variable in a `path` input. |
+| 6 | `plugins/factory/sfactory/outputs.py` | Modify | `object_id(root, tree, path)`: a path's git object id in a snapshot (its content digest). |
+| 7 | `plugins/factory/sfactory/flow.py` | Modify | `entering` and `reads` (the one caller of `rerun.decide`), kept rows in `_advance`, the `_DIGEST` table, `words` rows in `_VALUE`/`_PREPARE`/`_ABOUT`, `{design}` resolution, reads recorded at a step's end, the three re-entry files replacing `reentry`, `answer(..., full=)`, `GOES_ON`, the reason in `outputs_text`. |
+| 8 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | `review` and `report` declare reads and `rerun: "if-changed"`; `review` makes `review-findings.md`. |
+| 9 | `plugins/factory/skills/review-design/SKILL.md` | Modify | Keep `review-findings.md`; on re-entry review incrementally from the three files. |
+| 10 | `plugins/factory/skills/review-code/SKILL.md` | Modify | The same in gate mode. |
+| 11 | `tests/test_delivery_flow.py` | Modify | Phase D: the shipped design loop end to end with step fakes (no paid calls). |
+| 12 | `engine/engine/models.py` | Modify | `FlowInput.answer_full: bool = False`, `FlowStepInput.full: bool = False`. |
+| 13 | `engine/engine/workflows/flow.py` | Modify | Forward `answer_full` to `flow_answer` (one key in the existing `model_copy` update). |
+| 14 | `engine/engine/activities/flows.py` | Modify | `flow_answer` passes `inp.full` to `flow.answer`. |
+| 15 | `engine/engine/ops.py` | Modify | `answer_flow(..., full=False)`: refuses `full` with any outcome but `changes` before `start_flow`; sets `answer_full`. |
+| 16 | `engine/engine/api.py` | Modify | The `answer` action gets an optional field `full` (the Desk's form and `factory engine do answer` both go through it). |
+| 17 | `engine/engine/desk/inbox_pages.py` | Modify | The "Run every step again" box on the changes path of both answer forms. |
+| 18 | `engine/engine/desk/pages.py` | Modify | `RESULT_MARKS["kept"]`; the run page's reason line under the step name; "—" for what a kept row did not measure. |
+| 19 | `engine/tests/histories/flow-answer-before-363.json` | Create | A FlowWorkflow history through an answer, captured from the current code before any engine file changes. |
+| 20 | `engine/tests/test_flow_rerun.py` | Create | Phase C: the answer path, the Desk and the replay, end to end on the time-skipping test environment. |
+| 21 | `docs/factory-sdlc.md` | Modify | The `rerun` setting, the `words` form, the `{design}` variable, the re-entry files, the `kept` result. |
 
-Files 1-8, 14-25 and 28-35 are the base (with the answer path, the run page and the replay fixtures); 9-11, 13 and 26-27 the design loop; the merge loop is steps in file 13 plus file 12. See Open Questions
-for the proposed split into three tasks.
+21 files, above the 12-15 target: 17 are source, flow, skill or doc files, and 6 of those (12-17) forward one flag or
+add one box. Nothing here can be dropped without losing a face (rule: each face has every capability) or the replay proof.
 
 ## Technical Design
 
-### The idea in one paragraph
+### The core in one paragraph
 
-A step is a function of what it reads. If everything it reads is byte-for-byte what it read last time, and the step's
-own definition has not changed, running it again would only repeat itself (agents are not deterministic, so "repeat" means
-"spend money to get a different phrasing of the same answer"). So the engine remembers, per step attempt, a digest of each
-declared read and of each made output (the **ledger**), and when the run enters a step again it compares. The comparison
-is in flow order, so an upstream step that re-ran but made identical output cuts off everything downstream (early cutoff).
-The author chooses per step how much to trust that (`always`, `once`, `if-changed`, `scoped`, `again`). The person's words
-and a cheap triage step can add work and, only where the author allowed it, narrow it.
+A step's **reads** are its declared `inputs` (the existing forms plus `words`) and its **definition** (its planned entry,
+as pinned at the run's start). When an `if-changed` step ends, the engine records a digest of each read on the step's
+run-log row. When the run enters the step again, `flow_next` (through `flow.advance`) computes the same digests and
+asks `rerun.decide`. If every one is equal, the step is **kept**: a row with result `kept`, the reason, and the attempt
+whose result stands, written in one statement, and the run goes on. Anything else (a changed read, an unreadable one,
+no earlier result, the person's force box) runs the step, which gets three files saying why, what it made last time
+and what changed. Steps without the setting behave exactly as today.
 
 ### Who owns what
 
-| Layer | Owns | Does not |
-|---|---|---|
-| `rerun.py` (model + ports) | The types, `fingerprint`, `decide`, plan parsing, `Ledger` and `Probe` ports, in-memory ledger. No I/O, no clock. | Reading git, the run log or files |
-| `digests.py`, `outputs.py` (providers) | Reading the world: file bytes, git trees, the person's words, data. One digest function per input form (a table keyed by `sdlc.INPUT_FORMS`, held by `closed.covering`), applied to the values `flow` resolved. | Deciding anything; resolving what an input means (`flow._VALUE` owns that) |
-| `runlog.py` (store) | The `ledger` table: the only SQL for it; `STEP_RESULTS`, the closed list of step result words. | Meaning of a row |
-| `sdlc.py` (settings) | What a step may declare and its validation (against the names `rerun`, `areas` and `contexts` own). | Running |
-| `flow.py` (service of the session runner, shared with the engine) | When to ask `decide`, recording `kept`/`skipped`, writing the ledger when a step starts and ends under either executor (agent or script), resolving inputs and passing the values, the flow's order and step names to `digests`/`contexts`, building the prompt's context, taking the answer's `rerun` flag. | Workflow-level control flow |
-| `contexts.py`, `areas.py` (registries) | What a context item or area is; one row per name. | Whether a step uses it |
-| `engine/workflows/flow.py` (Temporal) | Unchanged loop: `flow_next` → run → `flow_end`. One new field forwarded on an answer. | Any decision about re-running |
-| `engine/activities/flows.py` | `flow_next` calls `advance`, which records the kept steps as run-log rows before returning the next step to run. | Policy |
-| Blocks + skills | `triage` and the scope behaviour of the two review skills. | Policy |
-
-### Determinism, replay and idempotence (Temporal)
-
-- **The workflow stays a pure loop.** Every re-run decision is made inside the `flow_next` activity (through
-  `flow.advance`), so its result is recorded in the history and replay never recomputes it (practices
-  `workflows.deterministic`, `workflows.effects-in-activities`). A kept step is never returned to the workflow: `advance`
-  writes its `begin`/`end` rows (as it already does for a `when`-skipped step) and goes on to the next entry.
-- **Retried activity changes nothing** (`workflows.idempotent-activities`). `advance` holds `_one(run.id)`, re-reads the
-  run, and the last row it sees is the kept row, so a second try continues from there. A kept or skipped step is
-  written by **one** runlog call, `runlog.pass_over(run_id, step, result, why, stands)`: the ended step row and its
-  ledger row in a single transaction (the `when` skip uses it too). There is no moment with an open row for a kept
-  step, so a retried `advance` never finds one and never hands a kept step to the workflow as an open step. `flow.heal`
-  (in `flow.py`: it writes) stays as a backstop: on the next `advance` it writes a missing ledger row for an ended
-  `kept` row (a run log written by hand or restored from a copy).
-- **One decision per step entry, made in `flow_next`, before the prompt is built.** On the engine an agent step's
-  prompt, with its context, is built in `flow_next` (`engine/engine/activities/flows.py` calls `flow.context`) and
-  passed unchanged to the session; `flow_begin` comes after. So the decision is made there, once: when `advance` picks
-  an agent step to run that was sent back, it first does the catch-up merge of the default branch (#362; moved here from
-  `_begin`, same condition: `run.executor == "engine"` and `flow.sent_back`), then calls `entering`. A merge that fails
-  records the step `failed` with the merge's reason through `pass_over`, as `_begin` does today. Between `flow_next`
-  and the step's start nothing writes the run's tree or log (the workflow only holds and begins), so the step's start
-  (`_ledger_open`, from `_begin` or `_execute`) calls `entering` again, gets the same answer and records it in the `ran`
-  row, in the same call as the run-log row; the context the agent was given and the decision recorded are one decision.
-  A retry of the start finds the open row (`_one`, `_ended`) and writes nothing twice. The workflow does not change (no
-  new activity, no context passed through `flow_begin`). The merge is a no-op on a retry (already merged), so `advance`
-  stays idempotent.
-- **Error classes.** In `entering`, `digests`, `contexts` and `_ledger_open`: an unknown policy, context item, area or
-  part provider in the pinned settings (a flow that `sdlc check` would refuse) is a permanent `FlowError` naming the
-  setting and the step ("unknown area `x` in step `review`"), which `flow_next` already turns into the non-retryable
-  `FlowRefused`, and the run fails with that reason. A read that cannot be made (a file, git, a skill) is never an
-  exception: the digest is `None` and the step runs (`inputs-unavailable`). A SQLite error on a ledger write is
-  transient: the transaction rolls back, nothing is recorded, and the activity is retried (`SHORT`); a step is never
-  kept on a record that was not written.
-- **Cost inside the activity's timeout.** `flow_next` runs under the `STATE` timeout (2 minutes, 3 attempts), which
-  this task does not change (changing it would be a workflow change). An area digest comes from `outputs.snapshot`,
-  which builds a scratch index (`read-tree HEAD`, `add -A`, `write-tree`) and so hashes the working tree: `advance`
-  takes **one** snapshot per call and reuses its tree id for every area read by every step it passes over;
-  `_ledger_open` and `_ledger_close` take one each. A merge-loop `flow_next` that keeps seven steps reading
-  `{"area": "repo"}` costs one snapshot, not seven.
-- **Cancellation.** A run cancelled mid-`flow_next` leaves nothing half-written (`pass_over` is one transaction). One
-  cancelled after the step's start leaves at most an unfinished `ran` entry, which `decide` rule 4 treats as "no
-  previous run": the next entry runs the step.
-- **One input object** (`workflows.one-input`): the only workflow-visible changes are `FlowInput.answer_rerun: str = ""`
-  and `FlowStepInput.rerun: str = ""` (the workflow copies the first into the second for `flow_answer`), both default
-  empty, so open executions and recorded histories still load. The workflow is `VersioningBehavior.PINNED`, so an
-  open execution finishes on the build it started on; a replay test with a recorded history proves the new build also
-  replays the old one (`workflows.versioning`, `workflows.tests`): one history captured on the test environment, and one
-or two real FlowWorkflow histories (a design loop through an answer) exported from the running engine. Executions open
-at deploy are pinned and finish on the build they started on.
-- **Config at start** (`workflows.config-at-start`): policy, parts and context come from the flow as pinned at the run's
-  start (`pin_run`, #359), read in the activity, never in workflow code.
-- **No clock, no randomness** in `rerun.py`; a timestamp, when needed, is the run log's own.
-
-### Declarations: what a step reads and makes
-
-The flow model already has the vocabulary; the design completes it and makes it the one source of truth.
-
-| Declaration | Setting | Status |
-|---|---|---|
-| Reads: a file an earlier step kept, a template, a source, a repo path, run data, a person's decision, literal text | `inputs` (existing forms `from`, `template`, `source`, `path`, `data`, `decision`, `text`) | exists; each form gains a **digest** |
-| Reads: a named **area** of the repo (the task's design folder, the whole tree, the docs) | `inputs` new form `{"area": "design"}` | new |
-| Reads: **the person's words** at a human step | `inputs` new form `{"words": "approve"}` | new |
-| Makes: files kept in the step's output folder | `makes` | exists; each made file gets a digest |
-| Makes: repo areas the step may change | `writes: ["design"]` (area names) | new; optional; digested at the end for early cutoff and shown in the graph |
-| Policy | `rerun` | new |
-| Context | `context` | new |
-
-An **area** is a name, not a path, because the flow is generic and a project's folders are its own (the design folder's
-pattern is `tasks.toml` `designs`, one owner). `areas.py`:
-
-```python
-# plugins/factory/sfactory/areas.py
-"""Areas: a named part of the run's repo that a step reads or writes, as path globs. The flow names an area; the project's
-settings say where it is, so no flow, check or skill here names a project's folder.
-
-    AREAS: {name: Area}        what each area is, for `factory sdlc check` and the block card
-    globs(name, project, run) -> list[str]   the area's path globs for the run's subject; [] when it has none
-"""
-
-from __future__ import annotations
-
-from collections.abc import Callable
-from dataclasses import dataclass
-
-from . import sdlc
-from . import runlog
-
-
-@dataclass(frozen=True)
-class Area:
-    does: str
-    globs: Callable[[sdlc.Project, runlog.Run], list[str]]
-
-
-def _design(project: sdlc.Project, run: runlog.Run) -> list[str]:
-    folder = run.data.get("design_folder", "")  # resolved once when the run starts (flow.start), never per entry
-    return [f"{folder.rstrip('/')}/**"] if folder else []
-
-
-def _everything(project: sdlc.Project, run: runlog.Run) -> list[str]:
-    return ["**"]
-
-
-AREAS: dict[str, Area] = {
-    "design": Area("the task's design folder: the design, its review page and its mockup", _design),
-    "repo": Area("every file in the run's checkout", _everything),
-}  # a further area (the docs, say) is one row, added with the first step that reads it
-
-
-def globs(name: str, project: sdlc.Project, run: runlog.Run) -> list[str]:
-    if name not in AREAS:
-        raise KeyError(f"no area `{name}` (known: {', '.join(sorted(AREAS))})")
-    return AREAS[name].globs(project, run)
-```
-
-(`board.design_folder(root, pattern, task)` is a new small function in `plugins/factory/sfactory/board.py`, beside `find_design`: the parent of what `find_design` returns, or of the pattern's path when no file exists yet. `design_path` in `tasks/cli.py` is changed to call the same code, so where a task's design lives stays one owner's. Finding the folder needs the task's title from the tracker, so `flow` resolves it **once, when the run starts** (beside `pin_run`, #359), and keeps it in the run's data as `design_folder`; no step entry and no `flow_next` activity calls the tracker. A run with no task has no `design_folder`, and the `design` area is then empty: its digest is of an empty list, stable.)
-
-### The fingerprint
-
-```
-fingerprint(step) = sha256( canonical-json {
-    "v": 1, "step": id, "block": block id,
-    "code":   digest of [skill text, the project's guidance file for it, `instructions`, `model`],
-    "inputs": { name: digest of the input's value, for every tracked input } } )
-```
-
-- A **digest of an input** is of its **content**: a `from` file by its bytes; a template by the template's text and a
-  source by the source's output (both as `flow._VALUE` resolves them, not the copy `_PREPARE` writes at `begin`, which
-  does not exist yet when `advance` decides); `text` and `data` by the string; an `area` by the sorted list of
-  `(path, blob id)` of the files in the working tree (`outputs.snapshot` gives the tree id, committed or not) that match
-  its globs; a `path` by the same for that path. `flow` resolves each input and hands `digests` the value: `digests`
-  never resolves an input form itself, so `flow._VALUE` stays the one owner of what a form means.
-- **A step's own edits are not a change to its reads.** A step may read an area it also `writes` (the design review
-  reads the design folder and edits it). Its `ran` entry records the area as read at its start; when it ends, `flow`
-  replaces that read's digest with the area's digest at the end (the same value it stores in `made`) and recomputes the
-  fingerprint (`Ledger.finish(..., baseline=...)`). The next entry then compares against the area as the step left
-  it, so an untouched design keeps the review, and only an edit after the step (by the designer, a person) counts.
-- A **`decision`** or **`words`** input digests `(seq of the answer row, outcome or text)`. The sequence number is part of
-  it on purpose: the same sentence said at two rounds is two requests (the same reason Salsa advances a revision on every
-  set, equal or not).
-- **Unavailable is not unchanged.** A digest that cannot be made (file missing, git error, skill unreadable) is
-  `None`; a fingerprint with any `None` is `None`, and `decide` runs the step (`inputs-unavailable`). Same rule as
-  Dagster's "no code version: assume changed".
-- **Not every input counts.** `rerun.ignore: ["body"]` leaves named inputs out (Prefect `INPUTS - 'x'`), for an input
-  given for information.
-- **Model is part of the code version**: a stronger model on the step is a changed step. Everything else about the run
-  (time, attempt number, the run id) is deliberately not.
-
-### The ledger
-
-One table, `ledger`, in `runlog.py` (the one owner of the run log's SQL), one row per decision about a step entry:
-
-```
-ledger(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, kind TEXT,        -- ran | kept | skipped | plan | force
-       fingerprint TEXT, inputs TEXT, made TEXT, parts TEXT, streak INTEGER,
-       result TEXT, why TEXT, stands INTEGER, plan TEXT,
-       PRIMARY KEY(run, kind, seq))
-```
-
-The DDL is generated from `runlog.LEDGER_COLUMNS`, the same tuple `SqlLedger` reads and writes, so the table and the
-code cannot disagree.
-
-- `ran`: written when the step starts (either executor) with the fingerprint and the digest of each input; `made` and
-  `result` are filled when it ends (digest of each `makes` file and `writes` area), and the reads of a written area are
-  rebased to the end digest (above). `parts` are the parts the step was asked to run (empty: all); `streak` the number
-  of consecutive partial runs of this step including this one.
-- `kept`: `stands` is the `seq` of the attempt whose result still stands; `why` a closed code (below). The sentence the
-  run log shows is worded from `why` and `stands` by the page, not stored.
-- `skipped`: a `when` that is not set, or an `again` step on the first pass.
-- `plan`: the validated re-run plan, with the `seq` of the human answer it answers (JSON).
-- `force`: the person asked for every step again; its `seq` is that of the answer row.
-
-`runlog.py` already adds tables and columns with `DEFAULT` in its schema string; the table is `CREATE TABLE IF NOT EXISTS` (`LEDGER_DDL`), so an
-existing run log gains it on first connect and old runs simply have no ledger rows (every step then has "no previous
-record": run). No data migration is needed; that is stated here because the repo's rules ask for one wherever stored data
-changes.
-
-### Re-run policy
-
-`rerun` is a common step setting (all kinds; a human step may only be `always`: a decision is asked, never kept).
-
-```json
-"rerun": {"policy": "scoped", "parts": "lenses", "full_after": 2, "ignore": []}
-```
-
-| Policy | Meaning on **re-entry** (the step ran in this run before and ended `ok`) | Default? |
-|---|---|---|
-| `always` | Run again. | yes (today's behaviour) |
-| `once` | Keep. The step does the same thing every time (put the task in progress). | |
-| `if-changed` | Run when the fingerprint differs from its last run's, or the plan names the step. Else keep. | |
-| `scoped` | As `if-changed`, but run only the **parts** affected: the plan's parts for the step, else the parts whose watched paths intersect the change. The unaffected parts' verdicts stand. After `full_after` consecutive partial runs the next is full. | |
-| `again` | Run only when the run has come back to it (some later step has ended); skipped the first pass. For a step that exists for a loop, such as triage. | |
-
-First entry is always a run. A previous attempt that did not end `ok` is always a run. A step whose `requires` is unmet is
-not kept: it runs and fails there with its reason (`flow.unmet`), so a kept step never hides a withdrawn decision.
-
-**Parts.** A block or step that offers parts names a *part provider*, `rerun.parts: "lenses"`, a row in a registry in
-`contexts.py` like sources: `PARTS: {name: Parts}` where `Parts.watches(project, run) -> dict[part, list[glob]]` and
-`Parts.matches: Callable[[str, str], bool]` is the glob dialect those globs are written in. The shipped provider
-`lenses` maps every applicable reviewer lens (`lenses.effective`) to the globs it reviews, and its matcher is
-`config.glob_match`, the one `lenses.effective` itself uses, so the engine picks a lens by the same rule the review
-skill applies (not `outputs.matches`, whose slashless patterns match at any depth). `decide` takes the matcher of the
-step's provider; there is no global one. A step with `scoped` and no provider is refused by `sdlc check`.
-
-**Decision table** (`rerun.decide`, in this order, first match wins; "plan" is the plan in force, below):
-
-1. `again` and the run has not come back: **skip** (`first-pass`).
-2. The answer was forced (`force` row for the latest human answer), or the plan is `full`: **run** (`forced`, `plan-full`).
-3. `always`: **run** (`policy-always`).
-4. No previous `ran` entry: **run** (`first-entry`). Previous did not end ok: **run** (`previous-not-ok`).
-5. `once`: **keep** (`policy-once`). `again` (came back): **run** (`loop-step`).
-6. Fingerprint unavailable: **run** (`inputs-unavailable`).
-7. `if-changed`: changed inputs (by name) or the step is in `plan.rerun`: **run** (`inputs-changed: design, words`, or
-   `plan-names-step`). Else **keep** (`inputs-same`, `stands` = the previous attempt's seq).
-8. `scoped`: nothing changed and not in `plan.rerun`: **keep** (`inputs-same`). Otherwise the parts are the plan's parts
-   for this step if the plan has an entry (an empty list means "nothing needed": **keep**, `plan-no-part`), else the parts
-   whose watched globs intersect the paths changed since the step's last run (none: **keep**, `no-changed-part`), else
-   all parts. If the previous entry's
-   `streak >= full_after`: all parts (`full-after`). All parts is a plain **run**; fewer is **run** with `parts`.
-
-The plan can add (rule 7, `plan.rerun`) and can narrow only in rule 8. It never turns a changed `if-changed` step into a
-kept one, and never touches an `always` step: a flow author who wrote `always` is never overridden by a model.
-
-### Triage and the re-run plan
-
-Triage is an ordinary **agent step** of the flow, not a new kind: the block `factory:triage` (cheap tier), placed before
-the step a loop returns to, with `rerun: {"policy": "again"}` so it costs nothing on the first pass. The human step's
-`changes` exit points at it, so no graph feature is needed: the run goes to triage, then on to the step after it.
-
-It reads the person's words (`{"words": "approve"}`), what changed since the loop's steps last ran (`delta` context) and
-the **menu** (a context item listing every later step of the loop with its policy, reads, parts), and keeps one file,
-`rerun-plan.json` (the reserved name `rerun.PLAN_FILE`, like `result.json`):
-
-```json
-{"mode": "partial", "rerun": ["report"], "parts": {"review": ["designer"]}, "reason": "the person asked to reword the screen copy and add a mockup note"}
-```
-
-- `mode` is `full` or `partial`. **Anything else is full:** a missing file, invalid JSON, an unknown step id, a part the
-  provider does not offer, a step that is not `if-changed`/`scoped` named under `parts`. `_close_outputs` validates it
-  with `rerun.parse_plan` and stores the validated plan, or a `full` plan with `reason: "invalid: ..."`. A triage step that
-  fails, times out or runs over budget ends the run `failed` like any step; it never produces a silent partial.
-- The plan binds to the human answer it answered (`answer_seq`: the latest ended human step's row before triage's). The
-  plan in force is the latest plan whose `answer_seq` equals the latest human row's `seq`. A plan from an earlier round is
-  never in force.
-- Triage is told: when unsure, `full`. The engine's own rules keep that safe: `partial` can only name steps to *add*, or
-  parts to *narrow* on a `scoped` step, and `full_after` and the force flag bound the drift.
-
-### Context: what a step is told
-
-`context` is an agent-step setting listing context items by name. The default is the whole list; a step trims it to spend
-fewer tokens. Items are rows of `contexts.CONTEXT` (a table keyed by the closed list `sdlc.CONTEXT_ITEMS`, held by
-`closed.covering`, so a new item is a row or nothing starts).
-
-| Item | What the step is told (empty when there is nothing to say) |
+| Layer | Owns |
 |---|---|
-| `reason` | Why it runs again: a failed or rejected step and its note (today's `flow.reentry` text, moved here). |
-| `words` | The person's words since this step last ran (a file, with its path), from the human answers' kept notes. |
-| `previous` | Its own last attempt: the output folder, the kept files, the summary. |
-| `delta` | What changed in the step's reads since it last ran: the changed paths and a patch file (cut at `MAX_BYTES`), restricted to the step's areas. |
-| `kept` | Which steps were kept this pass and why, and the attempts whose results stand (their kept files). |
-| `scope` | For a `scoped` step: the parts to run, and for each part not run, its last verdict's file. |
-| `menu` | For a step that makes `rerun-plan.json`: the later steps of the loop with policy, reads, parts. |
+| `rerun.py` (model) | The policy names, the decision and its order, the reason codes and their words. No I/O. |
+| `runlog.py` (store) | The `reads` and `why` columns and the one-write `passed` row; the only SQL. |
+| `outputs.py` (provider of git reads) | `object_id`: a path's content id in a snapshot, beside `snapshot` and `changes`. |
+| `sdlc.py` (settings) | What a step may declare, and its validation. |
+| `flow.py` (service shared by the session and the engine) | Resolving inputs, computing reads, calling `decide`, writing kept rows and reads, writing the re-entry files, taking the force flag. |
+| Engine workflow | Unchanged loop; forwards one flag. |
+| Review skills | What a review does again: incremental from the three files, full when forced or the change is large. |
+| Desk | Renders `kept` and the reason line; carries the box. |
 
-First entry gets none of them (they are all empty). On re-entry every item that has content is written into the step's
-inputs folder and named in the prompt's context block, so the step reads files it needs and the prompt stays short
-(Anthropic's "smallest set of high-signal tokens", structured notes outside the window). Every item is bounded
-(`contexts.MAX_ITEM_BYTES`, with a line saying it was cut).
+### Determinism and replay (Temporal)
 
-### The run log: what was kept, what re-ran, why
+- Every decision is made inside the `flow_next` activity (`flow.advance` → `_advance` → `entering`), so its result is
+  in the history and replay never recomputes it (`workflows.deterministic`, `workflows.effects-in-activities`). A kept
+  step is never returned to the workflow; the workflow only ever sees the next step to run, as today.
+- A retried `flow_next` changes nothing (`workflows.idempotent-activities`): `advance` holds the run's lock (`_one`),
+  re-reads the run, and a kept row is written by `runlog.passed` in one INSERT (begun and ended together), so no retry
+  finds a kept step open; it finds the kept row ended and goes on from it. The `when` skip uses `passed` too, closing
+  the same two-write gap it has today.
+- The only workflow change is one key in the dictionary the workflow already passes to `flow_answer`
+  (`"full": inp.answer_full`), and two defaulted model fields. Replay compares commands by type and activity name,
+  never activity arguments, so the commands and their order are unchanged and a history recorded before the change
+  replays (`workflows.versioning`, proved by test C3 on a history captured before the change). The workflow stays
+  `PINNED`: executions open at deploy finish on their build.
+- The decision for a step that runs is carried on the view `advance` returns (`entry["why"]`) and written by `_begin`
+  or `_execute` with the step's row (`runlog.begin(..., why=)`), so the reason on the row is the one `flow_next`
+  decided, never a second computation after the catch-up merge of #362.
+- The re-entry files are written once per step attempt (an existing file is kept), so the prompt built in `flow_next`
+  and the session's `_begin` name the same content.
+- Cost inside the `STATE` timeout (2 minutes, unchanged): one working-tree snapshot per `if-changed` step entered or
+  ended that reads a path, and none for any other step.
 
-Every entry of a step is a row, kept or run. `kept` is a new step result word. Step result words have no closed list
-today (`flow._after`, including its engine-resume branch that names `("ok", "skipped")`, `engine/engine/desk/pages.py`
-`RESULT_MARKS` and the overview each list them on their own), so this task fixes the class: `runlog.STEP_RESULTS` is
-the one list, `RESULT_MARKS` is held to it with `closed.covering`, the overview reads marks only through
-`RESULT_MARKS`, and `_after` names its "go on" results as `runlog.GOES_ON = ("ok", "skipped", "kept")`. `_after`
-treats `kept` like `ok` (go to the following step); a kept step has no spend, so the spend tables show it as zero.
-(`NOT_A_MISS` is about a run's result, not a step's, and does not change.) Its ledger row says why in a closed code from
-`rerun.WHY` (`inputs-same`, `policy-once`, `plan-no-part`, ...). One owner words each code:
-`contexts.WHY_WORDS`, held to `rerun.WHY` with `closed.covering`, used by the Desk, `factory sdlc run status` and the `kept`
-context item alike (table below). A sentence never shows a run-log `seq`: it names the step and its attempt ("Design
-review's verdict from attempt 2 stands"), and on the Desk that phrase links to the row it means, because the `#` column
-is hidden at phone width.
+### Declaring reads
 
-**Where the reason shows.** The run page (`engine/engine/desk/pages.py` `run_page`) keeps its nine columns (#, Step,
-Kind, Started, Took, Model, Tokens, Cost, Result) and its phone fit: the reason is one muted line under the step name in
-the Step cell, where the attempt note and the actions already sit. A kept or skipped row shows "—" for Took, Model,
-Tokens and Cost, because nothing ran and nothing was measured; "—" never reads as a measured zero, and the run's total
-cost is the sum of the rows that ran. The Result column uses the status `kept` (`sfactory/status.py`): its own symbol
-and the word "Kept", so a kept verdict never looks like one made fresh (Done) or a step passed over (Skipped).
-`factory sdlc run status` prints the same sentence after the result. `flow.context` tells the step what was kept, so an agent
-is never led to believe a stale verdict was fresh.
+| Input form | Value the step sees (exists) | Digest (`flow._DIGEST`) |
+|---|---|---|
+| text | the text | the text |
+| data | the run's data value | the value |
+| from | a kept file's path | the file's bytes; `None` when missing |
+| template | the template copy's path | the template's text; `None` when missing |
+| source | the made source's path | `None` (a source is made at the step's start; `sdlc check` refuses it on an `if-changed` step) |
+| decision | the outcome | the decision row's seq and outcome; `"none"` before one |
+| path | the path in the checkout | `outputs.object_id` of the path in a snapshot of the working tree; `None` when absent |
+| **words** (new) | the person's words at the latest answer of that human step | that row's seq and the words |
 
-**The two triage rows on a first pass are intended.** Every entry of a step is a row, so a feature-delivery run that
-never loops shows `triage` and `triage-build` as Skipped, with the line "Runs only after you ask for changes". That costs
-two short rows and keeps the rule "every entry is a row" without exception.
+A `decision` or `words` digest includes the answer's seq on purpose: the same sentence said at two rounds is two
+requests (Salsa advances a revision on every set, equal or not).
 
-| Code | What the page says (step names and attempts filled in) |
+**`{design}`**, the one variable a `path` may name, is the folder of the design of the task the run works on: the parent
+of `board.find_design(root, <tasks.toml designs>, task)`, so where designs live stays the project's setting and no
+flow names a project's folder. A run with no task, or a design not written yet, gives `""`: the read is unreadable and
+the step runs. With a pattern that keeps every design as a file in one folder, the folder is shared by all designs:
+reads are wider, which only makes the step run more often (the safe direction).
+
+**The definition** is a digest of the step's planned entry as JSON with sorted keys (block, model, instructions with
+the project's guidance, commands, actions, inputs, policy), from the flow pinned at the run's start (#359). The skill's
+own text is not part of it: the run is pinned, and an edit to a skill mid-run is rare enough to leave to the force box
+(Open Questions).
+
+### Policy
+
+`rerun` is a setting of agent and script steps: `"always"` (the default) or `"if-changed"`. A human step is always
+asked; it does not accept the setting.
+
+`rerun.decide`, first match wins:
+
+| # | Condition | Decision | `why` |
+|---|---|---|---|
+| 1 | No ended row of the step in this run, or its latest ended row is neither `ok` nor `kept` | run | `no-result` |
+| 2 | A human answer after that row carries the force flag | run | `forced` |
+| 3 | Policy `always` | run | `always` |
+| 4 | Reads now or before missing or holding `None` | run | `unreadable` |
+| 5 | Any digest differs (the definition counts as the read `definition`) | run | `changed` (with the names) |
+| 6 | Otherwise | keep | `same` (with the attempt that stands) |
+
+`sdlc check` refuses `if-changed` on a step with no inputs (it would never run again), with a `source` input, or with
+`requires` (a step gated by a decision checks it every time).
+
+### What a step that runs again receives
+
+Three fixed files in the step's inputs folder (`flow.inputs_folder`), written when the step has an earlier ended attempt
+in this run, and named in the prompt in one line ("This step runs again. Read first: ..."):
+
+| File | Holds |
 |---|---|
-| `first-pass` | Runs only after you ask for changes. |
-| `when-not-set` | Not asked for in this run. |
+| `feedback.md` | Why it runs again: today's `reentry` text (the person's words with "changes", a failed or rejected step and its note, the catch-up merge note on the engine, the "done on paper" warning), plus "The person asked for every step to run again in full" when forced. |
+| `previous.md` | Its last attempt: the attempt number, the output folder, its kept files and its summary. |
+| `changes.md` | What changed in the run's work since its last attempt ended: the changed paths with kind and line counts (`outputs.changes` between that attempt's `after` tree and a snapshot now), and the command to see the patch (`git diff <before> <now> -- <path>`), so the agent reads the diff just in time; "Nothing in the work changed since your last attempt" when the trees are equal. |
+
+No per-step setting turns them off: they are paths, read on demand, and the cost of an unread file is one line of the
+prompt. `reentry` becomes `feedback(...)` (its text) and `sent_back(...)` (its truth, which the catch-up merge in
+`_begin` uses as today).
+
+### Incremental review lives in the review skills
+
+`review-design` keeps `review-findings.md` in its output folder: per lens, its findings, applied or not and why, and the
+attempt. On a re-entry (its prompt names `feedback.md`):
+
+- Full review, as today, when `feedback.md` says the person asked for every step again, when there is no earlier
+  `review-findings.md`, or when `changes.md` shows the design rewritten (more than half of its lines changed).
+- Otherwise, for each applicable lens: when the change and the feedback touch its domain, or it had open findings, run
+  it with the diff, the feedback and its earlier findings, asking it to say for each earlier finding whether it is
+  resolved and to review what changed; else carry its earlier findings forward, written in `review-findings.md` as
+  "carried forward from attempt N".
+
+`review-code` does the same in gate mode with the branch's diff since its last gate attempt, keeping `review-gate.md`
+as today. The engine knows nothing of lenses.
+
+### The run log and the run page
+
+`steps` gains `reads TEXT NOT NULL DEFAULT ''` (JSON of `rerun.Reads`, on an `if-changed` step's ended or kept row) and
+`why TEXT NOT NULL DEFAULT ''` (JSON of `rerun.Decision`: on a step's row, why it ran or was kept; on a human answer
+row, `forced` when the person ticked the box). `kept` is a step result; `flow.GOES_ON = ("ok", "skipped", "kept")` is the
+one list of results after which the run goes on, used by both branches of `_after` that name them today.
+
+The run page (`run_page`) keeps its nine columns and phone fit. The reason is one muted line under the step name (where
+the attempt note sits), worded by `rerun.say`; it is left out for `no-result` on attempt 1, so a first pass looks as
+today. A kept row shows the mark "✓ Kept" (`RESULT_MARKS["kept"] = ("done", "Kept")`: a symbol and a word, never colour
+alone) and "—" for Took, Model, Tokens and Cost: nothing ran, so nothing was measured, and the total is the sum of the
+rows that ran. `flow.outputs_text` (the terminal's `factory sdlc run status` view) prints the same sentence.
+
+| `why` | `rerun.say` |
+|---|---|
+| `no-result` | Runs: no result of it stands in this run yet. |
 | `forced` | You asked for every step to run again. |
-| `plan-full` | The triage plan asked for a full pass. |
-| `policy-always` | Runs every time. |
-| `first-entry` | First time in this run. |
-| `previous-not-ok` | Its last attempt did not finish well. |
-| `policy-once` | Runs once per run; its result from attempt N stands. |
-| `loop-step` | The run came back to it after your answer. |
-| `inputs-unavailable` | Could not check what it reads, so it ran. |
-| `inputs-changed` | What it reads changed: (names). |
-| `definition-changed` | The step itself changed (its skill, guidance, instructions or model). |
-| `requires-unmet` | A decision it needs is no longer valid, so it ran. |
-| `plan-names-step` | The triage plan asked for it. |
-| `inputs-same` | What it reads is the same as at attempt N; that verdict stands. |
-| `plan-no-part` | The triage plan found none of its parts affected; the verdict from attempt N stands. |
-| `no-changed-part` | None of the files its parts review changed; the verdict from attempt N stands. |
-| `plan-parts` | Ran (k) of (n) parts the triage plan named; the others' verdicts from attempt N stand. |
-| `changed-parts` | Ran (k) of (n) parts whose files changed; the others' verdicts from attempt N stand. |
-| `full-after` | Full pass: (n) partial passes in a row is the limit. |
-| `all-parts` | Every part ran. |
+| `always` | Runs every time. |
+| `unreadable` | Runs: what it reads could not be checked. |
+| `changed` | Runs: what it reads changed (design, findings). |
+| `same` | Kept: what it reads is the same as at attempt 2; that result stands. |
 
-### The principal can force a full re-run
+### The force box
 
-`answer(..., rerun="all")` writes a `force` row for the answer. The box "Run every step again" sits only on the changes
-path of the Desk's two answer forms (`inbox_pages.py`): inside the inbox's "Ask for changes…" reveal, and on the decide
-form (where Approve, Ask for changes and Reject share one note field) in a group with the note, labelled "With Ask for
-changes: run every step again". The API and `factory engine flow answer --full` carry the same field; `rerun` with an
-outcome other than `changes` is refused with the reason ("run every step again goes with asking for changes"), so a
-force never rides on an approval or a rejection. The refusal is in `ops.answer_flow`, beside its existing outcome and
-box checks and **before** `start_flow`, so a wrong request is turned away and never starts a workflow that would then
-fail the run; `flow.answer` keeps the same check as a backstop for the session executor. A forced round runs every step
-the run enters, including `once` steps, with no triage plan used (an `again` step on its first pass is still skipped:
-there is nothing to come back to). The person's decision is the record, as for `binds`.
+`flow.answer(..., full=True)` records the answer row with `why = {"why": "forced"}`; it is refused with any outcome but
+`changes` ("Run every step again goes with asking for changes"). `ops.answer_flow` makes the same refusal before
+`start_flow`, so a wrong request starts no workflow; the API's `answer` action carries `full`; the Desk puts the box
+inside the inbox's "Ask for changes…" reveal, under the note, and on the decide form in a group labelled "With Ask for
+changes". Forced, every `if-changed` step runs (rule 2) and `feedback.md` tells the review skills to review in full.
 
-### How the design approval loop uses it (first consumer)
+### The first consumers
 
 ```
-start → triage (again, haiku) → design (always) → review (scoped: lenses) → report (if-changed) → approve ── approved → build
-                 ▲                                                                                  │
-                 └────────────────────────────── changes ───────────────────────────────────────────┘
+design loop:  design (always) → review (if-changed) → report (if-changed) → approve ── changes ──▶ design
+merge loop:   build (always) → docs → verify → complete → gate → open-pr → name-in-pr → report-merge → approve-merge ── changes ──▶ build
 ```
 
-| Step | Reads | Makes / writes | Policy | Context |
-|---|---|---|---|---|
-| `triage` | `words` of `approve`; area `design` | `rerun-plan.json` | `again` | words, delta, menu, previous |
-| `design` | `words` of `approve`; its own previous | writes area `design` | `always` | reason, words, previous, delta |
-| `review` | area `design` | review findings; writes area `design` | `scoped` over `lenses` | scope, delta, kept, previous |
-| `report` | area `design`; the review's findings file | the report | `if-changed` | delta, kept |
-| `approve` | n/a | decision | `always` (human) | n/a |
+| Step | Reads declared | Policy | What it gets on re-entry |
+|---|---|---|---|
+| `design` | none new | always | the three files (the person's words in `feedback.md`) |
+| `review` | `{"path": "{design}"}` | if-changed | the three files; reviews incrementally |
+| `report` | `{"path": "{design}"}`, `{"from": "review", "file": "review-findings.md"}` | if-changed | the three files |
+| merge loop steps | none new | always | the three files; the gate reviews incrementally |
 
-What a typical "changes" round does, by cases (the safety rule applies to all: unsure or invalid is full):
+The merge loop declares no `if-changed` step on purpose: `docs`, `complete` and `gate` all may change the tree, so a
+step after one of them would find its tree read changed on almost every round; its saving is the incremental gate.
 
-- *Wording of the design only:* design runs; triage says partial, no lens parts needed except the one whose area was
-  edited; review runs that lens; report refreshes (its read, the design area, changed).
-- *The person's words change nothing in the files* (they asked a question the design answers): design runs, makes an
-  identical area digest (early cutoff): review and report are kept; the person sees the design again with the answer.
-- *A new section about an unreviewed area:* triage names that part; every other lens's verdict stands.
-- *Vague words ("this isn't right"):* triage writes `full`; everything runs as today.
-- *Every `full_after` + 1 partial round:* a full review.
+**Expected saving, stated honestly.** The `design` step runs on every round and almost always edits the design, so
+`review` and `report` are kept only in the rare round where the design comes back identical. Most of the saving is
+**partial review**: the Opus review re-running only the lenses the change and the feedback touch. In the merge loop,
+the saving is the incremental gate alone. This is an expectation; the acceptance criteria require the measure: the
+per-step spend (the run log's own, `kept` rows at zero) of two real design loops before this change and two after.
 
-Expected saving: the review (Opus, one subagent per lens, then a coherence pass) is the dominant cost of a round, and a
-partial round runs one lens of several. The report and design always run when the design changes. This is an expectation,
-not a measurement: the build adds no instrumentation of its own because the run log's per-step spend, with `kept` rows
-at zero, is the measure (acceptance criterion 13 reads two real runs with it).
+### Script steps that report an outcome (raised during this redesign)
 
-### The merge approval loop (second consumer)
-
-`approve-merge` `changes` returns to `build` through a second triage step placed before `build`. Declarations:
-
-Every read below is one of the forms this design defines; the step's existing inputs (`design_decision`, `body`, `hold`)
-stay and count as reads too.
-
-| Step | Kind | Reads (input form) | Writes | Policy |
-|---|---|---|---|---|
-| `triage-build` | agent | `{"words": "approve-merge"}`; `{"area": "repo"}` | | `again` |
-| `build` | agent | `{"decision": "approve"}` (its `design_decision`); `{"words": "approve-merge"}`; `{"area": "design"}` | `repo` | `always` |
-| `docs` | agent | `{"area": "repo"}` | `repo` | `if-changed` |
-| `verify` | script | `{"area": "repo"}` | | `if-changed` (the gate is a function of the tree; an identical tree keeps the green result) |
-| `complete` | agent | `{"area": "repo"}` | `repo` | `if-changed` |
-| `gate` (review gate) | agent | `{"area": "repo"}` | `repo` | `scoped` over `lenses` (a lens whose globs the diff since the last gate does not touch keeps its verdict) |
-| `open-pr`, `name-in-pr` | script | `{"area": "repo"}` (the branch's tree; the head commit follows from it, since only this run commits on the branch) | | `if-changed` |
-| `report-merge` | agent | `{"area": "repo"}`; `{"from": "gate", "file": "review-gate.md"}` | | `if-changed` |
-
-A step that writes the area it reads is rebased at its end (section "The fingerprint"), so its own commit does not make
-the next round run it again.
-
-`approve-merge` binds to the head, so a changed head asks again whatever was kept; a kept `verify` never lets a merge
-through on a different tree because its fingerprint includes the tree.
+Run e7d0 of #346 went back to Build after the merge approval because `merge-gate` failed with a merge conflict: its
+`on_fail` is `{back_to: build, retries: 1}` whatever the reason, so a plain conflict repeated Build, Docs, Verify,
+Complete and the gate, and cancelled the approval bound to the head. That is routing (`flow._after`), not a re-run
+decision, and this design does not change it; it is an Open Question with a follow-up task. The two combine: once a
+conflict path merges and returns to `verify`, every `if-changed` step whose reads the merge did not touch is kept. This
+design adds no graph feature; the follow-up extends an existing one (`exits`) to script steps rather than adding a
+second routing mechanism.
 
 ### Code examples
 
 ```python
 # plugins/factory/sfactory/rerun.py
-"""Re-running only what a change invalidates: the generic base (docs/designs/363-*). Pure: no I/O, no clock.
+"""Whether a step the run comes back to runs again or keeps its result (docs/designs/363-*). Pure: no I/O, no clock.
 
-    fingerprint(step, code, inputs) -> str|None   a step's reads as one digest (None when any read is unavailable)
-    decide(facts, previous, plan)   -> Decision   run, keep or skip, and why, from the policy, the ledger and the plan
-    parse_plan(text, steps)         -> Plan       a triage's file as a validated plan; any fault is a full plan
-    Ledger, Probe                   the ports: where decisions are kept, and how the world is read
-    MemoryLedger, MemoryProbe       the in-memory implementations the contract suites run first
+    POLICIES                    always (the default: run on every entry) · if-changed (keep while its reads are the same)
+    Reads                       a digest of the step's definition and of each declared input (None: could not be read)
+    Before                      the step's latest ended row in the run: its result, attempt, reads, the attempt that stands
+    decide(policy, before, now, forced) -> Decision    run or keep, and why (one of WHY)
+    say(decision) -> str        the reason in the person's words: the one wording for every page and the terminal
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
 
-POLICIES = ("always", "once", "if-changed", "scoped", "again")  # the one owner: `sdlc` validates against it, `decide` has a branch for each
-DEFAULT_POLICY = "always"
-PLAN_FILE = "rerun-plan.json"
-KINDS = ("ran", "kept", "skipped", "plan", "force")
-# why a step was run, kept or skipped: a closed list, so a page can word each one and a test can cover each
-WHY = ("first-pass", "forced", "plan-full", "policy-always", "first-entry", "previous-not-ok", "policy-once", "loop-step",
-       "inputs-unavailable", "inputs-changed", "definition-changed", "requires-unmet", "when-not-set", "plan-names-step", "inputs-same", "plan-no-part", "no-changed-part", "plan-parts",
-       "changed-parts", "full-after", "all-parts")
+from . import closed
+
+POLICIES = ("always", "if-changed")
+DEFAULT = "always"
+STANDS = ("ok", "kept")  # a step's results a later entry may keep
+WHY = ("no-result", "forced", "always", "unreadable", "changed", "same")
+
+
+def digest(*parts: str | bytes) -> str:
+    """One sha256 of the parts, each length-prefixed so that ("ab", "c") and ("a", "bc") differ."""
+    h = hashlib.sha256()
+    for part in parts:
+        data = part.encode() if isinstance(part, str) else part
+        h.update(f"{len(data)}:".encode())
+        h.update(data)
+    return h.hexdigest()
 
 
 @dataclass(frozen=True)
-class Entry:
-    """What the ledger holds for one entry of a step."""
-    seq: int
-    step: str
-    attempt: int
-    kind: str
-    fingerprint: str | None = None
+class Reads:
+    definition: str | None
     inputs: Mapping[str, str | None] = field(default_factory=dict)
-    made: Mapping[str, str | None] = field(default_factory=dict)
-    parts: tuple[str, ...] = ()
-    streak: int = 0
-    result: str = ""  # of a `ran` entry once it ended
-    why: str = ""
-    stands: int = 0
+
+    @property
+    def readable(self) -> bool:
+        return self.definition is not None and all(v is not None for v in self.inputs.values())
+
+    def to_json(self) -> str:
+        return json.dumps({"definition": self.definition, "inputs": dict(self.inputs)}, sort_keys=True)
+
+    @staticmethod
+    def from_json(text: str) -> Reads | None:
+        """The reads a row recorded; None for a row with none, or one that cannot be read (then the step runs)."""
+        if not text:
+            return None
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(raw, dict) or not isinstance(raw.get("inputs"), dict):
+            return None
+        return Reads(raw.get("definition"), dict(raw["inputs"]))
+
+
+def changed(now: Reads, before: Reads) -> tuple[str, ...]:
+    """The names of the reads whose digest differs, `definition` first."""
+    names = sorted(n for n in set(now.inputs) | set(before.inputs) if now.inputs.get(n) != before.inputs.get(n))
+    return tuple((["definition"] if now.definition != before.definition else []) + names)
 
 
 @dataclass(frozen=True)
-class Plan:
-    mode: Literal["full", "partial"]
-    rerun: tuple[str, ...] = ()
-    parts: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-    reason: str = ""
-    answer_seq: int = 0
-
-
-@dataclass(frozen=True)
-class Facts:
-    """What `decide` needs about the step being entered, gathered by the caller."""
-    step: str
-    policy: str
-    fingerprint: str | None
-    inputs: Mapping[str, str | None]
-    came_back: bool  # some step later in the flow has ended in this run
-    forced: bool  # the person asked for every step again
-    parts: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # part -> watched globs (scoped steps)
-    changed_paths: tuple[str, ...] | None = None  # since the step's last run; None: unknown
-    full_after: int = 2
+class Before:
+    result: str
+    attempt: int
+    reads: Reads | None
+    stands: int  # the attempt whose result stands: its own, or for a kept row the attempt it kept
 
 
 @dataclass(frozen=True)
 class Decision:
-    action: Literal["run", "keep", "skip"]
+    keep: bool
     why: str
-    parts: tuple[str, ...] = ()  # to run (empty with run: all of them)
-    changed: tuple[str, ...] = ()  # names of the reads that differ from the previous run
-    stands: int = 0  # keep: the seq of the attempt whose result stands
+    names: tuple[str, ...] = ()
+    stands: int = 0
 
-    @property
-    def partial(self) -> bool:
-        return self.action == "run" and bool(self.parts)
+    def to_json(self) -> str:
+        return json.dumps({"keep": self.keep, "why": self.why, "names": list(self.names), "stands": self.stands})
 
-
-def digest(value: bytes | str) -> str:
-    data = value.encode() if isinstance(value, str) else value
-    return hashlib.sha256(data).hexdigest()
-
-
-def fingerprint(step: str, code: str | None, inputs: Mapping[str, str | None]) -> str | None:
-    """One digest of the step's definition and every tracked read; None when any of them is unavailable."""
-    if code is None or any(v is None for v in inputs.values()):
-        return None
-    return digest(json.dumps({"v": 1, "step": step, "code": code, "inputs": dict(sorted(inputs.items()))}, sort_keys=True))
-
-
-def changed(now: Mapping[str, str | None], before: Mapping[str, str | None]) -> tuple[str, ...]:
-    """The names of the reads whose digest differs (or that one side lacks)."""
-    return tuple(sorted(n for n in set(now) | set(before) if now.get(n) != before.get(n)))
-
-
-Matches = Callable[[str, str], bool]  # (path, glob): the matcher of the step's part provider (`Parts.matches`)
-
-
-def _touched(globs: Sequence[str], paths: Sequence[str], matches: Matches) -> bool:
-    return any(matches(p, g) for p in paths for g in globs)
-
-
-def decide(facts: Facts, previous: Entry | None, plan: Plan | None, matches: Matches) -> Decision:
-    """Run, keep or skip a step being entered. `plan`: the plan in force, None when there is none.
-    First match wins; the order is the contract (docs/designs/363-*, decision table)."""
-    if facts.policy == "again" and not facts.came_back:
-        return Decision("skip", "first-pass")
-    if facts.forced:
-        return Decision("run", "forced")
-    if plan is not None and plan.mode == "full":
-        return Decision("run", "plan-full")
-    if facts.policy == "always":
-        return Decision("run", "policy-always")
-    if previous is None or previous.kind != "ran":
-        return Decision("run", "first-entry")
-    if previous.result != "ok":
-        return Decision("run", "previous-not-ok")
-    if facts.policy == "once":
-        return Decision("keep", "policy-once", stands=previous.seq)
-    if facts.policy == "again":
-        return Decision("run", "loop-step")
-    if facts.fingerprint is None:
-        return Decision("run", "inputs-unavailable")
-    diff = changed(facts.inputs, previous.inputs)
-    named = plan is not None and facts.step in plan.rerun
-    if facts.policy == "if-changed":
-        if diff or named or facts.fingerprint != previous.fingerprint:
-            return Decision("run", "inputs-changed" if diff else "plan-names-step" if named else "definition-changed", changed=diff)
-        return Decision("keep", "inputs-same", stands=previous.seq)
-    # scoped
-    if not diff and not named and facts.fingerprint == previous.fingerprint:
-        return Decision("keep", "inputs-same", stands=previous.seq)
-    every = tuple(sorted(facts.parts))
-    if not every or previous.streak >= facts.full_after:
-        return Decision("run", "full-after" if every else "all-parts", changed=diff)
-    if plan is not None and facts.step in plan.parts:
-        chosen, why = tuple(p for p in plan.parts[facts.step] if p in facts.parts), "plan-parts"
-    elif facts.changed_paths is not None:
-        chosen = tuple(p for p in every if _touched(facts.parts[p], facts.changed_paths, matches))
-        why = "changed-parts"
-    else:
-        return Decision("run", "all-parts", changed=diff)
-    if not chosen:  # no part affected: by the plan's word, or because no watched path changed
-        return Decision("keep", "plan-no-part" if why == "plan-parts" else "no-changed-part", stands=previous.seq)
-    return Decision("run", why if chosen != every else "all-parts", parts=() if chosen == every else chosen, changed=diff)
-
-
-def parse_plan(text: str, steps: Mapping[str, tuple[str, Mapping[str, object]]], answer_seq: int) -> Plan:
-    """A triage's file as a plan. `steps`: step id -> (its policy, its parts). Any fault gives a full plan saying why:
-    the plan can only be as narrow as it is valid."""
-    def full(why: str) -> Plan:
-        return Plan(mode="full", reason=f"invalid: {why}", answer_seq=answer_seq)
-
-    try:
-        raw = json.loads(text)
-    except ValueError as e:
-        return full(f"not JSON ({e})")
-    if not isinstance(raw, dict) or raw.get("mode") not in ("full", "partial"):
-        return full("`mode` is `full` or `partial`")
-    reason = str(raw.get("reason") or "")[:500]
-    if raw["mode"] == "full":
-        return Plan(mode="full", reason=reason, answer_seq=answer_seq)
-    rerun, parts = raw.get("rerun", []), raw.get("parts", {})
-    if not isinstance(rerun, list) or not isinstance(parts, dict):
-        return full("`rerun` is a list and `parts` an object")
-    for step in rerun:
-        if step not in steps or steps[step][0] not in ("if-changed", "scoped"):
-            return full(f"`{step}` is not a step that may be named (if-changed or scoped)")
-    for step, chosen in parts.items():
-        if step not in steps or steps[step][0] != "scoped" or not isinstance(chosen, list):
-            return full(f"`{step}` has no parts to choose")
-        if any(p not in steps[step][1] for p in chosen):
-            return full(f"`{step}`: a part it does not offer")
-    return Plan(mode="partial", rerun=tuple(rerun), parts={s: tuple(p) for s, p in parts.items()}, reason=reason,
-                answer_seq=answer_seq)
-
-
-class Ledger(Protocol):
-    """Where decisions are kept (the run log's `ledger` table in production). The contract suite in
-    tests/test_rerun_contract.py runs against every implementation."""
-
-    def put(self, run: str, entry: Entry) -> None: ...  # same (run, seq) twice: the first stands
-    # once only; `baseline`: the reads rebased to the step's end (an area it also writes), with the fingerprint recomputed
-    def finish(self, run: str, seq: int, result: str, made: Mapping[str, str | None],
-               baseline: Mapping[str, str | None], fingerprint: str | None) -> None: ...
-    def latest(self, run: str, step: str) -> Entry | None: ...  # the latest `ran` entry of the step
-    def entries(self, run: str) -> list[Entry]: ...
-    def put_plan(self, run: str, plan: Plan, seq: int) -> None: ...
-    def plan_for(self, run: str, answer_seq: int) -> Plan | None: ...
-    def put_force(self, run: str, seq: int) -> None: ...
-    def forced(self, run: str, answer_seq: int) -> bool: ...
-
-
-class Probe(Protocol):
-    """How the world is read, each answer None when it cannot be (never an exception)."""
-
-    def file(self, ref: str) -> bytes | None: ...  # a kept file, a template's text, a source's output
-    def tree(self, globs: Sequence[str], matches: Matches) -> Mapping[str, str] | None: ...  # path -> blob id
-    def answer(self, step: str) -> tuple[int, str, str] | None: ...  # latest human row: seq, outcome, the person's words
-    def answer_seq(self) -> int: ...  # the seq of the run's latest human row (0: none): what a plan or a force binds to
-    def data(self, name: str) -> str | None: ...
-
-
-@dataclass
-class MemoryProbe:
-    """The Probe in memory: what the digest contract suite runs first, and the reference `digests.RunProbe` is held to."""
-    files: dict[str, bytes] = field(default_factory=dict)
-    trees: dict[str, str] | None = field(default_factory=dict)  # None: the tree cannot be read
-    answers: dict[str, tuple[int, str, str]] = field(default_factory=dict)
-    values: dict[str, str] = field(default_factory=dict)
-
-    def file(self, ref: str) -> bytes | None:
-        return self.files.get(ref)
-
-    def tree(self, globs: Sequence[str], matches: Matches) -> Mapping[str, str] | None:
-        if self.trees is None:
+    @staticmethod
+    def from_json(text: str) -> Decision | None:
+        if not text:
             return None
-        return {p: b for p, b in sorted(self.trees.items()) if any(matches(p, g) for g in globs)}
-
-    def answer(self, step: str) -> tuple[int, str, str] | None:
-        return self.answers.get(step)
-
-    def answer_seq(self) -> int:
-        return max((a[0] for a in self.answers.values()), default=0)
-
-    def data(self, name: str) -> str | None:
-        return self.values.get(name)
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(raw, dict) or raw.get("why") not in WHY:
+            return None
+        return Decision(bool(raw.get("keep")), raw["why"], tuple(raw.get("names") or ()), int(raw.get("stands") or 0))
 
 
-class MemoryLedger:
-    """The Ledger in memory: the reference every other implementation is held to."""
+def decide(policy: str, before: Before | None, now: Reads | None, forced: bool) -> Decision:
+    """Run or keep a step being entered. First match wins; the order is the contract (design #363, "Policy")."""
+    if policy not in POLICIES:
+        raise ValueError(f"no re-run policy `{policy}` (known: {', '.join(POLICIES)})")
+    if before is None or before.result not in STANDS:
+        return Decision(False, "no-result")
+    if forced:
+        return Decision(False, "forced")
+    if policy == "always":
+        return Decision(False, "always")
+    if now is None or before.reads is None or not now.readable or not before.reads.readable:
+        return Decision(False, "unreadable")
+    if names := changed(now, before.reads):
+        return Decision(False, "changed", names)
+    return Decision(True, "same", stands=before.stands)
 
-    def __init__(self) -> None:
-        self.rows: dict[str, dict[int, Entry]] = {}
-        self.plans: dict[str, dict[int, Plan]] = {}
-        self.forces: dict[str, set[int]] = {}
 
-    def put(self, run: str, entry: Entry) -> None:
-        self.rows.setdefault(run, {}).setdefault(entry.seq, entry)
+_WORDS = closed.covering("rerun._WORDS", WHY, {
+    "no-result": "Runs: no result of it stands in this run yet.",
+    "forced": "You asked for every step to run again.",
+    "always": "Runs every time.",
+    "unreadable": "Runs: what it reads could not be checked.",
+    "changed": "Runs: what it reads changed ({names}).",
+    "same": "Kept: what it reads is the same as at attempt {stands}; that result stands.",
+})
 
-    def finish(self, run: str, seq: int, result: str, made: Mapping[str, str | None],
-               baseline: Mapping[str, str | None], fingerprint: str | None) -> None:
-        old = self.rows.get(run, {}).get(seq)
-        if old is not None and old.kind == "ran" and not old.result:
-            self.rows[run][seq] = Entry(**{**old.__dict__, "result": result, "made": dict(made), "inputs": dict(baseline),
-                                           "fingerprint": fingerprint})
 
-    def latest(self, run: str, step: str) -> Entry | None:
-        ran = [e for e in self.rows.get(run, {}).values() if e.step == step and e.kind == "ran"]
-        return max(ran, key=lambda e: e.seq, default=None)
-
-    def entries(self, run: str) -> list[Entry]:
-        return sorted(self.rows.get(run, {}).values(), key=lambda e: e.seq)
-
-    def put_plan(self, run: str, plan: Plan, seq: int) -> None:  # keyed like the table: (kind plan, seq of the triage row)
-        self.plans.setdefault(run, {}).setdefault(seq, plan)
-
-    def plan_for(self, run: str, answer_seq: int) -> Plan | None:  # the latest plan written for that answer
-        found = [p for _, p in sorted(self.plans.get(run, {}).items()) if p.answer_seq == answer_seq]
-        return found[-1] if found else None
-
-    def put_force(self, run: str, seq: int) -> None:
-        self.forces.setdefault(run, set()).add(seq)
-
-    def forced(self, run: str, answer_seq: int) -> bool:
-        return answer_seq in self.forces.get(run, set())
+def say(decision: Decision) -> str:
+    return _WORDS[decision.why].format(names=", ".join(decision.names), stands=decision.stands)
 ```
 
+```python
+# plugins/factory/sfactory/runlog.py  (the steps table in SCHEMA; StepRow; _load; begin; end; the new passed)
+CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
+    result TEXT, model TEXT, auto INTEGER NOT NULL, who TEXT NOT NULL, person INTEGER NOT NULL,
+    cause TEXT NOT NULL DEFAULT '', basis TEXT NOT NULL DEFAULT '', reads TEXT NOT NULL DEFAULT '',
+    why TEXT NOT NULL DEFAULT '', PRIMARY KEY(run, seq));
+
+# StepRow gains, after `basis`:
+    reads: str = ""  # an if-changed step's reads (rerun.Reads JSON), recorded when it ends or is kept
+    why: str = ""  # why it ran or was kept (rerun.Decision JSON); on a human answer, `forced` when the person asked for every step
+
+
+def _load(con: sqlite3.Connection, row: tuple) -> Run:
+    got = dict(zip(RUN_FIELDS, row))
+    run = Run(**{**got, "data": json.loads(got["data"]), "person": bool(got["person"])})
+    run.steps = [StepRow(*r[:7], auto=bool(r[7]), who=r[8], person=bool(r[9]), cause=r[10], basis=r[11], reads=r[12],
+                         why=r[13])
+                 for r in con.execute(
+        "SELECT seq, step, attempt, begun, ended, result, model, auto, who, person, cause, basis, reads, why FROM steps "
+        "WHERE run=? ORDER BY seq",
+        (run.id,))]
+    return run
+
+
+def begin(run_id: str, step: str, model: str = "", why: str = "") -> StepRow:
+    run = _need(run_id)
+    if run.ended:
+        raise RunLogError(f"run `{run_id}` has ended ({run.result})")
+    if run.open_step:
+        raise RunLogError(f"step `{run.open_step.step}` is still open in run `{run_id}`")
+    row = StepRow(seq=len(run.steps) + 1, step=step, attempt=run.attempts(step) + 1, begun=now(), model=model, why=why)
+    con = connect()
+    try:
+        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model, auto, who, person, why) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (run_id, row.seq, row.step, row.attempt, row.begun, None, None, row.model, int(row.auto),
+                     row.who, int(row.person), why))
+        con.commit()
+    finally:
+        con.close()
+    return row
+
+
+def end(run_id: str, result: str, auto: bool = False, who: str = "", person: bool = False, cause: str = "",
+        basis: str = "", reads: str = "", why: str | None = None) -> StepRow:
+    """The open step ends. `why` None keeps the reason it began with."""
+    run = _need(run_id)
+    row = run.open_step
+    if row is None:
+        raise RunLogError(f"no step is open in run `{run_id}`")
+    row.ended, row.result, row.auto, row.who, row.person = now(), result, auto, who, person
+    row.cause, row.basis, row.reads = cause, basis, reads
+    row.why = row.why if why is None else why
+    con = connect()
+    try:
+        con.execute("UPDATE steps SET ended=?, result=?, auto=?, who=?, person=?, cause=?, basis=?, reads=?, why=? "
+                    "WHERE run=? AND seq=?",
+                    (row.ended, result, int(auto), who, int(person), cause, basis, reads, row.why, run_id, row.seq))
+        con.commit()
+    finally:
+        con.close()
+    return row
+
+
+def passed(run_id: str, step: str, result: str, why: str = "", reads: str = "") -> StepRow:
+    """A step the run passes over without running it (`skipped`: its `when` is not set; `kept`: its result stands):
+    its row begun and ended in one write, so a retried `flow_next` never finds it open."""
+    run = _need(run_id)
+    if run.ended:
+        raise RunLogError(f"run `{run_id}` has ended ({run.result})")
+    if run.open_step:
+        raise RunLogError(f"step `{run.open_step.step}` is still open in run `{run_id}`")
+    at = now()
+    row = StepRow(seq=len(run.steps) + 1, step=step, attempt=run.attempts(step) + 1, begun=at, ended=at, result=result,
+                  reads=reads, why=why)
+    con = connect()
+    try:
+        con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model, auto, who, person, reads, why) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (run_id, row.seq, step, row.attempt, at, at, result, "", 0, "", 0, reads, why))
+        con.commit()
+    finally:
+        con.close()
+    return row
+```
 
 ```python
-# plugins/factory/sfactory/flow.py  (in _advance, replacing the lines from `entry = by[target]` to the human-step check)
+# plugins/factory/sfactory/outputs.py  (beside snapshot and changes)
+def object_id(root: Path, tree: str, path: str) -> str | None:
+    """The git object id of `path` in the snapshot `tree` (a blob for a file, a tree for a folder, `tree` itself for
+    "."): a digest of its content. None when it is not there or git cannot tell."""
+    if not tree or not path:
+        return None
+    spec = tree if path.strip("/") in ("", ".") else f"{tree}:{path.strip('/')}"
+    done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", spec], cwd=root, capture_output=True, text=True)
+    return (done.stdout.strip() or None) if done.returncode == 0 else None
+```
+
+```python
+# plugins/factory/sfactory/sdlc.py  (changed lines)
+KIND_SETTINGS: dict[str, frozenset[str]] = {
+    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs", "rerun"}),
+    "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries", "rerun"}),
+    "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds"}),
+}
+INPUT_KINDS = ("from", "template", "source", "path", "data", "decision", "words")  # besides plain text
+PATH_VARIABLE = "{design}"  # the one variable a path input may name: the folder of the run's task's design
+
+
+def rerun_problems(step: dict[str, Any], value: Any) -> list[str]:
+    """`rerun`: always (the default) or if-changed, and an if-changed step that can be compared."""
+    if value not in rerun.POLICIES:
+        return [f"rerun: one of {', '.join(rerun.POLICIES)}"]
+    if value == "always":
+        return []
+    inputs = step.get("inputs") or {}
+    found = []
+    if not inputs:
+        found.append("rerun: an if-changed step declares what it reads (`inputs`); with none it would never run again")
+    if any(isinstance(i, dict) and "source" in i for i in inputs.values()):
+        found.append("rerun: an if-changed step cannot read a `source` (made when the step starts); read its path")
+    if step.get("requires"):
+        found.append("rerun: a step that `requires` a decision checks it every time; it cannot be if-changed")
+    return found
+```
+
+In `inputs` validation, `words` takes the `decision` branch's shape (`{"words": an earlier human step's id}`, checked
+earlier and human by `input_problems` as `decision` is), and a `path` is refused when it holds a `{` other than as
+`PATH_VARIABLE`. `rerun_problems` is called beside the other per-setting checks of `_setting_problems`, with the step.
+
+```python
+# plugins/factory/sfactory/flow.py  (in _entry, beside `entry["inputs"]`)
+    entry["rerun"] = value.get("rerun", rerun.DEFAULT) if block.kind != "human" else rerun.DEFAULT
+
+# (module level, beside the per-form tables)
+GOES_ON = ("ok", "skipped", "kept")  # a step's results after which the run goes on to the following step
+
+
+def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
+    entries = plan(project, run.process)
+    by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
+    while True:
+        if run.ended:
+            return {"state": "done", "result": run.result, "run": run.id}
+        if (open_step := run.open_step) is not None:
+            return _view(by[open_step.step], open_step.attempt, True)
+        target = order[0] if not run.steps else _after(run, by, order, project.catalog.sleep_retries)
+        if isinstance(target, tuple):
+            run = runlog.finish(run.id, target[1])
+            miss(run, by)
+            continue
         entry = by[target]
         if entry.get("when") and not run.data.get(entry["when"]):  # not asked for in this run: passed over
-            _record(run, entry, "skipped", rerun.Decision("skip", "when-not-set"))
+            runlog.passed(run.id, target, "skipped")
             run = _reload(run.id)
             continue
-        verdict = entering(project, run, entry, order) if entry["kind"] != "human" else None
-        if verdict is not None and verdict.action != "run":  # kept, or skipped on a first pass
-            _record(run, entry, "kept" if verdict.action == "keep" else "skipped", verdict)
+        if entry["kind"] == "human":
+            if passes(entry):
+                runlog.begin(run.id, target)
+                runlog.end(run.id, "approved", auto=True, basis=version(run) if entry.get("binds") == "head" else "")
+                run = _reload(run.id)
+                continue
+            return _view(entry, run.attempts(target) + 1, False)
+        verdict, now = entering(project, run, entry)
+        if verdict.keep:  # its result stands: a row says so, and the run goes on
+            runlog.passed(run.id, target, "kept", why=verdict.to_json(), reads=now.to_json() if now else "")
             run = _reload(run.id)
             continue
-        if entry["kind"] == "human" and passes(entry):
-            ...  # unchanged
-        return _view(entry, run.attempts(target) + 1, False)
+        return _view({**entry, "why": verdict.to_json()}, run.attempts(target) + 1, False)
 
 
-def entering(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], order: list[str]) -> rerun.Decision:
-    """What entering a step means, from its policy, the ledger and the plan in force: run (and which parts), keep or skip.
-    A function of the run log and the run's working tree. `advance` asks it (after the catch-up merge of a sent-back
-    step), and the prompt's context is built from that answer in the same `flow_next`; the step's start asks again,
-    gets the same answer (nothing wrote the tree or the log in between) and records it. The one place that calls
-    `rerun.decide`."""
-    policy = (entry.get("rerun") or {}).get("policy", rerun.DEFAULT_POLICY)
-    if policy == "always":
-        return rerun.Decision("run", "policy-always")
-    ledger, probe = runlog.ledger(), digests.RunProbe(project, run)
-    answer = probe.answer_seq()  # the latest human row of the run: what a plan or a force is bound to
-    previous = ledger.latest(run.id, entry["id"])
-    provider = contexts.PARTS.get((entry.get("rerun") or {}).get("parts", ""))
-    facts = digests.facts(project, run, entry, probe, previous, values=digest_sources(project, run, entry),
-                          code=_code(project, entry), provider=provider,
-                          came_back=_came_back(run, order, entry["id"]), forced=ledger.forced(run.id, answer))
-    verdict = rerun.decide(facts, previous, ledger.plan_for(run.id, answer),
-                           provider.matches if provider else _no_parts)
-    if verdict.action == "keep" and unmet(project, run, entry):  # a withdrawn decision is never hidden by a kept step
-        return rerun.Decision("run", "requires-unmet")
-    return verdict
+def entering(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> tuple[rerun.Decision, rerun.Reads | None]:
+    """Run or keep the step the run is about to enter, and its reads now (None unless it is if-changed). The one caller
+    of `rerun.decide`, reached only from `_advance` (the engine's flow_next activity), so the answer is in the history."""
+    ended = [r for r in run.steps if r.ended]
+    mine = [r for r in ended if r.step == entry["id"]]
+    before = None
+    if mine:
+        last = mine[-1]
+        was = rerun.Decision.from_json(last.why)
+        before = rerun.Before(last.result or "", last.attempt, rerun.Reads.from_json(last.reads),
+                              was.stands if last.result == "kept" and was else last.attempt)
+    forced = bool(mine) and any(r.seq > mine[-1].seq and (d := rerun.Decision.from_json(r.why)) is not None
+                                and d.why == "forced" for r in ended)
+    now = reads(project, run, entry) if entry["rerun"] == "if-changed" else None
+    try:
+        return rerun.decide(entry["rerun"], before, now, forced), now
+    except ValueError as e:  # a pinned flow `sdlc check` would refuse: a permanent failure, named
+        raise FlowError(f"step `{entry['id']}`: {e}") from e
 
 
-def _record(run: runlog.Run, entry: dict[str, Any], result: str, verdict: rerun.Decision) -> None:
-    """A step passed over: its ended row (`kept` or `skipped`) and the ledger row that says why and which attempt stands,
-    in one transaction (`runlog.pass_over`), so a retried `advance` never finds a kept step open."""
-    runlog.pass_over(run.id, entry["id"], result, why=verdict.why, stands=verdict.stands)
+def reads(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> rerun.Reads:
+    """What the step reads now, as digests: its definition (the planned entry, as pinned at the run's start) and each
+    input by its form (`_DIGEST`); None for what cannot be read. One snapshot of the working tree serves every path."""
+    items = entry.get("inputs", {})
+    tree = ""
+    if any(sdlc.input_kind(i) == "path" for i in items.values()):
+        try:
+            tree = outputs.snapshot(Path(run.root))
+        except OSError:
+            tree = ""
+    plain = {k: v for k, v in entry.items() if k != "why"}
+    definition = rerun.digest(json.dumps(plain, sort_keys=True, default=str))
+    return rerun.Reads(definition, {name: _DIGEST[sdlc.input_kind(item)](project, run, item, tree)
+                                    for name, item in items.items()})
 
 
-def _came_back(run: runlog.Run, order: list[str], step: str) -> bool:
-    """Some step after `step` in the flow has ended in this run: the run came back round a loop."""
-    later = set(order[order.index(step) + 1:])
-    return any(s.ended and s.step in later for s in run.steps)
+def _file_digest(path: Path | None) -> str | None:
+    try:
+        return rerun.digest(path.read_bytes()) if path is not None else None
+    except OSError:
+        return None
+
+
+def _answer_row(run: runlog.Run, step: str) -> runlog.StepRow | None:
+    """The latest answer at a human step of the run."""
+    return next((r for r in reversed(run.steps) if r.step == step and r.ended), None)
+
+
+def _note(run: runlog.Run, seq: int) -> str:
+    return next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == seq), "")
+
+
+def _words_digest(project: sdlc.Project, run: runlog.Run, item: Any, tree: str) -> str | None:
+    row = _answer_row(run, item["words"])
+    return rerun.digest(str(row.seq), _note(run, row.seq)) if row else rerun.digest("none")
+
+
+def _decision_digest(project: sdlc.Project, run: runlog.Run, item: Any, tree: str) -> str | None:
+    row = decision(run, item["decision"], project.catalog.human_outcomes)
+    return rerun.digest(str(row.seq), row.result or "") if row else rerun.digest("none")
+
+
+def _template_digest(project: sdlc.Project, run: runlog.Run, item: Any, tree: str) -> str | None:
+    found = templates.resolve(project.dir, item["template"])
+    return rerun.digest(found.text) if found is not None else None
+
+
+# What each input form is digested from, for an if-changed step; keyed by `sdlc.INPUT_FORMS` (`closed.covering`).
+_DIGEST = closed.covering("flow._DIGEST", sdlc.INPUT_FORMS, {
+    "text": lambda project, run, item, tree: rerun.digest(item),
+    "data": lambda project, run, item, tree: rerun.digest(str(run.data.get(item["data"]) or item.get("default", ""))),
+    "from": lambda project, run, item, tree: _file_digest(_latest_kept(run, item["from"], item["file"])),
+    "template": _template_digest,
+    "source": lambda project, run, item, tree: None,  # made when the step starts; refused on if-changed by sdlc
+    "decision": _decision_digest,
+    "words": _words_digest,
+    "path": lambda project, run, item, tree: outputs.object_id(Path(run.root), tree, _path(project, run, item)),
+})
+
+
+def design_folder(project: sdlc.Project, run: runlog.Run) -> str:
+    """The folder of the design of the task the run works on (tasks.toml `designs`, found by `board.find_design`);
+    "" when the run has no task or its design is not written yet."""
+    key = run.on("task")
+    if not key:
+        return ""
+    settings = task_settings.load(project.cfg)
+    pattern = settings.designs if settings else task_settings.DEFAULT_DESIGNS
+    found = board.find_design(Path(run.root), pattern, Task(key=key, title=""))
+    return Path(found).parent.as_posix() if found else ""
+
+
+def _path(project: sdlc.Project, run: runlog.Run, item: Any) -> str:
+    """A path input's repo path, its `{design}` filled in; "" when the variable has no value in this run."""
+    raw = item["path"]
+    if sdlc.PATH_VARIABLE not in raw:
+        return raw
+    folder = design_folder(project, run)
+    return raw.replace(sdlc.PATH_VARIABLE, folder) if folder else ""
 ```
 
-`digest_sources(project, run, entry)` is a new function of `flow.py` beside `input_values`: for each tracked input, what
-its digest is taken from, resolved through the same per-form tables (`_VALUE` for a kept file, a path, text, data and an
-area's globs; the template's own text and the source's output for those two forms, read where `_PREPARE` reads them).
-`_code(project, entry)` is the step's skill text, its guidance file, `instructions` and `model`, joined; `_no_parts` is
-a matcher that matches nothing, for a step with no part provider. `contexts` gets the flow's step names and order the
-same way, as arguments: neither `digests` nor `contexts` imports `flow`.
-
-The start of a step that runs, under either executor, goes through one helper, `_ledger_open(project, run, entry, row)`:
-`_begin` (agent steps) and `_execute` (script steps) both call it with the run-log row they open. It calls
-`entering` again and writes the step's `ran` ledger entry with the fingerprint, each input's digest, the parts it was
-asked to run and the new `streak` (the previous streak plus one when the decision is partial, else zero). Its pair
-`_ledger_close(project, run, entry, row, result)`, called where both executors end a step, fills `made`, the result and
-the rebased reads of written areas (`ledger.finish`). A `ran` entry that never finished is not a previous run (`decide`
-rule 4). `requires-unmet` is one more code in `rerun.WHY`.
-
-`reentry` is split, not deleted: its reason text moves to `contexts` (the `reason` item), and `flow.sent_back(run,
-entry) -> bool` (the step ran before and something after it ended since) stays in `flow.py` for the catch-up merge of
-#362, which moves from `_begin` into `advance` so that it comes before the decision and the prompt (section
-"Determinism"); script steps do not catch up today, and this task does not change that.
+The other per-form tables gain their `words` row and the `path` row uses `_path`:
 
 ```python
-# plugins/factory/sfactory/runlog.py  (new, after the outputs functions)
-LEDGER_COLUMNS = ("seq", "step", "attempt", "kind", "fingerprint", "inputs", "made", "parts", "streak", "result", "why",
-                  "stands", "plan")  # the one column list: the DDL below and every statement of SqlLedger
-_LEDGER_TYPES = {"seq": "INTEGER", "attempt": "INTEGER", "streak": "INTEGER", "stands": "INTEGER"}  # the rest TEXT
-LEDGER_DDL = ("CREATE TABLE IF NOT EXISTS ledger(run TEXT NOT NULL, "
-              + ", ".join(f"{c} {_LEDGER_TYPES.get(c, 'TEXT')} NOT NULL DEFAULT {0 if c in _LEDGER_TYPES else repr('')}"
-                          for c in LEDGER_COLUMNS)
-              + ", PRIMARY KEY(run, kind, seq))")  # added to the schema string `connect` runs
-
-
-class SqlLedger:
-    """`rerun.Ledger` on the run log's database: the only SQL for the ledger table."""
-
-    def put(self, run: str, entry: rerun.Entry) -> None:
-        con = connect()
-        try:
-            con.execute("INSERT OR IGNORE INTO ledger(run, seq, step, attempt, kind, fingerprint, inputs, made, parts, "
-                        "streak, result, why, stands, plan) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (run, entry.seq, entry.step, entry.attempt, entry.kind, entry.fingerprint or "",
-                         json.dumps(dict(entry.inputs)), json.dumps(dict(entry.made)), json.dumps(list(entry.parts)),
-                         entry.streak, entry.result, entry.why, entry.stands, ""))
-            con.commit()
-        finally:
-            con.close()
-
-    def finish(self, run: str, seq: int, result: str, made: Mapping[str, str | None],
-               baseline: Mapping[str, str | None], fingerprint: str | None) -> None:
-        con = connect()
-        try:
-            con.execute("UPDATE ledger SET result=?, made=?, inputs=?, fingerprint=? "
-                        "WHERE run=? AND seq=? AND kind='ran' AND result=''",
-                        (result, json.dumps(dict(made)), json.dumps(dict(baseline)), fingerprint or "", run, seq))
-            con.commit()
-        finally:
-            con.close()
-
-    def latest(self, run: str, step: str) -> rerun.Entry | None:
-        rows = [e for e in self.entries(run) if e.step == step and e.kind == "ran"]
-        return rows[-1] if rows else None
-
-    def entries(self, run: str) -> list[rerun.Entry]:
-        con = connect()
-        try:
-            found = con.execute(f"SELECT {', '.join(LEDGER_COLUMNS[:-1])} FROM ledger WHERE run=? AND kind NOT IN "
-                                "('plan','force') ORDER BY seq", (run,)).fetchall()
-        finally:
-            con.close()
-        return [rerun.Entry(seq=r[0], step=r[1], attempt=r[2], kind=r[3], fingerprint=r[4] or None,
-                            inputs=json.loads(r[5]), made=json.loads(r[6]), parts=tuple(json.loads(r[7])), streak=r[8],
-                            result=r[9], why=r[10], stands=r[11]) for r in found]
-
-    def put_plan(self, run: str, plan: rerun.Plan, seq: int) -> None:
-        body = json.dumps({"mode": plan.mode, "rerun": list(plan.rerun), "parts": {k: list(v) for k, v in plan.parts.items()},
-                           "reason": plan.reason, "answer_seq": plan.answer_seq})
-        con = connect()
-        try:
-            con.execute("INSERT OR IGNORE INTO ledger(run, seq, step, attempt, kind, plan) VALUES(?,?,?,?,?,?)",
-                        (run, seq, "", 0, "plan", body))
-            con.commit()
-        finally:
-            con.close()
-
-    def plan_for(self, run: str, answer_seq: int) -> rerun.Plan | None:
-        con = connect()
-        try:
-            rows = con.execute("SELECT plan FROM ledger WHERE run=? AND kind='plan' ORDER BY seq", (run,)).fetchall()
-        finally:
-            con.close()
-        plans = [json.loads(r[0]) for r in rows]
-        found = [p for p in plans if p["answer_seq"] == answer_seq]
-        if not found:
-            return None
-        p = found[-1]
-        return rerun.Plan(mode=p["mode"], rerun=tuple(p["rerun"]), parts={k: tuple(v) for k, v in p["parts"].items()},
-                          reason=p["reason"], answer_seq=p["answer_seq"])
-
-    def put_force(self, run: str, seq: int) -> None:
-        con = connect()
-        try:
-            con.execute("INSERT OR IGNORE INTO ledger(run, seq, step, attempt, kind) VALUES(?,?,?,?,?)", (run, seq, "", 0, "force"))
-            con.commit()
-        finally:
-            con.close()
-
-    def forced(self, run: str, answer_seq: int) -> bool:
-        con = connect()
-        try:
-            return con.execute("SELECT 1 FROM ledger WHERE run=? AND kind='force' AND seq=?", (run, answer_seq)).fetchone() is not None
-        finally:
-            con.close()
-
-
-def ledger() -> SqlLedger:
-    return SqlLedger()
-```
-
-(The `ledger` table's `seq` for a `plan` or `force` row is the seq of the step row that wrote it: the triage step's row
-for a plan, the human step's answer row for a force. A `ran`/`kept`/`skipped` row's is its own step row's. The triage
-step's row therefore carries two ledger rows, its `ran` and its `plan`, so the key is `(run, kind, seq)`: each kind has
-at most one row per run-log row, which keeps every write idempotent (`INSERT OR IGNORE`) without one kind silently
-swallowing another. `MemoryLedger` keys its plans the same way, and the contract suite has a case where a `ran` row and a
-plan share a step row.)
-
-```python
-# plugins/factory/sfactory/contexts.py
-"""Context items: what a step that runs again is told besides its inputs, each a function of the run (docs/designs/363-*).
-Part providers: the parts a `scoped` step can run. `flow` hands every item what it needs (`Given`); nothing here imports
-`flow`.
-
-    CONTEXT: {name: Item}   keyed by `sdlc.CONTEXT_ITEMS` (`closed.covering`)
-    PARTS: {name: Parts}    keyed by `sdlc.PART_PROVIDERS` (`closed.covering`)
-    WHY_WORDS: {code: str}  the sentence for each `rerun.WHY` code (`closed.covering`), for every page and the `kept` item
-    build(given, wanted) -> list[str]    the lines for the prompt, files written beside the step's inputs
-"""
-
-from __future__ import annotations
-
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
-
-from . import closed, config, lenses, outputs, rerun, runlog, sdlc
-
-MAX_ITEM_BYTES = 40_000  # an item's file is cut here, with a line saying so
-
-
-@dataclass(frozen=True)
-class Given:
-    """What `flow` hands every item: the step being started and the flow's own facts, resolved by `flow`."""
-    project: sdlc.Project
-    run: runlog.Run
-    entry: dict[str, Any]
-    attempt: int
-    folder: Path  # the step's inputs folder: where an item's file is written
-    names: Mapping[str, str]  # step id -> its name, from `flow.plan`
-    order: tuple[str, ...]  # the flow's step ids in order
-    entries: Mapping[str, dict[str, Any]]  # step id -> its planned entry (policy, reads, parts), for the menu
-    globs: tuple[str, ...]  # the globs of the step's area and path reads, resolved by `flow`
-
-
-@dataclass(frozen=True)
-class Item:
-    does: str
-    make: Callable[[Given], str]  # the text, "" when there is nothing to say
-
-
-@dataclass(frozen=True)
-class Parts:
-    does: str
-    watches: Callable[[sdlc.Project, runlog.Run], dict[str, list[str]]]  # part -> the globs it watches
-    matches: rerun.Matches  # the glob dialect those globs are written in
-
-
-def _cut(text: str) -> str:
-    if len(text.encode()) <= MAX_ITEM_BYTES:
-        return text
-    return text.encode()[:MAX_ITEM_BYTES].decode(errors="ignore") + "\n[cut: the rest is in the run's output folders]\n"
-
-
-def _since(run: runlog.Run, step: str) -> int:
-    """The seq of the step's last ended attempt: what 'since it last ran' means."""
-    return max((s.seq for s in run.steps if s.step == step and s.ended), default=0)
-
-
-def _words(g: Given) -> str:
-    since = _since(g.run, g.entry["id"])
-    notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(g.run.id)}
-    said = [f"- {notes[s.seq]}" for s in g.run.steps
-            if s.seq > since and s.ended and s.result == "changes" and notes.get(s.seq)]
-    return "\n".join(said)
-
-
-def _previous(g: Given) -> str:
-    last = next((o for o in reversed(runlog.outputs(g.run.id)) if o["step"] == g.entry["id"]), None)
-    if last is None:
-        return ""
-    kept = ", ".join(k["name"] for k in last["kept"]) or "none"
-    return (f"Your last attempt ({last['attempt']}): output folder "
-            f"{outputs.folder(g.run.id, g.entry['id'], last['attempt'])}; kept files: {kept}; "
-            f"it said: {last['summary'] or 'nothing'}")
-
-
-def _delta(g: Given) -> str:
-    last = next((o for o in reversed(runlog.outputs(g.run.id)) if o["step"] == g.entry["id"] and o["after"]), None)
-    if last is None or not g.globs:
-        return ""
-    patch = outputs.delta_patch(Path(g.run.root), last["after"], outputs.snapshot(Path(g.run.root)), g.globs)
-    if not patch.strip():
-        return "Nothing in what you read has changed since your last attempt."
-    target = g.folder / "delta.patch"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(_cut(patch))
-    return f"What changed in what you read since your last attempt: {target}"
-
-
-CONTEXT_MAKERS: dict[str, Item] = {
-    "reason": Item("why the step runs again (a failure, a rejection)", _reason),
-    "words": Item("the person's words since the step last ran", _words),
-    "previous": Item("the step's own last attempt", _previous),
-    "delta": Item("what changed in what the step reads since it last ran", _delta),
-    "kept": Item("which steps were kept this pass, and why", _kept),
-    "scope": Item("the parts to run, and the verdicts of the parts not run", _scope),
-    "menu": Item("the later steps of the loop, for the step that plans the re-run", _menu),
-}
-CONTEXT = closed.covering("contexts.CONTEXT", sdlc.CONTEXT_ITEMS, CONTEXT_MAKERS)
-
-
-def _lenses(project: sdlc.Project, run: runlog.Run) -> dict[str, list[str]]:
-    # every lens, by the globs it reviews; a lens with no path globs (it reviews every change, or applies by words)
-    # watches everything: unknown means all, as in `lenses`
-    return {lens.name: list(lens.when) or ["**"] for lens in lenses.effective(project.cfg)}
-
-
-PARTS = closed.covering("contexts.PARTS", sdlc.PART_PROVIDERS, {
-    "lenses": Parts("the reviewer lenses that apply, each by the paths it reviews", _lenses, config.glob_match),
+# plugins/factory/sfactory/flow.py  (the changed rows)
+_VALUE = closed.covering("flow._VALUE", sdlc.INPUT_FORMS, {
+    "text": lambda project, run, folder, item: item,
+    "from": _from_file,
+    "template": lambda project, run, folder, item: str(folder / f"{item['template']}.md"),
+    "source": lambda project, run, folder, item: str(folder / f"{item['source']}.md"),
+    "decision": _given_decision,
+    "words": lambda project, run, folder, item: _note(run, r.seq) if (r := _answer_row(run, item["words"])) else "",
+    "data": lambda project, run, folder, item: str(run.data.get(item["data"]) or item.get("default", "")),
+    "path": lambda project, run, folder, item: str(Path(run.root) / p) if (p := _path(project, run, item)) else "",
+})
+_PREPARE = closed.covering("flow._PREPARE", sdlc.INPUT_FORMS, {
+    "text": _nothing, "data": _nothing, "decision": _nothing, "path": _nothing, "words": _nothing,
+    "from": _kept_file, "template": _write_template, "source": _make_source,
+})
+_ABOUT = closed.covering("flow._ABOUT", sdlc.INPUT_FORMS, {
+    "text": lambda item: "",
+    "template": lambda item: f" (the template {item['template']})",
+    "source": lambda item: f" ({sources.SOURCES[item['source']].does})" if item["source"] in sources.SOURCES else "",
+    "from": lambda item: f" ({item['file']} from step {item['from']})",
+    "data": lambda item: f" (the run's {item['data']})",
+    "decision": lambda item: " (the person's decision there)",
+    "words": lambda item: f" (the person's words at {item['words']})",
+    "path": lambda item: " (a path in the repo)",
 })
 ```
 
-(`_reason` is the reason text of `flow.reentry` moved here, without its words branch (the `words` item says that), and
-using `g.names` for step names; `_kept`, `_scope` and `_menu` read the ledger (`runlog.ledger()`), the plan in force and
-`g.entries`/`g.order`. They are each a dozen lines the build writes in this file, next to `_words`; the contract suite
-fixes their output: empty or bounded, never raising. `lenses.effective`'s exact signature and the lens's glob field are
-read from `lenses.py` when building; the provider's shape above is the contract.)
+The re-entry files replace `reentry` (its body moves to `feedback`, unchanged but for the forced line):
 
-```json
-// plugins/factory/sdlc/flows/feature-delivery.json  (the changed steps; the rest of the file stays)
-{"id": "triage", "block": "factory:triage", "description": "Decide what the changes need again",
- "inputs": {"words": {"words": "approve"}, "design": {"area": "design"}},
- "rerun": {"policy": "again"}, "context": ["words", "delta", "menu", "previous"], "makes": ["rerun-plan.json"]},
-{"id": "design", "block": "factory:design-task", "description": "Design", "model": "sonnet", "budget_minutes": 45,
- "inputs": {"words": {"words": "approve"}}, "writes": ["design"],
- "rerun": {"policy": "always"}, "context": ["reason", "words", "previous", "delta"]},
-{"id": "review", "block": "factory:review-design", "description": "Design review", "model": "opus", "budget_minutes": 60,
- "inputs": {"design": {"area": "design"}}, "writes": ["design"], "makes": ["review-findings.md"],
- "rerun": {"policy": "scoped", "parts": "lenses", "full_after": 2}, "context": ["scope", "delta", "kept", "previous"]},
-{"id": "report", "block": "factory:report", "description": "Write the report", "model": "sonnet", "budget_minutes": 15,
- "inputs": {"design": {"area": "design"}, "findings": {"from": "review", "file": "review-findings.md"}},
- "rerun": {"policy": "if-changed"}, "context": ["delta", "kept"]},
-{"id": "approve", "block": "factory:approve", "exits": {"changes": "triage", "rejected": "end"}}
+```python
+# plugins/factory/sfactory/flow.py
+REENTRY_FILES = ("feedback.md", "previous.md", "changes.md")
+
+
+def sent_back(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> bool:
+    """The step runs again because something sent it back (the catch-up merge of #362 is for such a step)."""
+    return bool(feedback(project, run, entry))
+
+
+def reentry_files(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], attempt: int) -> list[Path]:
+    """The three files a step that ran before in this run is given, in its inputs folder; [] the first time. Written
+    once per attempt: the prompt built in flow_next and a session's begin name the same content."""
+    last = next((o for o in reversed(runlog.outputs(run.id)) if o["step"] == entry["id"] and o["attempt"] < attempt),
+                None)
+    if last is None:
+        return []
+    folder = inputs_folder(run.id, entry["id"], attempt)
+    folder.mkdir(parents=True, exist_ok=True)
+    root = Path(run.root)
+    try:
+        now = outputs.snapshot(root)
+    except OSError:
+        now = ""
+    kept = ", ".join(k["name"] for k in last["kept"]) or "none"
+    texts = {
+        "feedback.md": feedback(project, run, entry) or "Nothing sent this step back; the run came round to it again.",
+        "previous.md": (f"Your last attempt ({last['attempt']}): output folder "
+                        f"{outputs.folder(run.id, entry['id'], last['attempt'])}; kept files: {kept}.\n"
+                        f"It said: {last['summary'] or 'nothing'}\n"),
+        "changes.md": _changes_text(project, root, last["after"], now),
+    }
+    for name, text in texts.items():
+        target = folder / name
+        if not target.exists():
+            target.write_text(text)
+    return [folder / name for name in REENTRY_FILES]
+
+
+def _changes_text(project: sdlc.Project, root: Path, before: str, now: str) -> str:
+    if not before or not now:
+        return "What changed since your last attempt could not be told; read the work as it is.\n"
+    files = outputs.changes(root, before, now, outputs.sort_rules(project.cfg))
+    if not files:
+        return "Nothing in the work changed since your last attempt.\n"
+    lines = [f"Since your last attempt the work changed in {len(files)} file(s). The patch: git diff {before} {now} -- <path>"]
+    lines += [f"- {f['path']}: {f['change']}" + (f" (+{f['added']} -{f['removed']})" if f["added"] is not None else "")
+              for f in files]
+    return "\n".join(lines) + "\n"
 ```
 
-(Only the settings this task adds or changes are shown on each step; its `before`, `after`, `exits` and other settings stay as they are in the file. JSON has no comments, so the snippet above is the keys to merge, not a file to paste.)
+`feedback(project, run, entry)` is today's `reentry` body, renamed, with one more reason line when the latest answer
+after the step's last row has `why` `forced`: "- The person asked for every step to run again in full." `context()`
+replaces its `reentry` call with:
 
-```markdown
-<!-- plugins/factory/skills/triage/SKILL.md -->
----
-name: triage
-description: Reads a person's change request, what changed and the menu of later steps, and writes the plan of what must run again. Use when a flow's triage step runs after a person asked for changes.
-metadata:
-  department: engineering
-  needs: file-edit
----
+```python
+# plugins/factory/sfactory/flow.py  (in context, replacing `if again := reentry(...)`)
+    if files := reentry_files(project, run, entry, attempt):
+        lines.append("This step runs again. Read first: " + ", ".join(str(f) for f in files)
+                     + " (why it runs again, your last attempt, what changed since).")
+```
 
-# Triage
+and `_begin`'s catch-up condition becomes `run.executor == "engine" and sent_back(project, run, entry)`.
 
-You decide what a loop must do again after a person asked for changes. You change nothing but your plan.
+Where a step starts and ends:
 
-## Contract
+```python
+# plugins/factory/sfactory/flow.py  (_begin: the row; _end and _execute: the reads)
+    row = runlog.begin(run_id, step, used, why=entry.get("why", ""))
+    ...
+    runlog.end(run_id, result, reads=_reads_at_end(project, run, entry))
 
-- Read your context: the person's words, what changed (`delta`), the menu of the later steps (policy, what each reads,
-  its parts) and your last plan, if any.
-- Write `rerun-plan.json` in `$FACTORY_OUT`: `{"mode": "full"}`, or `{"mode": "partial", "rerun": [step ids],
-  "parts": {step id: [part names]}, "reason": "one sentence"}`.
-- `rerun` may name only steps the menu marks `if-changed` or `scoped`, to run them although their reads look the same.
-  `parts` may narrow only a `scoped` step, to the parts the request and the delta touch.
-- **When unsure, write `{"mode": "full"}`.** Unsure means: the words are vague, the request reaches beyond the delta,
-  it names something you cannot place in a part, or you would be guessing. A plan you cannot defend in `reason` is full.
-- Never name a step the menu does not list. Never write anything but the plan.
+
+def _reads_at_end(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+    """An if-changed step's reads as it leaves them: what the next entry compares against (its own edits included)."""
+    return reads(project, _reload(run.id), entry).to_json() if entry.get("rerun") == "if-changed" else ""
+```
+
+`_execute` begins its row with `runlog.begin(run_id, step, why=entry.get("why", ""))` and ends it with
+`runlog.end(run_id, ..., cause=..., reads=_reads_at_end(project, run, entry))`. In `_after`, the engine-resume branch
+reads `last.result in GOES_ON` and `if result == "skipped":` becomes `if result in ("skipped", "kept"):`.
+
+```python
+# plugins/factory/sfactory/flow.py  (answer: the force flag)
+def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
+           person: bool = False, note: str = "", again: bool = False, full: bool = False) -> dict[str, Any]:
+    """A human step's answer: one of the catalog's outcomes, which picks the step's exit; recorded with who gave it
+    and whether a person did. `note`: the person's words, kept with the step for the one that runs again. `full`: with
+    `changes`, every step the run enters again runs, kept or not. `again`: the engine is trying the same answer a second
+    time, so one already recorded stands."""
+    if outcome not in project.catalog.human_outcomes:
+        raise FlowError(f"an answer is one of {', '.join(project.catalog.human_outcomes)}")
+    if full and outcome != "changes":
+        raise FlowError("run every step again goes with asking for changes")
+    run = _reload(run_id)
+    if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
+        _keep_words(run_id, last, step, note)
+        return {"step": step, "ok": True, "result": outcome}
+    entry = _expect(project, run, step, ("human",))
+    if run.open_step is None:
+        runlog.begin(run_id, step)
+    basis = version(run) if entry.get("binds") == "head" else ""
+    row = runlog.end(run_id, outcome, who=who, person=person, basis=basis,
+                     why=rerun.Decision(False, "forced").to_json() if full else "")
+    _keep_words(run_id, row, step, note)
+    return {"step": step, "ok": True, "result": outcome}
+```
+
+`flow.py` imports `rerun`, `board`, `tasks.settings as task_settings` and `tasks.model.Task`; none of them imports `flow`.
+
+```python
+# engine/engine/workflows/flow.py  (in _drive: the one change)
+        if inp.trigger == "answer" and inp.answer_step:
+            await self._state("flow_answer", step_in.model_copy(update={
+                "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person,
+                "note": inp.answer_note, "full": inp.answer_full}), FlowStepResult)
+```
+
+```python
+# engine/engine/ops.py  (answer_flow: the signature, the refusal and the input; the rest unchanged)
+async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
+                      who: Who = "cli", ticked: set[int] | bool = False, person: bool = True, note: str = "",
+                      full: bool = False) -> str:
+    ...
+    if full and outcome != "changes":
+        raise OpError("run every step again goes with asking for changes")
+    ...
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=person,
+                          trigger="answer", answer_step=step, answer=outcome, answer_note=note, answer_full=full),
+```
+
+The `answer` action in `engine/engine/api.py` gains `Field("full", "with outcome changes: run every step again", required=False)`
+and `_answer` passes `full=f.get("full", "") in ("1", "true", "on")`. The box in `inbox_pages.py` is
+`<label class="box"><input type="checkbox" name="full" value="1"> Run every step again</label>`, appended to the changes
+reveal's `words` and, on the decide form, in a `<fieldset>` with the legend "With Ask for changes" after `note_field`.
+
+```json
+// plugins/factory/sdlc/flows/feature-delivery.json  (the keys merged into the two steps; the rest stays)
+{"id": "review", "inputs": {"design": {"path": "{design}"}}, "makes": ["review-findings.md"], "rerun": "if-changed"},
+{"id": "report", "inputs": {"design": {"path": "{design}"}, "findings": {"from": "review", "file": "review-findings.md"}},
+ "rerun": "if-changed"}
 ```
 
 ### Decisions
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Where staleness is decided | In the ledger, by content digests, at entry, in flow order | Prior art converges (Salsa, Bazel, Dagster); a flow is ordered, so no graph walk |
-| Default | `always`; keep only by declaration | The task's safety rule; Dagster's "unknown = changed" |
-| Who may narrow work | The flow's author (policy), then a plan only on `scoped` | A model that reads free text must not cut a step the author did not open to it |
-| Triage as a step | An ordinary agent step with policy `again`, no new graph feature | One owner for control flow (`exits`); visible, budgeted, retried like any step |
-| Parts | A registry of part providers named by the step | Generic; lenses are the first, files or tests the next, no lens name in the engine |
-| Event-like reads | Digest includes the answer's seq | The same sentence twice is two requests |
-| Early cutoff | Compare digests of made outputs, not "did it run" | Salsa backdating; saves downstream when a re-run changed nothing |
-| Drift bound | `full_after`, the force flag, a full plan | Partial passes cannot compound unchecked |
-| Temporal | No workflow change except one forwarded field | All decisions in an activity; replay-safe; pinned |
-| When a re-run step catches up with the default branch | In `flow_next` (`advance`), before the decision and the prompt | The prompt is built in `flow_next`; deciding after a later merge would give the agent a scope the ledger does not record |
-| A passed-over step's record | One transaction for the ended row and its ledger row (`runlog.pass_over`) | A retried `flow_next` never finds a kept step open and never sends it to the workflow |
-| Stored data | One new table, created on connect | Old runs have no rows: every step runs; no migration of data |
+| Where reads are recorded | On the step's existing run-log row, when it ends | One store; the step's own edits are its baseline, which gives early cutoff without a `writes` declaration |
+| Policies | `always` (default), `if-changed` | LangGraph's opt-in node cache; nothing else is needed by the two loops |
+| Partial work | In the review skills | CodeRabbit and Devin do it in the reviewer; the engine stays ignorant of lenses |
+| Re-entry context | Three fixed files, no setting | Agent SDK: pass results to a fresh session; just-in-time paths cost one prompt line |
+| A path to the design | `{design}`, one variable on the `path` form | No registry; where designs live stays tasks.toml's |
+| Temporal | Decisions in `flow_next`; one forwarded flag | Replay-safe by construction, proved on a recorded history |
+| Stored data | Two columns, runs store v6 | The repo's rule: a schema change is a new store version (stores.py) |
 
 ## Constraints & Verification
 
-- Names: modules `rerun.py`, `areas.py`, `contexts.py`, `digests.py`; setting keys `rerun`, `context`, `writes`; input
-  forms `area`, `words`; the reserved kept file `rerun-plan.json` (`rerun.PLAN_FILE`); result word `kept`; the block
-  `factory:triage`, the skill `triage`. Nothing in them names a project, a folder of a project's, a task kind or a
-  reviewer (a lens appears only as data from `lenses.effective`); `tests/test_no_consumer_names.py` must stay green.
-- Import direction: `rerun.py` imports only the standard library; `digests.py`, `areas.py`, `contexts.py` import `rerun`,
-  `outputs`, `runlog`, `sdlc` (and `contexts.py` also `config`, `lenses` for its part provider); none of them imports
-  `flow`, which imports them and passes them what they need (resolved input values, step names, order, entries, globs);
-  `runlog.py` imports `rerun` for its types only (a Protocol implementation); `sdlc.py` imports `rerun` for `POLICIES`
-  only (it is standard library only, so no cycle) and holds the closed name lists `CONTEXT_ITEMS`, `AREA_NAMES`,
-  `PART_PROVIDERS` and the `INPUT_KINDS` entries that `contexts.CONTEXT`, `areas.AREAS`, `contexts.PARTS` and the
-  digest table cover with `closed.covering`. One owner per name list: no list is repeated in `catalog.toml`.
-- Every table keyed by `sdlc.INPUT_FORMS` gains rows for `area` and `words`: `flow._VALUE`, `flow._PREPARE`, `flow._ABOUT`
-  and the new `digests.DIGEST`. A missing row stops the program on import (`closed.covering`).
-- Errors and what happens: a digest that cannot be made means the step runs (`inputs-unavailable`); an unreadable or
-  invalid plan is a full plan with the reason; a plan from another round is not in force; a `requires` that is unmet
-  means the step runs and fails there; a step that makes `rerun-plan.json` and ends `failed` fails the run; an unknown
-  policy, context item, area or part provider is refused by `factory sdlc check` and, at run time, stops that step with the
-  name as a permanent `FlowError` (section "Determinism", error classes); a ledger write that fails rolls back and the
-activity is retried (never kept on a record it could not write).
-- A human step is never kept or skipped by policy (`sdlc check`: `rerun` on a human step is `always` or absent);
-  `asks: always` stays asked. A kept step never changes the run's head, so `binds: head` decisions stay valid exactly when
-  the work is the same.
-- A step with `if-changed` or `scoped` and no tracked input is refused (it could never run again); `once` needs none.
-  `scoped` with no `parts` provider is refused; `parts` on a non-scoped policy is refused.
-- Cost of deciding: one working-tree snapshot per `advance` call (a scratch-index `write-tree`, which hashes the tree),
-  reused for every area of every step it passes over, plus one each at a step's start and end; the fingerprint is not
-  computed for an `always` step at all. All of it fits the `flow_next` activity's existing 2-minute `STATE` timeout
-  (section "Determinism"). No hook changes.
-- Not to do: no step-specific code in `flow.py` (no `if step == "design"`), no new field read by the workflow to choose a
-  branch, no "kept" for anything the run log cannot show with its reason, no text the agent writes counted as a decision
-  other than the validated plan, no change to human-step semantics, no rename of shipped step ids (a public contract).
-- Gate: `factory verify` (`factory verify --list` shows what it runs); also `claude plugin validate --strict` for the new
-  skill and block, `factory sdlc check` for the shipped flow, and the engine's own checks for `engine/`.
+- Names: module `rerun.py`; setting `rerun`; input form `words`; path variable `{design}`; result `kept`; files
+  `feedback.md`, `previous.md`, `changes.md`, `review-findings.md`; answer flag `full` (`answer_full` on `FlowInput`).
+- Imports: `rerun.py` imports only the standard library and `closed`. `sdlc.py` imports `rerun` for `POLICIES`. The
+  Desk reads `sfactory.rerun.say` for the reason line; no other module words a reason.
+- Every table keyed by `sdlc.INPUT_FORMS` gains a `words` row (`_VALUE`, `_PREPARE`, `_ABOUT`, `_DIGEST`); a missing row
+  stops the import (`closed.covering`).
+- Errors: a read that cannot be made is `None` and the step runs (`unreadable`), never an exception; a row whose `reads`
+  or `why` cannot be parsed counts as no reads (run); an unknown policy in a pinned flow is a `FlowError` naming the step
+  (raised by `entering` from `decide`'s `ValueError`), which `flow_next` already turns into its non-retryable refusal
+  (and `sdlc check` refuses it first); `full` with any outcome but `changes` is refused by `ops.answer_flow` and `flow.answer`.
+- A human step is never kept (it has no `rerun` setting). A kept step never changes the head, so a `binds: head`
+  approval stays valid exactly when the work is the same.
+- Stored data: `runs` store version 6. As with every version, runs open at deploy finish on the build they started on
+  (stores.py, the engine's retire), and nothing is migrated.
+- Not to do: no step-specific code in `flow.py`; no field the workflow reads to choose a branch; no lens name in the
+  engine; no project path in a shipped flow; no `kept` without its reason row.
+- Gate: `factory verify` (`factory verify --list` shows what it runs), plus the engine's own checks for `engine/`.
 
 ## Testing Approach
 
-The base is built and tested before its consumers (engineering rule 2): the contract suites first, run against the
-in-memory implementations, then against the real ones. Tiers: unit tests are plain `unittest` with no run log;
-integration tests use a temp run log and a temp git repo (`tests/isolation.py`, `engine/tests/repo_fixture.py`);
-no paid call anywhere (`testing.no-live-calls`): the agent steps use the existing step fakes of `tests/test_flow.py`.
+Contract tests first (rule 1), then one end-to-end test per phase through the real layers: no mock of the part under
+test (`testing.real-subject`), agent steps by the existing step fakes, no paid call (`testing.no-live-calls`).
 
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
-| 1 | Decision contract: every row of the decision table, in order | `tests/test_rerun_contract.py` | unit | `decide` for each `(policy, previous, plan, forced)` cell: expected action and `why`; first-match order; a policy `always` is never overridden by a plan |
-| 2 | Safety properties | `tests/test_rerun_contract.py` | unit | Every combination, listed with `itertools.product` (no random sampling): policy × previous (none, ran ok, ran not ok, unfinished) × plan (none, full, partial naming the step, partial with parts, partial with an empty part list) × forced × came_back × fingerprint (equal, different, None) × changed paths (none touched, some, unknown). Invariants as the table defines them: unavailable fingerprint never keeps; a plan never turns a changed `if-changed` step into keep; forced runs every step except an `again` step on its first pass; the default policy always runs; `keep` implies a previous ok `ran` entry and either an equal fingerprint, `once`, or a `scoped` step with no affected part (`plan-no-part`, `no-changed-part`) |
-| 3 | `fingerprint` | `tests/test_rerun_contract.py` | unit | Same inputs same digest; order-independent; any change changes it; `None` input gives `None`; `code` change changes it |
-| 4 | Ledger contract suite | `tests/test_rerun_contract.py` | unit on `MemoryLedger`, integration on `runlog.SqlLedger` (temp run log) | One mixin, a subclass per implementation, each in its tier: a `ran` row and a plan written under the same step row both stand (the plan is in force); idempotent `put`, `finish` once, `latest`, `plan_for` by answer seq, `forced`, entries ordered |
-| 5 | Probe and digest contract per input form | `tests/test_rerun_contract.py` | unit on `MemoryProbe`, integration on `digests.RunProbe` (temp git repo) | One mixin run on `MemoryProbe` and `digests.RunProbe`; for each form in `sdlc.INPUT_FORMS`: content-based (a template or source by its source, available before `begin`), stable, changes with content, `None` when unavailable, never raises; `words` and `decision` change with the answer's seq even when the text is equal |
-| 6 | Early cutoff | `tests/test_rerun_contract.py` | integration | Through the real `digests.RunProbe` on a temp git repo (early cutoff rests on real tree digests): a step re-runs and makes identical output, the next step's fingerprint is unchanged and it is kept |
-| 7 | Plan parsing | `tests/test_rerun_contract.py` | unit | Valid partial, valid full, and each fault (not JSON, unknown step, step not `if-changed`/`scoped`, unknown part, wrong types) gives a full plan with the reason |
-| 8 | Context items contract | `tests/test_rerun_contract.py` | integration (temp run log and git repo) | Each item in `CONTEXT`: empty with nothing to say, bounded by `MAX_ITEM_BYTES`, never raises, first entry gets no item |
-| 9 | Closed tables | `tests/test_sdlc_rerun.py` | unit | `closed.covering` over `INPUT_FORMS`, `CONTEXT_ITEMS`, `AREA_NAMES`, `PART_PROVIDERS` (a missing row fails import); `decide` has a branch for every `rerun.POLICIES` entry |
-| 10 | Validation | `tests/test_sdlc_rerun.py` | unit | Each refusal in "Constraints" has a test: unknown policy, human step with non-always, `if-changed` with no input, `scoped` with no provider, unknown context item or area |
-| 11 | The shipped flow | `tests/test_sdlc_rerun.py` | unit | `feature-delivery` loads clean; triage precedes the step each `changes` exit leads to; every `if-changed`/`scoped` step has a tracked input; no human step has a policy but `always` |
-| 12 | Design loop scenario | `tests/test_rerun_flow.py` | integration | Real `advance`/`begin`/`end`/`answer` on a temp run log: first pass runs everything and triage is skipped; after `changes`: triage runs, design runs, review runs only the planned part, report runs because its read changed |
-| 13 | Nothing changed | `tests/test_rerun_flow.py` | integration | `changes` with a design that comes back identical: review and report are `kept`, with their reasons and `stands` |
-| 14 | Same words twice | `tests/test_rerun_flow.py` | integration | The same sentence at two rounds runs the steps that read the words both times |
-| 15 | Safe fallbacks | `tests/test_rerun_flow.py` | integration | Invalid plan, no plan file, missing input, ledger write failure: the step runs; `full_after` forces a full pass on the third partial round |
-| 16 | Force flag | `tests/test_rerun_flow.py` | integration | `answer(rerun="all")` runs every step including `once`, ignoring the plan; the next round is not forced |
-| 17 | Human steps and `requires` | `tests/test_rerun_flow.py` | integration | A human step is asked every time; a kept step whose `requires` is unmet runs and fails with the reason; `binds: head` rejects an approval after a changed head and accepts it after a kept pass |
-| 18 | Merge loop scenario | `tests/test_rerun_flow.py` | integration | Build changes nothing: `docs`, `verify`, `complete`, `gate` kept; build changes one area: only the affected lens re-runs at the gate |
-| 19 | Run log visibility | `tests/test_rerun_flow.py` | integration | Every entry has a row (`kept`/`skipped`/ran) with a `why` from `rerun.WHY`; `factory sdlc run status` lists them |
-| 20 | Workflow loop unchanged | `engine/tests/test_flow_rerun.py` | integration | On the time-skipping test environment with the real workflow and mocked activities under their real names: the loop runs what `flow_next` returns, and an answer forwards `answer_rerun` to `flow_answer`. (That a kept step never reaches the workflow is proven where it is decided, in the real `advance`: tests 12, 13.) |
-| 21 | Replay | `engine/tests/test_flow_rerun.py` | integration | `temporalio.worker.Replayer` replays every history in `engine/tests/histories/` (the one captured on the test environment before this change, and the real ones exported from the engine) on the new workflow code (`answer_rerun`, `rerun` defaulted) |
-| 22 | Answer path | `engine/tests/test_flow_engine.py` | integration | `answer_flow(..., rerun="all")` reaches `flow.answer` through `FlowStepInput.rerun`; API and CLI carry it; `rerun` with `approved` or `rejected` is refused by `answer_flow` with its reason and no workflow is started |
-| 23 | Desk | `engine/tests/test_flow_desk.py` | unit | The box is on the inbox's changes reveal and grouped with the note on the decide form; the run page shows each row's reason under the step name, "—" for Took/Model/Tokens/Cost on a kept or skipped row; a run of two ran rows ($0.40 and $1.10) and one kept row totals $1.50 (0.40 + 1.10, the kept row adds nothing, worked in a comment); the `kept` mark, the attempt that stands as a link and no `seq` in any sentence; a run with no ledger rows shows no reason lines |
-| 28 | Reason words | `tests/test_rerun_contract.py` | unit | `contexts.WHY_WORDS` has a sentence for every `rerun.WHY` code (`closed.covering`); no sentence contains a run-log seq; the `no-changed-part` sentence does not mention a plan; `status.STATUSES` has `kept` with a symbol and word unlike `done` and `skipped` |
-| 29 | Heal, atomic pass-over and retries | `tests/test_rerun_flow.py` | integration | A ledger insert made to fail inside `pass_over` leaves no step row either (one transaction), and the next `advance` decides again; an ended `kept` row with no ledger row is healed by the next `advance`; `advance` and a step's start called twice leave one run-log row and one ledger row of each kind; a sent-back agent step's catch-up happens in `advance`, before the context is built, and the decision in the prompt equals the one in its `ran` row |
-| 30 | Triage fails | `tests/test_rerun_flow.py` | integration | A triage step that fails, or times out, ends the run `failed`; no plan is in force and no step is narrowed |
-| 31 | Unknown names at run time | `tests/test_rerun_flow.py` | integration | A step whose pinned settings name an unknown policy, context item, area or part provider stops at that step with the name in its reason |
-| 32 | A plan from an earlier round | `tests/test_rerun_flow.py` | integration | After a second `changes` answer whose triage has not yet written a plan, the first round's plan is not in force through the real `advance` (its steps are decided without it) |
-| 33 | No reviewer names, pure base | `tests/test_sdlc_rerun.py` | unit | No lens name from `lenses.effective` on the shipped config appears as a literal in `rerun.py`, `areas.py`, `digests.py`, `flow.py`; `contexts.py` names only the provider `lenses`; `rerun.py` parsed with `ast` imports only modules in `sys.stdlib_module_names` |
-| 24 | No consumer names | `tests/test_no_consumer_names.py` (existing) | unit | Stays green |
-| 25 | A step that edits what it reads | `tests/test_rerun_flow.py` | integration | `review` reads and writes area `design` and edits it: on the next round with the design untouched it is `kept`; a hand edit to the design after it makes it run |
-| 26 | Step result words closed | `tests/test_sdlc_rerun.py` | unit | `runlog.STEP_RESULTS` covers every word `flow` writes; `RESULT_MARKS` has a row for each (`closed.covering`); `_after` goes on after `kept` also on the engine-resume branch |
-| 27 | Script steps and the catch-up | `tests/test_rerun_flow.py` | integration | A script step with `if-changed` gets a `ran` ledger row and is kept on an identical tree; a sent-back agent step still catches up with the default branch (`sent_back`), now in `advance`, and a failed merge records the step `failed` with its reason |
+| A1 | The decision table | `tests/test_rerun.py` | unit | Each row of the policy table, in order, with the expected `why`, `names` and `stands` |
+| A2 | Safety invariants over every combination | `tests/test_rerun.py` | unit | `itertools.product` of policy × before (none, ok, kept, failed, no reads, unreadable reads) × now (equal, changed input, changed definition, unreadable, None) × forced: `keep` only when the policy is `if-changed`, before is ok or kept, not forced, both readable and equal; `always` never keeps |
+| A3 | Digests and JSON | `tests/test_rerun.py` | unit | `digest` length-prefixing; `Reads`/`Decision` round-trip; a damaged JSON gives None; `say` words every `WHY` code and names no run-log seq |
+| A4 | Base end to end | `tests/test_rerun.py` | integration (temp run log) | `begin`/`end(reads=)` and `passed("kept", why=, reads=)` on a real run log; the reloaded rows carry `reads` and `why`; `decide` on the reloaded rows keeps, then runs after a changed read; `end` with `why=None` keeps the begin reason |
+| B1 | Kept when unchanged | `tests/test_rerun.py` | integration (temp run log and git repo) | A test flow write (always) → check (if-changed, reads a path) → ask (human, changes → write): after `changes` with an untouched path, `check` gets a `kept` row with `same` and the attempt that stands, and the run goes on to `ask` |
+| B2 | Runs when changed, forced, failed or unreadable | `tests/test_rerun.py` | integration | A changed path names it in `changed`; `answer(full=True)` runs it (`forced` on both rows); a failed last attempt gives `no-result`; a missing `from` file gives `unreadable` |
+| B3 | Words and decisions | `tests/test_rerun.py` | integration | The same words at two answers change the `words` digest; `full` with `approved` is refused |
+| B4 | Re-entry files | `tests/test_rerun.py` | integration | A step sent back gets `feedback.md` (the person's words), `previous.md` (its folder and kept files) and `changes.md` (the changed path) named in `context()`; calling `context()` twice leaves the first files; the first entry gets none |
+| B5 | Retries and passes | `tests/test_rerun.py` | integration | `advance` twice in a row leaves one kept row; a `when`-skipped step is one row; the `why` on a run row equals the one `advance` returned; a script step with `if-changed` is kept on an identical tree |
+| B6 | Validation | `tests/test_rerun.py` | unit | `sdlc` refuses an unknown policy, `rerun` on a human step, `if-changed` with no inputs, with a `source`, with `requires`, and a path variable other than `{design}` |
+| C1 | Answer path end to end | `engine/tests/test_flow_rerun.py` | integration (time-skipping test environment, real workflow and flow activities, agent activity faked at its boundary) | `ops.answer_flow(full=True)` → the answer row has `forced`, the `if-changed` step runs; without it the step is `kept` and the workflow never begins it; `full` with `approved` is refused and no workflow starts |
+| C2 | Desk | `engine/tests/test_flow_rerun.py` | integration | The box is in the inbox's changes reveal and grouped with the note on the decide form; the run page shows "✓ Kept", the reason line, "—" in Took/Model/Tokens/Cost of the kept row, and a total of $1.50 for rows of $0.40 and $1.10 and one kept row (0.40 + 1.10, worked in the test); a first-pass row shows no reason line |
+| C3 | Replay | `engine/tests/test_flow_rerun.py` | integration | `temporalio.worker.Replayer` replays `engine/tests/histories/flow-answer-before-363.json` on the new workflow code |
+| D1 | The shipped design loop | `tests/test_delivery_flow.py` | integration (session executor, temp git repo, step fakes) | `feature-delivery`'s design loop: round 2 where the fake design step changes nothing keeps `review` and `report`; round 3 where it edits the design runs both, and the review fake receives the three files with the edited design path in `changes.md`; `factory sdlc check` passes on the shipped flow |
 
-Fixtures to reuse: the temp run log and step fakes of `tests/test_flow.py` and `tests/test_flow_retries.py`; `tests/isolation.py`;
-`engine/tests/repo_fixture.py`. There is no recorded-history helper in `engine/tests` today: the replay fixture
-`engine/tests/histories/flow-before-363.json` is captured from the current workflow before the workflow change (checklist
-step 15) and committed, so it proves the new code replays the old build's history.
+Fixtures to reuse: the temp run log and step fakes of `tests/test_flow.py` and `tests/test_delivery_flow.py`;
+`tests/isolation.py`; `engine/tests/repo_fixture.py`; the test-environment setup of `engine/tests/test_flow_engine.py`.
 
 ## Implementation Checklist
 
-1. Create `plugins/factory/sfactory/rerun.py` as written above (`POLICIES`, types, `fingerprint`, `decide`, `parse_plan`, `Ledger`, `Probe`, `MemoryLedger`, `MemoryProbe`).
-2. Write `tests/test_rerun_contract.py` items 1, 2, 3, 4 (memory ledger), 5 (memory probe), 7 first; see them fail, then pass against `rerun.py`.
-3. Add `CONTEXT_ITEMS`, `AREA_NAMES`, `PART_PROVIDERS` and the new `INPUT_KINDS` entries `area` and `words` to `plugins/factory/sfactory/sdlc.py`, plus the settings `rerun`, `context`, `writes` in `KIND_SETTINGS`/`COMMON_KEYS` and their `_setting_problems` (validated against those lists and `rerun.POLICIES`); add the `full_after` default to `plugins/factory/sdlc/catalog.toml`.
-4. Add `STEP_RESULTS` (with `kept`) and `GOES_ON`, `LEDGER_COLUMNS`, `LEDGER_DDL` (key `(run, kind, seq)`), `SqlLedger`, `ledger()` and `pass_over` to `plugins/factory/sfactory/runlog.py`; run the ledger contract suite (test 4) on both implementations.
-5. Add the `kept` status to `plugins/factory/sfactory/status.py`; hold `RESULT_MARKS` in `engine/engine/desk/pages.py` to `runlog.STEP_RESULTS` with `closed.covering` (adding `kept`), and make `engine/engine/desk/overview.py` read step marks only through it; test 26.
-6. Add `tree_digest` and `delta_patch` to `plugins/factory/sfactory/outputs.py` next to `snapshot` and `changes`; add `design_folder` to `plugins/factory/sfactory/board.py` beside `find_design`, and make `design_path` in `plugins/factory/sfactory/tasks/cli.py` use it.
-7. Create `plugins/factory/sfactory/areas.py` and `plugins/factory/sfactory/digests.py` (the real `Probe`, the `DIGEST` table keyed by `sdlc.INPUT_FORMS` with `closed.covering`, `facts()` over values `flow` passes in); run the probe contract (test 5) on `digests.RunProbe` too.
-8. Create `plugins/factory/sfactory/contexts.py` (`Given`, the `CONTEXT` registry with its items, `PARTS` with the `lenses` provider and its matcher, `WHY_WORDS`, `build`), moving `reentry`'s reason text out of `flow.py`; add tests 8, 28.
-9. Add rows for `area` and `words` to `flow._VALUE`, `flow._PREPARE`, `flow._ABOUT`, and `digest_sources`, `_code`; digest tests (tests 5, 6).
-10. Wire `plugins/factory/sfactory/flow.py`: `entering`, `_record` (through `runlog.pass_over`), `_came_back`, `heal`; one snapshot per `advance` call reused for every area; the catch-up merge moved from `_begin` into `advance` before `entering`; unknown names raised as `FlowError`; `_ledger_open`/`_ledger_close` called by both `_begin`/`_end` and `_execute`, with the reads of a written area rebased at the end; `_after` going on through `runlog.GOES_ON`; the plan intake in `_close_outputs`; `context()` through `contexts.build`; `answer(..., rerun=)` writing the `force` row; the design folder resolved once at run start into the run's data; split `reentry` into `contexts`' `reason` item and `sent_back` for the catch-up; tests 25, 27, 29, 31.
-11. Add the validation rules of "Constraints" to `sdlc.py` `step_problems`; tests 9, 10.
-12. Create `plugins/factory/sdlc/blocks/triage.toml` (kind agent, skill `triage`, defaults `model = "haiku"`, `budget_minutes = 10`) and `plugins/factory/skills/triage/SKILL.md`.
-13. Update `plugins/factory/skills/review-design/SKILL.md` to read the `scope` context and run only those lenses, saying which lenses it kept; the same in `plugins/factory/skills/review-code/SKILL.md`.
-14. Change `plugins/factory/sdlc/flows/feature-delivery.json`: declare reads, writes, makes, policy and context on both loops' steps, add `triage` and `triage-build`, point both `changes` exits at them; tests 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 32, 33.
-15. Before changing any engine file, capture a history of the current workflow (a completed run through an answer, on the test environment) and commit it as `engine/tests/histories/flow-before-363.json`; export one or two real FlowWorkflow histories of a design loop through an answer from the running engine (`temporal workflow show --output json`) and commit them beside it.
-16. Add `FlowInput.answer_rerun` and `FlowStepInput.rerun` to `engine/engine/models.py`, refuse `rerun` without `changes` in `ops.answer_flow` before `start_flow`, and forward it in `engine/engine/workflows/flow.py`, `engine/engine/activities/flows.py`, `engine/engine/ops.py`, `engine/engine/api.py`, `engine/engine/cli.py`; tests 20, 21, 22.
-17. Add the "Run every step again" box to the changes path of both answer forms in `engine/engine/desk/inbox_pages.py`, and the reason line, the "—" cells and the `kept` mark to `run_page` in `engine/engine/desk/pages.py`; `factory sdlc run status` prints the same sentence; test 23.
-18. Update `docs/factory-sdlc.md` (settings table, input forms, a "Loops" section, the run log's words) and `docs/designs/delivery-flow.md`.
-19. Run the project's gate (`factory verify`) and fix what it reports.
+**Phase A: the base**
+
+1. Measure first: from the run log, write down the per-step spend of the two most recent design loops and merge loops (rounds after a "changes" answer) for the pull request's description.
+2. Create `tests/test_rerun.py` with A1-A3 and see them fail.
+3. Create `plugins/factory/sfactory/rerun.py`; A1-A3 pass.
+4. Add `reads` and `why` to `plugins/factory/sfactory/runlog.py` (`SCHEMA`, `StepRow`, `_load`, `begin`, `end`) and `passed`; bump `runs` to 6 in `plugins/factory/sfactory/stores.py`; add A4 to `tests/test_rerun.py`.
+5. Review phase A (`/factory:review-code`) and pass A4, the base's end-to-end test.
+
+**Phase B: the flow wiring**
+
+6. Add `words`, `rerun`, `PATH_VARIABLE` and `rerun_problems` to `plugins/factory/sfactory/sdlc.py`; B6.
+7. Add `object_id` to `plugins/factory/sfactory/outputs.py`.
+8. Wire `plugins/factory/sfactory/flow.py`: `entry["rerun"]`, `GOES_ON` in `_after`, `_advance` with `entering`, `reads`, `_DIGEST`, the `words` rows, `_path` and `design_folder`, the `why` at begin and reads at end in `_begin`/`_end`/`_execute`, `feedback`/`sent_back`/`reentry_files` replacing `reentry`, `answer(full=)`, the reason in `outputs_text`.
+9. Review phase B and pass B1-B5 in `tests/test_rerun.py`, the wiring's end-to-end tests.
+
+**Phase C: the engine and the Desk**
+
+10. Before changing any engine file, capture a FlowWorkflow history through an answer on the test environment (the scenario of `test_a_run_waits_for_a_person_then_goes_on_and_starts_the_flow_listening`, `handle.fetch_history()`, `to_json()`) into `engine/tests/histories/flow-answer-before-363.json`.
+11. Add `answer_full` and `full` to `engine/engine/models.py`; forward it in `engine/engine/workflows/flow.py` and `engine/engine/activities/flows.py`; add `full` and its refusal to `engine/engine/ops.py`; add the field to the `answer` action in `engine/engine/api.py`.
+12. Add the box to both forms in `engine/engine/desk/inbox_pages.py`; add `RESULT_MARKS["kept"]`, the reason line and the "—" cells to `engine/engine/desk/pages.py`.
+13. Review phase C and pass C1-C3 in `engine/tests/test_flow_rerun.py`, the engine's end-to-end tests.
+
+**Phase D: the shipped flow**
+
+14. Update `plugins/factory/skills/review-design/SKILL.md` (keep `review-findings.md`; incremental on re-entry; full when forced, with no earlier findings, or on a rewrite) and `plugins/factory/skills/review-code/SKILL.md` (the same in gate mode).
+15. Declare reads and `if-changed` on `review` and `report` in `plugins/factory/sdlc/flows/feature-delivery.json`, and `makes: ["review-findings.md"]` on `review`.
+16. Document the setting, the `words` form, `{design}`, the re-entry files and `kept` in `docs/factory-sdlc.md`.
+17. Review phase D and pass D1 in `tests/test_delivery_flow.py`, the shipped flow's end-to-end test.
+18. Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sfactory/rerun.py` exists with `decide`, `fingerprint`, `parse_plan`, `Ledger`, `Probe`, `MemoryLedger`, `MemoryProbe` and imports only the standard library (test 33); its contract suites pass on the memory and the real implementations (tests 4, 5).
-- [ ] A step with no `rerun` setting runs on every entry, on every kind of step, exactly as before (test 1, and the existing flow tests unchanged and green).
-- [ ] `decide` never returns `keep` for a step whose fingerprint is unavailable, whose previous attempt did not end `ok`, or when the answer was forced; and never overrides `always` (test 2, over every combination).
-- [ ] The digest of every input form in `sdlc.INPUT_FORMS` is defined in `digests.DIGEST`; a form without one fails import (test 9).
-- [ ] `words` and `decision` reads change digest on a new answer with identical text (test 14).
-- [ ] A run log has a row for every entry of a step: ran, `kept` or `skipped`, each with a `why` from `rerun.WHY`; `factory sdlc run status` and the Desk show it in the words of `contexts.WHY_WORDS`, naming the step and attempt that stands, never a `seq` (tests 19, 23, 28).
-- [ ] `engine/engine/workflows/flow.py` differs from before only by forwarding `answer_rerun`; a history captured from the previous build replays (test 21).
-- [ ] `feature-delivery.json`: both `changes` exits lead to a `triage` step with policy `again`; `review` is `scoped` with the `lenses` provider; `report`, `docs`, `verify`, `complete` are `if-changed`; `design` and `build` are `always`; every human step is `always` (test 11).
-- [ ] On a design loop where the design comes back unchanged, `review` and `report` are `kept` (test 13); with an invalid or missing plan every step runs (test 15); with `rerun="all"` every step runs (test 16).
-- [ ] After `full_after` partial rounds of a scoped step the next is full (test 15).
-- [ ] A `binds: head` approval is rejected after a changed head and still valid after a pass that kept every step (test 17).
-- [ ] No file under `plugins/factory/` or `engine/` names a project or its folders (test 24), and no new module names a reviewer (test 33).
-- [ ] `docs/factory-sdlc.md` documents `rerun`, `context`, `writes`, the input forms `area` and `words`, `rerun-plan.json` and the `kept` result.
-- [ ] The saving is read, not claimed: after the first consumer lands, the per-step spend of two real design loops (one before, one after) is quoted in the pull request's description.
+- [ ] `plugins/factory/sfactory/rerun.py` exists with `decide`, `Reads`, `Before`, `Decision`, `digest` and `say`, imports only the standard library and `closed`, and its contract tests (A1-A3) pass.
+- [ ] A step with no `rerun` setting runs on every entry exactly as before (A2, and the existing flow tests unchanged and green).
+- [ ] `decide` keeps a step only when its policy is `if-changed`, its latest ended row is `ok` or `kept`, the answer was not forced, and both its reads are readable and equal (A2).
+- [ ] A kept step has a `kept` row written in one statement, with its reason and the attempt that stands, and the run goes on (B1, B5).
+- [ ] `words` and `decision` reads change digest on a new answer with identical text (B3).
+- [ ] A step that runs again gets `feedback.md`, `previous.md` and `changes.md`, named in its prompt and written once per attempt (B4).
+- [ ] `engine/engine/workflows/flow.py` differs only by forwarding `answer_full`, and a history recorded before the change replays (C3).
+- [ ] The Desk shows the box on both answer forms, "✓ Kept" and a one-line reason per step on the run page, and "—" for what a kept row did not measure (C2).
+- [ ] `feature-delivery.json`: `review` and `report` are `if-changed` with `{design}` reads; in the shipped design loop an unchanged design keeps both, and an edited one runs both with the three files (D1).
+- [ ] No file under `plugins/factory/` or `engine/` names a project, its folders or a reviewer lens (`tests/test_no_consumer_names.py` stays green).
+- [ ] The pull request quotes the per-step spend of two real design loops and two merge loops before this change (checklist item 1) and of two of each after it, read from the run log.
 
 ## Open Questions
 
-- [ ] Split the work? About 28 files, three independent slices that each work alone. Recommended: three tasks: (1) the base: files 1-8, 14-25 and 28-35, tests 1-10, 20-29, 31, 33; (2) the design loop: files 9-11, the design-loop declarations in 13, 26-27, tests 11-17, 19, 30, 32; (3) the merge loop and `review-code` scope: file 12, the merge-loop declarations in 13, test 18. Because this run is unattended, the whole task is designed here and nothing was split; confirm and the designs of the sub-tasks are cut from this file.
-- [ ] `full_after` default: 2 partial passes then a full one. Recommended 2, because the review is the safety net for the principal's approval and a third partial pass is where drift starts to matter; it is a per-step setting and a catalog default, so it can be tuned from the first measurements.
-- [ ] Should triage be a script (rules over the words) as well as an agent? Recommended: the agent only, on the cheap tier; the plan file is the contract, so a rule-based triage can be added later as a second block with no change to the engine.
-- [ ] Does an agent honour a `scope` it is given? The engine records what it asked, not what the agent did. Recommended: the review skills write `parts_run` into `$FACTORY_RESULT`, the engine copies it into the ledger and the run page, and a mismatch is a visible warning, not a failure. Not built in this design; decide whether to require it before the design loop ships.
-- [ ] Kept steps and cost caps: a kept step counts zero toward the run's budget. Recommended: yes.
-- [ ] Should `if-changed` consider the step's *outputs on disk* (someone edited the design by hand between rounds)? Recommended: yes, and it already does, because the `design` area digest is read from the working tree at entry, not from what a step last wrote.
-- [ ] The Dagster-style audit: a periodic full run compared against what was kept, to find a flow whose declared reads are incomplete (the Bazel undeclared-dependency problem). Recommended: not now; `full_after` and the force flag are the bound, and the audit is a task once there is data on how often a kept step was later contradicted.
+- [ ] Script steps that report an outcome (the merge-conflict case of run e7d0, #346). Recommended: a follow-up task after this one, in the merge loop, not part of this design: it is routing (`flow._after`), not a re-run decision. Shape: (1) a script block declares the outcome words it can report (the merge gate: `conflict`), written to its result like a summary; (2) `exits` becomes a setting of script steps too, the same table human steps use, with `failed` defaulting to today's `on_fail` (so `on_fail.back_to` becomes `exits.failed`: one routing mechanism, not two); (3) `feature-delivery` routes `conflict` to a short path (merge main, re-check, ask again). With this design in place, after the conflict is merged every `if-changed` step whose reads the merge did not touch is kept; the head-bound approval is asked again, as it must be.
+- [ ] Split the work? Recommended: no, one task built in the four phases above (each reviewed and proven by its own end-to-end test, one pull request per phase if the reviewer prefers smaller diffs), because each phase alone changes nothing a person sees until D.
+- [ ] Should the definition digest include the skill's text? Recommended: no, because runs are pinned to the flow at their start (#359) and a skill edit mid-run is rare; the force box covers it. Revisit if the run log shows a kept step after a skill change that mattered.
+- [ ] The review skills' "rewrite" threshold (more than half of the design's lines changed means a full review). Recommended: half, as Devin reviews the whole PR when the change is large; tune it from the first measured rounds.
+- [x] A per-step switch for the three re-entry files. Decided: not built; they are paths read on demand, so an unread file costs one prompt line.
+- [x] A max-rounds cap. Decided: not built; both loops pass through a person's answer every round, and automatic loops already have `on_fail.retries`.

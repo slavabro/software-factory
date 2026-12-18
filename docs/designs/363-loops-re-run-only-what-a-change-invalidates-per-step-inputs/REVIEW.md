@@ -4,71 +4,60 @@
 
 ## What This Does
 
-When you send work back with "changes", the run repeats only the steps your change affected. Each step that runs again is told what changed.
+When you send work back with "changes", a step can keep its result when nothing it reads has changed, and every step that runs again is told why, what it made last time and what changed since.
 
-- Each step declares what it reads (files, a part of the repo, your words, a decision) and what it makes. The engine keeps a fingerprint of those reads for each run of a step. A step's own edits to what it reads (the design review editing the design) do not count as a change next time.
-- Each step has a re-run policy. The default is "always", which is today's behaviour. The others are: once; only if its reads changed; only the affected parts (for example, only some reviewer lenses); and only when the run has come back round a loop.
-- A small, cheap "triage" step reads your words and writes a plan. The plan can add work. It can narrow a step only if that step's author allowed it. If triage is unsure, or its plan is invalid, everything runs.
-- Every step the run passes over gets a row on the run page: ran, kept or skipped. A plain reason sits under the step name, for example "What it reads is the same as at attempt 2; that verdict stands", and the attempt is a link. A kept step has its own mark and word ("Kept") and shows "—" where nothing was measured.
-- When you ask for changes, you can tick "Run every step again", and nothing is kept. The box appears only with "Ask for changes", on both answer forms.
-- First use: the design approval loop (design, review, report). Second: the merge approval loop (build, docs, verify, review gate, report).
+- A step may say "run only if what I read changed" (`if-changed`). Without that setting it runs every time, as today. When it is kept, the run page shows a row "✓ Kept" with one line saying why and which attempt's result stands.
+- Every step that runs again gets three files: your feedback, its own previous output, and what changed since its last run. The design review and the review gate use them to review only what changed and to re-check their earlier findings, the way CodeRabbit and Devin review a new push.
+- When you ask for changes you can tick "Run every step again": nothing is kept and the reviews run in full.
+- First use: the design review and the report in the design loop. The merge loop gets the incremental review gate.
+- Honest expectation: the design step edits the design on almost every round, so most of the saving is the partial review, not kept steps. The pull request must show the cost per step of two real loops before and after.
 
 ## Data Changes
 
-- `ledger` (run log table)
-  One row per decision about a step: what it read (digests), what it made, and why it ran, was kept or was skipped. A triage plan and a "run everything" answer are rows too. The table is created on first use. Old runs have no rows, so every step runs for them.
+- `steps` (run log table)
+  Two new fields on the existing row: what a step read (`reads`, as digests) and why it ran or was kept (`why`). The run log's store moves to version 6, as the repo does for every schema change; nothing is migrated.
 
 ## New Files
 
 - `plugins/factory/sfactory/rerun.py`
-  The generic base: the decision rules, fingerprints, plan checking, and the two ports (where decisions are kept, how the world is read), each with an in-memory version that the contract tests run first.
-- `plugins/factory/sfactory/areas.py`
-  Named parts of the repo a step can read (the task's design folder, the whole tree), so no flow names a project's folder.
-- `plugins/factory/sfactory/contexts.py`
-  What a re-entered step can be told (your words, why it runs, its last attempt, what changed, what was kept, its scope); the reviewer-lens parts; and the one wording of every reason.
-- `plugins/factory/sfactory/digests.py`
-  Reads the world to make the digests (files, git trees, your words).
-- `plugins/factory/sdlc/blocks/triage.toml` and `plugins/factory/skills/triage/SKILL.md`
-  The cheap step that turns your words into a re-run plan.
-- `engine/tests/histories/`
-  Recorded histories of today's workflow, so the test proves the new code still replays them.
-- Tests: `tests/test_rerun_contract.py`, `tests/test_rerun_flow.py`, `tests/test_sdlc_rerun.py`, `engine/tests/test_flow_rerun.py`.
+  The one small decision module: the two policies, the six reasons and their wording. No I/O.
+- `tests/test_rerun.py`
+  The decision's contract tests, then the base and the flow wiring tested end to end on a real run log and git repo.
+- `engine/tests/test_flow_rerun.py` and `engine/tests/histories/flow-answer-before-363.json`
+  The answer path and the Desk end to end, and a replay of a workflow history recorded before the change.
 
 ## Modified Files
 
 - `plugins/factory/sfactory/flow.py`
-  Decides, once and before the prompt is built, whether a step runs, is kept or is skipped. Records passed-over steps in one write. Records each step that runs, for agent and script steps alike. Builds the context from the list. Takes the "run everything" flag. The catch-up merge of a sent-back step moves to just before the decision.
-- `plugins/factory/sfactory/runlog.py`
-  The ledger table, and one list of every step result word (now including "kept").
-- `plugins/factory/sfactory/sdlc.py`, `outputs.py`, `board.py`, `tasks/cli.py`, `status.py`
-  The new settings and input forms with their checks, and the run status's reason lines. Tree digests and diffs. One place that says where a design folder is. The "Kept" mark.
-- `plugins/factory/sdlc/flows/feature-delivery.json`, `catalog.toml`
-  Declarations for both loops and the two triage steps. The default number of partial rounds allowed before a full one.
+  Decides run or keep when the run enters a step, writes the kept row, records what a step read when it ends, writes the three files, takes the "run every step again" flag.
+- `plugins/factory/sfactory/runlog.py`, `stores.py`
+  The two new fields and a one-write row for a step the run passes over; the store's new version.
+- `plugins/factory/sfactory/sdlc.py`, `outputs.py`
+  The `rerun` setting, a `words` input (your words at an answer), a `{design}` path for the task's design folder, and their checks; a git read of a path's content.
+- `plugins/factory/sdlc/flows/feature-delivery.json`
+  The design review and the report declare what they read and run only if it changed.
 - `plugins/factory/skills/review-design/SKILL.md`, `review-code/SKILL.md`
-  Run only the lenses the engine asks for, and say which verdicts stand.
-- `engine/engine/` (`models.py`, `workflows/flow.py`, `activities/flows.py`, `ops.py`, `api.py`, `cli.py`)
-  Carry the "run every step again" flag from the Desk, API and CLI to the run, and refuse it with anything but "changes" before a run starts.
-- `engine/engine/desk/inbox_pages.py`, `pages.py`, `overview.py`
-  The box on both answer forms. The run page's reason lines and "Kept" mark.
-- `engine/tests/test_flow_engine.py`, `engine/tests/test_flow_desk.py`, `docs/factory-sdlc.md`, `docs/designs/delivery-flow.md`
+  Keep their findings and review incrementally when they run again; full review when you force it or the change is large.
+- `engine/engine/` (`models.py`, `workflows/flow.py`, `activities/flows.py`, `ops.py`, `api.py`)
+  Carry the flag from the Desk and the API to the run; refuse it with anything but "changes" before a run starts.
+- `engine/engine/desk/inbox_pages.py`, `pages.py`
+  The box on both answer forms; the "Kept" mark and the reason line on the run page.
+- `tests/test_delivery_flow.py`, `docs/factory-sdlc.md`
 
-Totals: 11 new, 24 modified
+Totals: 4 new, 17 modified
 
 ## Key Decisions
 
-- The default stays "run again". A step is kept only when its author wrote a policy that allows it and its reads match. Skipping work silently is worse than paying for it.
-- A model's plan can only add work, except on a step whose author opted into parts. A model reading free text must not cut a step the author did not open to it. When triage is unsure, or its plan is invalid, everything runs, and every few partial rounds a full one runs.
-- The Temporal workflow does not change except for one forwarded flag. Every keep-or-run decision happens in the activity that picks the next step, before the agent's prompt is built. That way the decision is recorded once, replay never recomputes it, and the agent is told the same decision the run log shows.
-- Researched: Bazel, Salsa, Dagster, Prefect, Nix, Argo, Step Functions, Airflow, Temporal, LangGraph, Gerrit, GitHub. The design follows content fingerprints and early cutoff, and says where it departs. No source turns free-text feedback into a re-run set, so triage is this design's own and is bounded.
+- Why so much less than the first version? You asked to follow the state of the art and not over-engineer. No leading system has a triage step, re-run plans, part providers or a drift counter; the ones that save review cost do it inside the reviewer. Those parts are listed in the design as "deliberately not built", each with what would justify adding it.
+- Why keep any engine change at all? Keeping a step whose reads are identical is cheap and safe (unknown means run), and the three files are what lets a reviewer work incrementally.
+- The Temporal workflow does not change except for forwarding one flag; every decision is made in the activity that picks the next step, and a recorded history proves the new code replays the old.
 
 ## Open Questions
 
-- Split into three tasks (the base, the design loop, the merge loop)? Recommended: yes, the base first.
-- How many partial rounds before a full one? Recommended: 2.
-- Triage as an agent only, with a rule-based one possible later? Recommended: yes.
-- Should the review skills report which lenses they actually ran, so a mismatch shows? Recommended: yes, as a warning, decided before the design loop ships.
-- Does a kept step count zero toward the run's cost cap? Recommended: yes.
-- Is a periodic full audit of kept steps wanted? Recommended: later, once there is data.
+- Script steps that report an outcome (a merge conflict sent a run back to Build and cost a full round). Recommended: a follow-up task that lets script steps route by outcome through the same `exits` table human steps use, replacing `on_fail.back_to`, so there is one routing mechanism.
+- Split the task? Recommended: no; build it in four reviewed phases, each with its own end-to-end test.
+- Should a mid-run skill edit make a kept step run? Recommended: no; runs are pinned, and the force box covers it.
+- When is a design change "large" enough for a full review? Recommended: more than half its lines changed, tuned from the first measured rounds.
 
 ## Approval
 
