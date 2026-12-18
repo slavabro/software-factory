@@ -51,10 +51,10 @@ Decision: no new test and no code change; this is deletion only, so no contract-
 
 ## Implementation Checklist
 
-1. Delete `test_b2_review_design_names_the_files_and_the_safe_defaults` from `tests/test_reentry.py` and trim the `SkillsAgree` docstring.
-2. Delete the `Skillcheck` class and the `check_root` import from `tests/test_reentry.py`.
-3. Run the mutation checks of Constraints, reverting each.
-4. Run the project's gate and fix what it reports.
+1. [x] Delete `test_b2_review_design_names_the_files_and_the_safe_defaults` from `tests/test_reentry.py` and trim the `SkillsAgree` docstring.
+2. [x] Delete the `Skillcheck` class and the `check_root` import from `tests/test_reentry.py`.
+3. [x] Run the mutation checks of Constraints, reverting each.
+4. [x] Run the project's gate and fix what it reports.
 
 ## Acceptance Criteria
 
