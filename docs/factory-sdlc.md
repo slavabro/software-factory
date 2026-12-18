@@ -74,7 +74,10 @@ on its model (`[agent] model_args`). It starts by hand (`factory engine flow run
 trigger (`factory engine emit EVENT`, a script step that announces it, or the event reader). A human step makes the run wait in the
 inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow; the answer (`factory engine flow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. An answer may carry a note (`--note`, the Desk's “What
-to change”): the step that runs again is told those words. A process with `"parallel": true` may start while another
+to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
+files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
+`flow.reentry_files` owns them). The design review (`factory:review-design`) uses them to re-check
+only what changed and carry the other lenses forward; the words “full review” in the note ask it for a full pass. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend; the
 hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and
 waits at its next agent step ("waits for the spend switch", on the Runs page and in the run log's `held`); turned
