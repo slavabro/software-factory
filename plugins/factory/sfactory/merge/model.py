@@ -85,6 +85,7 @@ class Gate:
     reasons: list[str] = field(default_factory=list)  # WAIT
     ask: list[str] = field(default_factory=list)  # ASK
     fix: str | None = None  # FIX: what the owner of the work does
+    outcome: str = ""  # FIX: a word the merge-gate block reports, so a flow may route on it ("conflict")
     notes: list[str] = field(default_factory=list)  # never blocking
     risky: list[str] = field(default_factory=list)
     update: bool = False  # behind in code: bring current, then wait for CI

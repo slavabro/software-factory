@@ -18,6 +18,8 @@ class Node:
     inside: tuple["Node", ...] = ()  # a stage's, a call's or a group's nodes
     exits: tuple[tuple[str, str], ...] = ()  # (outcome, "end" or a step id) that does not just go on
     full: str = ""  # the step's whole name, when the box says less
+    side: bool = False  # a side step: entered only by a route, off the line and unnumbered (sdlc.following)
+    branch: tuple["Node", ...] = ()  # the side path this step routes to (its first route there), drawn off it
 
 
 TITLE = 28  # the longest name a step's box holds in two lines
@@ -27,9 +29,26 @@ def nodes(entries: Sequence[Mapping[str, Any]], stages: Sequence[tuple[str, Sequ
           title_of: Callable[[str], str]) -> tuple[Node, ...]:
     """The flow's top level: one `stage` node holding each named stage's steps (a step before the first named stage
     stands alone), a call's steps nested under one `flow` node (recursively) and a parallel group's under one
-    `parallel` node. `title_of` names a called flow."""
-    starts = {ids[0]: name for name, ids in stages if ids and name}
-    number = {e["id"]: n for n, e in enumerate(entries, 1)}
+    `parallel` node. `title_of` names a called flow. A side step (`side`) is off the line: the first step that routes
+    to it holds its side path (it and the side steps after it) as `branch`; only the normal pass is numbered."""
+    side = {e["id"] for e in entries if e.get("side")}
+    # each named stage by its first step on the line; the stage node keeps its own first id (a side step's, maybe)
+    starts = {first: (name, ids[0]) for name, ids in stages
+              if name and (first := next((i for i in ids if i not in side), None))}
+    number = {e["id"]: n for n, e in enumerate((e for e in entries if e["id"] not in side), 1)}
+    order = [e["id"] for e in entries]
+    drawn: set[str] = set()  # the side steps a branch already holds
+
+    def path(target: str) -> list[Mapping[str, Any]]:
+        """The side path from `target`: it and the side steps after it in a row."""
+        if target not in side or target in drawn:
+            return []
+        at, out = order.index(target), []
+        while at < len(entries) and entries[at]["id"] in side:
+            out.append(entries[at])
+            at += 1
+        drawn.update(e["id"] for e in out)
+        return out
 
     def leaf(e: Mapping[str, Any]) -> Node:
         exits = tuple((o, t) for o, t in (e.get("exits") or {}).items() if t != "next")
@@ -37,8 +56,10 @@ def nodes(entries: Sequence[Mapping[str, Any]], stages: Sequence[tuple[str, Sequ
         if isinstance(on_fail, dict):
             exits += (("failure", on_fail["back_to"]),)
         short = e["name"] if len(e["name"]) <= TITLE else e["id"].rsplit(".", 1)[-1].replace("-", " ").capitalize()
-        return Node(e["id"], e.get("face", e["kind"]).replace("gate", "human"), short, number[e["id"]], exits=exits,
-                    full="" if short == e["name"] else e["name"])
+        branch = () if e["id"] in side else next((tuple(leaf(x) for x in found) for _, t in exits
+                                                   if (found := path(t))), ())
+        return Node(e["id"], e.get("face", e["kind"]).replace("gate", "human"), short, number.get(e["id"], 0),
+                    exits=exits, full="" if short == e["name"] else e["name"], side=e["id"] in side, branch=branch)
 
     def group(items: Sequence[Mapping[str, Any]], depth: int) -> list[Node]:
         out: list[Node] = []
@@ -71,13 +92,13 @@ def nodes(entries: Sequence[Mapping[str, Any]], stages: Sequence[tuple[str, Sequ
         else:
             top.extend(held)
 
-    for node in group(entries, 0):
+    for node in group([e for e in entries if e["id"] not in side], 0):
         head = node.id
         while head not in starts and (inner := next((n for n in _nodes_of(node, head)), None)):
             head = inner
         if head in starts:
             close()
-            name, first, held = starts.pop(head), head, []
+            (name, first), held = starts.pop(head), []
         held.append(node)
     close()
     return tuple(top)

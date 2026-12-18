@@ -72,6 +72,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         entry["production"] = block.production
     if step.get("when"):
         entry["when"] = step["when"]
+    entry["side"] = step.get("side") is True  # entered only by a route (sdlc.following)
     entry["makes"] = list(value.get("makes", []))
     entry["requires"] = {k: ([v] if isinstance(v, str) else list(v)) for k, v in step.get("requires", {}).items()}
     entry["inputs"] = dict(value.get("inputs", {}))
@@ -89,7 +90,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
         entry.update(commands=commands, run_from=block.run_from, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
                      transient_exits=list(value.get("transient_exits", [])),
-                     transient_retries=value.get("transient_retries", 0))
+                     transient_retries=value.get("transient_retries", 0),
+                     exits=dict(value.get("exits") or {}), outcomes=list(block.outcomes))
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
                      outcomes=list(project.catalog.human_outcomes),
@@ -170,14 +172,21 @@ def _how(entry: dict[str, Any]) -> str:
     return {"script": "exec", "human": "ask"}[entry["kind"]]
 
 
-def _following(order: list[str], step: str) -> str | None:
-    i = order.index(step)
-    return order[i + 1] if i + 1 < len(order) else None
+def _following(by: dict[str, dict[str, Any]], order: list[str], step: str) -> str | None:
+    """The step a pass falls through to: the next, past the side steps from a step of the normal pass."""
+    return sdlc.following(order, {i for i in order if by[i].get("side")}, step)
+
+
+def _first(by: dict[str, dict[str, Any]], order: list[str]) -> str | tuple[str, str]:
+    """Where a run starts: the first step of the normal pass (a side step is entered only by a route)."""
+    return next((i for i in order if not by[i].get("side")), ("end", "ok"))
 
 
 def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
-           sleep_retries: int) -> str | tuple[str, str]:
-    """The step after the run's last ended step, or ("end", result)."""
+           sleep_retries: int, max_retries: int) -> str | tuple[str, str]:
+    """The step after the run's last ended step, or ("end", result). One table (`exits`) routes a person's answer and a
+    script's `ok` or the word its block reports (at most `max_retries` times per step and word); `on_fail` routes any
+    other failure of a script."""
     last = run.steps[-1]
     entry = by.get(last.step)
     if entry is None and (last.cause in (runlog.RESUMED, runlog.ENGINE)
@@ -186,7 +195,7 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
         # to run again, so it goes on from the last step done that the flow still has
         kept = next((s for s in reversed(run.steps) if s.step in by), None)
         if kept is None:
-            return order[0]
+            return _first(by, order)
         last, entry = kept, by[kept.step]
     if entry is None:
         return ("end", "failed")  # the process changed under the run
@@ -196,30 +205,44 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
     if result == "interrupted":  # the machine slept, not the step: it runs again, then the run ends without a verdict
         return last.step if run.interruptions(last.step) <= sleep_retries else ("end", "interrupted")
     if result == "skipped":  # its `when` wasn't set: the run goes on
-        return _following(order, last.step) or ("end", "ok")
+        return _following(by, order, last.step) or ("end", "ok")
     if last.cause == runlog.ENGINE:  # a resumed run: the step the engine failed under runs again
         return last.step
+    routes = entry.get("exits") or {}
     if kind == "human":
-        target = (entry.get("exits") or {}).get(result, "next" if result == "approved" else "end")
-        if target == "end":
-            return ("end", "ok" if result == "approved" else result)
-        return _following(order, last.step) or ("end", "ok") if target == "next" else target
+        return _go(by, order, last.step, routes.get(result, "next" if result == "approved" else "end"),
+                   "ok" if result == "approved" else result)
     if result == "ok":
-        return _following(order, last.step) or ("end", "ok")
+        return _go(by, order, last.step, routes.get("ok", "next"), "ok")
     if last.cause == runlog.TRANSIENT:  # the world failed, not the work: the same step again, never back to earlier work
         return last.step if run.transients(last.step) <= entry.get("transient_retries", 0) else ("end", "failed")
+    if kind == "script" and last.cause and last.cause in routes:  # a word the block reports: the table says where, bounded
+        return _go(by, order, last.step, routes[last.cause], "failed") \
+            if run.caused(last.step, last.cause) <= max_retries \
+            else ("end", "failed")
     if kind == "script":
         on_fail = entry.get("on_fail", "stop")
         if isinstance(on_fail, dict):
             return on_fail["back_to"] if run.failures(last.step) <= on_fail.get("retries", 1) else ("end", "failed")
         if on_fail == "continue":
-            return _following(order, last.step) or ("end", "ok")
+            return _following(by, order, last.step) or ("end", "ok")
     return ("end", "failed")
 
 
-def cause(entry: dict[str, Any], results: list[dict[str, Any]]) -> str:
-    """Why a step's blocking action failed: `transient` when it ended with one of the exit codes the step says mean the
-    world failed (`transient_exits`), else "" (the work). The one place that tells the two apart."""
+def _go(by: dict[str, dict[str, Any]], order: list[str], step: str, target: str,
+        ended: str) -> str | tuple[str, str]:
+    """An exit's target: `end` (the run ends `ended`), `next`, or a step id."""
+    if target == "end":
+        return ("end", ended)
+    return (_following(by, order, step) or ("end", "ok")) if target == "next" else target
+
+
+def cause(entry: dict[str, Any], results: list[dict[str, Any]], word: str = "") -> str:
+    """Why a step failed, when not its work: the word its command reported, when its block declares it and the step's
+    `exits` route it; else `transient` when it ended with one of `transient_exits` (the world failed); else "" (the
+    work: `on_fail` routes it, and it counts against its retries). The one place that names a failed row's cause."""
+    if word and word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}):
+        return word
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     return runlog.TRANSIENT if failed and failed["code"] in entry.get("transient_exits", ()) else ""
 
@@ -261,7 +284,8 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             return {"state": "done", "result": run.result, "run": run.id}
         if (open_step := run.open_step) is not None:
             return _view(by[open_step.step], open_step.attempt, True)
-        target = order[0] if not run.steps else _after(run, by, order, project.catalog.sleep_retries)
+        target = _first(by, order) if not run.steps else _after(run, by, order, project.catalog.sleep_retries,
+                                                                project.catalog.max_retries)
         if isinstance(target, tuple):
             run = runlog.finish(run.id, target[1])
             miss(run, by)
@@ -523,7 +547,8 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
             lines.append(f"- {name}: {values[name]}{what}")
     if again := feedback(project, run, entry):
         lines.append(again)
-        lines.append(f"Read also, in {reentry_files(run, entry, attempt)[0].parent}: previous.md (your last attempt "
+    if again and (files := reentry_files(run, entry, attempt)):  # a step first entered by an outcome route has none
+        lines.append(f"Read also, in {files[0].parent}: previous.md (your last attempt "
                      "and what it left) and changes.md (what changed in the work since, with the command that shows the "
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
@@ -551,16 +576,27 @@ def reentry_files(run: runlog.Run, entry: dict[str, Any], attempt: int) -> list[
 
 def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
     """What sent the step back since its last attempt, one line each: a person who asked for changes (with their words),
-    a step that failed or was rejected (with its note). [] the first time, or when nothing did."""
+    a step that failed or was rejected (with its note). The first time: the failure right before it, when that step's
+    `exits` routed the word it reported here (a merge conflict sent to the step that resolves it); else []. A route
+    target whose `when` is unset is skipped (its row comes between), so the step after it is not told it was sent back:
+    it runs as a first entry."""
     rows = [r for r in run.steps if r.ended]
     mine = [i for i, r in enumerate(rows) if r.step == entry["id"]]
     if not mine:
-        return []
-    names = {e["id"]: e["name"] for e in plan(project, run.process)}
+        prev = rows[-1] if rows else None
+        by = {e["id"]: e for e in plan(project, run.process)}
+        if prev is None or prev.result != "failed" or not prev.cause \
+                or prev.cause not in ((by.get(prev.step) or {}).get("exits") or {}):
+            return []
+        said = next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == prev.seq), "")
+        return [f"- {by[prev.step]['name']} failed" + (f": {said[:700]}" if said else "") + "."]
+    by = {e["id"]: e for e in plan(project, run.process)}
     notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
     why = []
     for r in rows[mine[-1]:]:
-        name, said = names.get(r.step, r.step), notes.get(r.seq, "")
+        if not _sends_back(r, by):
+            continue
+        name, said = (by.get(r.step) or {}).get("name", r.step), notes.get(r.seq, "")
         if r.result == "changes" and said:
             why.append(f"- {name}: the person asked for changes, in these words: {said}")
         elif r.result == "changes":
@@ -572,25 +608,49 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
     return why[:REASONS_SHOWN]
 
 
+def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
+    """A row that sends the run back (the one rule `_reasons` and `catches_up` read): a person's changes, a rejection,
+    a failure, but not one that sent nothing back: the world's (`transient`), the engine's (`engine`), a step a person
+    resumed (`resumed`), each of which runs the same step again, or one `on_fail: continue` goes on past."""
+    if row.result in ("changes", "rejected"):
+        return True
+    return row.result == "failed" and row.cause not in (runlog.TRANSIENT, runlog.ENGINE, runlog.RESUMED) \
+        and (by.get(row.step) or {}).get("on_fail") != "continue"
+
+
 def sent_back(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> bool:
     """The step runs again because something sent it back: what the catch-up merge before it (#362) is for."""
     return bool(_reasons(project, run, entry))
 
 
+def catches_up(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> bool:
+    """The factory merges the default branch into the run's branch before this step: an engine run, the step was sent
+    back, and it is the round's first agent step (no agent step has begun since the last row that sent the run back,
+    `_sends_back`; a step skipped for its `when` began nothing). Later steps of the round work on the branch that step
+    brought current; one of them may come after the round's push, where a merge would leave the branch ahead of its
+    pull request and a decision bound to a head the pull request does not have. Pure: reads the run log only."""
+    if run.executor != "engine" or not sent_back(project, run, entry):
+        return False
+    rows = [r for r in run.steps if r.ended]
+    by = {e["id"]: e for e in plan(project, run.process)}
+    last = max((i for i, r in enumerate(rows) if _sends_back(r, by)), default=-1)
+    return not any((by.get(r.step) or {}).get("kind") == "agent" and r.result != "skipped" for r in rows[last + 1:])
+
+
 def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
     """The paragraph a step that runs again is told first, in its prompt and in feedback.md: why it runs again, what
     the factory did before it, and the check every step that runs again owes. A stage whose work is done on paper
-    (every item ticked) would otherwise report done and send the run round again. "" the first time. Pure: reads the
-    run log only."""
+    (every item ticked) would otherwise report done and send the run round again. "" the first time, unless an outcome
+    route sent the run to it (`_reasons`). Pure: reads the run log only."""
     mine = [r for r in run.steps if r.ended and r.step == entry["id"]]
-    if not mine:
-        return ""
     why = _reasons(project, run, entry)
+    if not mine and not why:
+        return ""
     cut = (["- Your last attempt was interrupted (the machine slept): carry on from what it left."]
-           if mine[-1].result == "interrupted" else [])
+           if mine and mine[-1].result == "interrupted" else [])
     merged = ("\nThe factory merges origin/" + project.cfg.default_branch + " into the branch before this step. "
               "Resolve any conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
-              if why and run.executor == "engine" else "")
+              if why and catches_up(project, run, entry) else "")
     lines = cut + why or ["- Nothing sent it back: the run came round to it again."]
     return "This step runs again. What sent it back:\n" + "\n".join(lines) + merged + (
         "\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
@@ -793,7 +853,7 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
                 "context": context(project, entry, run, open_row.attempt)}
     used = entry["model"] if entry["runs"] == "subagent" or own_session else model
     behind = ""
-    if run.executor == "engine" and sent_back(project, run, entry):  # sent back: it works on the branch as it is now
+    if catches_up(project, run, entry):  # sent back: it works on the branch as it is now
         try:
             outputs.catch_up(Path(run.root), project.cfg.default_branch)
         except OSError as e:
@@ -885,8 +945,11 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None) -> 
     else:
         actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in step_commands(project, run, entry)]
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
+    # the word is the commands' own account of their failure: read only when they ran and failed, never when the step
+    # fails after passing commands (a file it `makes` missing: the work's failure, which `on_fail` counts)
+    word = "" if ok or problem else outputs.read_outcome(outputs.folder(run.id, step, row.attempt))
     ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)))
-    runlog.end(run_id, "ok" if ok else "failed", cause="" if ok else cause(entry, results))
+    runlog.end(run_id, "ok" if ok else "failed", cause="" if ok else cause(entry, results, word))
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)) if ok else []}

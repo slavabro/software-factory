@@ -37,7 +37,7 @@ what order, and what each does when it fails. So each is a command and a block (
 `merge`, `watch`; `factory:merge-gate`, `factory:merge`, `factory:watch-deploy`), and `factory:land-pr` is only the
 three in a row. Each step is then an ordinary step with the settings every step has: `requires` the decision to merge
 (and a decision `binds: head`, so a retry that changed the work asks again), `on_fail` (stop, continue, back to an
-earlier step), `transient_exits` and `transient_retries` for the world's failures (the gate exits 75 itself), `inputs`
+earlier step), `exits` (the gate reports `conflict`; `docs/factory-sdlc.md` owns what a flow does with it), `transient_exits` and `transient_retries` for the world's failures (the gate exits 75 itself), `inputs`
 for how long to wait, `env` for what the merge deploys to. A flow that merges without a gate, or watches a deploy by a
 step of its own, changes steps, not code. A project's constants are `[merge]`; nothing here is a script to edit.
 

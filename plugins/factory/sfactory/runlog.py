@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from . import stores
+from .causes import ENGINE as ENGINE, RESUMED as RESUMED, TRANSIENT as TRANSIENT  # the run log's causes, read as runlog.TRANSIENT
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
@@ -57,9 +58,6 @@ CREATE TABLE IF NOT EXISTS outputs(run TEXT, seq INTEGER, step TEXT, attempt INT
     head TEXT DEFAULT '', commit_sha TEXT DEFAULT '', files TEXT DEFAULT '[]', kept TEXT DEFAULT '[]',
     summary TEXT DEFAULT '', links TEXT DEFAULT '[]', note TEXT DEFAULT '', PRIMARY KEY(run, seq));
 """
-TRANSIENT = "transient"  # a step failure cause: the world failed (a cancelled runner, a network), not the work
-RESUMED = "resumed"  # a step cause: it ended interrupted (the machine slept) and a person resumed the run: it runs again
-ENGINE = "engine"  # a step failure cause: the engine failed while the step was open, not the work nor the world
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
 
 
@@ -92,7 +90,8 @@ class StepRow:
     auto: bool = False  # a human step that passed on its own (asks never, or trusted)
     who: str = ""  # who answered a human step (desk, cli, token:<name>)
     person: bool = False  # a person answered it: a person's face or token, never a script's or a flow step's
-    cause: str = ""  # why a failed step failed, when it was not the work: "transient" (the world: a runner, a network)
+    cause: str = ""  # why a failed step failed, when it was not the work: a runlog name ("transient": the world, a runner,
+    # a network) or a word the step's block reports (its `outcomes`, routed by the step's `exits`)
     basis: str = ""  # the version of the work a decision was given for (flow.version); "" when it binds to nothing
 
 
@@ -142,7 +141,8 @@ class Run:
         return sum(s.step == step for s in self.steps)
 
     def failures(self, step: str) -> int:
-        """How many times the step's own work failed: a failure the world caused (`cause`) is not one."""
+        """How many times the step's own work failed: a failure with a cause (the world's, or a word its block reports) is
+        not one."""
         return sum(s.step == step and s.result == "failed" and not s.cause for s in self.steps)
 
     def interruptions(self, step: str) -> int:
@@ -154,9 +154,13 @@ class Run:
             count += s.step == step and s.result == "interrupted"
         return count
 
+    def caused(self, step: str, cause: str) -> int:
+        """How many times the step failed with this cause (the world's `transient`, or a word its block reports)."""
+        return sum(s.step == step and s.result == "failed" and s.cause == cause for s in self.steps)
+
     def transients(self, step: str) -> int:
         """How many times the step failed because of the world, not its work (a cancelled runner, a network)."""
-        return sum(s.step == step and s.result == "failed" and s.cause == TRANSIENT for s in self.steps)
+        return self.caused(step, TRANSIENT)
 
     def as_dict(self) -> dict:
         return {k: getattr(self, k) for k in RUN_FIELDS if k != "root"} | {"steps": [s.__dict__ for s in self.steps]}

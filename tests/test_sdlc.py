@@ -289,6 +289,296 @@ class Processes(Project):
         self.assertIn("one → two → one", report.warnings[0])
 
 
+class ScriptOutcomes(Project):
+    """A script block declares the words it may report (`outcomes`); its step routes `ok` and those words (`exits`)."""
+
+    def gate(self, outcomes='["conflict"]'):
+        self.write(".factory/blocks/gate.toml", 'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["true"]\n'
+                                                f'runs_in = ["engine"]\noutcomes = {outcomes}\n')
+
+    def steps(self, exits):
+        return [{"id": "fix", "block": "factory:verify"}, {"id": "g", "block": "repo:gate", "exits": exits}]
+
+    def test_a_script_routes_ok_and_the_words_its_block_reports(self):
+        self.gate()
+        self.proc("sample", process(steps=self.steps({"ok": "end", "conflict": "fix"})))
+        self.assertEqual(self.errors(), [])
+
+    def test_a_word_the_block_does_not_report_is_refused(self):
+        self.gate()
+        self.proc("sample", process(steps=self.steps({"flaky": "fix"})))
+        self.assertProblem("exits: `flaky` is not `ok` or a word block `repo:gate` reports (conflict)")
+        self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify", "exits": {"conflict": "end"}}]))
+        self.assertProblem("exits: `conflict` is not `ok` or a word block `factory:verify` reports (none)")
+
+    def test_a_scripts_exit_target_is_a_step(self):
+        self.gate()
+        self.proc("sample", process(steps=self.steps({"conflict": "nowhere"})))
+        self.assertProblem("exits.conflict: `nowhere` is not a step of this process")
+
+    def test_a_bad_outcomes_word_is_refused(self):
+        for bad in ('"conflict"', '["Conflict"]', '["transient"]', '["engine"]', '["resumed"]', '["ok"]', '["failed"]',
+                    '["a", "a"]', "[1]"):
+            self.gate(bad)
+            self.proc("sample", process(steps=self.steps({"ok": "end"})))
+            self.assertProblem("`outcomes`")
+        self.write(".factory/blocks/gate.toml", 'kind = "agent"\nname = "G"\ndoes = "g"\nskill = "upgrade"\n'
+                                                'runs_in = ["engine"]\noutcomes = ["conflict"]\n')
+        self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate"}]))
+        self.assertProblem("only a script block has `outcomes`")
+
+    def test_a_human_steps_exits_are_checked_as_before(self):
+        self.proc("sample", process(steps=[{"id": "b", "block": "factory:approve", "exits": {"conflict": "end"}}]))
+        self.assertProblem("exits: `conflict` is not an outcome (approved")
+
+    def test_a_scripts_routes_are_its_steps_never_a_default(self):
+        self.write(".factory/blocks/gate.toml", 'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["true"]\n'
+                                                'runs_in = ["engine"]\noutcomes = ["conflict"]\n'
+                                                '[defaults]\nexits = {conflict = "fix"}\n')
+        self.proc("sample", process(steps=self.steps({"ok": "end"})))
+        self.assertProblem("defaults.exits: a script's routes name its flow's steps")
+
+    def test_a_lap_that_passes_with_no_person_in_it_is_refused(self):
+        lap = [{"id": "v", "block": "factory:verify"}, {"id": "w", "block": "factory:verify", "exits": {"ok": "v"}}]
+        self.proc("sample", process(steps=lap))
+        self.assertProblem("steps `v` → `w` → `v` go round when each passes, with no person in the lap")
+        asked = [lap[0], {"id": "ask", "block": "factory:approve"}, lap[1]]
+        self.proc("sample", process(steps=asked))
+        self.assertEqual(self.errors(), [])
+        maybe = [lap[0], {"id": "ask", "block": "factory:approve", "when": "hold_releases"}, lap[1]]
+        self.proc("sample", process(steps=maybe))  # a person who may be skipped gates nothing
+        self.assertProblem("steps `v` → `ask` → `w` → `v` go round")
+        forward = [lap[0], {"id": "w", "block": "factory:verify", "exits": {"ok": "end"}}]
+        self.proc("sample", process(steps=forward))
+        self.assertEqual(self.errors(), [])
+
+    def test_a_lap_whose_only_person_may_not_be_asked_is_refused(self):
+        for asks in ("until-trusted", "never"):
+            with self.subTest(asks=asks):
+                self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify"},
+                                                   {"id": "ask", "block": "factory:approve", "asks": asks},
+                                                   {"id": "w", "block": "factory:verify", "exits": {"ok": "v"}}]))
+                self.assertProblem("steps `v` → `ask` → `w` → `v` go round")
+
+    def test_a_lap_with_no_side_step_and_no_scripts_ok_exit_is_checked_as_before(self):
+        # Only the edges #365 added can lap: a lap of a person's own routes passed before and passes still.
+        z = {"id": "z", "block": "factory:verify"}
+        for ask in ({"id": "ask", "block": "factory:approve", "when": "hold_releases", "exits": {"approved": "a"}},
+                    {"id": "ask", "block": "factory:approve", "asks": "until-trusted",
+                     "exits": {"approved": "a", "changes": "end"}},
+                    {"id": "ask", "block": "factory:approve", "asks": "never", "exits": {"approved": "a"}}):
+            with self.subTest(ask=ask):
+                self.proc("sample", process(steps=[{"id": "a", "block": "factory:verify"}, ask, z]))
+                self.assertEqual(self.errors(), [])
+
+    def test_a_lap_through_a_side_step_is_refused(self):
+        self.proc("sample", process(steps=[
+            {"id": "a", "block": "factory:verify"},
+            {"id": "ask", "block": "factory:approve", "asks": "never", "exits": {"approved": "fix"}},
+            {"id": "b", "block": "factory:verify"},
+            {"id": "fix", "block": "factory:verify", "side": True},
+            {"id": "fix2", "block": "factory:approve", "side": True, "asks": "never", "exits": {"approved": "a"}}]))
+        self.assertProblem("steps `a` → `ask` → `fix` → `fix2` → `a` go round")
+
+    def test_a_lap_through_a_called_flow_is_refused(self):
+        self.proc("inner", process(name="Inner", steps=[{"id": "x", "block": "factory:verify"}]))
+        self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify"},
+                                           {"id": "c", "block": "factory:flow", "flow": "inner"},
+                                           {"id": "w", "block": "factory:verify", "exits": {"ok": "v"}}]))
+        self.assertProblem("steps `v` → `c.x` → `w` → `v` go round")
+
+    def test_a_replaced_blocks_missing_word_names_the_block_that_runs(self):
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nreplace = { \"factory:merge-gate\" = "
+                                    "\"repo:mygate\" }\n")
+        self.write(".factory/blocks/mygate.toml", 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
+                                                  'runs_in = ["engine", "session"]\n')
+        self.proc("sample", process(steps=[{"id": "fix", "block": "factory:verify"},
+                                           {"id": "g", "block": "factory:merge-gate", "exits": {"conflict": "fix"}}]))
+        self.assertProblem("exits: `conflict` is not `ok` or a word block `repo:mygate` (in place of "
+                           "`factory:merge-gate`) reports (none)")
+
+
+class SideSteps(Project):
+    """A side step (`"side": true`) is entered only by a route; a pass from a step of the normal pass falls through
+    past it. A side step the flow cannot reach, or cannot run, is left out of what runs (callflow.expand)."""
+
+    PATH = [{"id": "a", "block": "factory:verify", "exits": {"ok": "end"}},
+            {"id": "b", "block": "factory:verify"},
+            {"id": "fix", "block": "factory:verify", "side": True, "exits": {"ok": "b"}}]
+    GATE = 'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["true"]\nruns_in = ["engine", "session"]\n' \
+           'outcomes = ["conflict"]\n'
+
+    def made(self, pid="sample"):
+        project = sdlc.load(config.load(self.root))
+        return sdlc.process_steps(project, pid, project.processes[pid])["steps"]
+
+    def steps(self, pid="sample"):
+        return [s["id"] for s in self.made(pid)]
+
+    def report(self):
+        return sdlc.check(config.load(self.root))
+
+    def test_side_is_true_or_false_on_every_kind_and_never_inside_a_group(self):
+        self.proc("inner", process(name="Inner", steps=[{"id": "x", "block": "factory:verify"}]))
+        for step in ({"id": "s", "block": "factory:verify", "side": "yes"},
+                     {"id": "s", "block": "factory:approve", "side": 1},
+                     {"id": "s", "block": "factory:flow", "flow": "inner", "side": "yes"}):
+            with self.subTest(step=step):
+                self.proc("sample", process(steps=[{"id": "v", "block": "factory:verify"}, step]))
+                self.assertProblem("side: true or false")
+        self.proc("sample", process(steps=[{"id": "p", "steps": [{"id": "x", "block": "factory:verify", "side": True},
+                                                                 {"id": "y", "block": "factory:verify"}]}]))
+        self.assertProblem("a step inside a parallel group is on its group's path")
+
+    def test_a_parallel_group_is_never_a_side_step_nor_inside_a_side_call(self):
+        group = {"id": "grp", "side": True, "steps": [{"id": "x", "block": "factory:verify"},
+                                                      {"id": "y", "block": "factory:verify"}]}
+        self.proc("sample", process(steps=[{"id": "a", "block": "factory:approve", "exits": {"changes": "grp"}},
+                                           group, {"id": "b", "block": "factory:verify"}]))
+        self.assertProblem("step `grp`: side: a parallel group is never a side step")
+        from sfactory import flow
+        project = sdlc.load(config.load(self.root))
+        self.assertEqual([(e["id"], e["side"]) for e in flow.plan(project, "sample")],
+                         [("a", False), ("x", False), ("y", False), ("b", False)])  # read on the normal pass
+        self.proc("inner", process(name="Inner", steps=[{k: v for k, v in group.items() if k != "side"}]))
+        self.proc("sample", process(steps=[{"id": "a", "block": "factory:approve", "exits": {"changes": "c"}},
+                                           {"id": "b", "block": "factory:verify"},
+                                           {"id": "c", "block": "factory:flow", "flow": "inner", "side": True}]))
+        self.assertProblem("step `c`: a side call runs single steps: `inner` has the parallel group `c.grp`")
+
+    def test_a_routed_side_step_stays_and_a_pass_falls_through_past_it(self):
+        self.write(".factory/blocks/gate.toml", self.GATE)
+        self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}},
+                                           *self.PATH[1:]]))
+        self.assertEqual(self.report().errors, [])
+        self.assertEqual(self.steps(), ["g", "b", "fix"])
+
+    def test_a_side_step_nothing_routes_to_is_left_out_silently(self):
+        self.proc("sample", process(steps=self.PATH))
+        report = self.report()
+        self.assertEqual((report.errors, [w for w in report.warnings if "fix" in w]), ([], []))
+        self.assertEqual(self.steps(), ["a", "b"])
+
+    def test_a_side_step_that_cannot_run_is_left_out_with_its_path_and_the_route_to_it(self):
+        self.write(".factory.toml", "")  # no [verify] commands
+        self.write(".factory/blocks/gate.toml", self.GATE)
+        self.proc("sample", process(steps=[
+            {"id": "g", "block": "repo:gate", "exits": {"conflict": "first"}},
+            {"id": "first", "block": "repo:gate", "side": True},  # falls through to `fix`, which cannot run
+            {"id": "fix", "block": "factory:verify", "side": True, "exits": {"ok": "g"}}]))
+        report = self.report()
+        self.assertEqual(report.errors, [])
+        self.assertTrue(any("side step `fix`" in w and "needs `verify`" in w for w in report.warnings), report.warnings)
+        made = self.made()
+        self.assertEqual([s["id"] for s in made], ["g"])
+        self.assertEqual(made[0]["exits"], {})  # the route to the path is gone: the word is a plain failure again
+
+    def test_a_side_step_that_routes_to_a_step_the_flow_lacks_is_left_out(self):
+        self.write(".factory/blocks/gate.toml", self.GATE)
+        self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}},
+                                           {"id": "fix", "block": "factory:verify", "side": True,
+                                            "exits": {"ok": "gone"}}]))
+        report = self.report()
+        self.assertEqual(report.errors, [])
+        self.assertTrue(any("side step `fix` routes to `gone`" in w for w in report.warnings), report.warnings)
+        self.assertEqual(self.steps(), ["g"])
+
+    def test_a_side_path_that_runs_off_its_end_onto_the_normal_pass_is_left_out_with_a_warning(self):
+        self.write(".factory/blocks/gate.toml", self.GATE)
+        for last in ({"id": "fix", "block": "factory:verify", "side": True},  # no exits.ok: it passes on to `b`
+                     {"id": "fix", "block": "factory:approve", "side": True}):  # a person's yes goes on, too
+            with self.subTest(last=last["block"]):
+                self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate", "exits": {"conflict": "first"}},
+                                                   {"id": "first", "block": "factory:verify", "side": True}, last,
+                                                   {"id": "b", "block": "factory:verify"}]))
+                report = self.report()
+                self.assertEqual(report.errors, [])
+                self.assertTrue(any("side step `fix` passes on to `b`, a step of the normal pass" in w
+                                    for w in report.warnings), report.warnings)
+                made = self.made()
+                self.assertEqual([s["id"] for s in made], ["g", "b"])
+                self.assertEqual(made[0]["exits"], {})  # the route is dropped: the word is a plain failure again
+        self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}},
+                                           {"id": "b", "block": "factory:verify"},
+                                           {"id": "fix", "block": "factory:verify", "side": True}]))  # the last step
+        report = self.report()
+        self.assertEqual(report.errors, [])
+        self.assertTrue(any("side step `fix` runs off the end of the flow" in w for w in report.warnings),
+                        report.warnings)  # a failure there would have ended the run ok
+        made = self.made()
+        self.assertEqual(([s["id"] for s in made], made[0]["exits"]), (["g", "b"], {}))
+        ended = {"id": "fix", "block": "factory:verify", "side": True, "exits": {"ok": "end"}}
+        self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}}, ended,
+                                           {"id": "b", "block": "factory:verify"}]))
+        self.assertEqual(self.steps(), ["g", "fix", "b"])  # a path that says where it ends stays
+
+    def test_a_routed_side_step_left_out_always_says_so_and_names_the_route(self):
+        self.write(".factory.toml", "")  # no [verify] commands
+        self.write(".factory/blocks/gate.toml", self.GATE)
+        self.proc("sample", process(steps=[{"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}},
+                                           {"id": "fix", "block": "factory:verify", "side": True,
+                                            "exits": {"ok": "g"}}]))
+        warnings = self.report().warnings
+        self.assertTrue(any("`g` exits.conflict → `fix` is left out" in w for w in warnings), warnings)
+
+    def test_a_side_step_left_out_is_still_checked_for_what_it_says(self):
+        self.proc("sample", process(steps=[*self.PATH[:2], {"id": "fix", "block": "repo:nope", "side": True},
+                                           {"id": "odd", "block": "factory:verify", "side": True, "colour": "red"}]))
+        self.assertEqual(self.steps(), ["a", "b"])  # left out: nothing routes to them
+        self.assertProblem("step `fix`: block `repo:nope` not found")
+        self.assertProblem("step `odd`: unknown key `colour`")
+
+    def test_a_normal_step_that_needs_a_side_step_left_out_is_refused(self):
+        self.proc("sample", process(steps=[*self.PATH[:2],
+                                           {"id": "ask", "block": "factory:approve", "side": True},
+                                           {"id": "land", "block": "factory:verify", "requires": {"ask": "approved"}}]))
+        self.assertProblem("step `land`: requires: `ask` is not an earlier step")
+
+    def test_a_side_path_that_routes_into_another_is_left_out_with_a_warning(self):
+        self.write(".factory/blocks/gate.toml", self.GATE)
+        self.proc("sample", process(steps=[
+            {"id": "g", "block": "repo:gate", "exits": {"conflict": "one"}},
+            {"id": "one", "block": "factory:verify", "side": True, "exits": {"ok": "two"}},  # into the other path
+            {"id": "b", "block": "factory:verify"},
+            {"id": "two", "block": "factory:verify", "side": True, "exits": {"ok": "g"}}]))
+        report = self.report()
+        self.assertEqual(report.errors, [])
+        said = [w for w in report.warnings if "`g` exits.conflict → `one` is left out" in w]
+        self.assertTrue(said and "routes to `two`, a step of another side path" in said[0], report.warnings)
+        self.assertEqual(self.steps(), ["g", "b"])  # `two`: nothing on the normal pass routes to it any more
+
+    def test_a_route_from_the_normal_pass_to_a_step_the_flow_lacks_is_still_refused(self):
+        self.proc("sample", process(steps=[{"id": "a", "block": "factory:approve", "exits": {"changes": "gone"}}]))
+        self.assertProblem("exits.changes: `gone` is not a step of this process")
+
+    def test_a_call_that_is_a_side_step_makes_its_steps_side_steps(self):
+        self.proc("inner", process(name="Inner", steps=[{"id": "x", "block": "factory:verify"},
+                                                         {"id": "y", "block": "factory:verify"}]))
+        self.proc("sample", process(steps=[
+            {"id": "a", "block": "factory:approve", "exits": {"changes": "c"}},
+            {"id": "b", "block": "factory:verify"},
+            {"id": "c", "block": "factory:flow", "flow": "inner", "side": True},
+            {"id": "back", "block": "factory:verify", "side": True, "exits": {"ok": "b"}}]))  # where the path goes
+        self.assertEqual(self.report().errors, [])
+        self.assertEqual([(s["id"], s.get("side", False)) for s in self.made()],
+                         [("a", False), ("b", False), ("c.x", True), ("c.y", True), ("back", True)])
+
+    def test_the_plan_numbers_the_normal_pass_and_says_how_a_side_step_is_entered(self):
+        self.write(".factory/blocks/gate.toml", self.GATE)
+        self.proc("sample", process(runs_in=["engine", "session"], steps=[
+            {"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}}, {"id": "b", "block": "factory:verify"},
+            {"id": "fix", "block": "factory:verify", "side": True},
+            {"id": "re", "block": "factory:verify", "side": True, "exits": {"ok": "g"}}]))
+        code, out, _ = self.run_cli("plan", "sample")
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith(" 1 g ") and "conflict → fix" in lines[0], lines)
+        self.assertTrue(lines[1].startswith(" 2 b "), lines)
+        self.assertTrue(lines[2].startswith(" ↳ fix ") and "side: from g (conflict)" in lines[2], lines)
+        self.assertTrue(lines[3].startswith(" ↳ re ") and "side: after fix" in lines[3] and "ok → g" in lines[3],
+                        lines)
+
+
 class ProjectLayer(Project):
     def test_project_blocks_and_skills(self):
         self.write(".factory/blocks/design.toml", textwrap.dedent("""
@@ -337,7 +627,8 @@ class Cli(Project):
     def test_block_card_lists_where_it_is_used(self):
         self.proc("sample", process())
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
-        self.assertEqual(json.loads(out)["used_by"], ["sample:verify", "doctor:gate", "feature-delivery:verify", "quality-fix:verify"])  # and the factory's own flows
+        self.assertEqual(json.loads(out)["used_by"], ["sample:verify", "doctor:gate", "feature-delivery:verify",
+                                                             "feature-delivery:recheck", "quality-fix:verify", "quality-fix:recheck"])  # and the factory's own flows
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):

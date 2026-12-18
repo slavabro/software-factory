@@ -67,6 +67,16 @@ class DecideTests(unittest.TestCase):
     def test_a_conflict_is_fix(self):
         self.assertEqual(verdict(mergeable="CONFLICTING").verdict, Verdict.FIX)
 
+    def test_a_conflict_is_the_one_fix_that_names_the_outcome_conflict(self):
+        self.assertEqual(verdict(mergeable="CONFLICTING").outcome, "conflict")
+        red = verdict(checks=(ok("Tests"), Check("CI OK", True, "failure")))
+        self.assertEqual((red.verdict, red.outcome), (Verdict.FIX, ""))
+        self.assertEqual(verdict().outcome, "")
+        forge = FakeForge(pr())
+        forge.update_branch = lambda number: "auth failed"  # the forge could not bring it current: not a conflict
+        failed = land.bring_current(forge, verdict(behind=Compare(3, ("src/y.py",))))
+        self.assertEqual((failed.verdict, failed.outcome), (Verdict.FIX, ""))  # auth, network: never sent to an agent
+
     def test_red_ci_is_fix_and_so_is_a_red_check_beside_the_gate(self):
         for checks in ((ok("Tests"), Check("CI OK", True, "failure")), (ok("CI OK"), Check("Lint", True, "failure"))):
             self.assertEqual(verdict(checks=checks).verdict, Verdict.FIX, checks)
@@ -388,6 +398,23 @@ class CliTests(unittest.TestCase):
     def test_gate_exits_1_for_a_person_and_2_for_nothing_to_do_yet(self):
         self.assertEqual(self.run_cli(FakeForge(pr(mergeable="CONFLICTING")), "gate", "7")[0], 1)
         self.assertEqual(self.run_cli(FakeForge(pr(checks=(Check("CI OK", False),))), "gate", "7")[0], 2)
+
+    def test_gate_writes_the_outcome_conflict_for_the_flow_with_and_without_waiting(self):
+        result = self.repo / "result.json"
+        with mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}), mock.patch.object(land, "Clock", Clock):
+            for wait in ((), ("--wait-minutes", "5")):
+                with self.subTest(wait=wait):
+                    result.unlink(missing_ok=True)
+                    code, _ = self.run_cli(FakeForge(pr(mergeable="CONFLICTING")), "gate", "7", *wait)
+                    said = json.loads(result.read_text())
+                    self.assertEqual((code, said["outcome"]), (1, "conflict"))
+                    self.assertIn("merge conflict with main", said["summary"])
+            red = pr(checks=(ok("Tests"), Check("CI OK", True, "failure")))
+            for wait in ((), ("--wait-minutes", "5")):
+                with self.subTest(red=wait):
+                    result.unlink(missing_ok=True)
+                    self.assertEqual(self.run_cli(FakeForge(red), "gate", "7", *wait)[0], 1)
+                    self.assertFalse(result.exists())  # red CI is the code's: no word, so on_fail takes it
 
     def test_merge_refuses_a_head_the_decision_was_not_for(self):
         forge = FakeForge(pr())
