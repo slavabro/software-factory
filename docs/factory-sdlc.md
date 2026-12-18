@@ -337,7 +337,7 @@ leaves its decision.
 - **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`
   (`<state>/outputs/<run>/<step>-<attempt>/`, beside the run log, never in the repo). An agent is told the folder
   in its prompt; `begin` prints it as `context`. A step's `makes` names files it must keep, and ending ok without
-  one fails it.
+  one fails it; a file with no bytes is not made.
 
 Scripts and actions see `$FACTORY_OUT` and `$FACTORY_RESULT` besides `$FACTORY_RUN`, `$FACTORY_STEP` and the rest.
 `factory sdlc run outputs RUN` prints it all. The Desk shows it on the run page, in a block's Output part, and as

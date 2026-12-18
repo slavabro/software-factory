@@ -117,7 +117,8 @@ def check(report: Any) -> list[str]:
                     problems.append("timeline.rows: step, start, duration; `usual` is a number or null, never 0 for missing")
                     break
     if (proof := report.get("proof")) is not None:
-        if not (isinstance(proof, dict) and all(isinstance(b, dict) and _num(b.get("ok")) and _num(b.get("bad")) and _num(b.get("total")) for b in proof.get("bars", []))):
+        bars = proof.get("bars") if isinstance(proof, dict) else None
+        if not (isinstance(bars, list) and all(isinstance(b, dict) and _num(b.get("ok")) and _num(b.get("bad")) and _num(b.get("total")) for b in bars)):
             problems.append("proof: {bars: [{label, ok, bad, total, note}]}")
     details = report.get("details")
     if details is not None and not (isinstance(details, list) and len(details) <= LIMITS["details"]

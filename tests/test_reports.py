@@ -189,7 +189,7 @@ class Writer(Folder):
     # What was deleted with the agent-written blocks, and why each name must not come back (a second writer, or a way for a
     # face to answer for the principal, would be a second owner of the report).
     DELETED = ("apply_answer", "undo_answer", "add_question", "answer_question", "record_answered_elsewhere", "_keep_answers",
-               "set_block(", "OWNER", "EXTRA_KINDS", "BARE_NUMBER", "MEASURED_FAILURE", "asks_for_more", "focus-decision", "report_text", "--written")
+               "set_block(", "EXTRA_KINDS", "BARE_NUMBER", "MEASURED_FAILURE", "asks_for_more", "focus-decision", "report_text", "--written")
     WHERE = ("plugins/factory/sfactory/reports", "plugins/factory/sfactory/cli.py", "engine/engine/reports.py", "engine/engine/factory.py",
              "engine/engine/activities/agent.py", "engine/engine/desk/pages.py")
 

@@ -142,7 +142,7 @@ def _read(item: dict[str, Any], made: dict[str, Any]) -> tuple[str, str]:
     report are read; the files a step kept for the machine are folded."""
     main = []
     if item.get("subject") and item.get("target") and has_report(item["project"], item["target"], item["subject"]):
-        main.append(link(report_url(item["project"], item["target"], item["subject"]), "The full report"))
+        main.append(link(report_url(item["project"], item["target"], item["subject"]), "Stage, times and proof counts"))
     main += [link(doc_url(item["run"], d), d["title"]) for d in made.get("documents", [])]
     kept = [f'<li>{link(kept_url(item["run"], k["seq"], k["name"]), k["name"])} '
             f'<span class="note">from {e(k["from"])}</span></li>' for k in made.get("kept", [])]

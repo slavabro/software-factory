@@ -299,7 +299,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn("There is no current report for task-999 yet", page)
             [waits] = ops.inbox(self.settings)
             status, _, page = self.get(f"/inbox?open={waits['run']}.{waits['step']}")
-            self.assertIn("The full report", page)
+            self.assertIn("Stage, times and proof counts", page)
             status, _, page = self.get("/backlog")  # every project at a glance: its figures, where, the way in
             self.assertEqual(status, 200, page)
             self.assertIn("1 waits for you", page)
