@@ -1,6 +1,6 @@
 # #373: Tidy the re-entry tests: contract-only assertions, no needless git repo, no repeated skillcheck
 
-**Design:** awaiting review
+**Design:** approved
 
 ## Description
 
@@ -58,10 +58,10 @@ Decision: no new test and no code change; this is deletion only, so no contract-
 
 ## Acceptance Criteria
 
-- [ ] `tests/test_reentry.py` has no assertion on a prose phrase of `review-design/SKILL.md` beyond the file names, `full review` and `This step runs again`.
-- [ ] `tests/test_reentry.py` has no `Skillcheck` class and no `check_root` import.
-- [ ] No test in `SkillsAgree` builds a repo it does not use.
-- [ ] `python3 -m unittest discover -s tests` and `skillcheck . --strict` pass; mutations (a) to (c) fail the kept tests.
+- [x] `tests/test_reentry.py` has no assertion on a prose phrase of `review-design/SKILL.md` beyond the file names, `full review` and `This step runs again`.
+- [x] `tests/test_reentry.py` has no `Skillcheck` class and no `check_root` import.
+- [x] No test in `SkillsAgree` builds a repo it does not use.
+- [x] `python3 -m unittest discover -s tests` and `skillcheck . --strict` pass; mutations (a) to (c) fail the kept tests.
 
 ## Open Questions
 
