@@ -14,7 +14,8 @@ subagent that reads the design and **reports findings; it never edits**. You orc
 findings to the design yourself, then make the whole coherent. The task key is the first word of `$ARGUMENTS`; the rest of the prompt is context.
 
 **Review only.** Write no implementation code and create no source file. You write the design file, `REVIEW.md` and
-`mockup.html` in the design folder, nothing else.
+`mockup.html` in the design folder and, in a flow, `review-findings.md` in the folder your prompt names for kept
+files, nothing else.
 
 Follow the repo's rules (root `CLAUDE.md` and those of the folders the design touches) and the project's guidance for
 this stage if it is given below or in `<sdlc dir>/guidance/review-design.md`.
@@ -41,6 +42,66 @@ applies or is skipped. That order is the order you run them in. Do not choose by
 - If the output says the answer is incomplete (it could not tell which apply, for example because the design names no
   paths), run **every lens of the design mode** the command lists, as it says.
 - Before the first lens, say which will run and which are skipped, with the reasons the command printed.
+
+## 2b. When this step runs again: review what changed
+
+Your prompt has the paragraph "This step runs again" and names the folder that holds `feedback.md` (that paragraph),
+`previous.md` and `changes.md`: read all three first. When `changes.md` names fewer paths than its count line says,
+list them all with the `git diff --stat` command it gives.
+Review in full (sections 3 to 5 as written) when any of these holds, and say which:
+
+- `previous.md` lists no `review-findings.md` among its kept files, or says the last attempt did not end ok: there is
+  nothing whole to carry forward;
+- the person's words in `feedback.md` contain "full review" (in any case) or, when they gave no words, what they wrote
+  where the paragraph points (the task's and the pull request's comments) does: they asked for a full pass;
+- `changes.md` says the change could not be told;
+- `changes.md` shows the design file with more changed lines (added plus removed) than half of its lines now.
+
+Otherwise review incrementally, as a reviewer of a new push does:
+
+1. Read the earlier `review-findings.md` (in the folder `previous.md` names) and the design's patch: the `git diff`
+   command `changes.md` gives, for the design folder. That command compares with the work as it is now, so once you
+   apply findings it includes your own edits so far.
+2. Choose the lenses with `factory lenses --design FILE --json`, as in section 2. Run a lens again when it was not in
+   the earlier findings, when it had a finding that was not applied, or when the patch or the person's words touch
+   what it judges (its skill's description says what that is); when unsure, run it. Run it again too when the ground
+   it judged against moved: `changes.md` lists a path outside the design folder that the design names, a `CLAUDE.md`,
+   or a file of the project's rules or SDLC folder (a catch-up merge can bring these in). When the person gave no
+   words, read what they asked where the paragraph points (the task's and the pull request's comments) and judge from
+   that. Carry every other lens forward: its earlier findings stand as they are.
+3. Before the first lens, say which lenses run and which are carried forward, each with why.
+4. Run each chosen lens as in section 3, adding to its prompt:
+
+   > This is a re-review. Since the last review the design changed as `<the git diff command>` shows, and the person
+   > said: <their words, or "nothing">. Your earlier findings: <the lens's findings from review-findings.md>. For each
+   > earlier finding say whether the design still resolves it. Then review what changed and what the person asked;
+   > report a finding on an untouched part only when the change breaks it.
+
+5. Do the coherence pass (section 4) in full. Sync `REVIEW.md` and the mockup (section 5) only when the design changed
+   in this round, by the design step or by findings you applied.
+
+When `changes.md` says nothing in the work changed and `feedback.md` holds neither the person's words nor a pointer to
+their comments (the run simply came round to this step), no lens runs: every lens is carried forward, and a finding
+that was not applied is carried forward as it is, not run again. Do the coherence pass and say so.
+
+## Keep the findings
+
+In a flow (your prompt names a folder for files worth keeping), save `review-findings.md` there on every run, full or
+incremental, so the next round can carry it forward. Attempt N is the number your prompt's folder name ends with.
+Write it last, after `REVIEW.md` is synced, so a review cut off midway leaves none and the next one is full. A lens
+carried forward keeps its findings copied under its heading, so the latest file always holds every lens.
+
+    # Review findings
+
+    Attempt <N>: <full | incremental>, because <the reason>. Design at <short head>.
+
+    ## <lens>: ran at attempt <N> | carried forward from attempt <M, where it last ran>
+
+    - [<severity>] <place>: <finding>. Applied | Not applied: <why>.
+
+    (or: No findings.)
+
+Outside a flow there is no next round: write no findings file.
 
 ## 3. Run each lens, in order
 
@@ -116,8 +177,9 @@ Re-read the whole design and make it consistent end to end:
 
 Change the design line to `**Design:** reviewed`. Report:
 
-1. The folder reviewed.
-2. Lenses run and skipped, with the reasons.
-3. The three to five main improvements.
-4. Findings not applied, with reasons, and the open questions for the task's owner.
-5. Files synced: design, `REVIEW.md`, mockup (regenerated or skipped).
+1. Full or incremental, and why; the lenses run and carried forward.
+2. The folder reviewed.
+3. Lenses run and skipped, with the reasons.
+4. The three to five main improvements.
+5. Findings not applied, with reasons, and the open questions for the task's owner.
+6. Files synced: design, `REVIEW.md`, mockup (regenerated or skipped).

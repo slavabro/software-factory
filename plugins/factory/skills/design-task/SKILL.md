@@ -32,8 +32,10 @@ change the task's status, labels or milestone: a flow moves a task, and the pull
    The other files (`REVIEW.md`, `mockup.html`, sibling designs) go in the same folder.
 4. If the design file exists, read it. If it is a draft someone is working on, continue it; reset it only when asked.
 5. **A design that is already reviewed and was sent back.** If its status is past drafting and the task was returned
-   with "changes" (the prompt says "This step runs again", or the run's note says the person asked for changes), do
-   not reply "nothing to do". Read the requests in the task's comments (`factory task show KEY`), the pull request's
+   with "changes" (the prompt's "This step runs again" paragraph says "the person asked for changes" or that a step
+   "failed" or was "rejected", or the run's note says the person asked for changes), do not reply "nothing to do". A
+   paragraph that says only "Nothing sent it back" or that your last attempt was "interrupted" is no such return:
+   carry on from the design as it is. Read the requests in the task's comments (`factory task show KEY`), the pull request's
    comments (`gh pr view --comments`) and the design's `## Open Questions`. Revise the design for each request, answer
    the open questions you can, and set the status line back to `**Design:** drafting` before you go on to Finish.
 
