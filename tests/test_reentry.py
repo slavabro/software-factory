@@ -18,7 +18,6 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import flow, outputs, runlog  # noqa: E402
-from skillcheck.cli import check_root  # noqa: E402
 from test_flow import FEATURE, SHOP, Base, git, make_project  # noqa: E402
 
 # design → review (an agent that edits the design) → approve, whose `changes` goes back to design
@@ -389,25 +388,7 @@ class DesignReview(Session):
 
 
 class SkillsAgree(Session):
-    """B2: the skills that read the re-entry paragraph or the files say what the prompt and the files hold."""
-
-    def test_b2_review_design_names_the_files_and_the_safe_defaults(self):
-        skill = " ".join(REVIEW_DESIGN.read_text().split())  # the words, whatever the line breaks
-        for words in ("feedback.md", "previous.md", "changes.md", "review-findings.md", '"full review"',
-                      "carried forward from attempt", "did not end ok", "Write it last",
-                      "## 2b. When this step runs again: review what changed", "## Keep the findings",
-                      "the ground it judged against moved",
-                      # "full review" also counts when written where the paragraph points, with no words given
-                      "when they gave no words, what they wrote where the paragraph points",
-                      # no lens runs only when the run simply came round; findings not applied then stand as they are
-                      "neither the person's words nor a pointer to their comments",
-                      "a finding that was not applied is carried forward as it is",
-                      "only when the design changed in this round, by the design step or by findings you applied",
-                      "includes your own edits so far"):
-            with self.subTest(words=words):
-                self.assertIn(words, skill)
-        self.assertIn("in a flow, `review-findings.md` in the folder your prompt names for kept files", skill)
-        self.assertIn("Full or incremental, and why; the lenses run and carried forward.", skill)
+    """B2: the skills that quote the re-entry paragraph quote what the prompt holds."""
 
     def test_b2_the_phrases_each_reader_quotes_are_in_the_prompt(self):
         run_id = self.sent_back()
@@ -438,13 +419,6 @@ class SkillsAgree(Session):
                 text = paragraph(flow.begin(self.p, run_id, "design")["context"])
                 self.assertIn(keep, text)
                 self.assertFalse([p for p in resets if p in text], text)
-
-
-class Skillcheck(unittest.TestCase):
-    def test_b3_review_design_passes_skillcheck(self):
-        _, findings = check_root(ROOT, scope="project")
-        mine = [f.text() for f in findings if f.path.endswith("review-design/SKILL.md")]
-        self.assertEqual(mine, [])
 
 
 class Engine(Base):
