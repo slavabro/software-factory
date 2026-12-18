@@ -6,10 +6,10 @@ from __future__ import annotations
 from urllib.parse import urlencode
 
 from engine import ops
-from engine.desk.pages import (OUTCOME_WORDS, cron_words, e, empty, facts, flow_url, layout, lede, link, mark,
-                               part, plural, project_label)
+from engine.desk.pages import (base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
+                               mark, part, plural, project_label)
 from engine.desk.repos import RepoGitHub
-from engine.factory import flowgraph, flowlib, ui
+from engine.factory import flowlib, ui
 from engine.settings import EngineSettings
 
 HOW = {flowlib.AS_IS: "Follows the library", flowlib.CHANGED: "Changed here", flowlib.COPY: "Its own copy",
@@ -23,7 +23,7 @@ def flows_url(**query: str) -> str:
 
 
 def entry_url(entry: flowlib.Entry) -> str:
-    return "/flows/one?" + urlencode({"id": entry.id, **({"home": entry.home} if entry.home else {})})
+    return base_flow_url(entry.id, entry.home)
 
 
 def steps_words(entry: flowlib.Entry) -> str:
@@ -216,9 +216,9 @@ def project_picks(view: ops.FlowsView, entry: flowlib.Entry, github: dict[str, R
     return picks
 
 
-def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowlib.Entry, plan: ops.EntryPlan,
-                    schedules: list[ops.FlowSchedule], github: dict[str, RepoGitHub], args: dict[str, str],
-                    form: str) -> str:
+def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowlib.Entry, flow: ops.FlowView | None,
+                    problem: str, schedules: list[ops.FlowSchedule], github: dict[str, RepoGitHub],
+                    args: dict[str, str], form: str) -> str:
     here = entry_url(entry)
     names = dict(view.departments)
     paused = {(s.project_id, s.process) for s in schedules if s.schedule.paused}
@@ -228,15 +228,8 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
     body += facts([("Department", e(names.get(entry.department, NONE))), ("From", from_words(entry)),
                    ("Starts", e(starts_words(entry))),
                    *([("Based on", e(entry.based_on))] if entry.based_on else [])])
-
-    def face(node: flowgraph.Node) -> ui.NodeFace:  # read only: nothing to open; a call names what it runs
-        return ui.NodeFace(sub=e(f"flow: {plan.title_of(node.flow)}") if node.flow else "")
-
-    picture = (ui.flowchart(flowgraph.nodes(plan.entries, plan.stages, plan.title_of), face, OUTCOME_WORDS)
-               if plan.entries
-               else f'<p class="note">{e(plan.problem)}</p>')
-    body += part("The flow", ui.flow_key() + picture
-                 + '<p class="note">Read only here: open it in a project to change a step.</p>')
+    body += part("The flow", flow_body(settings, flow, None, form, [])  # can_edit blanks the form for the base
+                 if flow else f'<p class="note">{e(problem)}</p>')
     picks = project_picks(view, entry, github, paused)
     body += part("Projects", ui.picker("Projects", picks, "/confirm" if form else "",
                                        {"action": "flow-projects", "flow_id": entry.id, "flow_name": entry.name,

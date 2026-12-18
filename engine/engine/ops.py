@@ -372,9 +372,7 @@ def flows_view(settings: EngineSettings) -> FlowsView:
 
 @dataclass(frozen=True)
 class EntryPlan:
-    """A flow's steps for the read-only picture on its Flows entry page: `flow.plan` of its definition, in the
-    project that holds it (its home, else the first project using it, else the first readable project with the
-    library definition probed in, as flowlib.unmet does), so an unattached library flow is drawn too."""
+    """A flow's steps for a run's picture (run_plan): `flow.plan` of the flow at the commit the run pinned."""
     entries: tuple[dict[str, Any], ...] = ()
     stages: tuple[tuple[str, tuple[str, ...]], ...] = ()
     calls: dict[str, str] = field(default_factory=dict)  # called flow id → its name
@@ -402,28 +400,6 @@ def _call_names(project: Any, entries: Any) -> dict[str, str]:
                 data = project.processes.get(fid) or factory_sdlc.shipped(fid) or {}
                 out[fid] = str(data.get("name", fid))
     return out
-
-
-def entry_plan(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> EntryPlan:
-    """Reads the chosen repo at its merged commit (`flow.at_ref`), as flows_view does; a `FlowError` or an unreadable
-    repo becomes `problem` ("Its steps can't be drawn: …"), never a failed page. Data only: the page draws it."""
-    holder = entry.home or next((u.project for u in entry.uses if u.project in view.roots), "") \
-        or next(iter(view.projects), "")
-    if not holder or holder not in view.roots:
-        return EntryPlan(problem="Its steps can't be drawn: no project can be read")
-    repo = schedules.read_committed(Path(view.roots[holder]))
-    if repo.problem is not None:
-        return EntryPlan(problem=f"Its steps can't be drawn: {repo.problem.what}")
-    try:
-        with factory_flow.at_ref(repo.root, repo.ref) as project:
-            if entry.id not in project.processes:  # an unattached library flow, probed in
-                data = factory_sdlc.shipped(entry.id)
-                if data is None:
-                    return EntryPlan(problem=f"Its steps can't be drawn: {entry.id} is not in {holder}")
-                project.processes[entry.id] = dict(data)
-            return _drawn(project, entry.id)
-    except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
-        return EntryPlan(problem=f"Its steps can't be drawn: {str(e)[:200]}")
 
 
 def run_plan(settings: EngineSettings, run: Any) -> EntryPlan:
@@ -880,9 +856,19 @@ class FlowView:
     review: dict[str, Any] = field(default_factory=dict)  # .factory.toml [review]: what a decision shows by default
     calls: dict[str, str] = field(default_factory=dict)  # called flow id → its name
     department: str = ""  # flowlib.department's, by its name ("" none): shown, not set here
+    home: str = ""  # the base scope: the project whose own flow this is ("" a library flow); never a scope
+    used_by: tuple[tuple[str, str], ...] = ()  # the base scope: (project, how it has the flow), readable projects only
+    call_homes: dict[str, str] = field(default_factory=dict)  # the base scope: each called flow's home ("" library)
+    editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
+
+    @property
+    def base(self) -> bool:
+        """The base flow, the one that applies to every project: read with no project, so it holds no spend, runs or
+        draft, and its project-only parts are not shown."""
+        return not self.project_id
 
 
 def _sdlc_repo(settings: EngineSettings, project_id: str) -> tuple[Path, Any]:
@@ -916,22 +902,33 @@ def flow_usage(settings: EngineSettings, project_id: str, process: str) -> facto
 
 
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
-              usage: factory_flow.Usage | None = None, with_spend: bool = True) -> FlowView:
+              usage: factory_flow.Usage | None = None, with_spend: bool = True, base: bool = False) -> FlowView:
     """A process as its default branch defines it, with its draft applied when it has one: its steps in order, with
     their settings, and each step's tokens and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as
     `factory sdlc show --spend`), worked out from `usage` (read here when not given). `with_spend=False` is the
-    flow's shape alone (`spend` empty), for a change that only needs to check it."""
-    root, cfg = _sdlc_repo(settings, project_id)
-    ref = f"origin/{cfg.default_branch}"
+    flow's shape alone (`spend` empty), for a change that only needs to check it. `base=True` is the base flow,
+    attributed to no project, with no draft and no spend: with no `project_id` the library's definition
+    (`at_library`); with one, that project's own flow as committed."""
+    if base:
+        with_draft = with_spend = False
+    source: Any
+    root: Path | str
+    if base and not project_id:
+        root, ref, source = "", "the library", factory_flow.at_library()
+    else:
+        root, cfg = _sdlc_repo(settings, project_id)
+        ref = f"origin/{cfg.default_branch}"
+        source = factory_flow.at_ref(root, ref)
     since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
     draft_done: tuple[Any, ...] = ()
     draft_error = ""
     names = dict(_departments())  # once per read: the page shows the department by its name
     known = frozenset(names)
     try:
-        with factory_flow.at_ref(root, ref) as project:
+        with source as project:
             if process not in project.processes:
-                raise OpError(f"{project_id} has no process {process} on {ref}")
+                raise OpError(f"{project_id} has no process {process} on {ref}" if project_id
+                              else f"the library has no flow {process}")
             ops = draft_ops(settings, project_id, process) if with_draft else []
             if ops:
                 try:
@@ -968,10 +965,27 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             marks.setdefault(d.op.step, "moved")
         elif isinstance(d.op, factory_flow.Change) and d.op.step:
             marks.setdefault(d.op.step, "changed")
-    return FlowView(project_id, str(root), process, name, ref, plan, spend, models, stages, triggers, engine_ok,
-                    session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
+    return FlowView("" if base else project_id, str(root), process, name, ref, plan, spend, models, stages, triggers,
+                    engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
-                    calls, department)
+                    calls, department, editable=not base)
+
+
+def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
+    """The base flow of a Flows entry, for its page and the API: a library flow from the library, a project's own at its
+    home. An unreadable home or a flow that can't be drawn raises `OpError` in the page's words: never a failed page."""
+    if entry.home and entry.home not in view.roots:
+        raise OpError(f"{entry.home} can't be read")
+    try:
+        flow = flow_view(settings, entry.home, entry.id, base=True)
+    except OpError:
+        raise
+    except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
+        raise OpError(str(e)[:200]) from e
+    known = {(x.home, x.id) for x in view.entries}
+    homes = {fid: entry.home if (entry.home, fid) in known else "" for fid in flow.calls}
+    return replace(flow, home=entry.home, call_homes=homes,
+                   used_by=tuple((u.project, u.how) for u in entry.uses if u.project in view.roots))
 
 
 # What a person controls on a step and on a flow, and how each is asked: only settings an executor applies today
