@@ -1,0 +1,510 @@
+"""A step that runs again is given three files (sfactory/flow.py `reentry_files`, `_write_reentry`): the person's
+feedback, its previous attempt and what changed in the work since, in a `reentry/` folder of its inputs folder, named
+in its prompt beside the paragraph that says why it runs again. Through the real layers: a temp run log, a real git
+repo (and, for the engine, a worktree, its origin and the real catch-up merge); no model is called.
+Run: python3 -m unittest discover -s tests"""
+
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from sfactory import flow, outputs, runlog  # noqa: E402
+from skillcheck.cli import check_root  # noqa: E402
+from test_flow import FEATURE, SHOP, Base, git, make_project  # noqa: E402
+
+# design → review (an agent that edits the design) → approve, whose `changes` goes back to design
+LOOP = {
+    "name": "Design loop", "description": "Design, review, approve.", "runs_in": ["session"],
+    "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "design", "block": "repo:design", "stage": "Design"},
+        {"id": "review", "block": "repo:build", "description": "Review", "stage": "Design"},
+        {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
+    ],
+}
+# a run that comes round to the agent step with nothing sending it back: `approved` leads to design again
+ROUND = {
+    "name": "Round", "description": "Design, then round again.", "runs_in": ["session"],
+    "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "design", "block": "repo:design", "stage": "Design"},
+        {"id": "approve", "block": "factory:approve", "exits": {"approved": "design", "rejected": "end"}},
+    ],
+}
+# design → the shipped design review (`factory:review-design`) → approve, whose `changes` goes back to design
+REVIEWED = {
+    "name": "Reviewed", "description": "Design, the shipped review, approve.", "runs_in": ["session"],
+    "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "design", "block": "repo:design", "stage": "Design"},
+        {"id": "review", "block": "factory:review-design", "description": "Design review", "stage": "Design"},
+        {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
+    ],
+}
+FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED}
+REVIEW_DESIGN = ROOT / "plugins" / "factory" / "skills" / "review-design" / "SKILL.md"
+DONE_ON_PAPER = ("\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's "
+                 "gate (`factory verify`), before you report it done.")
+MERGED = ("\nThe factory merges origin/main into the branch before this step. Resolve any conflict it leaves "
+          "(`git status`) and do not merge or commit it yourself: the factory commits.")
+
+
+def expected(*why: str, merged: bool = False) -> str:
+    """The paragraph a step that runs again is told: the contract the prompt and feedback.md keep, word for word."""
+    return "This step runs again. What sent it back:\n" + "\n".join(why) + (MERGED if merged else "") + DONE_ON_PAPER
+
+
+def asked(step: str, words: str) -> str:
+    return f"- {step}: the person asked for changes, in these words: {words}"
+
+
+def files_of(run_id: str, step: str, attempt: int) -> dict[str, str]:
+    folder = flow.inputs_folder(run_id, step, attempt) / "reentry"
+    return {p.name: p.read_text() for p in sorted(folder.iterdir())} if folder.is_dir() else {}
+
+
+def paragraph(context: str) -> str:
+    """The re-entry paragraph inside a prompt: from its first line to the "done on paper" line."""
+    start = context.index("This step runs again.")
+    end = context.index(DONE_ON_PAPER) + len(DONE_ON_PAPER)
+    return context[start:end]
+
+
+class Session(Base):
+    """The session executor: the test does what the conversation does for an agent step (edits the work, then
+    `flow.end`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, FLOWS)
+        at = flow.at_ref(self.repo, "origin/main")
+        self.p = at.__enter__()
+        self.addCleanup(at.__exit__, None, None, None)
+
+    def start(self, process: str = "loop", subject: str = "T-1") -> str:
+        return runlog.start(SHOP, str(self.repo), process, target="task", subject=subject).id
+
+    def agent(self, run_id: str, step: str, **files: str) -> dict:
+        began = flow.begin(self.p, run_id, step)
+        self.assertTrue(began["ok"], began)
+        for name, text in files.items():
+            path = self.repo / name.replace("__", "/")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return flow.end(self.p, run_id, step, "ok")
+
+    def sent_back(self, note: str = "Name the table orders", review: str = "the design\nthe review's line\n") -> str:
+        """design 1 writes the design and keeps a file; the review adds one line; the person asks for changes."""
+        run_id = self.start()
+        flow.begin(self.p, run_id, "design")
+        out = outputs.folder(run_id, "design", 1)
+        (out / "notes.md").write_text("what I weighed\n")
+        outputs.result_path(out).write_text('{"summary": "Wrote the design."}')
+        (self.repo / "design.md").write_text("the design\n")
+        flow.end(self.p, run_id, "design", "ok")
+        self.agent(run_id, "review", **({"design.md": review} if review else {}))
+        flow.answer(self.p, run_id, "approve", "changes", who="p", person=True, note=note)
+        return run_id
+
+
+class FirstAttempt(Session):
+    def test_a1_the_first_attempt_gets_none(self):
+        run_id = self.start()
+        began = flow.begin(self.p, run_id, "design")
+        self.assertNotIn("This step runs again", began["context"])
+        self.assertNotIn("reentry", began["context"])
+        self.assertFalse((flow.inputs_folder(run_id, "design", 1) / "reentry").exists())
+
+
+class SentBackWithWords(Session):
+    def test_a2_the_words_the_previous_attempt_and_what_changed(self):
+        run_id = self.sent_back()
+        nxt = flow.advance(self.p, runlog.get(run_id))
+        self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("design", 2))
+        began = flow.begin(self.p, run_id, "design")
+        folder = flow.inputs_folder(run_id, "design", 2) / "reentry"
+        want = expected(asked("Approve", "Name the table orders"))
+        self.assertEqual(paragraph(began["context"]), want)
+        self.assertIn(f"Read also, in {folder}: previous.md", began["context"])
+        files = files_of(run_id, "design", 2)
+        self.assertEqual(sorted(files), sorted(flow.REENTRY_FILES))
+        self.assertEqual(files["feedback.md"], want + "\n")
+        first = next(o for o in runlog.outputs(run_id) if o["step"] == "design" and o["attempt"] == 1)
+        previous = files["previous.md"]
+        self.assertIn("Attempt 1 ended ok.", previous)
+        self.assertIn(f"in {outputs.folder(run_id, 'design', 1)}: notes.md.", previous)
+        self.assertIn(f"(commit {first['commit_sha'][:10]}): design.md.", previous)
+        self.assertIn("It said: Wrote the design.", previous)
+        changes = files["changes.md"]
+        self.assertIn("- design.md: changed (+1 -0)", changes)
+        command = changes.split("`")[1]  # git diff <base> -- <path>
+        self.assertTrue(command.startswith(f"git diff {first['head']} -- "), command)
+        patch = subprocess.run([*command.replace("<path>", "design.md").split()], cwd=self.repo, check=True,
+                               capture_output=True, text=True).stdout
+        self.assertIn("+the review's line", patch)
+
+
+class WrittenOnce(Session):
+    def test_a3_a_begin_tried_again_changes_nothing_and_one_cut_off_writes_the_rest(self):
+        run_id = self.sent_back()
+        flow.begin(self.p, run_id, "design")
+        folder = flow.inputs_folder(run_id, "design", 2) / "reentry"
+        first = {p.name: p.read_bytes() for p in folder.iterdir()}
+        flow.begin(self.p, run_id, "design")  # the open attempt, begun again
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, first)
+        (folder / "feedback.md").write_text("left as it was\n")  # a file already written is never written again
+        (folder / "changes.md").unlink()
+        flow.begin(self.p, run_id, "design")
+        self.assertEqual((folder / "changes.md").read_bytes(), first["changes.md"])
+        self.assertEqual((folder / "feedback.md").read_text(), "left as it was\n")
+        self.assertEqual((folder / "previous.md").read_bytes(), first["previous.md"])
+        (folder / "changes.md").unlink()
+        (folder / "changes.md.part").write_text("garbage garbage")  # a write cut off midway
+        flow.begin(self.p, run_id, "design")
+        self.assertEqual((folder / "changes.md").read_bytes(), first["changes.md"])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(flow.REENTRY_FILES))
+
+    def test_a3_a_file_filled_in_late_describes_the_work_as_the_attempt_began(self):
+        run_id = self.sent_back()
+        flow.begin(self.p, run_id, "design")
+        folder = flow.inputs_folder(run_id, "design", 2) / "reentry"
+        first = (folder / "changes.md").read_bytes()
+        (self.repo / "late.md").write_text("the agent's own work\n")  # the agent works, then begin runs again
+        (folder / "changes.md").unlink()
+        flow.begin(self.p, run_id, "design")
+        self.assertEqual((folder / "changes.md").read_bytes(), first)  # the tree the attempt began from, not now
+
+    def test_a3_files_that_cannot_be_written_never_stop_the_step(self):
+        run_id = self.start("feature")
+        self.agent(run_id, "design")
+        flow.answer(self.p, run_id, "approve", "changes", who="p", person=True, note="again")
+        blocked = flow.inputs_folder(run_id, "design", 2)
+        blocked.mkdir(parents=True)
+        (blocked / "reentry").write_text("a file where the folder goes\n")  # mkdir fails: an OSError
+        began = flow.begin(self.p, run_id, "design")
+        self.assertTrue(began["ok"], began)
+        self.assertEqual([h["name"] for h in began["hooks"]], ["task is ready"])  # its before actions ran
+        self.assertIn("ready " + run_id + " design", (self.repo / "hooks.log").read_text().splitlines()[-1])
+        self.assertIn("This step runs again", began["context"])
+
+
+    def test_a3_a_folder_that_cannot_be_read_never_stops_the_step(self):
+        run_id = self.start("feature")
+        self.agent(run_id, "design")
+        flow.answer(self.p, run_id, "approve", "changes", who="p", person=True, note="again")
+        real = Path.exists
+
+        def exists(path, *args, **kwargs):  # a reentry/ folder the step may not look in
+            if path.parent.name == "reentry":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "exists", exists):
+            began = flow.begin(self.p, run_id, "design")
+        self.assertTrue(began["ok"], began)
+        self.assertEqual([h["name"] for h in began["hooks"]], ["task is ready"])
+        self.assertIn("A file missing there could not be written.", began["context"])
+
+class UnknownOrNothing(Session):
+    def last_design(self, run_id: str) -> dict:
+        return next(o for o in runlog.outputs(run_id) if o["step"] == "design" and o["attempt"] == 1)
+
+    def test_a4_nothing_changed(self):
+        run_id = self.sent_back(review="")
+        flow.begin(self.p, run_id, "design")
+        self.assertEqual(files_of(run_id, "design", 2)["changes.md"],
+                         "# What changed since your last attempt\n\nNothing in the work changed.\n")
+
+    def test_a4_no_base_or_a_base_git_does_not_have_could_not_be_told(self):
+        for head, after in (("", ""), ("0123456789" * 4, "")):
+            with self.subTest(head=head):
+                run_id = self.sent_back()
+                runlog.output_end(run_id, self.last_design(run_id)["seq"], head=head, after=after)
+                began = flow.begin(self.p, run_id, "design")
+                self.assertTrue(began["ok"], began)
+                self.assertIn("It could not be told: read the work as it is.",
+                              files_of(run_id, "design", 2)["changes.md"])
+                flow.end(self.p, run_id, "design", "ok")
+                runlog.finish(run_id, "stopped")
+
+    def test_a4_the_after_snapshot_when_there_is_no_head(self):
+        run_id = self.sent_back()
+        last = self.last_design(run_id)
+        self.assertTrue(last["after"])
+        runlog.output_end(run_id, last["seq"], head="")
+        flow.begin(self.p, run_id, "design")
+        changes = files_of(run_id, "design", 2)["changes.md"]
+        self.assertIn("- design.md: changed (+1 -0)", changes)
+        command = changes.split("`")[1]
+        self.assertTrue(command.startswith(f"git diff {last['after']} -- "), command)
+        patch = subprocess.run([*command.replace("<path>", "design.md").split()], cwd=self.repo, check=True,
+                               capture_output=True, text=True).stdout
+        self.assertIn("+the review's line", patch)
+
+    def test_a4_a_git_that_hangs_could_not_be_told(self):
+        # changes.md reads git twice (names, then line counts): each read must be capped, so each hangs in turn
+        for case, hangs in (("every diff", '[ "$1" = diff ]'), ("the line counts", 'case "$*" in *--numstat*) true;; *) false;; esac')):
+            with self.subTest(hangs=case):
+                run_id = self.sent_back()
+                flow.begin(self.p, run_id, "design")
+                folder = flow.inputs_folder(run_id, "design", 2) / "reentry"
+                (folder / "changes.md").unlink()
+                bin_ = self.base / f"bin-{len(case)}"  # a git whose diff hangs; every other command is the real git
+                bin_.mkdir()
+                (bin_ / "git").write_text(f'#!/bin/sh\n{hangs} && exec sleep 10\nexec "{shutil.which("git")}" "$@"\n')
+                (bin_ / "git").chmod(0o755)
+                with mock.patch.dict(os.environ, {"PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}), \
+                        mock.patch.object(flow, "REENTRY_GIT_TIMEOUT", 1):
+                    began = flow.begin(self.p, run_id, "design")
+                self.assertTrue(began["ok"], began)
+                self.assertIn("It could not be told: read the work as it is.", (folder / "changes.md").read_text())
+                flow.end(self.p, run_id, "design", "ok")
+                runlog.finish(run_id, "stopped")
+
+    def test_a4_changes_lists_at_most_twenty_paths(self):
+        run_id = self.start()
+        self.agent(run_id, "design", **{"design.md": "x\n"})
+        self.agent(run_id, "review", **{f"r__f{i:02}.md": "x\n" for i in range(21)})
+        flow.answer(self.p, run_id, "approve", "changes", note="more")
+        flow.begin(self.p, run_id, "design")
+        changes = files_of(run_id, "design", 2)["changes.md"]
+        self.assertIn("21 path(s) changed.", changes)
+        self.assertIn("- r/f19.md: added", changes)
+        self.assertNotIn("r/f20.md", changes)
+        self.assertIn("…", changes)
+        self.assertIn("not committed shows no patch", changes)  # an untracked path: read the file itself
+
+    def test_a4_no_record_of_the_last_attempt(self):
+        run_id = self.sent_back()
+        con = runlog.connect()  # a step begun before outputs were recorded has no row
+        con.execute("DELETE FROM outputs WHERE run=? AND seq=?", (run_id, self.last_design(run_id)["seq"]))
+        con.commit()
+        con.close()
+        began = flow.begin(self.p, run_id, "design")
+        self.assertTrue(began["ok"], began)
+        previous = files_of(run_id, "design", 2)["previous.md"]
+        self.assertIn(": none.", previous)
+        self.assertIn("It changed in the repo: nothing.", previous)
+        self.assertIn("It said: nothing", previous)
+        self.assertIn("could not be told", files_of(run_id, "design", 2)["changes.md"])
+
+    def test_a4_previous_lists_at_most_twenty_paths(self):
+        run_id = self.start()
+        self.agent(run_id, "design", **{f"d__f{i:02}.md": "x\n" for i in range(21)})
+        self.agent(run_id, "review")
+        flow.answer(self.p, run_id, "approve", "changes", note="more")
+        flow.begin(self.p, run_id, "design")
+        previous = files_of(run_id, "design", 2)["previous.md"]
+        self.assertIn("d/f19.md …", previous)
+        self.assertNotIn("d/f20.md", previous)
+
+
+class FailedOrInterrupted(Session):
+    def test_a5_a_failed_steps_note(self):
+        run_id = self.start("feature")
+        self.agent(run_id, "design")
+        flow.answer(self.p, run_id, "approve", "approved")
+        self.agent(run_id, "build")
+        self.assertFalse(flow.execute(self.p, run_id, "verify")["ok"])  # nothing built
+        note = next(o["note"] for o in runlog.outputs(run_id) if o["step"] == "verify")
+        self.assertTrue(note)
+        began = flow.begin(self.p, run_id, "build")
+        want = expected(f"- Verify failed: {note}.")
+        self.assertEqual(paragraph(began["context"]), want)
+        self.assertEqual(files_of(run_id, "build", 2)["feedback.md"], want + "\n")
+
+    def test_a5_an_interrupted_attempt_is_told_so(self):
+        run_id = self.start()
+        flow.begin(self.p, run_id, "design")
+        flow.end(self.p, run_id, "design", "interrupted")
+        began = flow.begin(self.p, run_id, "design")
+        want = expected("- Your last attempt was interrupted (the machine slept): carry on from what it left.")
+        self.assertEqual(paragraph(began["context"]), want)
+        self.assertEqual(files_of(run_id, "design", 2)["feedback.md"], want + "\n")
+        run = runlog.get(run_id)
+        entry = {e["id"]: e for e in flow.plan(self.p, "loop")}["design"]
+        self.assertFalse(flow.sent_back(self.p, run, entry))
+
+
+class CameRound(Session):
+    def test_a7_nothing_sent_it_back(self):
+        run_id = self.start("round")
+        self.agent(run_id, "design", **{"design.md": "x\n"})
+        flow.answer(self.p, run_id, "approve", "approved")
+        nxt = flow.advance(self.p, runlog.get(run_id))
+        self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("design", 2))
+        self.assertFalse(flow.sent_back(self.p, runlog.get(run_id), nxt["step"]))
+        began = flow.begin(self.p, run_id, "design")
+        self.assertEqual(paragraph(began["context"]),
+                         expected("- Nothing sent it back: the run came round to it again."))
+
+
+class DesignReview(Session):
+    """B1: the shipped design review, sent back with "full review", is handed what its skill's re-entry section reads.
+    It proves the wiring and the skill's text, not what a model chooses: that is the measure's (checklist item 10)."""
+
+    def review(self, run_id: str, findings: str) -> dict:
+        began = flow.begin(self.p, run_id, "review")
+        self.assertTrue(began["ok"], began)
+        (Path(began["out"]) / "review-findings.md").write_text(findings)  # what the skill keeps, as it says to
+        flow.end(self.p, run_id, "review", "ok")
+        return began
+
+    def test_b1_the_review_is_handed_its_findings_the_words_and_the_change(self):
+        run_id = self.start("reviewed")
+        entry = {e["id"]: e for e in flow.plan(self.p, "reviewed")}["review"]
+        self.assertEqual(entry["skill"].split(":")[-1], "review-design")  # the shipped skill runs this step
+        self.agent(run_id, "design", **{"design.md": "the design\n"})
+        first = self.review(run_id, "# Review findings\n\nAttempt 1: full, because first review.\n")
+        self.assertNotIn("This step runs again", first["context"])
+        flow.answer(self.p, run_id, "approve", "changes", who="p", person=True,
+                    note="Name the table; please do a full review")
+        self.agent(run_id, "design", **{"design.md": "the design\nthe table is orders\n"})
+        began = flow.begin(self.p, run_id, "review")
+        self.assertTrue(began["ok"], began)
+        folder = flow.inputs_folder(run_id, "review", 2) / "reentry"
+        self.assertIn(f"Read also, in {folder}: previous.md", began["context"])
+        self.assertIn("please do a full review", began["context"])  # the words reach the prompt verbatim
+        files = files_of(run_id, "review", 2)
+        self.assertEqual(sorted(files), sorted(flow.REENTRY_FILES))
+        self.assertIn(f"in {outputs.folder(run_id, 'review', 1)}: review-findings.md.", files["previous.md"])
+        self.assertIn("Attempt 1 ended ok.", files["previous.md"])
+        self.assertIn("in these words: Name the table; please do a full review", files["feedback.md"])
+        self.assertIn("- design.md: changed (+1 -0)", files["changes.md"])
+        skill = REVIEW_DESIGN.read_text()  # what the skill says to do with exactly these names
+        for name in ("feedback.md", "previous.md", "changes.md", "review-findings.md", "full review",
+                     "This step runs again"):
+            self.assertIn(name, skill)
+
+
+class SkillsAgree(Session):
+    """B2: the skills that read the re-entry paragraph or the files say what the prompt and the files hold."""
+
+    def test_b2_review_design_names_the_files_and_the_safe_defaults(self):
+        skill = " ".join(REVIEW_DESIGN.read_text().split())  # the words, whatever the line breaks
+        for words in ("feedback.md", "previous.md", "changes.md", "review-findings.md", '"full review"',
+                      "carried forward from attempt", "did not end ok", "Write it last",
+                      "## 2b. When this step runs again: review what changed", "## Keep the findings",
+                      "the ground it judged against moved",
+                      # "full review" also counts when written where the paragraph points, with no words given
+                      "when they gave no words, what they wrote where the paragraph points",
+                      # no lens runs only when the run simply came round; findings not applied then stand as they are
+                      "neither the person's words nor a pointer to their comments",
+                      "a finding that was not applied is carried forward as it is",
+                      "only when the design changed in this round, by the design step or by findings you applied",
+                      "includes your own edits so far"):
+            with self.subTest(words=words):
+                self.assertIn(words, skill)
+        self.assertIn("in a flow, `review-findings.md` in the folder your prompt names for kept files", skill)
+        self.assertIn("Full or incremental, and why; the lenses run and carried forward.", skill)
+
+    def test_b2_the_phrases_each_reader_quotes_are_in_the_prompt(self):
+        run_id = self.sent_back()
+        context = flow.begin(self.p, run_id, "design")["context"]
+        skills = ROOT / "plugins" / "factory" / "skills"
+        for skill, phrase in (("implement-feature", "This step runs again. What sent it back:"),
+                              ("design-task", "This step runs again")):
+            with self.subTest(skill=skill):
+                self.assertIn(f'"{phrase}', (skills / skill / "SKILL.md").read_text())
+                self.assertIn(phrase, context)
+
+
+class Skillcheck(unittest.TestCase):
+    def test_b3_review_design_passes_skillcheck(self):
+        _, findings = check_root(ROOT, scope="project")
+        mine = [f.text() for f in findings if f.path.endswith("review-design/SKILL.md")]
+        self.assertEqual(mine, [])
+
+
+class Engine(Base):
+    """The engine executor: a worktree on its own branch, an origin whose main moves while the run waits, and the
+    prompt built as `flow_next` builds it (`flow.advance`, then `flow.context`) before `flow_begin` (`flow.begin`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, FLOWS)
+        self.seed = self.base / "seed"
+        self.tree = self.base / "worktree"
+        git("worktree", "add", "-q", "-b", "work", str(self.tree), "origin/main", cwd=self.repo)
+        at = flow.at_ref(self.repo, "origin/main")
+        self.p = at.__enter__()
+        self.addCleanup(at.__exit__, None, None, None)
+
+    def start(self, process: str) -> str:
+        return runlog.start(SHOP, str(self.tree), process, target="task", subject="T-7", executor="engine").id
+
+    def main_moves(self, name: str, text: str) -> None:
+        (self.seed / name).write_text(text)
+        git("add", "-A", cwd=self.seed)
+        git("commit", "-qm", "main moves", cwd=self.seed)
+        git("push", "-q", "origin", "main", cwd=self.seed)
+
+    def design(self, run_id: str, attempt: int, result: str = "ok") -> None:
+        flow.begin(self.p, run_id, "design", attempt=attempt)
+        (self.tree / "design.md").write_text(f"attempt {attempt}\n")
+        flow.end(self.p, run_id, "design", result, attempt=attempt)
+
+    def prompt(self, run_id: str) -> tuple[dict, str]:
+        nxt = flow.advance(self.p, runlog.get(run_id))
+        return nxt, flow.context(self.p, nxt["step"], runlog.get(run_id), int(nxt["attempt"]))
+
+    def test_a6_the_prompt_names_the_folder_begin_writes_after_the_merge(self):
+        run_id = self.start("loop")
+        self.design(run_id, 1)
+        flow.begin(self.p, run_id, "review", attempt=1)
+        flow.end(self.p, run_id, "review", "ok", attempt=1)
+        flow.answer(self.p, run_id, "approve", "changes", who="p", person=True, note="again")
+        self.main_moves("moved.md", "main's\n")
+        nxt, context = self.prompt(run_id)
+        self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("design", 2))
+        want = expected(asked("Approve", "again"), merged=True)
+        self.assertEqual(paragraph(context), want)
+        folder = flow.inputs_folder(run_id, "design", 2) / "reentry"
+        self.assertIn(f"Read also, in {folder}: ", context)
+        self.assertFalse(folder.exists())  # named before the step begins, written when it does
+        began = flow.begin(self.p, run_id, "design", attempt=2)
+        self.assertTrue(began["ok"], began)
+        self.assertEqual(began["context"], context)
+        files = files_of(run_id, "design", 2)
+        self.assertEqual(files["feedback.md"], want + "\n")
+        self.assertIn("- moved.md: added (+1 -0)", files["changes.md"])  # what the catch-up merge brought in
+        self.assertTrue((self.tree / "moved.md").exists())
+
+    def test_a6_a_session_run_is_not_told_of_a_merge(self):
+        run_id = runlog.start(SHOP, str(self.repo), "loop", target="task", subject="T-8").id
+        for step in ("design", "review"):
+            flow.begin(self.p, run_id, step)
+            flow.end(self.p, run_id, step, "ok")
+        flow.answer(self.p, run_id, "approve", "changes", note="again")
+        context = flow.begin(self.p, run_id, "design")["context"]
+        self.assertEqual(paragraph(context), expected(asked("Approve", "again")))
+
+    def test_a5_an_interrupted_attempt_does_not_merge_main(self):
+        run_id = self.start("loop")
+        self.design(run_id, 1, "interrupted")
+        self.main_moves("moved.md", "main's\n")
+        flow.begin(self.p, run_id, "design", attempt=2)
+        self.assertFalse((self.tree / "moved.md").exists())
+
+    def test_a7_coming_round_does_not_merge_main(self):
+        run_id = self.start("round")
+        self.design(run_id, 1)
+        flow.answer(self.p, run_id, "approve", "approved", who="p", person=True)
+        self.main_moves("moved.md", "main's\n")
+        nxt, context = self.prompt(run_id)
+        self.assertEqual(paragraph(context), expected("- Nothing sent it back: the run came round to it again."))
+        flow.begin(self.p, run_id, "design", attempt=int(nxt["attempt"]))
+        self.assertFalse((self.tree / "moved.md").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

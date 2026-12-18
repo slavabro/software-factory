@@ -115,8 +115,8 @@ def tally_words(files: list[dict[str, Any]]) -> str:
 
 # ---- the repo before and after -------------------------------------------------------------------------------------
 
-def _git(root: Path, *args: str, env: dict[str, str] | None = None, check: bool = True) -> str:
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, env=env, timeout=300)
+def _git(root: Path, *args: str, env: dict[str, str] | None = None, check: bool = True, timeout: float = 300) -> str:
+    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, env=env, timeout=timeout)
     if check and done.returncode:
         raise OSError(f"git {' '.join(args[:3])}: {done.stderr.strip() or done.returncode}")
     return done.stdout
@@ -141,19 +141,21 @@ def snapshot(root: Path) -> str:
         return _git(root, "write-tree", env=env).strip()
 
 
-def changes(root: Path, before: str, after: str, rules: list[tuple[str, tuple[str, ...]]]) -> list[dict[str, Any]]:
+def changes(root: Path, before: str, after: str, rules: list[tuple[str, tuple[str, ...]]],
+            timeout: float = 300) -> list[dict[str, Any]]:
     """Each path that differs between two snapshots: {path, change (added, changed, deleted, renamed), added,
-    removed (lines; None for a binary file), kind}."""
+    removed (lines; None for a binary file), kind}. `timeout`: seconds each git read may take
+    (`subprocess.TimeoutExpired` past it)."""
     if not before or not after or before == after:
         return []
     words = {"A": "added", "M": "changed", "D": "deleted", "R": "renamed", "T": "changed", "C": "added"}
     status: dict[str, str] = {}
-    for line in _git(root, "diff", "--name-status", "-M", "--no-color", before, after).splitlines():
+    for line in _git(root, "diff", "--name-status", "-M", "--no-color", before, after, timeout=timeout).splitlines():
         parts = line.split("\t")
         if len(parts) >= 2:
             status[parts[-1]] = words.get(parts[0][:1], "changed")
     out = []
-    for line in _git(root, "diff", "--numstat", "-M", "--no-color", before, after).splitlines():
+    for line in _git(root, "diff", "--numstat", "-M", "--no-color", before, after, timeout=timeout).splitlines():
         parts = line.split("\t")
         if len(parts) < 3:
             continue
