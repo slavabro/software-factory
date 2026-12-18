@@ -8,7 +8,7 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
 - Keeping the machine awake while a process runs; this machine's system and memory; a desktop notification;
   opening a file or a link; finding a tool an app installed where the shell's PATH does not look.
 
-A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TOOL_DIRS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TOOL_DIRS`, `BROWSERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -439,4 +439,26 @@ def find_tool(name: str) -> str | None:
         candidate = path / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
+    return None
+
+
+# Where a Chrome-family browser lives: absolute paths (macOS apps) and command names (searched on PATH, then TOOL_DIRS),
+# in the order tried. A new OS is one more entry. Looks (sfactory/look) and the machine's `chrome` tool use this.
+BROWSERS: dict[str, list[str]] = {
+    "darwin": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+               "/Applications/Chromium.app/Contents/MacOS/Chromium",
+               "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+    "linux": ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"],
+}
+
+
+def find_browser(override: str = "") -> str | None:
+    """The browser to drive: `override` (a path or a command) when given, else the first of this OS's BROWSERS that exists;
+    None when there is none."""
+    for name in [override] if override else BROWSERS.get(PLATFORM, []):
+        if os.path.isabs(name):
+            if os.access(name, os.X_OK):
+                return name
+        elif found := find_tool(name):
+            return found
     return None

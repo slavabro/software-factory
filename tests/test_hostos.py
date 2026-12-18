@@ -45,8 +45,34 @@ class EveryOsTest(unittest.TestCase):
 
     def test_every_os_is_in_every_table(self):
         oses = set(hostos.MANAGERS)
-        for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS, hostos.TOOL_DIRS):
+        for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS, hostos.TOOL_DIRS,
+                      hostos.BROWSERS):
             self.assertEqual(set(table), oses)
+
+    def test_every_os_that_finds_tools_knows_where_a_browser_lives(self):
+        for os_name in hostos.TOOL_DIRS:
+            with self.subTest(os_name):
+                self.assertTrue(hostos.BROWSERS.get(os_name))
+
+    def test_a_browser_is_the_override_else_the_first_of_this_os_that_exists(self):
+        folder = self.tmp / "apps"
+        folder.mkdir()
+        first, second = folder / "sf-browser-a", folder / "sf-browser-b"
+        for exe in (first, second):
+            exe.write_text("#!/bin/sh\n")
+            exe.chmod(0o755)
+        plain = folder / "sf-not-executable"
+        plain.write_text("")
+        table = {"testos": [str(plain), "sf-no-such-browser", "sf-browser-b", str(first)]}
+        with mock.patch.object(hostos, "PLATFORM", "testos"), mock.patch.object(hostos, "BROWSERS", table), \
+                mock.patch.object(hostos, "TOOL_DIRS", {}), mock.patch.dict(os.environ, {"PATH": str(folder)}):
+            self.assertEqual(hostos.find_browser(), str(second))  # a non-executable path and a missing command skipped
+            self.assertEqual(hostos.find_browser(str(first)), str(first))  # the override wins
+            self.assertEqual(hostos.find_browser("sf-browser-a"), str(first))  # an override command, on PATH
+            self.assertIsNone(hostos.find_browser(str(plain)))  # an absolute path must be executable
+            self.assertIsNone(hostos.find_browser("sf-no-such-browser"))  # the override alone is tried
+        with mock.patch.object(hostos, "PLATFORM", "plan9"):
+            self.assertIsNone(hostos.find_browser())
 
     def test_a_service_is_written_under_its_label_and_read_back(self):
         for os_name, sm in hostos.MANAGERS.items():

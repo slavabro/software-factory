@@ -93,4 +93,6 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
 - [ ] Hairlines and space, not boxes; at most three type sizes per display; the serif for titles and figures
 - [ ] Plain words; breadcrumbs at the top; mechanics folded, plumbing not a step, repeats folded
 - [ ] Built from the design system: no colour, font, table or number format of its own
-- [ ] No sideways page scroll at 390 px; tap targets 44 px; both themes checked by rendering the page
+- [ ] No sideways page scroll at 390 px; tap targets 44 px; both themes checked by rendering the page.
+  In a design this is asked for as a look (`design-task`: a `## Looks` block, criteria citing `look:ID`); the factory's look
+  step takes the images and the sideways-overflow fact outside the agent's box. Read its images; do not try to start a browser.

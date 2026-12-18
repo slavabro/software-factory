@@ -89,6 +89,30 @@ class FactoryLayer(unittest.TestCase):
                 # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo
                 self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x], [], tid)
 
+    def test_feature_delivery_looks_after_verify_and_again_after_gate(self):
+        """The look step runs outside the agent's box (a script block); Complete reads the first look, the merge report
+        and its approval the second, taken at the head the approval binds."""
+        self.assertEqual(sdlc.factory_blocks()["factory:look"].kind, "script")
+        flow = sdlc.shipped("feature-delivery")
+        steps = {s["id"]: s for s in flow["steps"]}
+        order = [s["id"] for s in flow["steps"]]
+        self.assertEqual(order[order.index("verify") + 1], "look")
+        self.assertEqual(order[order.index("gate") + 1], "look-again")
+        for sid in ("look", "look-again"):
+            self.assertEqual((steps[sid]["block"], steps[sid]["makes"]), ("factory:look", ["looks.md"]))
+            self.assertEqual(steps[sid]["on_fail"]["back_to"], "build")
+        self.assertEqual(steps["complete"]["inputs"]["looks"], {"from": "look", "file": "looks.md"})
+        self.assertEqual(steps["report-merge"]["inputs"]["looks"], {"from": "look-again", "file": "looks.md"})
+        self.assertIn({"from": "look-again", "file": "looks.md"}, steps["approve-merge"]["review"]["files"])
+        self.assertTrue(any("factory look --check" in h["run"] for h in steps["design"]["after"]))
+
+    def test_every_shipped_variant_fits_the_shipped_main_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".factory.toml").write_text("[verify]\ncommands = ['true']\n")
+            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+            report = sdlc.check(config.load(Path(tmp)))
+        self.assertEqual([w for w in report.warnings if "does not fit" in w], [])
+
     def test_a_broken_catalog_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             text = (sdlc.FACTORY_DIR / "catalog.toml").read_text().replace("[defaults.script]", "[defaults.script]\nautonomy = 1")

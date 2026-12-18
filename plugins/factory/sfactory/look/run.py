@@ -1,0 +1,140 @@
+"""Taking the looks: serve the project's app, take each page at each width and scheme through a `Driver`, keep the
+evidence. `take` gets its driver from `open_driver`, so a test runs it over `MemoryDriver`."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+from .. import config as config_mod
+from .. import hostos, outputs, runenv, runner
+from .port import Driver
+from .providers import chrome
+from .spec import Look
+
+
+class NotLooked(RuntimeError):
+    """A setup problem (no browser, the app never ready): not the change's fault, and no verdict on any look."""
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@contextlib.contextmanager
+def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time.monotonic,
+            sleep: Callable[[float], None] = time.sleep) -> Iterator[str]:
+    """The checkout's own app on a spare port for the length of the block; yields its base URL."""
+    if not cfg.look.serve:
+        raise NotLooked("the design asks for looks but .factory.toml [look] has no `serve` command: say how the app starts "
+                        "(it gets its port in $PORT)")
+    port = free_port()
+    env = runenv.with_tools(cfg, cfg.root, dict(os.environ))
+    env.update({"PORT": str(port), "FACTORY_LOOK": "1"})
+    with log.open("wb") as out:
+        process = subprocess.Popen(cfg.look.serve, shell=True, cwd=cfg.root, env=env, stdout=out, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        deadline = clock() + cfg.look.start_seconds
+        while True:
+            if process.poll() is not None:
+                raise NotLooked(f"the app exited ({process.returncode}) before it answered; its output is in {log.name}")
+            try:
+                with urllib.request.urlopen(base + cfg.look.ready, timeout=2):
+                    break
+            except urllib.error.HTTPError as e:
+                if e.code < 500:
+                    break
+            except OSError:
+                pass
+            if clock() > deadline:
+                raise NotLooked(f"the app did not answer {cfg.look.ready} in {cfg.look.start_seconds} s; its output is in {log.name}")
+            sleep(0.3)
+        yield base
+    finally:
+        runner.stop_group(process, grace=10)
+
+
+def browser(cfg: config_mod.Config) -> str:
+    """The browser this machine drives, or NotLooked naming the fix."""
+    if executable := hostos.find_browser(cfg.look.browser):
+        return executable
+    raise NotLooked("no Chrome-family browser on this machine: `factory machine setup` installs one (a `chrome` tool in "
+                    "[machine] requires), or set [look] browser")
+
+
+def take(cfg: config_mod.Config, looks: list[Look], out: Path,
+         open_driver: Callable[[config_mod.Config], Driver] | None = None) -> list[dict[str, Any]]:
+    """Every look at every width and scheme, in the design's order; the images go in `out/looks/`."""
+    open_driver = open_driver or (lambda c: chrome.open(browser(c)))
+    folder = out / "looks"
+    folder.mkdir(parents=True, exist_ok=True)
+    records: list[dict[str, Any]] = []
+    with serving(cfg, out / "serve.log") as base:
+        driver = open_driver(cfg)
+        try:
+            for look in looks:
+                for width in look.widths:
+                    for scheme in look.schemes:
+                        dest = folder / f"{look.id}-{width}-{scheme}.png"
+                        records.append(driver.shoot(base, look, width, scheme, dest).record())
+        finally:
+            driver.close()
+    return records
+
+
+def summary(records: list[dict[str, Any]]) -> str:
+    """The verdict line: how many shots were taken, which looks failed, how many pages are wider than the screen."""
+    if not records:
+        return "No looks declared"
+    failed = sorted({r["id"] for r in records if not r["ok"]})
+    wide = sum(1 for r in records if r["ok"] and r["overflow_x"])
+    said = f"{sum(1 for r in records if r['ok'])} of {len(records)} looks taken"
+    if failed:
+        said += f"; failed: {', '.join(failed)}"
+    if wide:
+        said += f"; {wide} wider than the screen"
+    return said
+
+
+def line(r: dict[str, Any]) -> str:
+    """One shot in looks.md: what was looked at, then its facts, then a link to its image (relative, so it opens
+    wherever the file is rendered)."""
+    what = f"- look:{r['id']} at {r['width']} px, {r['scheme']} ({r['page']})"
+    if not r["ok"]:
+        return f"{what}: FAILED: {r['why']}; no image"
+    cut = f"; image cut at {r['cut_at']} of {r['height']} px" if r["cut_at"] else ""
+    return (f"{what}: taken; status {r['status']}; page wider than the screen: {'yes' if r['overflow_x'] else 'no'}; "
+            f"console errors: {r['errors']}{cut}; [image](looks/{r['file']})")
+
+
+def write(records: list[dict[str, Any]], out: Path, commit: str) -> str:
+    """`looks.json` (the facts) and `looks.md` (the verdict line, then a line per shot), both naming the commit the
+    pages were served from; returns the verdict line."""
+    (out / "looks.json").write_text(json.dumps({"commit": commit, "looks": records}, indent=2) + "\n")
+    said = summary(records)
+    lines = ["# Looks", "", f"{said}, at commit `{commit[:12] or 'unknown'}`.", "",
+             "Taken by the factory from this branch's own app. A criterion citing `look:ID` is met when every line of "
+             "that ID is taken and its images show the criterion holds. A colour scheme line says the browser applied "
+             "the setting; whether the page reads in it is judged from its image.", ""]
+    if not records:
+        lines.append("The design has no `## Looks` section.")
+    lines += [line(r) for r in records]
+    (out / "looks.md").write_text("\n".join(lines) + "\n")
+    return said
+
+
+def commit(cfg: config_mod.Config) -> str:
+    return outputs.head(cfg.root)

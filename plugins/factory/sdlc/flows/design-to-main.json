@@ -8,22 +8,39 @@
       "build",
       "docs",
       "verify",
+      "look",
       "gate",
+      "look-again",
       "watch"
     ],
     "set": {
       "complete": {
-        "instructions": "Commit the design and its files: this flow has no build, and its next steps open the PR and land it."
+        "instructions": "Commit the design and its files: this flow has no build, and its next steps open the PR and land it.",
+        "inputs": null
       },
       "open-pr": {
         "inputs": {
           "hold": "true"
         }
       },
+      "report-merge": {
+        "inputs": null,
+        "instructions": "Write brief.md for the principal's yes to the merge: what was built, where the task stands, what the checks and reviews proved and what is not known, the words they may not know, how it is built, what to look at in the change, and the merge as a decision with options and a recommendation. The subject is task-$FACTORY_SUBJECT."
+      },
       "approve-merge": {
         "exits": {
           "changes": "design",
           "rejected": "end"
+        },
+        "shows": "its report, the change, its checks and its review; approving is for the work as it is now, and lets the merge gate merge it",
+        "review": {
+          "set": "code",
+          "files": [
+            {
+              "from": "report-merge",
+              "file": "brief.md"
+            }
+          ]
         }
       },
       "merge-gate": {
