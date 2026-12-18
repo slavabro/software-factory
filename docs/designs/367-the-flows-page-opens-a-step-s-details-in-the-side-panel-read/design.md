@@ -582,7 +582,7 @@ No paid calls; time is not read. The visual check is a manual step of the build,
 - [ ] `GET /api/v1/flows/{id}` answers the base flow view (test 14).
 - [ ] "Read only here: open it in a project to change a step." is gone from the repo (test 4).
 - [ ] `docs/factory-sdlc.md` says how write access plugs in later: the service sets `editable`; base flow by a pull request to the library, a project by a patch or its own copy.
-- [ ] The Desk was viewed at desk and phone width in light and dark and the PR says so.
+- [x] The Desk was viewed at desk and phone width in light and dark, by hand outside the sandbox, and the PR says so ("Visual check" below).
 - [ ] `factory verify` is green.
 
 ## Open Questions
@@ -598,3 +598,19 @@ No paid calls; time is not read. The visual check is a manual step of the build,
 - [ ] Test 2 names the agent panel for the "Default: set by the factory" note, but no agent step of a shipped flow has a setting tagged `default` (only scripts do, e.g. feature-delivery's `start`). Recommended (built): the note is checked on `start`; the agent panel is checked to have no note.
 - [ ] Test 7 and test 13 ask for "the library's called flow", but no shipped flow calls another. Recommended (built): test 13 adds a caller to the library project in memory and checks the call expands the library's `doctor`; test 5 checks an own flow's call to a library flow links its base page with no `home`.
 - [ ] Item 14 (the look at 1280 px and 390 px, light and dark) could not run in the build's sandbox: headless Chrome is refused (it cannot create its socket or profile). Recommended: the person who opens the PR looks at `/flows/one?id=feature-delivery#step-design` at both widths and in both schemes and says so in the PR; the CSS read shows the drawer is `position:fixed` (no clipping by `section.part`) and `.actions a` keeps 44 px targets.
+
+## Visual check
+
+Done by hand on 2026-12-18, outside the agent sandbox (headless Chrome cannot start inside it, so no step of the run
+could do this). The branch's Desk was served on its own port and `/flows/one?id=feature-delivery#step-design` was
+opened with the Design step's panel, in Chrome with a real viewport and a real colour-scheme setting each time.
+
+| Viewport | Scheme | Seen |
+|---|---|---|
+| 1280 x 900 | light | Panel opens from the right over the dimmed page; × visible; sentence, then Settings open, the other parts closed with their one fact; "Depends on the project" open with a link to the step in each project. Nothing clipped. |
+| 1280 x 900 | dark | Same, with the dark tokens; text and links readable. |
+| 390 x 844 | light | Panel takes the full width; the page is 390 px wide on a 390 px viewport, so no sideways scroll; headings wrap, nothing cut off. |
+| 390 x 844 | dark | Same. |
+
+Not measured: tap-target sizes (44 px) and the other steps' panels (a script step, a human step, a called flow); the
+tests cover their sections, not their look. Pictures are kept with the run's outputs, not in the repo.

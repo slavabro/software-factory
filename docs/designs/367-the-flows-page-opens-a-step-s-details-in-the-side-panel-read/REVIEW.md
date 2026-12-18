@@ -63,6 +63,10 @@ Totals: 0 new, 11 modified
 - Keep the pinned HTML in the project page test? Recommended: yes, as you asked; the change that later alters a project panel re-pins it.
 - Is the task fully read? The task store could not be opened in this run. Recommended: re-read it before the build.
 
+## Checked by hand
+
+The base flow page and a step's panel were opened in a real browser at 1280 px and 390 px, in light and dark: the panel opens from the right, takes the full width on the phone, nothing scrolls sideways and nothing is cut off. Tap-target sizes and the panels of a script step, a human step and a called flow were not looked at.
+
 ## Approval
 
 - [ ] Approved: proceed to implementation
