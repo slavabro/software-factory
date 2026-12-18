@@ -356,6 +356,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import gate
 
         return gate.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
+    if argv[lead:lead + 1] == ["look"]:  # looking at the pages a design declares: what the flow's look step runs
+        from .look import cli as look_cli
+
+        return look_cli.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
     if argv[lead:lead + 1] == ["practices"]:  # the project's practices (best practice read by builders and reviewers)
         from . import practices
 
@@ -419,6 +423,7 @@ def main(argv: list[str] | None = None) -> int:
     ag.add_parser("check", help="the probes evaluated from the config, no model: what the settings and rules make of each")
     sub.add_parser("skillcheck", help="lint the repo's skills, commands, subagents and CLAUDE.md files: factory skillcheck --help")  # parsed by skillcheck.cli above
     sub.add_parser("verify", help="run the project's own gate for this branch's change ([verify] commands and the tiers it touches): factory verify --help")  # parsed by gate.main above
+    sub.add_parser("look", help="look at the pages a design declares, at its widths and colour schemes: factory look --help")  # parsed by look.cli.main above
     sub.add_parser("practices", help="the practices (best practice for builders and reviewers) and which apply here: factory practices --help")  # parsed by practices.main
     sub.add_parser("lenses", help="which of the project's reviewers a change or a design calls for: factory lenses --help")  # parsed by lenses.main
     dr = sub.add_parser("doctor", help="does a run work here? prepare a scratch worktree like a run and check it")

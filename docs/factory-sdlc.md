@@ -483,6 +483,31 @@ On the Desk, a block's panel has an Inputs part: each input picked from lists (f
 sources), saved through the draft. A project's Templates page lists every template with whose file is used, a
 preview, and Override as a PR.
 
+**Looking at a page is a step** (design: `docs/designs/374-…`). An agent's box cannot start a browser, so a criterion
+such as "no sideways scroll at phone width, reads in both themes" is met by the script block `factory:look` (`factory look
+DESIGN`), which runs outside the box. A design asks for it in a `## Looks` section holding one fenced `toml` block of
+`[[look]]` tables (`id`, `page`, optional `widths`, `schemes`, `wait`, `settle_ms`) and cites `look:ID` in the
+criterion; the project's `.factory.toml [look]` says how its app starts ([factory-toml.md](factory-toml.md#look)). The
+step serves this checkout's app on a spare port (`$PORT`, with `FACTORY_LOOK=1`), drives a headless Chrome-family
+browser over the DevTools Protocol (`sfactory/look/`: a `Driver` port, its conformance suite, the Chrome adapter) at
+each page, width and scheme, and keeps in its folder:
+- `looks/<id>-<width>-<scheme>.png`: the image, at most 6000 px tall (a taller page is cut, and its line says where);
+- `looks.json`: the commit the pages were served from and, per shot, its status, whether the browser applied the scheme,
+  sideways overflow, console errors, the page's height and the cut;
+- `looks.md` (the step's `makes`): the verdict line and the commit, then one `look:ID` line per shot linking its image;
+- `serve.log`: the app's output.
+
+Exit 0 when every look is taken or the design declares none ("No looks declared"); 1 when a look failed (the page did
+not load, answered no response or 400 and above, its `wait` selector never appeared, or the browser did not apply the
+scheme), and `on_fail` sends the run back to Build; 75 when it could not look at all (no `[look] serve`, the app never
+answered, no browser, the browser failed), the catalog's transient code, with no `looks.md`. Sideways overflow and
+console errors are facts shown, not failures; a scheme line proves the setting took, not that the page reads in it,
+which is judged from the image. Feature delivery runs it as `look` after `verify` (Complete reads its `looks.md`) and
+as `look-again` after the review gate, whose `looks.md` the merge report states and the merge approval shows, taken at
+the head the approval binds. The design step's `after` runs `factory look --check`: the block, its citations, and a
+`serve` and a browser on this machine when looks are declared. `factory machine setup` installs a browser (the
+`chrome` tool; `factory look --browser` prints the one this machine drives).
+
 ## Delivery
 
 Delivery is ready-made Scripts: mechanisms every project shares. Policy stays the project's: how its PRs merge, where

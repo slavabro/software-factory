@@ -1,0 +1,83 @@
+"""What a design asks to be looked at: the fenced toml block under its `## Looks` heading, and the `look:ID` citations in
+its criteria. Pure text in, records and problems out; the values are checked by settings.py, their one owner."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass
+
+from . import settings
+from .settings import LookSettings
+
+ID = re.compile(r"[a-z0-9][a-z0-9-]*")
+CITE = re.compile(r"\blook:([a-z0-9][a-z0-9-]*)")
+HEADING = re.compile(r"^## Looks\s*$", re.M)
+BLOCK = re.compile(r"```toml\n(.*?)```", re.S)
+KEYS = {"id", "page", "widths", "schemes", "wait", "settle_ms"}
+
+
+@dataclass(frozen=True)
+class Look:
+    id: str
+    page: str  # a path on the served app, starting with "/"
+    widths: tuple[int, ...]
+    schemes: tuple[str, ...]
+    wait: str  # a CSS selector that must be present before the shot; "" for none
+    settle_ms: int
+
+
+def section(text: str) -> str:
+    """The body of the `## Looks` section, "" when the design has none."""
+    found = HEADING.search(text)
+    if not found:
+        return ""
+    rest = text[found.end():]
+    after = re.search(r"^## ", rest, re.M)
+    return rest[:after.start()] if after else rest
+
+
+def read(text: str, defaults: LookSettings) -> tuple[list[Look], list[str]]:
+    """(the looks, the problems) of a design's text. No `## Looks` section: no looks and no problems."""
+    body = section(text)
+    problems: list[str] = []
+    looks: list[Look] = []
+    if not body.strip():
+        return looks, [f"`look:{c}` is cited but the design has no `## Looks` section" for c in sorted(set(CITE.findall(text)))]
+    blocks = BLOCK.findall(body)
+    if len(blocks) != 1:
+        return looks, ["the `## Looks` section holds exactly one ```toml block of [[look]] tables"]
+    try:
+        raw = tomllib.loads(blocks[0])
+    except tomllib.TOMLDecodeError as e:
+        return looks, [f"the `## Looks` block is not valid toml: {e}"]
+    for key in raw:
+        if key != "look":
+            problems.append(f"`## Looks`: unknown key `{key}` (only [[look]] tables)")
+    for n, item in enumerate(raw.get("look", []), 1):
+        where = f"look {n}"
+        before = len(problems)
+        unknown = set(item) - KEYS
+        if unknown:
+            problems.append(f"{where}: unknown keys {', '.join(sorted(unknown))}")
+        ident = str(item.get("id", ""))
+        if not ID.fullmatch(ident):
+            problems.append(f"{where}: `id` is lowercase letters, digits and dashes")
+        elif any(ident == other.id for other in looks):
+            problems.append(f"{where}: id `{ident}` is used twice")
+        page = str(item.get("page", ""))
+        if not page.startswith("/") or "://" in page or page.startswith("//"):
+            problems.append(f"{ident or where}: `page` is a path on the served app, starting with /")
+        widths = item.get("widths", list(defaults.widths))
+        schemes = item.get("schemes", list(defaults.schemes))
+        settle = item.get("settle_ms", defaults.settle_ms)
+        for problem in (settings.widths_problem(widths), settings.schemes_problem(schemes), settings.settle_problem(settle)):
+            if problem:
+                problems.append(f"{ident or where}: {problem}")
+        if len(problems) > before:
+            continue
+        looks.append(Look(ident, page, tuple(widths), tuple(schemes), str(item.get("wait", "")), settle))
+    known = {look.id for look in looks}
+    for cited in sorted(set(CITE.findall(text)) - known):
+        problems.append(f"`look:{cited}` is cited but no [[look]] has that id")
+    return looks, problems

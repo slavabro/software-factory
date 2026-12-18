@@ -963,8 +963,8 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "report", "approve", "build", "docs", "verify", "complete", "gate", "open-pr",
-           "name-in-pr", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"]
+    IDS = ["start", "design", "review", "report", "approve", "build", "docs", "verify", "look", "complete", "gate",
+           "look-again", "open-pr", "name-in-pr", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"]
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
         return sdlc.load(repo_with(self, text, **kw))

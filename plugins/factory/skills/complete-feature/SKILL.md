@@ -31,6 +31,13 @@ run); do not run the project's suites yourself: the gate step ran them outside t
 box allows cannot finish here. Run one named test only when a criterion names it and no result shows it. If one is not met, say which and stop: the step fails and the run waits for a person.
 A criterion you cannot verify is not met: say why.
 
+A criterion citing `look:ID` is checked from the look step's `looks.md` (your input `looks`): every line of that ID is
+taken, and you opened its images and the criterion's words hold (no sideways scroll, the theme reads, the text is
+legible). A scheme line proves only that the browser applied the setting: whether the page reads in it is yours to judge
+from the image.
+A line marked FAILED, or an ID with no line, is not met: say which. Never mark one "not met: blocked by the box" and
+never start a browser: the step ran it.
+
 Nothing here marks the task done: the merge of the pull request does.
 
 ## 3. Commit

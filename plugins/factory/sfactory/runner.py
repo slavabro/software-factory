@@ -60,20 +60,20 @@ def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None =
                 return proc.wait(timeout=step)
             except subprocess.TimeoutExpired:
                 if deadline is not None and time.monotonic() >= deadline:
-                    _stop_group(proc)
+                    stop_group(proc)
                     log.write(f"\nfactory: timed out after {timeout:.0f}s; process group killed\n")
                     return _TIMED_OUT
                 reason = watch() if watch else None
                 if reason:
-                    _stop_group(proc)
+                    stop_group(proc)
                     log.write(f"\nfactory: stopped — {reason}\n")
                     return _OVER_BUDGET
     except BaseException:
-        _stop_group(proc)  # our own SIGTERM/^C: take the child's whole group down with us, for good
+        stop_group(proc)  # our own SIGTERM/^C: take the child's whole group down with us, for good
         raise
 
 
-def _stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
+def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
     """TERM the child's process group, wait up to `grace` seconds (FACTORY_STOP_GRACE, default 30), then KILL what
     ignored it."""
     grace = float(os.environ.get("FACTORY_STOP_GRACE", 30)) if grace is None else grace

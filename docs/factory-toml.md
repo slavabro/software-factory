@@ -377,6 +377,30 @@ delete_remote = true      # delete merged branches on the remote, and have the h
 The default branch is `[repo] default_branch`, else the remote's HEAD, else `main`. A new host (GitLab, Gitea, …) is a
 class in `sfactory/branches/hosts.py` and a name in `settings.HOSTS`.
 
+<a id="look"></a>
+## Looking at pages (`[look]`)
+
+A design that changes what a person sees asks to be looked at in a `## Looks` block (`design-task`); the flow's
+`factory:look` step (docs/factory-sdlc.md) serves this checkout's own app, opens each page in a headless Chrome-family
+browser at each width and colour scheme, and keeps the images and the facts about them. `[look]` says once how the app
+starts and what a look takes when the design does not say:
+
+```toml
+[look]
+serve = "npm run preview -- --port $PORT"   # a shell command serving this checkout's app on $PORT; empty: none to look at
+ready = "/"            # the path that answers (status below 500) once the app is up
+start_seconds = 60     # how long the app may take to answer (1 to 600)
+widths = [1280, 390]   # the viewport widths a look takes unless the design names its own (200 to 4000 px)
+schemes = ["light", "dark"]
+settle_ms = 700        # the pause after load, so a sliding panel has stopped (0 to 10000)
+browser = ""           # a path or command, when the machine's usual Chrome-family browser is not the one to use
+```
+
+The app gets `FACTORY_LOOK=1` besides `$PORT`, so it can serve fixtures instead of live data: never point `serve` at
+real data the project cannot afford to have read or changed. The browser comes from `factory machine setup` (a `chrome`
+tool in `[machine.<role>] requires`); `factory look --browser` prints the one this machine would drive. The width,
+scheme and settle-time rules are the same for this section and a design's block (`sfactory/look/settings.py`).
+
 ## Capability specs (`[specs]`)
 
 One file per capability, `<dir>/<capability>.md` (`CLAUDE.md` and `README.md` there are the folder's own notes):

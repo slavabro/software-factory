@@ -1,0 +1,161 @@
+[
+ {
+  "method": "Page.enable",
+  "params": {},
+  "result": {},
+  "events": []
+ },
+ {
+  "method": "Network.enable",
+  "params": {},
+  "result": {},
+  "events": []
+ },
+ {
+  "method": "Runtime.enable",
+  "params": {},
+  "result": {},
+  "events": [
+   {
+    "method": "Runtime.executionContextCreated",
+    "params": {
+     "context": {
+      "id": 1,
+      "origin": "",
+      "name": ""
+     }
+    }
+   }
+  ]
+ },
+ {
+  "method": "Log.enable",
+  "params": {},
+  "result": {},
+  "events": []
+ },
+ {
+  "method": "Emulation.setDeviceMetricsOverride",
+  "params": {
+   "width": 390,
+   "height": 900,
+   "deviceScaleFactor": 1,
+   "mobile": false
+  },
+  "result": {},
+  "events": []
+ },
+ {
+  "method": "Emulation.setEmulatedMedia",
+  "params": {
+   "features": [
+    {
+     "name": "prefers-color-scheme",
+     "value": "dark"
+    }
+   ]
+  },
+  "result": {},
+  "events": []
+ },
+ {
+  "method": "Page.navigate",
+  "params": {
+   "url": "http://127.0.0.1:8000/"
+  },
+  "result": {
+   "frameId": "F1",
+   "loaderId": "L1"
+  },
+  "events": [
+   {
+    "method": "Network.requestWillBeSent",
+    "params": {
+     "requestId": "L1",
+     "loaderId": "L1",
+     "type": "Document",
+     "request": {
+      "url": "http://127.0.0.1:8000/",
+      "method": "GET"
+     }
+    }
+   },
+   {
+    "method": "Network.responseReceived",
+    "params": {
+     "requestId": "L1",
+     "loaderId": "L1",
+     "timestamp": 1.0,
+     "type": "Document",
+     "response": {
+      "url": "http://127.0.0.1:8000/",
+      "status": 200,
+      "statusText": "OK",
+      "headers": {},
+      "mimeType": "text/html"
+     }
+    }
+   },
+   {
+    "method": "Page.loadEventFired",
+    "params": {
+     "timestamp": 1.1
+    }
+   }
+  ]
+ },
+ {
+  "method": "Runtime.evaluate",
+  "params": {
+   "expression": "!!document.querySelector(\".panel\")",
+   "returnByValue": true
+  },
+  "result": {
+   "result": {
+    "type": "boolean",
+    "value": true
+   }
+  },
+  "events": []
+ },
+ {
+  "method": "Runtime.evaluate",
+  "params": {
+   "expression": "({w: document.documentElement.scrollWidth, c: document.documentElement.clientWidth, h: document.documentElement.scrollHeight, dark: matchMedia('(prefers-color-scheme: dark)').matches})",
+   "returnByValue": true
+  },
+  "result": {
+   "result": {
+    "type": "object",
+    "value": {
+     "w": 390,
+     "c": 390,
+     "h": 1200,
+     "dark": true
+    }
+   }
+  },
+  "events": []
+ },
+ {
+  "method": "Emulation.setDeviceMetricsOverride",
+  "params": {
+   "width": 390,
+   "height": 1200,
+   "deviceScaleFactor": 1,
+   "mobile": false
+  },
+  "result": {},
+  "events": []
+ },
+ {
+  "method": "Page.captureScreenshot",
+  "params": {
+   "format": "png"
+  },
+  "result": {
+   "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAACAAAB4iG8MwAAAABJRU5ErkJggg=="
+  },
+  "events": []
+ }
+]

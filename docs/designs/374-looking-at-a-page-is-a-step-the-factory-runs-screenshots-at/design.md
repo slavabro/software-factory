@@ -1151,23 +1151,23 @@ Fixtures: `tests/fixtures/look/session.json` is a list of `{"method", "params", 
 
 ## Implementation Checklist
 
-1. Add `BROWSERS` and `find_browser` to `plugins/factory/sfactory/hostos.py` (and `BROWSERS` to its docstring's table list), and its contract tests to `tests/test_hostos.py`.
-2. Rename `_stop_group` to `stop_group` in `plugins/factory/sfactory/runner.py` and its three callers there.
-3. Create `plugins/factory/sfactory/look/__init__.py` and `look/settings.py`, register `[look]` in `plugins/factory/sfactory/config.py`, add `tests/test_look_settings.py`, and document `[look]` in `docs/factory-toml.md`.
-4. Create `plugins/factory/sfactory/look/spec.py` and `tests/test_look_spec.py`.
-5. Create `plugins/factory/sfactory/look/port.py`, `look/providers/__init__.py` and `look/providers/memory.py`, and the conformance suite `tests/test_look_port.py` run against `MemoryDriver`.
-6. Create `plugins/factory/sfactory/look/providers/cdp.py` and `tests/test_look_cdp.py` (framing and the protocol client, before anything uses them).
-7. Create `tests/fixtures/look/session.json`, `plugins/factory/sfactory/look/providers/browser.py` and `look/providers/chrome.py`; add `ChromeDriver` over `Replay` to `tests/test_look_port.py` (tests 5 and 8) and the launch tests to `tests/test_look_browser.py` (test 12).
-8. Create `plugins/factory/sfactory/look/run.py` (`serving`, `browser`, `take`, `summary`, `line`, `write`, `commit`) with `tests/test_look_run.py` (tests 9 and 11).
-9. Create `plugins/factory/sfactory/look/cli.py`, route `factory look` and add its help entry in `plugins/factory/sfactory/cli.py`, and add test 10 to `tests/test_look_run.py`.
-10. Create `plugins/factory/sdlc/blocks/look.toml`.
-11. Add the import and browser-name assertions to `tests/test_layering.py` (test 16).
-12. Modify `plugins/factory/sdlc/flows/feature-delivery.json`: the `look` and `look-again` steps, Complete's and the merge report's inputs, the approval's file and `shows`, the design step's check; add the validation test to `tests/test_sdlc.py`.
-13. Add the `chrome` tool to `plugins/factory/sfactory/machine/tools.toml`.
-14. Add the real-browser test to `tests/test_look_browser.py` (test 15).
-15. Edit the four skills (`design-task`, `data-presentation`, `complete-feature`, `implement-feature`) as in Code Examples.
-16. Document the `factory:look` block, its exit codes and its evidence in `docs/factory-sdlc.md`.
-17. Run the project's gate (`factory verify`) and fix what it reports.
+1. [x] Add `BROWSERS` and `find_browser` to `plugins/factory/sfactory/hostos.py` (and `BROWSERS` to its docstring's table list), and its contract tests to `tests/test_hostos.py`.
+2. [x] Rename `_stop_group` to `stop_group` in `plugins/factory/sfactory/runner.py` and its three callers there.
+3. [x] Create `plugins/factory/sfactory/look/__init__.py` and `look/settings.py`, register `[look]` in `plugins/factory/sfactory/config.py`, add `tests/test_look_settings.py`, and document `[look]` in `docs/factory-toml.md`.
+4. [x] Create `plugins/factory/sfactory/look/spec.py` and `tests/test_look_spec.py`.
+5. [x] Create `plugins/factory/sfactory/look/port.py`, `look/providers/__init__.py` and `look/providers/memory.py`, and the conformance suite `tests/test_look_port.py` run against `MemoryDriver`.
+6. [x] Create `plugins/factory/sfactory/look/providers/cdp.py` and `tests/test_look_cdp.py` (framing and the protocol client, before anything uses them).
+7. [x] Create `tests/fixtures/look/session.json`, `plugins/factory/sfactory/look/providers/browser.py` and `look/providers/chrome.py`; add `ChromeDriver` over `Replay` to `tests/test_look_port.py` (tests 5 and 8) and the launch tests to `tests/test_look_browser.py` (test 12).
+8. [x] Create `plugins/factory/sfactory/look/run.py` (`serving`, `browser`, `take`, `summary`, `line`, `write`, `commit`) with `tests/test_look_run.py` (tests 9 and 11).
+9. [x] Create `plugins/factory/sfactory/look/cli.py`, route `factory look` and add its help entry in `plugins/factory/sfactory/cli.py`, and add test 10 to `tests/test_look_run.py`.
+10. [x] Create `plugins/factory/sdlc/blocks/look.toml`.
+11. [x] Add the import and browser-name assertions to `tests/test_layering.py` (test 16).
+12. [x] Modify `plugins/factory/sdlc/flows/feature-delivery.json`: the `look` and `look-again` steps, Complete's and the merge report's inputs, the approval's file and `shows`, the design step's check; add the validation test to `tests/test_sdlc.py`.
+13. [x] Add the `chrome` tool to `plugins/factory/sfactory/machine/tools.toml`.
+14. [x] Add the real-browser test to `tests/test_look_browser.py` (test 15).
+15. [x] Edit the four skills (`design-task`, `data-presentation`, `complete-feature`, `implement-feature`) as in Code Examples.
+16. [x] Document the `factory:look` block, its exit codes and its evidence in `docs/factory-sdlc.md`.
+17. [x] Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -1193,3 +1193,8 @@ Fixtures: `tests/fixtures/look/session.json` is a list of `{"method", "params", 
 - [ ] Task #245 (headless browser on every machine): this delivers the `chrome` tool and its check. Recommended: close #245 as done by this task's PR unless it asks for more than a driven browser, because its need is the same.
 - [ ] Touch emulation (`mobile: true`, device pixel ratio 2) for phone shots. Recommended: not now; the declared width is what the data-presentation rule checks, and a look can gain a `mobile` key when a design needs it.
 - [ ] The Linux CI job needs a browser. Recommended: ubuntu runners ship Google Chrome; the CI job for `tests/` sets `CI` so test 15 fails, not skips, there; confirm when the build runs the workflow.
+- [ ] (Build) The shipped variant `design-to-main` extends `feature-delivery` and skips `build`, so the new steps' `back_to: build` dangled and `factory sdlc check` fell back to running the whole of feature delivery for its tasks. The design does not list `plugins/factory/sdlc/flows/design-to-main.json`. Built with the recommended answer: that variant builds nothing, so it skips `look` and `look-again`, removes the `looks` inputs of `complete` and `report-merge` (`null`), and keeps its merge report's instructions and approval's `shows` and files as before; `tests/test_sdlc.py` checks every shipped variant still fits the main flow.
+- [ ] (Build) Test 9's expected verdict, "`1 of 3 looks taken; failed: a; 1 wider than the screen`", counts the shots taken wrong: two of the three records are ok, and the specified `summary` says `2 of 3 …`. Built with the code as specified and the test asserting `2 of 3`.
+- [ ] (Build) The step ids of feature delivery are pinned in `tests/test_delivery_flow.py` (`IDS`) and the engine's fixture flow `triage` (`engine/tests/test_backlog_engine.py`) skips every step but two by name; neither file is listed. Both gained `look` and `look-again` (the fixture's skip list, or the look step ran on a task with no design and failed). Recommended follow-up: a project's own variant of feature delivery that skips steps by list must skip `look` and `look-again` too, or a task with no design fails the look ("give the design file"); say so in the release notes.
+- [ ] (Build) `factory look --check` reads every `look:<id>` in the design's text as a citation, prose included: this design's own examples (`look:backlog`, `look:x`) fail it. Recommended: leave it (a design that explains looks is rare and the message names the citation), or count citations only in `## Acceptance Criteria` in a follow-up.
+- [ ] (Build) The real-browser test (15) and the recording could not run here: the build's box refuses Chrome (`exited at once (21)`). The recording was written from the protocol's documented shapes, as planned; CI's run of test 15 is its first check against a real browser.
