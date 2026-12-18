@@ -397,17 +397,19 @@ FACT_SOURCES = {"verify": "[verify] commands", "verify_tiers": "[[verify.tier]]"
 
 @dataclass(frozen=True)
 class WritableFact:
-    """A project setting a form can write: where it sits in .factory.toml, what a person calls it, and its writer."""
+    """A project setting a form can write: where it sits in .factory.toml, what a person calls it, and the kind of
+    settings change that writes it (sfactory/settingskinds.py KINDS: the one writer, given {key: what was typed})."""
     table: tuple[str, ...]
     key: str
     label: str
+    kind: str
     many: bool = False  # a list, one item per line
-    writer: str = ""  # "": tomledit.set_key, checked by parse; "ci": ci/write.apply, the one writer of [ci]
 
 
-# Beside FACT_SOURCES: the one list of the settings a form can write (read as flowlib.SETTINGS), and each one's writer.
-WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that prove the code works", many=True),
-                  "ci.gate": WritableFact(("ci",), "gate", "The CI job a merge waits for", writer="ci")}
+# Beside FACT_SOURCES: the one list of the settings a form can write (read as flowlib.SETTINGS), and each one's kind.
+WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that prove the code works", "verify",
+                                         many=True),
+                  "ci.gate": WritableFact(("ci",), "gate", "The CI job a merge waits for", "ci")}
 
 
 def fact(cfg: "Config", name: str) -> tuple[Any, str] | None:

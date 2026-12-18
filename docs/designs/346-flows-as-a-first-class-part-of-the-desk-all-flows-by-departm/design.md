@@ -44,7 +44,7 @@ per project. Each change is a flow run that opens a PR.
 | 29 | `plugins/factory/sfactory/tomledit.py` | Modify | `set_key` writes a list of text on one line, and makes a missing table when asked (`create`) |
 | 30 | `docs/designs/design-system.md` | Modify | The rule: giving a thing to some of a list is `ui.picker`, what each member needs filled in place under its row; `picker`, `Pick`, `flowchart`, `flowline`, `flow_cards`, `flow_key` and `NodeFace` join the `ui/html.py` row of "The parts" |
 | 31 | `plugins/factory/sfactory/board.py` | Modify | `flow_info` reads the expanded flow (`sdlc.process_steps`), each called step with its block's kind, and its department from `flowlib.department`; `flows_of(project, known)` takes the org's department ids |
-| 32 | `plugins/factory/sfactory/config.py` | Modify | `WritableFact` and `WRITABLE_FACTS` beside `FACT_SOURCES`: the one list of the settings a form can write, and each one's writer |
+| 32 | `plugins/factory/sfactory/config.py` | Modify | `WritableFact` and `WRITABLE_FACTS` beside `FACT_SOURCES`: the one list of the settings a form can write, and the settings kind that writes each one |
 | 33 | `plugins/factory/sfactory/reports/fill.py` | Modify | Pass the org's department ids to `board.flows_of` |
 | 34 | `plugins/factory/sfactory/ui/tokens.py` | Modify | A calmer palette (amber, crimson and ink less saturated) and one new tone, `line`, for step outlines and connectors |
 | 35 | `plugins/factory/sfactory/delivery.py` | Modify | `_open_pr_for` becomes public `pr_for` (the one lookup of a branch's PR, which `publish_once` uses); `open_heads` (a repo's open PRs' head branches) |
@@ -1016,20 +1016,22 @@ Backlog's Run ▸ list groups a flow under the same department as `/flows`. The 
 # plugins/factory/sfactory/config.py  (beside FACT_SOURCES: the one list of where a setting lives and which a form can write)
 @dataclass(frozen=True)
 class WritableFact:
-    """A project setting a form can write: where it sits in .factory.toml, what a person calls it, and its writer."""
+    """A project setting a form can write: where it sits in .factory.toml, what a person calls it, and the kind of
+    settings change that writes it (sfactory/settingskinds.py KINDS: the one writer, given {key: what was typed})."""
     table: tuple[str, ...]
     key: str
     label: str
+    kind: str
     many: bool = False  # a list, one item per line
-    writer: str = ""  # "": tomledit.set_key, checked by parse; "ci": ci/write.apply, the one writer of [ci]
 
 
-WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that prove the code works", many=True),
-                  "ci.gate": WritableFact(("ci",), "gate", "The CI job a merge waits for", writer="ci")}
+WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that prove the code works", "verify",
+                                         many=True),
+                  "ci.gate": WritableFact(("ci",), "gate", "The CI job a merge waits for", "ci")}
 ```
 
 `fact` gives `where` from `FACT_SOURCES` as today; a test holds that each `WRITABLE_FACTS` entry's table and key are
-the place `fact` names for it.
+the place `fact` names for it, and that its `kind` is in `settingskinds.KINDS` (`verify` is a kind there beside `ci`).
 
 ```python
 # plugins/factory/sfactory/flowlib.py
@@ -1403,9 +1405,7 @@ from pathlib import Path
 
 from . import bindings as bindings_mod
 from . import config as config_mod
-from . import delivery, engine, flow, flowlib, identity, runlog, sdlc, tomledit
-from .ci import write as ci_write
-from .ci.settings import CiSettingsError
+from . import delivery, engine, flow, flowlib, runlog, sdlc, settingskinds
 from .flowlib import attach_problem, detach_problem
 
 RepoChange = Callable[[Path], tuple[list[str], str, str]]  # a repo change: (paths it may touch, title, body)
@@ -1443,8 +1443,10 @@ def configurable(cfg: config_mod.Config) -> tuple[tuple[str, str], ...]:
                  if set(flowlib.need_names(project, fid, data)) & set(flowlib.SETTINGS))
 
 
-def configure_change(name: str, said: str) -> Callable[[Path], tuple[list[str], str, str]]:
-    """Set one setting in .factory.toml; `said` is what the person typed, a list's items one per line."""
+def configure_change(cfg: config_mod.Config, name: str, said: str) -> Callable[[Path], tuple[list[str], str, str]]:
+    """Set one setting through the settings kind that owns it (config.WRITABLE_FACTS names it, settingskinds writes
+    it, so a form here and the setting's own form write the same way); `said` is what the person typed, a list's items
+    one per line."""
     def change(tree: Path) -> tuple[list[str], str, str]:
         setting = flowlib.SETTINGS.get(name)
         if setting is None:
@@ -1452,22 +1454,12 @@ def configure_change(name: str, said: str) -> Callable[[Path], tuple[list[str], 
         lines = [line.strip() for line in said.splitlines() if line.strip()]
         if not lines or (len(lines) > 1 and not setting.many):
             raise flow.FlowError(f"{setting.label}: {'give at least one line' if setting.many else 'give one line'}")
-        path = tree / config_mod.CONFIG_NAME
-        text = path.read_text() if path.is_file() else ""
         try:
-            if setting.writer == "ci":  # [ci] has one writer and one check, the Desk's CI form's: ci/write.apply
-                new = ci_write.apply(text, identity.of(tree), {setting.key: lines[0]})[0]  # the name ci/control passes
-            else:
-                new = tomledit.set_key(text, setting.table, setting.key, lines if setting.many else lines[0],
-                                       create=True)
-            config_mod.parse(tree, new, path)
-        except (tomledit.TomlEditError, tomllib.TOMLDecodeError, config_mod.ConfigError, CiSettingsError) as e:
+            paths = settingskinds.KINDS[setting.kind].change(cfg, "", {setting.key: "\n".join(lines)})(tree)[0]
+        except settingskinds.REFUSALS as e:
             raise flow.FlowError(str(e)) from None
-        if new == text:
-            raise flow.FlowError(f"{setting.label} already says that")
-        path.write_text(new)
         shown = "\n".join(lines)
-        return ([config_mod.CONFIG_NAME], f"config: set {name}",
+        return (paths, f"config: set {name}",
                 f"Sets `{name}` in `{config_mod.CONFIG_NAME}`:\n\n```\n{shown}\n```\n\nRuns read the default "
                 "branch, so it applies once this merges.")
     return change
@@ -1559,12 +1551,12 @@ def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     mine = flowlib.branch(verb, flow_id, run.id)
     if verb == "configure":
         setting = env.get("FACTORY_DATA_SETTING", "")
-        change, what = configure_change(setting, env.get("FACTORY_DATA_VALUE", "")), f"set {setting} for {flow_id}"
+        change, what = configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")), f"set {setting} for {flow_id}"
     else:
         change = attach_change(flow_id) if verb == "attach" else detach_change(flow_id)
         what = f"{verb} {flow_id}"
         if verb == "attach" and (setting := env.get("FACTORY_DATA_SETTING", "")):  # its setting in the same PR
-            change = both(change, configure_change(setting, env.get("FACTORY_DATA_VALUE", "")))
+            change = both(change, configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")))
             what += f" with {setting} set"
         # another run's change of this flow still open: the same change is answered with its PR, another refused
         try:
@@ -2539,7 +2531,7 @@ Every test is red before its change.
 | 10d | A patch can't move the department | `tests/test_flowlib.py` | integration | `sdlc check` of a project whose patch of `upgrade` sets `department` warns once, naming the library's |
 | 10a | One department per flow | `tests/test_flowlib.py` | unit | a project whose copy of `upgrade` says another department: `flowlib.department`, the catalogue entry and `board.flows_of(...)["upgrade"].department` all give the library's (the card reads the same function: test 11), and `actions.plan(..., "upgrade" bound)`'s `flow_department` is that department's name |
 | 10b | The board through a call | same | integration | a task flow whose step calls a flow holding a decision: `board.flow_info`'s stages hold the `call.`-prefixed ids in the caller's stage and `kinds["call.approve"] == "human"`, so a run waiting there lands in that stage's column, marked as waiting for you |
-| 10c | One list of writable settings | same | integration | each `config.WRITABLE_FACTS` entry's table and key are where `config.fact` says it lives; `configure_change("ci.gate", …)` gives the same text as `ci/write.apply` with `{"gate": …}`, and a gate `ci/settings.parse` refuses fails the run with its words |
+| 10c | One list of writable settings | same | integration | each `config.WRITABLE_FACTS` entry's table and key are where `config.fact` says it lives; each names a `settingskinds.KINDS` kind; `configure_change(cfg, "ci.gate", …)` writes through the `ci` kind, the same text as `ci/write.apply` with `{"gate": …}`, and a gate `ci/settings.parse` refuses fails the run with its words |
 | 11 | Project card | `engine/tests/test_flows_desk.py` | integration | with 20 flows the Flows fact has no flow names, only the count and one link per department, and each link's count equals the rows `/flows` shows for it; with `ScheduleView`s built on fixed `next_run` datetimes, the paused one is named, the soonest is shown next and the other two are folded as "2 more on a schedule"; a project with no flows reads "none yet"; the rendered "next …" words are asserted with `now` injected, the order and names without it |
 | 12 | API | same | integration | `GET /api/v1/flows`: the fixture's attached starter comes back with its two projects and their `how` (as-is, changed), and an unreadable repo is listed under `unreadable` |
 | 13 | Links | `engine/tests/test_desk_links.py` | integration | unchanged, must pass: the new nav item opens its own page |

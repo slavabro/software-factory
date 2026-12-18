@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_flow's fixtures
 
 from sfactory import (board, cli, config, engine, flow, flowlib, flowsteps, org, runlog, sdlc,  # noqa: E402
-                      tomledit)
+                      settingskinds, tomledit)
 from sfactory.ci import write as ci_write  # noqa: E402
 from sfactory.ci.settings import CiSettingsError  # noqa: E402
 from test_flow import SHOP, git, make_project  # noqa: E402
@@ -291,17 +291,18 @@ class SettingTests(Base):
     def test_configure_change_writes_one_line_and_refuses_what_cant_hold(self):
         tree = self.base / "t"
         tree.mkdir()
-        paths, title, _ = flowsteps.configure_change("verify", "make test\n\n  make lint ")(tree)
+        cfg = config.load(tree)
+        paths, title, _ = flowsteps.configure_change(cfg, "verify", "make test\n\n  make lint ")(tree)
         self.assertEqual((paths, title), ([".factory.toml"], "config: set verify"))
         self.assertEqual((tree / ".factory.toml").read_text(), '[verify]\ncommands = ["make test", "make lint"]\n')
         (tree / ".factory.toml").write_text('# mine\n[verify]\ncommands = ["a"]  # the gate\n')
-        flowsteps.configure_change("verify", "b")(tree)
+        flowsteps.configure_change(cfg, "verify", "b")(tree)
         self.assertEqual((tree / ".factory.toml").read_text(), '# mine\n[verify]\ncommands = ["b"]  # the gate\n')
         self.assertEqual(config.load(tree).verify, ["b"])
         for name, said, words in (("ci.gate", "a\nb", "give one line"), ("verify", "  ", "give at least one line"),
                                   ("nope", "x", "can't be set here"), ("verify", "b", "already says that")):
             with self.assertRaisesRegex(flow.FlowError, words):
-                flowsteps.configure_change(name, said)(tree)
+                flowsteps.configure_change(cfg, name, said)(tree)
 
     def test_the_writable_settings_are_where_config_says(self):
         cfg = config.load(folder(self.base, "p", {".factory.toml": '[verify]\ncommands = ["x"]\n[ci]\ngate = "T"\n'}
@@ -309,19 +310,19 @@ class SettingTests(Base):
         for name, setting in config.WRITABLE_FACTS.items():
             where = config.fact(cfg, name)[1]
             self.assertEqual(where, f"[{'.'.join(setting.table)}] {setting.key}", name)
+            self.assertIn(setting.kind, settingskinds.KINDS, name)  # written by the settings kind that owns it
         tree = self.base / "ci"
         tree.mkdir()
         text = '[verify]\ncommands = ["true"]\n'
         (tree / ".factory.toml").write_text(text)
-        flowsteps.configure_change("ci.gate", "Tests")(tree)
-        self.assertEqual((tree / ".factory.toml").read_text(),
-                         ci_write.apply(text, flowsteps.identity.of(tree), {"gate": "Tests"})[0])
+        flowsteps.configure_change(cfg, "ci.gate", "Tests")(tree)  # through the `ci` kind, as the CI form writes it
+        self.assertEqual((tree / ".factory.toml").read_text(), ci_write.apply(text, cfg.project, {"gate": "Tests"})[0])
         bad = '[ci]\nprovider = "nowhere"\n'  # a [ci] its reader refuses: the run fails with its words
         (tree / ".factory.toml").write_text(bad)
         with self.assertRaises(flow.FlowError) as caught:
-            flowsteps.configure_change("ci.gate", "Tests")(tree)
+            flowsteps.configure_change(cfg, "ci.gate", "Tests")(tree)
         with self.assertRaises(CiSettingsError) as e:
-            ci_write.apply(bad, flowsteps.identity.of(tree), {"gate": "Tests"})
+            ci_write.apply(bad, cfg.project, {"gate": "Tests"})
         self.assertEqual(str(caught.exception), str(e.exception))
 
 

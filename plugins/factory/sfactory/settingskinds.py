@@ -9,17 +9,20 @@ branch and applies the fields to that, never to a copy a face read earlier.
     tasks          the project's tasks.toml, from the Tasks page's fields (sfactory/tasks/form.py)
     ci             [ci] in .factory.toml, and the router workflow when it must follow (sfactory/ci/control.py)
     deploy-policy  the delivery policy in .factory.toml (sfactory/deploy/write.py)
+    verify         [verify] commands in .factory.toml, one per line (`commands`)
     template       a copy of one of the factory's document templates, for the project to change (`name`)
 """
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import config as config_mod
 from . import flow as flow_mod
-from . import identity, templates
+from . import identity, templates, tomledit
 from .ci import control as ci_control
 from .ci.settings import CiSettingsError
 from .config import CONFIG_NAME, Config
@@ -105,6 +108,29 @@ def _template(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return change
 
 
+def _verify(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    _no_name("verify", name)
+    if set(fields) - {"commands"}:
+        raise KindError(f"a verify change takes only `commands` (given {', '.join(sorted(set(fields) - {'commands'}))})")
+    commands = [line.strip() for line in fields.get("commands", "").splitlines() if line.strip()]
+    if not commands:
+        raise KindError("verify: give at least one command, one per line")
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / CONFIG_NAME
+        text = path.read_text() if path.is_file() else ""
+        new = tomledit.set_key(text, ("verify",), "commands", commands, create=True)
+        config_mod.parse(tree, new, path)  # what is written is what every run reads
+        if new == text:
+            raise KindError("nothing to change: [verify] commands already says that")
+        path.write_text(new)
+        shown = "\n".join(commands)
+        return [CONFIG_NAME], "verify: the commands that prove the code works", (
+            f"Sets `[verify] commands` in `{CONFIG_NAME}`:\n\n```\n{shown}\n```\n\nRuns read the default branch, "
+            "so it applies once this merges.")
+    return change
+
+
 def _ci(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return ci_control.settings_change(cfg, name, fields)
 
@@ -113,11 +139,12 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("tasks", "factory/tasks-settings", _tasks),
     Kind("ci", "factory/ci-settings", _ci),
     Kind("deploy-policy", "factory/deploy-policy", _deploy_policy),
+    Kind("verify", "factory/verify-settings", _verify),
     Kind("template", "factory/template", _template),
 )}
 
 REFUSALS = (KindError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,
-            ci_control.ProviderError)  # what a kind refuses with: publish says each as a KindError
+            ci_control.ProviderError, config_mod.ConfigError, tomledit.TomlEditError, tomllib.TOMLDecodeError)  # what a kind refuses with: publish says each as a KindError
 
 
 def publish(cfg: Config, kind: str, name: str, fields: dict[str, str], key: str, *, gh: str = "gh") -> dict[str, str]:

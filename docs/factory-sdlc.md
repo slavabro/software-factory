@@ -455,8 +455,9 @@ changed since. With `--pr` (and on the Desk) the copy is a PR opened by the engi
 check and preview the change, then start the catalog's `settings.change` action (inputs `kind`, `name`, `values`: the
 fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
 settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
-opens no second PR. The kinds (`tasks`, `ci`, `deploy-policy`, `template`) live in `sfactory/settingskinds.py`: each
-takes fields, never a path, and touches only its own files.
+opens no second PR. The kinds (`tasks`, `ci`, `deploy-policy`, `verify`, `template`) live in `sfactory/settingskinds.py`:
+each takes fields, never a path, and touches only its own files. A setting the Flows page writes (`flow.configure`,
+or `flow.attach` with a setting) is written by its kind too (`config.WRITABLE_FACTS` names it).
 
 **Ready-made steps:**
 - `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,

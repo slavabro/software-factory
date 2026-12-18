@@ -7,15 +7,12 @@ from __future__ import annotations
 
 import json
 import os
-import tomllib
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from . import bindings as bindings_mod
 from . import config as config_mod
-from . import delivery, engine, flow, flowlib, identity, runlog, sdlc, tomledit
-from .ci import write as ci_write
-from .ci.settings import CiSettingsError
+from . import delivery, engine, flow, flowlib, runlog, sdlc, settingskinds
 from .flowlib import attach_problem, detach_problem
 
 RepoChange = Callable[[Path], tuple[list[str], str, str]]  # a repo change: (paths it may touch, title, body)
@@ -53,8 +50,10 @@ def configurable(cfg: config_mod.Config) -> tuple[tuple[str, str], ...]:
                  if set(flowlib.need_names(project, fid, data)) & set(flowlib.SETTINGS))
 
 
-def configure_change(name: str, said: str) -> Callable[[Path], tuple[list[str], str, str]]:
-    """Set one setting in .factory.toml; `said` is what the person typed, a list's items one per line."""
+def configure_change(cfg: config_mod.Config, name: str, said: str) -> Callable[[Path], tuple[list[str], str, str]]:
+    """Set one setting through the settings kind that owns it (config.WRITABLE_FACTS names it, settingskinds writes
+    it, so a form here and the setting's own form write the same way); `said` is what the person typed, a list's items
+    one per line."""
     def change(tree: Path) -> tuple[list[str], str, str]:
         setting = flowlib.SETTINGS.get(name)
         if setting is None:
@@ -62,22 +61,12 @@ def configure_change(name: str, said: str) -> Callable[[Path], tuple[list[str], 
         lines = [line.strip() for line in said.splitlines() if line.strip()]
         if not lines or (len(lines) > 1 and not setting.many):
             raise flow.FlowError(f"{setting.label}: {'give at least one line' if setting.many else 'give one line'}")
-        path = tree / config_mod.CONFIG_NAME
-        text = path.read_text() if path.is_file() else ""
         try:
-            if setting.writer == "ci":  # [ci] has one writer and one check, the Desk's CI form's: ci/write.apply
-                new = ci_write.apply(text, identity.of(tree), {setting.key: lines[0]})[0]  # the name ci/control passes
-            else:
-                new = tomledit.set_key(text, setting.table, setting.key, lines if setting.many else lines[0],
-                                       create=True)
-            config_mod.parse(tree, new, path)
-        except (tomledit.TomlEditError, tomllib.TOMLDecodeError, config_mod.ConfigError, CiSettingsError) as e:
+            paths = settingskinds.KINDS[setting.kind].change(cfg, "", {setting.key: "\n".join(lines)})(tree)[0]
+        except settingskinds.REFUSALS as e:
             raise flow.FlowError(str(e)) from None
-        if new == text:
-            raise flow.FlowError(f"{setting.label} already says that")
-        path.write_text(new)
         shown = "\n".join(lines)
-        return ([config_mod.CONFIG_NAME], f"config: set {name}",
+        return (paths, f"config: set {name}",
                 f"Sets `{name}` in `{config_mod.CONFIG_NAME}`:\n\n```\n{shown}\n```\n\nRuns read the default "
                 "branch, so it applies once this merges.")
     return change
@@ -173,12 +162,12 @@ def apply_step(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     mine = flowlib.branch(verb, flow_id, run.id)
     if verb == "configure":
         setting = env.get("FACTORY_DATA_SETTING", "")
-        change, what = configure_change(setting, env.get("FACTORY_DATA_VALUE", "")), f"set {setting} for {flow_id}"
+        change, what = configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")), f"set {setting} for {flow_id}"
     else:
         change = attach_change(flow_id) if verb == "attach" else detach_change(flow_id)
         what = f"{verb} {flow_id}"
         if verb == "attach" and (setting := env.get("FACTORY_DATA_SETTING", "")):  # its setting in the same PR
-            change = both(change, configure_change(setting, env.get("FACTORY_DATA_VALUE", "")))
+            change = both(change, configure_change(cfg, setting, env.get("FACTORY_DATA_VALUE", "")))
             what += f" with {setting} set"
         # another run's change of this flow still open: the same change is answered with its PR, another refused
         try:
