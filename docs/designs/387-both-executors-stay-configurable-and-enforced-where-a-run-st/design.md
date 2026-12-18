@@ -1,6 +1,6 @@
 # #387: Both executors stay, configurable and enforced where a run starts, and one record of a wait puts every person's decision in the inbox
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -16,26 +16,30 @@ used by both executors and every face.
 
 | # | File | Action | Description |
 |---|---|---|---|
-| 1 | `plugins/factory/sfactory/config.py` | Modify | `Sdlc.runs_in`: the project default executors, parsed and validated |
+| 1 | `plugins/factory/sfactory/config.py` | Modify | `Sdlc.runs_in`: the project default executors, parsed as a list of strings (the names are checked against the catalog by `sdlc check` and `starts`) |
 | 2 | `plugins/factory/sfactory/starts.py` | Create | The one owner of "may this run start here": `allowed`, `check`, `begin`, the refusal words and start commands |
-| 3 | `plugins/factory/sfactory/flow.py` | Modify | `wait_for_person` (the one writer of a wait); `_advance` calls it; `PROCESS_SETTINGS` unchanged |
+| 3 | `plugins/factory/sfactory/flow.py` | Modify | `wait_for_person` (the one writer of a wait) and `session_next` (a session's `advance` that records a wait); `_advance` unchanged; `PROCESS_SETTINGS` unchanged |
 | 4 | `plugins/factory/sfactory/brief.py` | Modify | `waiting(resolve, extra)`: the one reader of waits, used by the CLI and the Desk |
-| 5 | `plugins/factory/sfactory/sdlc.py` | Modify | `run start` goes through `starts.begin`; `check` accepts a flow without `runs_in` when the project default covers it and reports a flow no executor can run |
+| 5 | `plugins/factory/sfactory/sdlc.py` | Modify | `run start`, `run next` and `run answer` move on through `flow.session_next`; `run start` goes through `starts.begin`; `check` accepts a flow without `runs_in` when the project default covers it, reports a flow no executor can run and an unknown name in `[sdlc] runs_in`; `sdlc show` prints `starts.allowed` |
 | 6 | `plugins/factory/sfactory/bindings.py` | Modify | Read the executors through `starts.allowed` |
 | 7 | `plugins/factory/sfactory/settingskinds.py` | Modify | Kind `executors`: saves `[sdlc] runs_in` through `settings.change` |
 | 8 | `engine/engine/activities/flows.py` | Modify | `flow_start` uses `starts.check` and `starts.begin`; `flow_wait` uses `flow.wait_for_person` |
 | 9 | `engine/engine/actions.py` | Modify | The preview refuses through `starts.check` |
-| 10 | `engine/engine/ops.py` | Modify | `run_flow` checks through `starts.check`; `inbox` reads through `brief.waiting`; FlowView executors through `starts.allowed` |
+| 10 | `engine/engine/ops.py` | Modify | `run_flow` checks through `starts.check`; `inbox` and `waiting_ids` read through `brief.waiting`; `open_flow_runs`'s `waits_for_you` from `waiting_ids`; FlowView executors and `step_choices` through `starts.allowed`; the Desk's "Runs in" field gains "Project default" (removes the flow's own `runs_in`) |
 | 11 | `engine/engine/schedules.py` | Modify | A schedule is desired only when `starts.allowed` has `engine` |
-| 12 | `engine/engine/cli.py` | Modify | `run_line` says "Waiting for you" from the same reader as the inbox |
+| 12 | `engine/engine/cli.py` | Modify | `run_line` says "Waits for you" from `ops.waiting_ids`, the same reader as the inbox |
 | 13 | `docs/factory-sdlc.md` | Modify | State the rule once (a new "Where a run executes" paragraph); drop the sentences it makes false |
 | 14 | `docs/factory-toml.md` | Modify | `[sdlc] runs_in` |
 | 15 | `plugins/factory/skills/run/SKILL.md` | Modify | Say a run reaching a human step is recorded and listed; no restated rule (point at the doc) |
-| 16 | `tests/test_starts.py` | Create | Contract and per-flow, per-executor start tests |
-| 17 | `tests/test_waits.py` | Create | One-function wait tests for both executors, inbox and status agreement |
+| 16 | `tests/test_starts.py` | Create | Contract and per-flow, per-executor start tests; the source scans |
+| 17 | `tests/test_waits.py` | Create | The #365 reproduction; the session side of the one wait writer; the reader's failure paths; the session cells of the state matrix |
 | 18 | `tests/test_settings_kinds.py` | Modify | The `executors` kind |
-| 19 | `tests/test_sdlc.py` | Modify | `check` with the project default and "no executor can run" |
-| 20 | `engine/tests/test_flow_engine.py` | Modify | Engine start refusal and wait through the shared functions; `ops.inbox` lists a session run |
+| 19 | `tests/test_sdlc.py` | Modify | `check` with the project default, "no executor can run", an unknown name in `[sdlc] runs_in`; `sdlc show` |
+| 20 | `engine/tests/test_flow_engine.py` | Modify | Engine starters' refusal; schedules with the default; the engine side of the one wait writer; `ops.inbox` lists a session run; the engine cells of the state matrix |
+| 21 | `plugins/factory/sfactory/doctor.py` | Modify | Its self-test starts its stand-in flow through `starts.begin` |
+| 22 | `tests/test_bindings.py` | Modify | Both checks read the project default |
+| 23 | `tests/test_doctor.py` | Modify | The self-test's start goes through `begin` |
+| 24 | `engine/tests/test_flow_desk.py` | Modify | The "Runs in" project default in `FlowSettingsTest` |
 
 ## Technical Design
 
@@ -59,22 +63,27 @@ used by both executors and every face.
 | may this run start in this executor, and the words when not | `starts.check` (refusal text names the executor that may and its command) |
 | the insert | `starts.begin` (check, then `runlog.start`); the only caller of `runlog.start` outside tests and `refused` |
 | "this run waits for a person" (write) | `flow.wait_for_person` |
-| "this run waits for a person" (read) | `brief.waiting` (a run waits when `flow.waiting` says its open step is a human step) |
+| "this run waits for a person" (read) | `brief.waiting` (a run waits when `flow.waiting` says its open step is a human step); `ops.inbox` and `ops.waiting_ids` are its callers, and `run_line` and `open_flow_runs` take their marks from `waiting_ids` |
 
-A read never writes: `brief.waiting`, `ops.inbox`, `run_line` only read. `next` is a command, not a read, so it may
-write the wait (it already writes skips and auto-passes).
+A read never writes: `brief.waiting`, `ops.inbox`, `ops.waiting_ids`, `open_flow_runs`, `run_line` only read.
+`flow.advance` stays a "what runs next" answer for both executors (it writes skips and auto-passes, never a wait): each
+executor records the wait in its own command or activity, through the same `wait_for_person`. The session's is
+`flow.session_next` (a command, called by `sdlc run start`, `next` and `answer`); the engine's is the `flow_wait`
+activity, which the workflow runs after `flow_next` returns `how == "ask"`.
 
 ### Flow of a session run
 
 ```
-sdlc run start P --> starts.check(session) --> starts.begin --> flow.advance
-sdlc run next --> _advance: human step that asks --> flow.wait_for_person (runlog.begin + brief saved, no agent pass)
+sdlc run start P --> starts.check(session) --> starts.begin --> flow.session_next
+sdlc run next    --> flow.session_next: advance; a human step that asks (how == "ask", not open)
+                         --> flow.wait_for_person (runlog.begin + brief saved, no agent pass)
                          --> view(open=True)         [run is now in factory inbox and the Desk inbox]
 sdlc run answer RUN STEP OUTCOME   (from any face; the conversation need not exist)
-                         --> flow.answer: step already open, so it ends it (existing behaviour) --> next
+                         --> flow.answer: step already open, so it ends it (existing behaviour) --> session_next
 ```
 
-The engine path is the same function: `flow_wait` calls `flow.wait_for_person(project, run, step, write_views=on)`.
+The engine path is the same writer: `flow_next` (unchanged, `advance` only) returns `how == "ask"`, then the workflow's
+`flow_wait` calls `flow.wait_for_person(run.id, step, project, write_views=on)`.
 
 ### Decisions
 
@@ -84,8 +93,10 @@ The engine path is the same function: `flow_wait` calls `flow.wait_for_person(pr
 | Flow says both | The starter names the executor (`sdlc run start` session; Desk, `factory task run`, schedules, `factory engine flow run` engine); nothing guesses | Issue: starter says which unless the person names one; every starter already knows its own |
 | Where enforced | `starts.check`/`begin`; every starter calls it; faces call `check` to preview | Rules §3-4: the service checks and previews, then starts; one owner |
 | Wait storage | The open human `steps` row (as the engine already does); no new column or table | No stored-data change, so no migration; readers keep working on old runs |
+| Deadline of a wait | None, on purpose, in both executors (as today for the engine); the inbox shows its age (`since`) | A deadline (remind, escalate) is its own change; when it comes it hangs off the one writer, `wait_for_person`, so both executors get it (see Open Questions) |
 | Brief at a session wait | Saved with `write=False` (the facts only; no agent pass, so no spend in someone's session) | The decision shows its head wherever the conversation went; `factory brief RUN` still builds written views on request |
-| Reader | One `brief.waiting(resolve, extra)`; `ops.inbox` is a caller | Removes the copy that skipped unknown projects; one place decides a run waits |
+| Reader | One `brief.waiting(resolve, extra)`; `ops.inbox` and `ops.waiting_ids` are its callers; `run_line` and `open_flow_runs` mark from `waiting_ids` | Removes the copy that skipped unknown projects and `open_flow_runs`' own "is it human" test; one place decides a run waits |
+| Desk "Runs in" | Adds "Project default", which removes the flow's own `runs_in` | Without it a saved form pins every flow and a later `[sdlc] runs_in` change silently stops applying |
 | Open runs on a setting change | Untouched: `check` is at the start only; a run keeps `run.executor` | Issue: out of scope |
 | Session answer from another face | `answer` stays refused for an engine run (existing); a session run is answered with its printed command (`--repo` root) from any shell | Existing contract; the Desk's answer button for session runs is out of scope (the inbox shows the command) |
 | "Status line" | Read as `run_line` and the Desk's "Waiting for you" marks; neither has its own opinion any more | There is no other status line in the repo (see Open Questions) |
@@ -166,8 +177,9 @@ def begin(project: sdlc.Project, process_id: str, executor: str, *, target: str 
 
 ```python
 # plugins/factory/sfactory/config.py  (Sdlc: add the field; the existing list-of-strings validation at the
-# `for key in ("skills_dirs", "extra_models", "extra_events"):` loop gains "runs_in", and a value outside
-# ("session", "engine") raises ConfigError("[sdlc] runs_in: one of session, engine")
+# `for key in ("skills_dirs", "extra_models", "extra_events"):` loop gains "runs_in". config names no executor: the
+# one list is the catalog's `executors`, against which `factory sdlc check` reports an unknown name in [sdlc] runs_in
+# (the flow-level check already does the same for a flow's own runs_in) and `starts.refusal` refuses it at a start)
 @dataclass
 class Sdlc:
     """The project's SDLC (docs/factory-sdlc.md): its processes, gates and own blocks live in `dir`."""
@@ -182,39 +194,44 @@ class Sdlc:
 
 ```python
 # plugins/factory/sfactory/flow.py  (new function, beside `waiting`)
-def wait_for_person(project: sdlc.Project, run: runlog.Run, step: str, *, write_views: bool = False,
+def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,
                     unwritten: str = "") -> str:
-    """The one place a run comes to wait for a person, in either executor: its human step opens (an open human step
-    is the record of the wait) and its brief is kept, so the decision is in `factory inbox` and the Desk whether or not
-    the conversation or worker that reached it is still there. Asking again changes nothing. Returns a note for the
-    run's message; a brief that can't be made never stops the run from waiting. `write_views`: the written views
-    are an agent pass (the engine's, with the spend switch on); a session leaves them to `factory brief`."""
+    """The one place a run comes to wait for a person, in either executor: its human step opens first (an open human
+    step is the record of the wait), then its brief is kept, so the decision is in `factory inbox` and the Desk whether
+    or not the conversation or worker that reached it is still there. Asking again changes nothing. `project` None
+    (the merged project could not be read): the step still opens, with no brief. Returns a note for the run's message;
+    a brief that can't be made never stops the run from waiting. `write_views`: the written views are an agent pass
+    (the engine's, with the spend switch on); a session leaves them to `factory brief`."""
     from . import brief
 
-    fresh = _reload(run.id)
-    if fresh.open_step is None:
-        runlog.begin(run.id, step)
-        fresh = _reload(run.id)
+    with _one(run_id, step):  # an engine retry of flow_wait and a second `next` meet here, and the second opens nothing
+        fresh = _reload(run_id)
+        if fresh.open_step is None:
+            runlog.begin(run_id, step)
+            fresh = _reload(run_id)
+    if project is None:
+        return "no brief: the flow could not be read (factory brief RUN builds it)"
     try:
         made = brief.build(project, fresh, step, write=write_views, unwritten=unwritten)
         brief.save(made)
     except Exception as e:  # noqa: BLE001 — the decision is still asked; the brief is built on request
         return f"no brief: {str(e)[:200]}"
     return f"its brief is kept{' (' + made['written'] + ')' if made['written'] else ''}"
+
+
+def session_next(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
+    """What a session run does next (`advance`), and when that is a human step that asks, the wait is recorded now,
+    so any face lists it, not only this conversation. The engine records its wait in `flow_wait`, not here."""
+    nxt = advance(project, run)
+    if nxt["state"] == "step" and nxt["how"] == "ask" and not nxt["open"]:
+        wait_for_person(run.id, nxt["step"]["id"], project)
+        return {**nxt, "open": True}
+    return nxt
 ```
 
-```python
-# plugins/factory/sfactory/flow.py  (in _advance: the last line `return _view(entry, run.attempts(target) + 1, False)`
-# becomes the block below; everything above it is unchanged)
-        if entry["kind"] == "human":  # it asks: the wait is recorded now, so any face lists it, not only this conversation
-            wait_for_person(project, run, target)
-            return _view(entry, run.attempts(target) + 1, True)
-        return _view(entry, run.attempts(target) + 1, False)
-```
-
-`_view(entry, attempt, open)` already takes the flag; after the call the attempt number is the open row's, so the
-`run.attempts(target) + 1` is the same as the row `begin` wrote (it was computed before `begin` and `begin` uses
-`attempts + 1`). Hence a second `next` returns the open step by the existing `open_step` branch.
+`_advance` is unchanged. The attempt in the returned view is `run.attempts(target) + 1`, computed before the step
+opened; `runlog.begin` numbers the row the same way, so the view and the open row agree. A second `next` returns the
+open step by the existing `open_step` branch, and `wait_for_person` finds it open and opens nothing.
 
 ```python
 # plugins/factory/sfactory/brief.py  (replace `waiting`)
@@ -276,9 +293,13 @@ def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
                     raise flow.FlowError(str(e)) from None
                 except runlog.Busy as e:
                     raise flow.FlowError(f"{e} (`{e.stop_command}` ends it)") from None
-                out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
+                out({"run": run.id, "plan": entries, "next": flow.session_next(merged, run)})
             return 0
 ```
+
+The two other session calls of `flow.advance` in the same function become `flow.session_next`: `run next`
+(`out(flow.session_next(merged, run))`) and the line after `begin`/`end`/`exec`/`answer`
+(`out(result | {"next": flow.session_next(merged, fresh)})`).
 
 ```python
 # plugins/factory/sfactory/sdlc.py  (flow validation, replacing the `runs_in = process.get("runs_in")` block at ~1264)
@@ -292,6 +313,16 @@ def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
         problems.append("no executor can run this flow: its `runs_in` is empty and [sdlc] runs_in gives no default")
 ```
 
+and once per project, beside the other `.factory.toml` checks of `factory sdlc check`:
+
+```python
+    problems += [f"[sdlc] runs_in: unknown executor `{x}` (one of {', '.join(cat.executors)})"
+                 for x in project.cfg.sdlc.runs_in if x not in cat.executors]
+```
+
+`sdlc show` (the `runs in` line at ~2053) prints `', '.join(starts.allowed(cfg, proc))`, adding ` (project default)`
+when the flow has no `runs_in` of its own.
+
 (`_step_problems` is then called with this effective `runs_in`, so the existing "block can't run in X" line is the
 "no executor can run it" report for a block; the new line above is the report when no executor remains at all. When
 the effective set is non-empty but one of its executors lacks a block, the existing per-step line stays, now naming
@@ -304,8 +335,9 @@ def _executors(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     if set(fields) - {"runs_in"}:
         raise KindError(f"an executors change takes only `runs_in` (given {', '.join(sorted(set(fields) - {'runs_in'}))})")
     chosen = fields.get("runs_in", "").split()
-    if not chosen or set(chosen) - set(sdlc_mod.KNOWN_EXECUTORS):
-        raise KindError(f"executors: give runs_in as one or both of {', '.join(sdlc_mod.KNOWN_EXECUTORS)}, space-separated")
+    known = sdlc_mod.load_catalog().executors  # the one list of executors
+    if not chosen or set(chosen) - set(known):
+        raise KindError(f"executors: give runs_in as one or both of {', '.join(known)}, space-separated")
 
     def change(tree: Path) -> tuple[list[str], str, str]:
         path = tree / CONFIG_NAME
@@ -353,22 +385,22 @@ beside the module's other `factory.*` imports; delete the `parallel` local, `beg
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
-            try:
-                with merged(inp.ref, inp.run_id) as project:
+            with contextlib.ExitStack() as stack:
+                try:  # only opening the merged flow falls back; any other error reaches Temporal and is retried
+                    project = stack.enter_context(merged(inp.ref, inp.run_id))
+                except Exception as e:  # noqa: BLE001 — the flow can't be read: the run still waits, through the same writer
+                    note = f"; {factory_flow.wait_for_person(run.id, inp.step)}: {str(e)[:200]}"
+                else:
                     on = settings_mod.load().unattended  # its written views are an agent pass: only with the switch on
-                    note = "; " + factory_flow.wait_for_person(project, run, inp.step, write_views=on,
+                    note = "; " + factory_flow.wait_for_person(run.id, inp.step, project, write_views=on,
                                                                unwritten="" if on else factory_brief.SPEND_OFF)
-            except Exception as e:  # noqa: BLE001 — the run still waits: the step is opened with no project to read
-                if runlog.get(inp.run_id).open_step is None:  # type: ignore[union-attr]
-                    runlog.begin(run.id, inp.step)
-                note = f"; no brief: {str(e)[:200]}"
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
         return await asyncio.to_thread(go)
 ```
 
 ```python
-# engine/engine/cli.py  (run_line: takes the ids that wait, from brief.waiting; a caller lists them once)
+# engine/engine/cli.py  (run_line: takes the ids that wait, from ops.waiting_ids; a caller lists them once)
 def run_line(run: runlog.Run, waits: frozenset[str] = frozenset()) -> str:
     """One flow run in the shared status words: `✕ Failed`, `▶ Running`, `◆ Waits for you`, never a colour or a raw enum name."""
     if run.ended is None:
@@ -381,103 +413,150 @@ def run_line(run: runlog.Run, waits: frozenset[str] = frozenset()) -> str:
         state = status.text("paused", runlog.HOLDS.get(run.held, run.held).capitalize())
     return f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
 ```
-Callers pass `frozenset(i["run"] for i in ops.inbox(settings))`. `ops.inbox` becomes:
+Callers pass `ops.waiting_ids(settings)`, computed once per listing. `ops.inbox` and `ops.waiting_ids` become:
 ```python
 # engine/engine/ops.py
-def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
-    """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer. The same
-    reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is."""
+def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
+    """The engine's view of a run's project: its hosted checkout as merged; None for a repo it does not host (the
+    reader then opens the run's own checkout)."""
     roots = {name: root for root, name in flow_acts.repo_refs(settings)}
 
     def resolve(run: factory_runlog.Run) -> Any:
         root = roots.get(run.project)
-        if root is None:  # a session's run in a repo the engine does not host: its own checkout
+        if root is None:
             return None
         return flow_acts.merged(FlowRef(repo=str(root), project_id=run.project, process=run.process), run.id)
+    return resolve
 
+
+def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+    """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer. The same
+    reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is."""
     def extra(project: Any, run: factory_runlog.Run, item: dict[str, Any]) -> None:
         item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
         item["title"] = _subject_title(run.project, run.target, run.subject)
 
-    return factory_brief.waiting(resolve=resolve, extra=extra)
+    return factory_brief.waiting(resolve=_resolver(settings), extra=extra)
+
+
+def waiting_ids(settings: EngineSettings) -> frozenset[str]:
+    """The runs that wait for a person, by the same reader as the inbox, without what a face shows: a kept brief
+    answers without opening a checkout. What `run_line` and `open_flow_runs` mark "Waits for you" from."""
+    return frozenset(i["run"] for i in factory_brief.waiting(resolve=_resolver(settings)))
 ```
 `brief.waiting` falls back to the run's own checkout when `resolve` returns `None` (change `(resolve or own)(run)` to
 `(resolve(run) if resolve else None) or own(run)`; use that form when writing the build).
+
+`open_flow_runs` keeps naming a run's flow and step from its own `plan`, but its `human` flag (the `waits_for_you`
+field) becomes `run.id in waits`, with `waits = waiting_ids(settings)` read once before the loop, so the Desk's marks
+and the inbox cannot disagree.
+
+```python
+# engine/engine/ops.py  (Desk flow settings: the "Runs in" field gains the project default)
+    out.append(Field("runs_in", "Runs in", "choice", options=(
+        ("default", f"Project default ({' and '.join(view.default_runs_in)})"), ("both", "The engine or your session"),
+        ("engine", "The engine only"), ("session", "Your session only"))))
+```
+`FlowView` gains `runs_in_own: bool` (the flow has its own `runs_in`) and `default_runs_in: tuple[str, ...]`
+(`project.cfg.sdlc.runs_in`); `engine_ok`/`session_ok` come from `starts.allowed`. `field_now` returns `("default",
+"default")` for a flow without its own `runs_in`, so the form shows it as inherited; `flow_changes` maps `"default"` to
+`Change("", "runs_in", None)` (a `None` value already removes the key). Saving the form unchanged therefore keeps a
+defaulted flow on the default, and a later `[sdlc] runs_in` change still applies to it.
 
 ### Other modified call sites (each a one-line swap, shown for exactness)
 
 - `engine/engine/actions.py` (the `elif ... "engine" not in process.get("runs_in", [])` branch and the `unmet_needs`
   branch) become `elif not refused and process is not None and (said := factory_starts.check(project, chosen, "engine", target.key, subject)): refused = said`; the preceding `_takes` branch stays (it carries the action's own
   words for a subject the flow does not take).
-- `engine/engine/ops.py` `run_flow`: the `targets.check` try-block becomes `if said := factory_starts.check(project, process, "engine", target, subject): raise OpError(said)`. The FlowView's `runs_in = ...` becomes `runs_in = factory_starts.allowed(project.cfg, project.processes[process])`.
+- `engine/engine/ops.py` `run_flow`: the `targets.check` try-block becomes `if said := factory_starts.check(project, process, "engine", target, subject): raise OpError(said)`. The FlowView's `runs_in = ...` becomes `runs_in = factory_starts.allowed(project.cfg, project.processes[process])`. `step_choices` (~1484): `runs_in = set(factory_starts.allowed(project.cfg, project.processes.get(process, {})))`, so a defaulted flow is offered only blocks that run where the project default says.
 - `engine/engine/schedules.py`: `if "engine" in repo.processes[pid].get("runs_in", []):` becomes `if "engine" in starts.allowed(repo.cfg, repo.processes[pid]):`.
 - `plugins/factory/sfactory/bindings.py` both places: `"engine" not in starts.allowed(cfg, whole)` / `(cfg, process)` (the function already has the project config to pass; if it only has `cfg`-less arguments, pass `project.cfg`).
 
 ## Constraints & Verification
 
-- New module `sfactory/starts.py`; new function `flow.wait_for_person`; kind key `executors`; config key `[sdlc] runs_in`.
-- `runlog.start` has no caller besides `starts.begin` and `doctor.py`'s self-test (which runs a stand-in flow: it
-  calls `starts.begin` too). `runlog.refused` stays: a refused run is a record, not a start. A test greps the source for it.
+- New module `sfactory/starts.py`; new functions `flow.wait_for_person`, `flow.session_next`, `ops.waiting_ids`; kind
+  key `executors`; config key `[sdlc] runs_in`; `engine/engine/activities/flows.py` imports `contextlib` (for `flow_wait`).
+- `runlog.start` has no caller besides `starts.begin`: today's three callers (`sdlc.py` `run start`, `flow_start`,
+  `doctor.py`'s self-test, whose stand-in flow is `runs_in = ["session"]`) all go through it. `runlog.refused` stays:
+  a refused run is a record, not a start. A test greps the source for it (row 14).
 - No stored-data change: no schema or store version bump, no migration.
-- Errors: unknown executor in `runs_in` or `[sdlc] runs_in`: `check`/config refuse by name. A flow with no executor: refused
-  at start and reported by `check`. Starting in an executor the flow lacks: `StartRefused` (session CLI exit 1, engine
-  `FlowStart(ok=False)`, Desk/API refusal text) naming the command for the allowed one. A brief that can't be built never stops a run waiting.
-- A read never writes: `brief.waiting`, `ops.inbox`, `run_line`, `flow.waiting` call no `runlog.begin/end`.
+- Errors: unknown executor in a flow's `runs_in` or in `[sdlc] runs_in`: `factory sdlc check` reports it by name and
+  `starts.check` refuses it (config only checks the value is a list of strings). A flow with no executor: refused at
+  start and reported by `check`. Starting in an executor the flow lacks: `StartRefused` (session CLI exit 1, engine
+  `FlowStart(ok=False)`, Desk/API refusal text) naming the command for the allowed one. A brief that can't be built
+  never stops a run waiting; in the engine only a merged flow that can't be opened falls back, any other error is retried.
+- A read never writes: `brief.waiting`, `ops.inbox`, `ops.waiting_ids`, `open_flow_runs`, `run_line`, `flow.waiting`
+  call no `runlog.begin/end`.
 - Do not: add a second reader of waits; read `runs_in` anywhere but `starts.allowed` (a test greps `get("runs_in"` in
   `sfactory/` and `engine/engine/` and allows `sdlc.py`'s own validation and `flow.py` settings); guess an executor; change a run already open.
+- `flow.advance` never writes a wait (the engine's `flow_next` activity calls it and stays free of that effect); only
+  `session_next` and `flow_wait` call `wait_for_person`.
+- `starts.START_COMMANDS` has a command for every executor in the catalog (a test compares the keys).
 - Do not add a `FACTORY_*` variable or a compat flag; a flow that listed both executors keeps working unchanged.
 - Gate: `factory verify` (`factory verify --list` shows the commands: unittest, skillcheck, os check, runtime and engine suites).
 
 ## Testing Approach
 
 Existing fixtures: `tests/test_sdlc.py` project builders, `tests/test_brief.py` `waiting_run`, `tests/test_flow.py` stand-in agent and
-temp `FACTORY_RUNS_DB`, `engine/tests/test_flow_engine.py` engine activity harness. Tier: unit unless the row says otherwise.
+temp `FACTORY_RUNS_DB`, `engine/tests/test_flow_engine.py` `FlowEngineTest` harness (Temporal environment, stand-in
+agent), `engine/tests/test_flow_desk.py` `FlowSettingsTest` (plain `unittest.TestCase`). Tier: unit unless the row
+says otherwise. The root suite (`tests/`) imports only `sfactory.*`; whatever calls `engine.*` is in `engine/tests/`
+(its own CI job), per CLAUDE.md rule 2.
 
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
-| 1 | every shipped flow, each executor | `tests/test_starts.py` | integration | For each flow in `plugins/factory/sdlc/flows/*.json` and each executor: `starts.begin` makes a run exactly when the executor is in `allowed`; else `StartRefused` names the command of one that is |
+| 1 | every shipped flow, each executor | `tests/test_starts.py` | integration | For each flow in `plugins/factory/sdlc/flows/*.json` and each catalog executor: the expected set is read from the JSON (its `runs_in`, else the fixture's `[sdlc] runs_in`), not from `allowed`. Each case gets a fresh `FACTORY_RUNS_DB`, a subject of a kind the flow takes and a fixture project that meets its blocks' needs; `starts.begin` makes a run exactly when the executor is expected, else `StartRefused` whose text names the refused executor and the start command of one that is expected |
 | 2 | project default applies only without `runs_in` | `tests/test_starts.py` | unit | `allowed` returns the flow's own set, else `[sdlc] runs_in`; default is `["engine"]` |
-| 3 | no executor can run | `tests/test_sdlc.py` | unit | `check` reports a flow whose effective set is empty, and a flow without `runs_in` whose blocks lack the default executor |
+| 3 | default accepted, no executor reported | `tests/test_sdlc.py` | unit | `check` reports no `runs_in` problem for a flow without `runs_in` whose blocks run in the default; reports a flow whose effective set is empty; reports a flow without `runs_in` whose blocks lack the default executor |
 | 4 | session start enforces | `tests/test_starts.py` | integration | `sdlc run start` of an engine-only flow exits 1 with the refusal; of a session-allowed flow starts |
-| 5 | engine start enforces | `engine/tests/test_flow_engine.py` | integration | `flow_start` of a session-only flow returns `ok=False` with the refusal; `actions.act` preview refuses the same |
-| 6 | one wait function, both executors | `tests/test_waits.py` | integration | A session run via `advance` and an engine run via `flow_wait` reach a human step; both leave an open human row and a kept brief through `wait_for_person`; running it twice changes nothing |
-| 7 | session wait is listed after the conversation ends | `tests/test_waits.py` | integration | Start, `next` to the human step, drop the process; `brief.waiting()` lists it with its answer command; answering with that command continues the run |
-| 8 | engine and Desk read the same | `engine/tests/test_flow_engine.py` | integration | `ops.inbox` lists the session run (project not hosted by the engine) and the engine run, with boxes and title |
-| 9 | state matrix agrees | `tests/test_waits.py` | unit | For both executors and each state (agent step open, between steps, human step open, ended): `brief.waiting`, `run_line`, and `ops.open_flow_runs`'s `waits_for_you` agree; between steps and at an agent step nothing is listed |
-| 10 | reads do not write | `tests/test_waits.py` | unit | `brief.waiting` and `run_line` leave the `steps` table byte-equal |
-| 11 | settings kind | `tests/test_settings_kinds.py` | unit | `executors` writes `[sdlc] runs_in`, refuses unknown executors, empty values, extra fields and a no-op |
-| 12 | one owner of `runs_in` | `tests/test_starts.py` | unit | Source scan: `runs_in` is read through `starts.allowed` outside `sdlc.py` validation |
+| 5 | engine starters enforce | `engine/tests/test_flow_engine.py` | integration | `flow_start` of a session-only flow returns `ok=False` with the refusal; `actions.act` preview refuses the same words; `ops.run_flow` raises `OpError` with them |
+| 6 | schedules and bindings read the default | `engine/tests/test_flow_engine.py`, `tests/test_bindings.py` | unit | `schedules` desires a schedule for a defaulted flow when `[sdlc] runs_in = ["engine"]` and none when it is `["session"]` or the flow is session-only; both `bindings.py` checks accept a defaulted flow under an engine default and report it under a session default |
+| 7 | session wait is listed after the conversation ends (reproduces #365) | `tests/test_waits.py` | integration | Start a session run, `next` to the human step, drop the process; `brief.waiting()` lists it with its answer command; answering with that command continues the run. Written first: on today's code it fails because `brief.waiting` lists nothing |
+| 8 | one wait writer, session side | `tests/test_waits.py` | integration | `session_next` at a human step that asks leaves an open human row and a kept brief; a second `session_next` changes nothing; `flow.advance` alone at the same point opens nothing; `wait_for_person` with no project opens the step and says "no brief"; when `brief.build` raises, the step still opens and the note says "no brief: …" |
+| 9 | one wait writer, engine side | `engine/tests/test_flow_engine.py` | integration | An engine run reaches a human step: `flow_wait` leaves the same open row and kept brief through `wait_for_person`; run twice it changes nothing; with `merged` raising it still opens the step and says "no brief" |
+| 10 | reader holds up | `tests/test_waits.py` | integration | `brief.waiting` with one unreadable run among several lists the others; a run whose `resolve` gives `None` and whose own checkout is gone is skipped, not listed; it leaves the `steps` table byte-equal |
+| 11 | engine and Desk read the same | `engine/tests/test_flow_engine.py` | integration | `ops.inbox` lists the session run (project not hosted by the engine) and the engine run, with boxes and title |
+| 12 | state matrix agrees | `tests/test_waits.py` (session cells, `brief.waiting`), `engine/tests/test_flow_engine.py` (both executors, engine readers) | integration | For each state (agent step open, between steps, human step open, ended): `brief.waiting`, `ops.waiting_ids`, `run_line` and `ops.open_flow_runs`'s `waits_for_you` agree; between steps and at an agent step nothing is listed; `run_line` leaves the `steps` table byte-equal |
+| 13 | settings kind | `tests/test_settings_kinds.py` | unit | `executors` writes `[sdlc] runs_in`, refuses unknown executors, empty values, extra fields and a no-op |
+| 14 | one owner of `runs_in` and of the start | `tests/test_starts.py` | unit | Source scan: `runs_in` is read through `starts.allowed` outside `sdlc.py` validation; `runlog.start` is called only in `starts.begin` (allowed: `runlog.py` itself, `tests/`); `START_COMMANDS` keys equal the catalog's `executors` |
+| 15 | doctor's self-test starts through `begin` | `tests/test_doctor.py` | integration | The stand-in flow the self-test runs starts (no `StartRefused`), and its run is recorded with the self-test's executor |
+| 16 | Desk "Runs in" default | `engine/tests/test_flow_desk.py` (`FlowSettingsTest`) | unit | A flow without `runs_in` shows "Project default" as inherited; saving it unchanged writes nothing; choosing it on a flow with its own `runs_in` removes the key; `step_choices` of a defaulted flow offers only blocks that run in the default |
+| 17 | unknown name in `[sdlc] runs_in` | `tests/test_sdlc.py` | unit | `check` reports it by name; `sdlc show` prints the effective set marked "(project default)" |
 
-(Tests 6, 9 use a `FACTORY_RUNS_DB` temp file and injected ids; no sleeps; the brief agent pass is off, `write_views=False`.)
+(The run-log tests use a `FACTORY_RUNS_DB` temp file and injected ids; no sleeps; the brief agent pass is off, `write_views=False`.)
 
 ## Implementation Checklist
 
-1. Add `runs_in` to `Sdlc` and its validation in `plugins/factory/sfactory/config.py`.
-2. Create `tests/test_starts.py` rows 1, 2, 12 against the contract of `starts` (failing first), then create `plugins/factory/sfactory/starts.py`.
-3. Modify `plugins/factory/sfactory/flow.py`: add `wait_for_person`, change `_advance` to call it for a human step that asks.
-4. Modify `plugins/factory/sfactory/brief.py`: replace `waiting` with the `resolve`/`extra` reader.
-5. Modify `plugins/factory/sfactory/sdlc.py`: `run start` through `starts.begin`; the flow check's effective `runs_in` and the "no executor" problem.
-6. Modify `plugins/factory/sfactory/bindings.py` to read `starts.allowed`.
-7. Modify `plugins/factory/sfactory/settingskinds.py`: the `executors` kind.
-8. Modify `engine/engine/activities/flows.py`: `flow_start` through `starts.check`/`begin`, `flow_wait` through `wait_for_person`.
-9. Modify `engine/engine/actions.py`, `engine/engine/ops.py` (`run_flow`, `inbox`, FlowView) and `engine/engine/schedules.py`.
-10. Modify `engine/engine/cli.py`: `run_line` and its callers.
-11. Create `tests/test_waits.py` (rows 6, 7, 9, 10) and extend `tests/test_sdlc.py`, `tests/test_settings_kinds.py`, `engine/tests/test_flow_engine.py` (rows 3, 4, 5, 8, 11).
-12. Modify `docs/factory-sdlc.md`: one paragraph "Where a run executes" (the three levels, who starts where, the refusal, a wait is one record, open runs finish where they began); fix "the engine's inbox" sentences that said session runs appear only once answered; point, not restate, from `docs/factory-toml.md` and `plugins/factory/skills/run/SKILL.md`.
-13. Modify `docs/factory-toml.md` (`[sdlc] runs_in`) and `plugins/factory/skills/run/SKILL.md`.
-14. Run the project's gate (`factory verify`) and fix what it reports.
+1. Create `tests/test_waits.py` with row 7 (the #365 reproduction) and run it: it must fail on today's code because `brief.waiting` lists nothing.
+2. Add `runs_in` to `Sdlc` and its validation in `plugins/factory/sfactory/config.py`.
+3. Create `tests/test_starts.py` rows 1, 2, 14 against the contract of `starts` (failing first), then create `plugins/factory/sfactory/starts.py`.
+4. Modify `plugins/factory/sfactory/flow.py`: add `wait_for_person` and `session_next`; leave `_advance` as it is.
+5. Modify `plugins/factory/sfactory/brief.py`: replace `waiting` with the `resolve`/`extra` reader.
+6. Modify `plugins/factory/sfactory/sdlc.py`: `run start` through `starts.begin`; `run start`, `next` and `answer` through `flow.session_next`; the flow check's effective `runs_in`, the "no executor" problem and the `[sdlc] runs_in` name check; `sdlc show` through `starts.allowed`.
+7. Modify `plugins/factory/sfactory/doctor.py`: its self-test starts its stand-in flow through `starts.begin`.
+8. Extend `tests/test_waits.py` (rows 8, 10, the session cells of 12), `tests/test_sdlc.py` (rows 3, 17), `tests/test_starts.py` (row 4), `tests/test_doctor.py` (row 15) and run them: row 7 now passes.
+9. Modify `plugins/factory/sfactory/bindings.py` to read `starts.allowed`, and extend `tests/test_bindings.py` (row 6, bindings half).
+10. Modify `plugins/factory/sfactory/settingskinds.py`: the `executors` kind, with `tests/test_settings_kinds.py` (row 13).
+11. Modify `engine/engine/activities/flows.py`: `flow_start` through `starts.check`/`begin`, `flow_wait` through `wait_for_person`.
+12. Modify `engine/engine/actions.py`, `engine/engine/ops.py` (`run_flow`, `inbox`, `waiting_ids`, `open_flow_runs`, FlowView, `step_choices`, the "Runs in" field with its project default) and `engine/engine/schedules.py`.
+13. Modify `engine/engine/cli.py`: `run_line` and its callers.
+14. Extend `engine/tests/test_flow_engine.py` (rows 5, 6 schedules half, 9, 11, the engine cells of 12) and `engine/tests/test_flow_desk.py` (row 16).
+15. Modify `docs/factory-sdlc.md`: one paragraph "Where a run executes" (the three levels, who starts where, the refusal, a wait is one record with no deadline and its age shown, open runs finish where they began); fix "the engine's inbox" sentences that said session runs appear only once answered.
+16. Modify `docs/factory-toml.md` (`[sdlc] runs_in`) and `plugins/factory/skills/run/SKILL.md` to point at that paragraph, not restate it.
+17. Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
-- [ ] `starts.allowed` returns a flow's `runs_in`, else `[sdlc] runs_in` (default `["engine"]`); `.factory.toml` accepts it and refuses unknown executors (`tests/test_starts.py`, `tests/test_sdlc.py`).
+- [ ] `starts.allowed` returns a flow's `runs_in`, else `[sdlc] runs_in` (default `["engine"]`); `.factory.toml` accepts it and `factory sdlc check` reports an unknown executor in it by name (`tests/test_starts.py`, `tests/test_sdlc.py`).
 - [ ] `factory sdlc check` reports a flow no executor can run, and accepts a flow without `runs_in` when the project default covers its blocks (`tests/test_sdlc.py`).
-- [ ] Every starter (`factory sdlc run start`, `flow_start`, `actions.act`, `ops.run_flow`, schedules) refuses an executor the flow lacks, naming the command that starts it where it may run; a test starts each shipped flow from each executor (`tests/test_starts.py`).
-- [ ] `runlog.start` is called only by `starts.begin` (and the refusal record `runlog.refused`) in product code (`tests/test_starts.py` source scan).
-- [ ] `flow.wait_for_person` is the only code that opens a human step to wait; the engine's `flow_wait` and the session's `_advance` both call it (`tests/test_waits.py`).
+- [ ] Every starter (`factory sdlc run start`, `flow_start`, `actions.act`, `ops.run_flow`) refuses an executor the flow lacks, naming the command that starts it where it may run; schedules and bindings read the same set; a test starts each shipped flow from each executor (`tests/test_starts.py`, `engine/tests/test_flow_engine.py`, `tests/test_bindings.py`).
+- [ ] `runlog.start` is called only by `starts.begin` (and the refusal record `runlog.refused`) in product code, the doctor's self-test included (`tests/test_starts.py` source scan, `tests/test_doctor.py`).
+- [ ] `flow.wait_for_person` is the only code that opens a human step to wait; the engine's `flow_wait` (also when the flow can't be read) and the session's `session_next` both call it, a brief that fails never stops the wait, and `flow.advance` writes no wait (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
+- [ ] The Desk's "Runs in" shows a flow without its own `runs_in` as the project default, and can put a flow back on it (`engine/tests/test_flow_desk.py`).
 - [ ] A session run at a human step is in `factory inbox` and `ops.inbox` with brief and answer command after its conversation ended; answering with that command continues the run (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
-- [ ] `factory inbox`, `ops.inbox`, `run_line` and the Desk's `waits_for_you` agree for both executors in every state, and a run between steps is not listed (`tests/test_waits.py`).
-- [ ] A read (`brief.waiting`, `run_line`) leaves the run log unchanged (`tests/test_waits.py`).
+- [ ] `factory inbox`, `ops.inbox`, `run_line` and the Desk's `waits_for_you` agree for both executors in every state, and a run between steps is not listed; one unreadable run hides no other (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
+- [ ] A read (`brief.waiting`, `run_line`) leaves the run log unchanged (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
 - [ ] `settings.change` kind `executors` saves `[sdlc] runs_in` as a PR (`tests/test_settings_kinds.py`).
 - [ ] `docs/factory-sdlc.md` states the rule once; `docs/factory-toml.md` and the run skill point at it.
 - [ ] `factory verify` passes.
@@ -488,4 +567,5 @@ temp `FACTORY_RUNS_DB`, `engine/tests/test_flow_engine.py` engine activity harne
 - [ ] Should the Desk answer a session run with a button? Recommended: no, show the answer command (the issue asks for "its brief and answer command"), because a session run's worktree and session belong to the person's machine and an engine-side answer would write a run it does not hold.
 - [ ] Default of `[sdlc] runs_in`: `["engine"]` or both? Recommended: `["engine"]`, because the engine is the regular executor and a flow that wants a session says so.
 - [ ] Should the project default also decide which executor a both-allowed flow uses when a starter has no opinion? Recommended: no starter lacks one, so it would be dead code; each starter names its executor.
+- [ ] Should a recorded wait have a deadline (remind or escalate after a time)? Recommended: not in this change; file a follow-up task for a timeout path on `flow.wait_for_person`, because a wait now sits in the inbox with its age for both executors, which answers #365's "nobody saw it", and a deadline is a new behaviour with its own design.
 - [ ] Does a person naming an executor need a flag (`factory sdlc run start --executor`)? Recommended: no: the command names the executor (`sdlc run start` is the session, `engine flow run` the engine), which is what the refusal text points to.
