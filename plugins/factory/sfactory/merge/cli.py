@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict
@@ -86,6 +87,8 @@ def main(argv: list[str], repo: Path | None = None) -> int:
                 g = landing.bring_current(forge, g, cfg.default_branch)
             print(json.dumps(asdict(g), default=str) if args.json else render(g))
             code = {"MERGE": 0, "WAIT": 2}.get(g.verdict, 1)  # 1: FIX or ASK, a person has work; 2: nothing to do yet
+        if g.outcome and (result := os.environ.get("FACTORY_RESULT")):  # a flow step routes on the word (its `exits`)
+            Path(result).write_text(json.dumps({"summary": " ".join(g.reasons) or (g.fix or ""), "outcome": g.outcome}))
         return code
     if args.action == "merge":
         code, g = landing.await_merge(forge, args.number, pol, clock, 0, print, args.fixes_base, hold)

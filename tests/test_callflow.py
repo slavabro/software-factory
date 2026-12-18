@@ -272,7 +272,7 @@ class ShippedTests(unittest.TestCase):
     def test_every_library_flow_expands_to_its_own_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".factory.toml").write_text("")
+            (root / ".factory.toml").write_text('[verify]\ncommands = ["true"]\n')  # every side step can run
             project = sdlc.load(config.load(root))
             for fid in sdlc.starters():
                 data = sdlc.shipped(fid)

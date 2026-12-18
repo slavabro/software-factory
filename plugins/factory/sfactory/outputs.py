@@ -284,6 +284,16 @@ def read_result(out: Path) -> tuple[str, list[dict[str, str]], str]:
                                     for x in links][:MAX_LINKS], problem
 
 
+def read_outcome(out: Path) -> str:
+    """The outcome word a script step left in its result file ("" when none, or the file is not the agreed shape)."""
+    try:
+        data = json.loads(result_path(out).read_text())
+    except (OSError, ValueError):
+        return ""
+    word = data.get("outcome", "") if isinstance(data, dict) else ""
+    return word if isinstance(word, str) else ""
+
+
 def read_events(out: Path) -> list[dict[str, Any]]:
     """The events a script step left in its result file for the runner to deliver once it is ok: `events`, each
     {"event": "source.what", "data": {name: text}}. What isn't that shape is left out."""

@@ -276,6 +276,22 @@ class DesignSystemTest(unittest.TestCase):
         phone = ui.FLOW_CSS.split("@media (max-width:600px)")[1]
         self.assertIn("ol.fc>li.fc-step{flex:0 0 50%}", phone)  # two steps a line on a phone
 
+    def test_a_side_path_is_drawn_as_a_branch_of_its_route_and_says_where_it_goes_back_to(self):
+        def one(sid, kind="script", **more):
+            return {"id": sid, "kind": kind, "face": kind, "name": sid.capitalize(), "calls": (), "group": "", **more}
+
+        plan = [one("build", "agent"), one("push"), one("sync", "agent", side=True),
+                one("recheck", side=True, exits={"ok": "push"}), one("gate", exits={"conflict": "sync"}), one("land")]
+        out = ui.flowchart(flowgraph.nodes(plan, [("", [p["id"] for p in plan])], str), lambda n: ui.NodeFace(),
+                           {"conflict": "Conflict", "ok": "Passes"})
+        self.assertEqual(out.count('<span class="fc-n">'), 4)  # the normal pass is numbered, the side path not
+        self.assertIn('<span class="fc-n">3</span> Gate', out)
+        self.assertIn('↳ Conflict:</span><ol class="fc-side" aria-label="Side path">', out)
+        self.assertIn("↩ Passes: back to 2", out)  # recheck goes back to push, earlier than the gate
+        self.assertLess(out.index("Gate"), out.index("Sync"))  # drawn off the gate, not inline after push
+        self.assertNotIn("style=", out)
+        rules(ui.FLOW_CSS)
+
     def test_the_calmer_tones_still_read_on_the_page(self):
         for theme in (0, 1):
             bg = tokens.COLOURS["bg"][theme]

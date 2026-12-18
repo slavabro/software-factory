@@ -165,7 +165,7 @@ one in four ways, from the smallest, and none of them is a fork that stops follo
 | To | Write | Where |
 |---|---|---|
 | add its own rules to a stage | a guidance file: `<dir>/guidance/<skill>.md` is appended to the stage's prompt, **read from the default branch** | the repo |
-| change one step, add one, or drop one | a patch flow: `{"extends": "factory:feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["docs"], "insert": [{"after": "docs", "step": {…}}]}}`, made by `factory sdlc new ID --extends factory:ID` and kept by `factory sdlc set` (a change to a shipped flow is always written as a patch). A `null` in `set` removes a setting. A patch that names a step the base lacks fails `check`: step and block ids of shipped flows are a contract, and a rename keeps its old id as an alias for a release | `<dir>/processes/ID.json` |
+| change one step, add one, or drop one | a patch flow: `{"extends": "factory:feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["docs"], "insert": [{"after": "docs", "step": {…}}]}}`, made by `factory sdlc new ID --extends factory:ID` and kept by `factory sdlc set` (a change to a shipped flow is always written as a patch). A `null` in `set` removes a setting. A step inserted anywhere runs on the normal pass; `sync` and `recheck` are side steps (below), so a patch that skips the steps their path needs, or the gate that routes to them, leaves them out. A patch that names a step the base lacks fails `check`: step and block ids of shipped flows are a contract, and a rename keeps its old id as an alias for a release | `<dir>/processes/ID.json` |
 | run its own block where the factory's runs | `[sdlc] replace = { "factory:design-task" = "skill:my-design" }`: explicit, same kind, checked, listed on the block's card and by `check`. A skill that only has the same name as a factory skill replaces nothing | `.factory.toml` |
 | a flow of another shape | `factory sdlc new ID --from STARTER`: a copy that records `copied_from: <id>@<hash>`; `check` warns when the factory's has moved on. `factory sdlc detach ID` turns a patch into such a copy | `<dir>/processes/ID.json` |
 
@@ -240,6 +240,7 @@ reads = ["merge.docs_only"]      # project settings it uses when they are set: s
 touches = "deploy"               # what its steps touch (its steps name their env)
 takes = ["template"]             # inputs every step of it must give
 production = "pause"             # only the factory's production blocks (below): what it does through the deploy record
+outcomes = ["conflict"]          # script: the words its command may report when it fails (below)
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
 ```
@@ -297,6 +298,23 @@ model = "sonnet"
   `steps` (two or more) is a parallel group, run one after another today (at once is layer 1, F-26). A step's `when`
   names the run's data that must be set for it to run (`"when": "hold_releases"`: an action's input ticked); when it
   isn't, every executor records the step `skipped` and the run goes on to the next.
+- **Side steps:** `"side": true` (a step of any kind, or a call; never a parallel group) puts a step on a side
+  path: the run enters it only by a route (`exits`, `on_fail.back_to`), never by going on from a step of the normal
+  pass, which goes on past it to the next step that is not a side step, and a run never starts on one. Side steps in a
+  row are one path (a pass goes on to the next one). A step inserted anywhere runs on the normal pass unless it says
+  `side`. What runs (`sfactory/callflow.py`, through `sdlc.side_pruned`) leaves a whole path out when a step on it
+  needs a project setting that is unset, routes to a step the flow does not have or into another side path, when its
+  last step's pass has no `exits.ok` or `exits.approved` that says where the path goes (it would run onto the normal
+  pass, with a merge never pushed: a patch that skips `recheck`, or inserts a normal step after `sync`; or off the end
+  of the flow, where a failure routed to it would end the run ok), or when nothing on the normal pass routes to it (a
+  patch that skips the step that routed to it). A route to a path left out is dropped (a word routed there is a plain
+  failure again, which `on_fail` takes), and so is a route that a replacing block (`[sdlc] replace`) cannot take
+  because it does not report the word. A patch that skips a side step drops the routes to it the same way.
+  `factory sdlc check` warns once of each path left out that a step routes to, with why, naming every flow it is true
+  of; a side step left out is still checked for what it says (its block, its keys). A route from the normal pass to a
+  step the flow does not have stays an error. `factory sdlc plan` numbers the normal pass and marks a side step `↳`
+  with how the run reaches it; the Desk's flow picture draws a side path off the step that routes to it, unnumbered
+  (its step panel's "n of N" and the editor's earlier-step picker still count side steps: #379).
 - **Event runs** keep the event, its data (names, numbers, branches, links) and their depth in a chain of flows
   starting each other; an agent step's prompt says what started the run, and a script that announces an event
   starts the next flows one level deeper, up to the catalog's `chain_depth`.
@@ -305,7 +323,7 @@ model = "sonnet"
 | Kind | Settings |
 |------|----------|
 | agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes`, `inputs` |
-| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `transient_exits`, `transient_retries` (a failure the world caused runs the step again: below); `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs` |
+| script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `transient_exits`, `transient_retries` (a failure the world caused runs the step again: below); `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs`; `exits`: `ok` and the words its block's `outcomes` declares, each to a step id, `next` or `end` (the step's own: never a block's or the catalog's default; below) |
 | human | `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `binds` (`none` or `head`: below), `trusted_since` (with `until-trusted`), `review` (what it shows: below) |
 | flow | `flow`: the id of the flow it runs |
 
@@ -417,6 +435,8 @@ to an earlier step). Both are settings of the step, its block or the catalog's `
 flaky dependency lists its code and a flow with an expensive step sets `transient_retries: 0`. A script says which it is
 by how it exits (`exit 75`), in any language; the factory reads no output for it.
 
+**A script step reports a named outcome, and its `exits` route it.** A script block declares the words its command may report when it fails (`outcomes = ["conflict"]`: plain lowercase words, never `ok`, `failed` or a cause of the run log's own). The command writes the word beside its summary in its result file (`$FACTORY_RESULT`: `{"summary": …, "outcome": "conflict"}`) and exits non-zero. When its commands failed, the block declares the word and the step's `exits` route it, the row stays `failed` with the word as its cause, and the run goes to `exits[word]`, up to the catalog's `max_retries` times per step and word (then it ends failed); `on_fail.retries` is not used up. Any other failure (no word, a word not declared or not routed here, a step that failed after its commands passed) is the work's, and `on_fail` takes it as before. `exits.ok` sends a pass somewhere other than the next step. `factory sdlc check` refuses a word the block does not declare and a lap of steps that goes round when each passes, through a side step or a script's `exits.ok`, with no human step that always asks in it: a failure's way back is bounded and a person's answer is theirs, a pass is neither (a lap of a person's own routes is checked as before: not at all). `factory:merge-gate` reports `conflict` when the pull request conflicts with the base (only then: a branch update the forge refused may be auth or the network). `feature-delivery` routes it to a short path of two side steps (above): `sync` (Build's skill, on `sonnet`, after the factory's own catch-up merge, told why) resolves the open merge and nothing else, `recheck` runs the project's gate on the merged tree (its `on_fail.retries` count over the whole run, every round together), then the PR is pushed and named again and you are asked again, since the merge changed the head your yes was for. The catch-up merge runs before the round's first agent step only, so no step after the round's push merges again, and a later agent step of a round sent back (a person's changes, a failure) does not see commits main gained after the round began. A round starts at a row that sends the run back: a failure the world caused (`transient`), one the engine caused (`engine`), a step a person resumed (`resumed`), or one `on_fail: continue` goes past starts none, and an agent step skipped for its `when` has not begun one. `design-to-main` builds nothing, so it leaves the path out and a conflict goes back to Design. A project with no `[verify] commands`, or whose patch drops the PR steps or the merge gate, or replaces the gate with a block that does not report `conflict`, runs without the path, as before.
+
 **Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
 
@@ -504,7 +524,8 @@ answered, no browser, the browser failed), the catalog's transient code, with no
 console errors are facts shown, not failures; a scheme line proves the setting took, not that the page reads in it,
 which is judged from the image. Feature delivery runs it as `look` after `verify` (Complete reads its `looks.md`) and
 as `look-again` after the review gate, whose `looks.md` the merge report states and the merge approval shows, taken at
-the head the approval binds. The design step's `after` runs `factory look --check`: the block, its citations, and a
+the head the approval binds (except after a merge-gate conflict: the sync path does not look again, so that approval
+shows the looks from before the merge, at the commit `looks.md` names). The design step's `after` runs `factory look --check`: the block, its citations, and a
 `serve` and a browser on this machine when looks are declared. `factory machine setup` installs a browser (the
 `chrome` tool; `factory look --browser` prints the one this machine drives).
 
@@ -517,7 +538,7 @@ its result, so its link shows on the run page.
 | Block | What it does | Inputs |
 |---|---|---|
 | `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind. It refuses to push the default branch: start a session run on a branch of its own | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
-| `factory:merge-gate` (Wait for the merge gate) | waits until the pull request passes the merge gate (`factory pr gate`): CI on its exact head, no conflict, the project's review block, not on hold. Brings a behind branch current and re-runs a job the world ended once; exits 75 when it ended again | input `wait_minutes` (default 40) |
+| `factory:merge-gate` (Wait for the merge gate) | waits until the pull request passes the merge gate (`factory pr gate`): CI on its exact head, no conflict, the project's review block, not on hold. Brings a behind branch current and re-runs a job the world ended once; exits 75 when it ended again; reports the outcome `conflict` when the branch conflicts with the base | input `wait_minutes` (default 40) |
 | `factory:merge` (Merge the PR) | merges the pull request when the gate says MERGE, pinned to the head it said it for; touches `deploy`, so the step names its `env` and `requires` the decision to merge | |
 | `factory:watch-deploy` (Watch the deploy) | polls `[merge] watch_deploy` until the merge commit is live, has failed or the time is up | input `watch_minutes` (default 15) |
 | `factory:land-pr` (Land the PR) | the three above in one step, for a flow that does not need them apart | |
@@ -660,7 +681,7 @@ then changes like any flow of its own:
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `feature-delivery` (start → design →
 design review → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
-held → name the task → **you approve the merge** → release → merge gate → merge → watch; its stage skills, reviewers and
+held → name the task → **you approve the merge** → release → merge gate → merge → watch; a conflict at the merge gate takes sync → recheck → the PR pushed and named again → **you approve the merge again**, and Build and what follows it, the looks included, do not run again; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`, `settings-change`.
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
@@ -710,8 +731,10 @@ run (same worktree, branch, budget and run log). The project's flow of that id r
   `exits`, `requires`, `inputs.from`/`decision`, `review.files.from`) get the same prefix; naming the call step means
   its first step.
 - `end` inside a called flow ends the run; going on past its last step is the caller's next step.
-- On the call step: `stage`, `description`, `when` (skips every called step; refused if one has its own) and
-  `requires` (added to every called step). No call inside a parallel group.
+- On the call step: `stage`, `description`, `when` (skips every called step; refused if one has its own),
+  `requires` (added to every called step) and `side` (every called step is on the side path; refused when the
+  called flow has a parallel group). No call inside a
+  parallel group.
 - The called flow must take what the caller acts on, its blocks must run where the caller runs, a call may not lead
   back to itself, and calls nest at most `call_depth` (3) deep. Its `triggers`, `limits`, `department` and
   `parallel` are ignored in a call.

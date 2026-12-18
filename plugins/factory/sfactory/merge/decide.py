@@ -113,7 +113,8 @@ def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False)
         return g
     if snap.pushed and snap.pushed != pr.head:  # a push the forge has not filed on the PR yet: its checks are older
         return wait(f"the forge has not yet put the push ({short(snap.pushed)}) on the PR")
-    if pr.mergeable == "CONFLICTING":
+    if pr.mergeable == "CONFLICTING":  # the one FIX a flow may route (a failed branch update may be auth or network)
+        g.outcome = "conflict"
         return fix(f"merge conflict with {base}",
                    f"Merge origin/{base} into the branch, resolve the conflicts, run the project's checks, push.")
     light_seen = next((c for c in checks if policy.light_check and c.name == policy.light_check), None)

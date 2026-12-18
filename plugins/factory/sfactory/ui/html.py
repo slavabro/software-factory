@@ -556,16 +556,21 @@ def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node
               stage_of: Callable[[flowgraph.Node], str] | None = None) -> str:
     """A flow drawn left to right from start to done, wrapping onto the next line like text at any width; each stage
     starts a new line under its name, each step a small box whose outline says its kind. The target of a loop back is
-    in the visible words ("back to 2"), its name in the tooltip only as extra."""
+    in the visible words ("back to 2"), its name in the tooltip only as extra. A side path (flowgraph's `branch`) hangs
+    off the step that routes to it, its steps unnumbered: it is not on the way from start to done."""
     known = flowgraph.numbers(level)
 
-    def exits(node: flowgraph.Node) -> str:
+    def exits(node: flowgraph.Node, at: int) -> str:
+        """`at`: the number the step's loops are said from (a side step's: the step its path hangs off)."""
         out = ""
         for outcome, target in node.exits:
             said = e(words.get(outcome, outcome))
             if target == "end":
                 out += f'<span class="fc-exit">✕ {said}: ends</span>'
-            elif target in known and known[target][0] <= node.number:
+            elif node.branch and target == node.branch[0].id:
+                path = "".join(f'<li>{step(n, node.number)}</li>' for n in node.branch)
+                out += f'<span class="fc-exit">↳ {said}:</span><ol class="fc-side" aria-label="Side path">{path}</ol>'
+            elif target in known and known[target][0] <= at:
                 out += (f'<span class="fc-exit" title="{e(known[target][1])}">↩ {said}: back to '
                         f'{known[target][0]}</span>')
             elif target in known:
@@ -573,7 +578,7 @@ def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node
                         f'{known[target][0]}</span>')
         return out
 
-    def step(node: flowgraph.Node) -> str:
+    def step(node: flowgraph.Node, at: int = 0) -> str:
         face = face_of(node)
         sub = f" · {face.sub}" if face.sub else ""
         number = f'<span class="fc-n">{node.number}</span> ' if node.number else ""
@@ -584,7 +589,7 @@ def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node
         attrs = f'class="fc-node kind-{e(node.kind)}" data-state="{e(face.state)}"'
         attrs += f' title="{e(node.full)}"' if node.full else ""
         box = f'<a {attrs} href="{e(face.href)}">{inside}</a>' if face.href else f'<div {attrs}>{inside}</div>'
-        return box + state + exits(node) + notes
+        return box + state + exits(node, at or node.number) + notes
 
     def item(node: flowgraph.Node) -> str:
         """One place on the line."""
@@ -958,6 +963,8 @@ details.fc-call>summary{cursor:pointer;min-height:var(--tap);display:flex;align-
 font-size:var(--size-note);color:var(--ink)}
 ol.fc>li:has(>details.fc-call[open]){flex-basis:100%}
 details.fc-call[open]>ol.fc{border:1px dashed var(--line);border-radius:var(--radius);padding:var(--space-s) var(--space-m)}
+ol.fc-side{list-style:none;margin:0;padding:var(--space-xs) 0 0 var(--space-s);display:flex;flex-direction:column;
+gap:var(--space-xs);border-left:1px dashed var(--line)}
 @media (max-width:600px){ol.fc>li.fc-step{flex:0 0 50%}ol.fc>li.fc-calls:has(>details[open]){flex-basis:100%}
 ol.fc>li.fc-end{flex-basis:100%;min-height:0}.fc-node,ul.fc-par{width:100%}.fc-exit,.fc-state{max-width:100%}}
 """

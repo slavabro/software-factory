@@ -11,7 +11,9 @@
       "look",
       "gate",
       "look-again",
-      "watch"
+      "watch",
+      "sync",
+      "recheck"
     ],
     "set": {
       "complete": {
@@ -47,7 +49,8 @@
         "on_fail": {
           "back_to": "design",
           "retries": 1
-        }
+        },
+        "exits": null
       }
     }
   }
