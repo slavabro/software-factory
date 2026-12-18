@@ -1,66 +1,26 @@
-# Review: #382 — The factory is a project of itself
+# Review: #382 — A project with a UI and no way to serve it is found before a run is spent
 
 **Design:** [design.md](design.md)
 
 ## What This Does
 
-Makes the factory able to look at its own app, holds its own settings to what its flows need, and finds a missing way to serve a UI before a run is spent.
+One check for every managed project (the factory's repo is just one): if the project has a UI and says nothing about how to serve it (`[look] serve` in `.factory.toml`), it is told so in one line, naming the setting, before the Design step's agent starts, and in the Health check. Today it is found only after the agent has spent minutes, when the design's looks are checked.
 
-- The Desk gets a look mode. It serves made-up data from a throwaway folder, with no sign-in, and it is read-only. It refuses to start unless it is asked for a look on this machine only. Nothing of this machine can be reached from it: no runs, tasks, costs, agent transcripts or the real engine.
-- The Desk's pages are looked up in one table, and every entry needs a made-up page in one place. A test fails when a page has none. The made-up world includes empty, failed and unreadable states, so a later look can show them.
-- A test loads this repo as a project and fails when a shipped flow needs a setting it does not set. Another test starts this repo's real look command.
-- The Health check, and the Design step before the agent starts, report a project that has a UI and no way to serve it, naming the setting to add.
+- Same code for every project; nothing names the factory.
+- A project with no UI is never asked. A project with a UI the factory cannot detect says so with `[[lens]] name = "frontend" enabled = true`.
+- It only reads settings. That the app starts is still proved by the look itself.
+- The settings every shipped flow needs are already checked for every project by `factory sdlc check`, so nothing is added there.
+
+## What Changed From The First Design
+
+The first design built a look mode for the factory's own Desk (fixtures, a throwaway state folder, a route table, 21 files). That is dropped: this is now 10 files, no engine change. Making the Desk servable is proposed as its own task.
 
 ## New Files
 
-- `engine/engine/isolation.py`
-  The one place that says where an engine state folder of its own lives; the engine's tests and the look mode both use it.
-- `engine/engine/desk/look.py`
-  The look-mode entry: its refusals (no `FACTORY_LOOK=1`, bad or busy port, not loopback), a throwaway folder that also covers the home folder and the agent transcripts, and a clean stop that removes it.
-- `engine/engine/desk/lookdesk.py`
-  The Desk without sign-in, GET only, with made-up answers for what lies outside the folder (the engine, GitHub).
-- `engine/engine/desk/fixtures.py`
-  Every page and confirm page with the address that shows it, and the made-up world: a full project and an empty one, and runs that passed and failed.
-- `plugins/factory/sfactory/look/ready.py`
-  The "can this project be looked at" check.
-- `plugins/factory/sdlc/blocks/check-look.toml`
-  The Health check's new check.
-- `engine/tests/test_desk_look.py`, `tests/test_factory_project.py`, `tests/test_look_ready.py`
-  The tests for each promise above. They write only to temporary folders.
-- `docs/designs/382-…/evidence/`
-  The kept real look of two pages.
+- `plugins/factory/sfactory/look/ready.py` — the check.
+- `plugins/factory/sdlc/blocks/check-look.toml` — the Health check's block.
+- `tests/test_look_ready.py` — its tests.
 
-## Modified Files
+## Decision For You
 
-- `engine/engine/desk/server.py`
-  The page lookup becomes a table: about 200 lines are moved, and each page's code is unchanged. The sign-in path is untouched.
-- `engine/tests/__init__.py`
-  Takes its state-folder settings from the new shared module; the settings are the same as today.
-- `.factory.toml`
-  Real `[look]` settings and a browser on the dev machine.
-- `plugins/factory/sfactory/look/cli.py`
-  `factory look --ready [--start]`. Without `--start` it says the setting is there, not that the app runs.
-- `plugins/factory/sdlc/flows/doctor.json`, `plugins/factory/sdlc/flows/feature-delivery.json`
-  The new check in the Health check and before the Design step.
-- `tests/test_doctor.py`, `tests/test_sdlc.py`, `docs/factory-toml.md`, `docs/factory-sdlc.md`, `engine/README.md`
-  Tests and docs for the above.
-
-Totals: 10 new, 11 modified
-
-## Key Decisions
-
-- Why turn the page lookup into a table in this task? The alternative was a test that reads the code's `if` chain. That would be a stopgap, and it already missed pages: the inbox, two backlog pages and every confirm page. The table lets the test match pages to their fixtures exactly.
-- Why run the real page code over seeded data instead of a separate fake Desk? A fake would drift from the real pages; a page that changes is looked at as it is.
-- Why not require `[look] serve` for every project that ships feature-delivery? A project with no UI could not attach it. The UI case is the readiness check's, and the factory's own case is the new test.
-
-## Open Questions
-
-- The real look needs a browser outside the agent's box, and this design declares no looks. Recommended: the principal runs one command if the build cannot.
-- The page-table change makes this task bigger. Recommended: do it here, because the alternative is a stopgap.
-- A UI the `frontend` practice cannot see is left to set its own `[look] serve`, with no new flag, until a second such project exists.
-- No `factory engine desk --look` spelling: one documented entry.
-
-## Approval
-
-- [ ] Approved: proceed to implementation
-- [ ] Changes requested
+Serve the Desk for a look in its own task? Recommended: yes. Until then a factory design that declares looks still fails after the agent runs, so factory designs should declare none.
