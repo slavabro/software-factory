@@ -12,7 +12,7 @@ only reads a file. The fix keeps only assertions that fail when the behaviour is
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | tests/test_reentry.py | Modify | Delete the prose test and the skillcheck test; fold the contract names into B1 |
+| 1 | tests/test_reentry.py | Modify | Delete the prose test and the skillcheck test; B1 already asserts the contract names |
 
 ## Technical Design
 
@@ -25,7 +25,7 @@ What is wrong, per finding, and the smallest fix:
 | Repeated skillcheck | `Skillcheck.test_b3_review_design_passes_skillcheck` | Delete the class and the `check_root` import. `skillcheck . --strict` is a gate step (`factory verify --list`) and covers every skill. |
 
 Real contract, kept (each fails if the behaviour is wrong):
-- B1: the five file names and `full review` must be in the skill (the flow hands these files over and the person's
+- B1: the four file names, `full review` and `This step runs again` must be in the skill (the flow hands these files over and the person's
   words; a renamed file the skill no longer reads breaks the loop), plus `This step runs again`.
 - B2 phrase test: `implement-feature` and `design-task` quote the prompt's paragraph; the flow must still emit it.
 - B2 reset test: the reset-rule phrases `design-task` quotes (`the person asked for changes`, `failed`, `rejected`,
@@ -46,8 +46,8 @@ Decision: no new test and no code change; this is deletion only, so no contract-
 
 | # | Test | File | Kind | Description |
 |---|------|------|------|-------------|
-| 1 | B1 (existing, kept) | tests/test_reentry.py | unit, real git | Contract names in the skill |
-| 2 | B2 phrase and reset tests (kept) | tests/test_reentry.py | unit, real git | Skills quote what the flow emits |
+| 1 | B1 (existing, kept) | tests/test_reentry.py | integration, real git | Contract names in the skill |
+| 2 | B2 phrase and reset tests (kept) | tests/test_reentry.py | integration, real git | Skills quote what the flow emits |
 
 ## Implementation Checklist
 

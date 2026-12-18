@@ -541,11 +541,11 @@ Fixtures to reuse: `make_project`, `Base`, `FEATURE`, `SHOP` and `git` of `tests
 - [x] A step that comes round with nothing sending it back is told so, and main is not merged before it (A5, A7).
 - [x] `plugins/factory/skills/review-design/SKILL.md` says to keep `review-findings.md` and to re-check incrementally,
   with a full pass on "full review", no earlier findings, an unknown change or a rewrite: B1 proves the run hands it
-  the files and the words, B2 the skill's text; whether the model follows the rule is checked by item 10, which
+  the files and the words and that the skill names them; whether the model follows the rule is checked by item 10, which
   compares each round's mode line with the rule.
 - [x] `implement-feature` and `draft-task` are unchanged and the phrases they quote are in the prompt; `design-task`
   resets a reviewed design only when the paragraph names a reason, not when the run came round or was interrupted;
-  skillcheck passes (B2, B3).
+  skillcheck passes at the gate.
 - [x] No file under `engine/`, and neither `runlog.py` nor `stores.py`, is changed (`git diff --stat $(git merge-base HEAD origin/main) -- engine plugins/factory/sfactory/runlog.py
   plugins/factory/sfactory/stores.py` is empty: against the fork point, since main moves on while the branch waits).
 - [ ] The pull request quotes "Spend before" (item 1), and "Spend after" is added once two loops have run on it (item 10).
