@@ -552,21 +552,21 @@ No paid calls; time is not read. The visual check is a manual step of the build,
 
 ## Implementation Checklist
 
-1. Capture, outside the repo, the project page's panels and body HTML for the shared fixture (agent, human, called step; with and without a form token) before any line moves (test 9's pinned HTML).
-2. Modify `plugins/factory/sfactory/flow.py`: add `at_library()` and the `cfg.project` guard on `trust_lost` in `plan`.
-3. Modify `tests/test_flow.py`: add test 13.
-4. Modify `engine/engine/ops.py`: add `FlowView.home`, `used_by`, `call_homes`, `editable` and `base`; give `flow_view` its `base` parameter reading `at_library` or the home; add `base_flow_view`; delete `entry_plan`.
-5. Modify `engine/engine/desk/pages.py`: add `can_edit`, `base_flow_url`, `scope_flow_url`, `DEPENDS`, `depends_html`, `step_spends`, `BASE_HINT`; extract `_spend_section`, `_runs_section`, `_depends_section`; make `_panel`, `_called_panel`, `skill_html`, `output_part` and `settings_form` read the scope as shown.
-6. Modify `engine/engine/desk/pages.py`: extract `flow_body` from `flow_page` and make `flow_page` call it; check the project page's HTML is identical to item 1's capture.
-7. Modify `engine/engine/desk/flows_pages.py`: `flow_entry_page` takes the base `FlowView` and a problem and draws `flow_body`; `entry_url` calls `pages.base_flow_url`; delete the "Read only here" line.
-8. Modify `engine/engine/desk/server.py`: the `/flows/one` branch reads `ops.base_flow_view` and turns an `OpError` into the problem line.
-9. Modify `engine/engine/api.py`: add the `flow-base` read.
-10. Modify `engine/tests/test_flows_desk.py`: replace the `entry_plan` tests with `base_flow_view` tests and add tests 1-8 and 10.
-11. Modify `engine/tests/test_flow_desk.py`: add tests 9, 11 and 12, with the HTML pinned from item 1.
-12. Modify `engine/tests/test_api.py`: add test 14.
-13. Modify `docs/factory-sdlc.md`: the Flows page is the base scope of the flow page; the API read; add the "Write access later" paragraph.
+1. [x] Capture, outside the repo, the project page's panels and body HTML for the shared fixture (agent, human, called step; with and without a form token) before any line moves (test 9's pinned HTML).
+2. [x] Modify `plugins/factory/sfactory/flow.py`: add `at_library()` and the `cfg.project` guard on `trust_lost` in `plan`.
+3. [x] Modify `tests/test_flow.py`: add test 13.
+4. [x] Modify `engine/engine/ops.py`: add `FlowView.home`, `used_by`, `call_homes`, `editable` and `base`; give `flow_view` its `base` parameter reading `at_library` or the home; add `base_flow_view`; delete `entry_plan`.
+5. [x] Modify `engine/engine/desk/pages.py`: add `can_edit`, `base_flow_url`, `scope_flow_url`, `DEPENDS`, `depends_html`, `step_spends`, `BASE_HINT`; extract `_spend_section`, `_runs_section`, `_depends_section`; make `_panel`, `_called_panel`, `skill_html`, `output_part` and `settings_form` read the scope as shown.
+6. [x] Modify `engine/engine/desk/pages.py`: extract `flow_body` from `flow_page` and make `flow_page` call it; check the project page's HTML is identical to item 1's capture.
+7. [x] Modify `engine/engine/desk/flows_pages.py`: `flow_entry_page` takes the base `FlowView` and a problem and draws `flow_body`; `entry_url` calls `pages.base_flow_url`; delete the "Read only here" line.
+8. [x] Modify `engine/engine/desk/server.py`: the `/flows/one` branch reads `ops.base_flow_view` and turns an `OpError` into the problem line.
+9. [x] Modify `engine/engine/api.py`: add the `flow-base` read.
+10. [x] Modify `engine/tests/test_flows_desk.py`: replace the `entry_plan` tests with `base_flow_view` tests and add tests 1-8 and 10.
+11. [x] Modify `engine/tests/test_flow_desk.py`: add tests 9, 11 and 12, with the HTML pinned from item 1.
+12. [x] Modify `engine/tests/test_api.py`: add test 14.
+13. [x] Modify `docs/factory-sdlc.md`: the Flows page is the base scope of the flow page; the API read; add the "Write access later" paragraph.
 14. Run the Desk and look at both pages at 1280 px and 390 px, light and dark; record it in the PR.
-15. Run the project's gate (`factory verify`) and fix what it reports.
+15. [x] Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -594,3 +594,7 @@ No paid calls; time is not read. The visual check is a manual step of the build,
 - [ ] Base drafts and the library pull request (write access, base scope) need a design of their own. Recommended: draft that task after this merges, from the "Write access later" section.
 - [ ] Should test 9 keep a pinned copy of the project page's HTML? The testing lens holds that a golden file breaks on every later legitimate change and says only "different". Recommended: keep it, because the principal asked for a test that the project page's output is unchanged; it sits beside assertions that name each promise, and the change that later alters a project panel re-pins it in the same change.
 - [ ] `factory task show` could not open the task store in this run (the sandbox blocked its database); the ask was read from the existing design and the principal's note. Recommended: re-read the task before the build in case it carries fields this design did not see.
+- [ ] Test 12 says `flows_pages.py` builds no "settings row", but its `setup_html` (the Projects picker's per-project setup, which this design keeps) writes `<div class="setting">`. Recommended (built): test 12 scans for the step panel's markup (`<details`, `<aside`, `class="sub"`, `class="panel"`, `class="settings"`, `drawer(`), not the picker's field.
+- [ ] Test 2 names the agent panel for the "Default: set by the factory" note, but no agent step of a shipped flow has a setting tagged `default` (only scripts do, e.g. feature-delivery's `start`). Recommended (built): the note is checked on `start`; the agent panel is checked to have no note.
+- [ ] Test 7 and test 13 ask for "the library's called flow", but no shipped flow calls another. Recommended (built): test 13 adds a caller to the library project in memory and checks the call expands the library's `doctor`; test 5 checks an own flow's call to a library flow links its base page with no `home`.
+- [ ] Item 14 (the look at 1280 px and 390 px, light and dark) could not run in the build's sandbox: headless Chrome is refused (it cannot create its socket or profile). Recommended: the person who opens the PR looks at `/flows/one?id=feature-delivery#step-design` at both widths and in both schemes and says so in the PR; the CSS read shows the drawer is `position:fixed` (no clipping by `section.part`) and `.actions a` keeps 44 px targets.

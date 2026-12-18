@@ -643,6 +643,24 @@ the flow is refused until it merges or closes. What a form may write is `config.
 `ci.gate`); anything else is shown read only. The Desk's Flows page lists every flow by department and applies a
 picker's ticks as one run per project; `GET /api/v1/flows` reads the same catalogue (`sfactory/flowlib.py`).
 
+One flow's page on the Flows page (`/flows/one?id=…`, a project's own flow with `&home=…`) is the flow page in the
+**base scope**: the same body, step panels and sections as a project's flow page (`pages.flow_body`, `pages._panel`),
+given a `FlowView` attributed to no project (`ops.base_flow_view`). A library flow is read from the library alone
+(`flow.at_library`: the factory's catalog, blocks and shipped flows, no project's guidance, tools, review defaults,
+patches or run log); a project's own flow at its home's merged commit. What only a project has (spend, runs, access,
+the last output, trust) is one section, "Depends on the project", that links the step in each project that has the
+flow. `GET /api/v1/flows/{id}` (`?home=` for a project's own) answers the same view.
+
+**Write access later.** The base scope is read only today, which is its first state, not another page. The service
+decides whether a scope may be changed and says so on the view (`FlowView.editable`, false for the base);
+`pages.can_edit` is the face's one reader of it, and `flow_body` passes the form token on only when it is true, so
+every section's form appears with no page, panel or assembler change. The forms already post the project and the
+flow to `/confirm`, whose action runs a flow and previews with `ops.change_preview`; they will add the scope: in the
+base scope the action opens a pull request to the library (the factory repo's shipped flow) and lands through the
+factory's gate; in a project's scope it is, as now, that project's patch (`changed`), or its own copy (`copy`) when
+the person wants to diverge. The action re-checks the right; the face never does. A base-scope draft needs a key of
+its own beside the per-project draft (`draft_ops`): that and the library pull request are the follow-up's to design.
+
 ### A step that runs a flow
 
 `{"id": "land", "block": "factory:flow", "flow": "land-change"}`: the called flow's steps run inside the caller's

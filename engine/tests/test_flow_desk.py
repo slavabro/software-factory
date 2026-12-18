@@ -4,6 +4,9 @@ transcripts and `gh` are local and synthetic; the engine's Temporal is down, whi
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
+import inspect
 import json
 import os
 import stat
@@ -111,6 +114,89 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
         "steps": [{"id": "design", "spend": bucket}, {"id": "approve", "spend": bucket},
                   {"id": "build", "spend": spent, "estimate": estimate}],
         "outside": bucket, "total": spent, "runs": [run]}, ("opus", "sonnet", "haiku"))
+
+
+def pinned_view() -> ops.FlowView:
+    """The shared fixture with a human step trusted until it isn't and a called agent step: what test 9 pins."""
+    v = view()
+    gate = next(x for x in v.plan if x["id"] == "approve")
+    gate.update(asks="until-trusted", trusted_since="2026-11-30")
+    v.plan.append({"id": "check", "kind": "agent", "name": "Check", "skill": "verify", "runs": "subagent",
+                   "block": "factory:verify", "does": "Checks.", "model": "haiku", "settings": {}, "before": [],
+                   "after": [], "face": "agent", "calls": [("run-checks", "checks")]})
+    v.spend["steps"].append({"id": "check", "spend": v.spend["steps"][0]["spend"]})
+    return v
+
+
+# sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
+# a project's panel or body re-pins here, in the same change, on purpose
+PINNED = {
+    "build/": "6a091bb98f2a1a6a4cabcf468ec9e1f587127dd026ca577a305501b143469ab3",
+    "build/tok": "c7ce48179d5e6beed3b4cf652147dc6d30551e33565070ecca7d7a74d7b288cb",
+    "approve/": "cb0b9f2e7efc978cb103ca12e8b037a66eb3eb49552a550d297400b9e97e9705",
+    "approve/tok": "aaa8a26040f8272cfdd23e5f4626fdc139d95e1e3f4b03c9a42ca7d37b6dd343",
+    "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
+    "check/tok": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
+    "body/": "c81efddc7b37b7d0542385b8660fa5eb33d3c72101d3872dc85457df26433b4c",
+    "body/tok": "a964e736b079b3fa59a1a9a73a69db0c6c165dec87fd3c9a2ac9f5a594f990e8",
+}
+
+
+def digest(html: str) -> str:
+    return hashlib.sha256(html.encode()).hexdigest()
+
+
+class OnePageTest(unittest.TestCase):
+    """#367: one flow page in two scopes. A project's page is what it was; the base scope's forms are off by the one
+    switch; the panel, its sections and the picture exist once."""
+
+    def panels(self, v: ops.FlowView, form: str) -> dict[str, str]:
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        spends, estimates = pages.step_spends(v)
+        names = {x["id"]: x["name"] for x in v.plan}
+        return {sid: pages._panel(v, next(x for x in v.plan if x["id"] == sid), spends[sid], estimates.get(sid), [],
+                                  names, form, settings) for sid in ("build", "approve", "check")}
+
+    def test_the_project_page_is_unchanged(self):
+        """Test 9: the pinned HTML, and the promises it holds by name."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        for form in ("", "tok"):
+            for sid, html in self.panels(pinned_view(), form).items():
+                self.assertEqual(digest(html), PINNED[f"{sid}/{form}"], f"{sid} panel, form {form!r}")
+            body = pages.flow_body(settings, pinned_view(), None, form, [])
+            self.assertEqual(digest(body), PINNED[f"body/{form}"], f"page body, form {form!r}")
+            self.assertIn(body, pages.flow_page(settings, pinned_view(), None, form=form))
+        shown = self.panels(pinned_view(), "tok")
+        for part in ('<span class="sub-title">Access', '<span class="sub-title">Spend',
+                     '<span class="sub-title">Recent runs', "Not run yet."):  # its output: no run left one yet
+            self.assertIn(part, shown["build"])
+        self.assertIn("Approves itself since 2026-11-30.", shown["approve"])
+        self.assertIn("Stop trusting", shown["approve"])
+        self.assertFalse([sid for sid, html in shown.items() if "Depends on the project" in html])
+
+    def test_the_switch(self):
+        """Test 11: `can_edit` reads the service's answer; a view that may not be changed renders no form, even
+        given a token; a project's does."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        project = view()
+        locked = replace(project, editable=False)
+        self.assertEqual((pages.can_edit(project), pages.can_edit(locked)), (True, False))
+        self.assertNotIn("<form", pages.flow_body(settings, locked, None, "tok", []))
+        self.assertIn("<form", pages.flow_body(settings, project, None, "tok", []))
+
+    def test_one_component(self):
+        """Test 12: the Flows page holds no panel code; the old second assembler and read are gone."""
+        from engine.desk import flows_pages
+        source = inspect.getsource(flows_pages)
+        for markup in ("<details", "<aside", 'class="sub"', 'class="panel"', 'class="settings"', "drawer("):
+            self.assertNotIn(markup, source)
+        self.assertIn("flow_body(", source)
+        self.assertEqual(inspect.getsource(pages).count("ui.flowchart(flowgraph.nodes(view.plan"), 1)
+        self.assertIn("ui.flowchart(flowgraph.nodes(view.plan", inspect.getsource(pages.flow_body))
+        self.assertFalse(hasattr(ops, "entry_plan"))
+        self.assertFalse(hasattr(pages, "flow_page_panel") or hasattr(pages, "StepSubject"))
+        for gone in ("engine.desk.step_panel", "engine.desk.markup"):
+            self.assertIsNone(importlib.util.find_spec(gone), gone)
 
 
 class ScriptFieldsTest(unittest.TestCase):

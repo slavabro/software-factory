@@ -510,9 +510,12 @@ class Desk:
                 return Response(404, pages.error_page(settings, "Flow", "no such flow", "/flows"))
             live = self.live(settings)
             scheduled = [f for r in live.snap.repos for f in r.flows] if live.snap else []
-            plan = ops.entry_plan(settings, catalogue, entry)
-            return Response(200, flows_pages.flow_entry_page(settings, catalogue, entry, plan, scheduled, github, args,
-                                                             form))
+            try:
+                flow, problem = ops.base_flow_view(settings, catalogue, entry), ""
+            except ops.OpError as e:
+                flow, problem = None, f"Its steps can't be drawn: {e}"
+            return Response(200, flows_pages.flow_entry_page(settings, catalogue, entry, flow, problem, scheduled, github,
+                                                             args, form))
         if path == "/report":
             try:
                 body = reports.page(settings, args.get("project", ""), args.get("subject", ""))

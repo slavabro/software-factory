@@ -167,6 +167,28 @@ class PlanTests(Base):
         runlog.set_root(run.id, "/y")
         self.assertEqual(runlog.get(run.id).root, "/y")
 
+    def test_the_library_is_a_project_of_its_own_holding_nothing_of_any_project(self):
+        with flow.at_library() as library:
+            self.assertEqual(library.cfg.project, "")
+            self.assertFalse((library.cfg.root / ".factory").exists())
+            self.assertEqual([b for b in library.blocks.values() if sdlc.guidance_path(library, b)], [])
+            self.assertEqual(library.cfg.review, config.Config(root=library.cfg.root).review)
+            self.assertEqual(library.cfg.agent_allowed_tools, list(config.DEFAULT_ALLOWED_TOOLS))
+            self.assertEqual(library.catalog.models, sdlc.load_catalog().models)
+            self.assertIn("feature-delivery", library.processes)
+            library.processes["caller"] = {
+                "name": "Caller", "runs_in": ["session", "engine"], "triggers": [{"manual": True}],
+                "steps": [{"id": "ok", "block": "factory:approve", "asks": "until-trusted",
+                           "trusted_since": "2026-01-01"},
+                          {"id": "health", "block": "factory:flow", "flow": "doctor"}]}
+            with mock.patch.object(runlog, "trust_lost", side_effect=AssertionError("read a run log")):
+                entries = flow.plan(library, "caller")
+            called = [e for e in entries if e["calls"]]
+            self.assertEqual([e["home"] for e in called],
+                             [("doctor", e["id"]) for e in flow.plan(library, "doctor")])
+            self.assertEqual(entries[0]["trusted_since"], "2026-01-01")
+            self.assertNotIn("trust_lost", entries[0])
+
     def test_a_session_cant_run_a_script_that_announces(self):
         entries = [{"id": "a", "kind": "script", "announce": "x.done"}, {"id": "b", "kind": "script", "announce": ""},
                    {"id": "c", "kind": "agent"}]

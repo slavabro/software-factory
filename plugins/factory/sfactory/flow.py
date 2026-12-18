@@ -118,7 +118,9 @@ def plan(project: sdlc.Project, pid: str) -> list[dict[str, Any]]:
         origin = made.origins[entry["id"]]
         entry["home"] = (origin.flow, origin.step)
         entry["calls"] = origin.calls  # () for the flow's own steps
-        if entry["kind"] == "human" and entry.get("trusted_since"):  # D-8: a trusted step that lost its trust asks again
+        # D-8: a trusted step that lost its trust asks again; the trust a step lost is in a project's run log (the
+        # library has none)
+        if entry["kind"] == "human" and entry.get("trusted_since") and project.cfg.project:
             lost = runlog.trust_lost(project.cfg.project, *entry["home"])
             entry["trust_lost"] = lost if lost and lost["at"][:10] >= str(entry["trusted_since"]) else None
     return out
@@ -1725,6 +1727,20 @@ def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
     finally:
         with _TREES_LOCK:
             tree.users -= 1
+
+
+@contextlib.contextmanager
+def at_library() -> Iterator[sdlc.Project]:
+    """The factory's library as a project of its own: its catalog, blocks and shipped flows (each `sdlc.shipped`, the
+    starters and the action flows), under a default Config rooted in an empty folder and naming no project. So no
+    project's guidance, tools, review defaults, extra models, patches or run log is read; a call resolves to the
+    library's flow. Every call gets its own Project."""
+    with tempfile.TemporaryDirectory() as folder:
+        catalog = sdlc.load_catalog()
+        ids = {**sdlc.starters(), **sdlc.action_flows()}
+        flows = {fid: dict(data) for fid in sorted(ids) if (data := sdlc.shipped(fid)) is not None}
+        yield sdlc.Project(config_mod.Config(root=Path(folder)), catalog, sdlc.factory_blocks(catalog), flows,
+                           {}, sdlc.Report())
 
 
 # ---- triggers and the inbox: what starts a flow, and what waits for a person ---------------------------------------
