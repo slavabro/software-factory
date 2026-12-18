@@ -508,8 +508,9 @@ _ABOUT = closed.covering("flow._ABOUT", sdlc.INPUT_FORMS, {
 
 
 def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
-    """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, where to
-    keep files, and the ones it must make."""
+    """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, why it
+    runs again and the files that say what it left and what changed since, where to keep files, and the ones it must
+    make."""
     out = outputs.folder(run.id, entry["id"], attempt)
     lines = []
     if entry.get("inputs"):
@@ -518,8 +519,11 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         for name, item in entry["inputs"].items():
             what = _ABOUT[sdlc.input_kind(item)](item)
             lines.append(f"- {name}: {values[name]}{what}")
-    if again := reentry(project, run, entry):
+    if again := feedback(project, run, entry):
         lines.append(again)
+        lines.append(f"Read also, in {reentry_files(run, entry, attempt)[0].parent}: previous.md (your last attempt "
+                     "and what it left) and changes.md (what changed in the work since, with the command that shows the "
+                     "patch); feedback.md holds this paragraph. A file missing there could not be written.")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step.")
     if entry.get("makes"):
@@ -527,35 +531,137 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
     return "\n".join(lines)
 
 
-def reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
-    """Why this step is running again, for the agent that is about to run it: what ended after its last run (a step that
-    failed, with its note, or a person who asked for changes), or why its own last attempt failed. "" the first time. A
-    stage whose work is done on paper (every item ticked) would otherwise report done and send the run round again."""
+REENTRY_FILES = ("feedback.md", "previous.md", "changes.md")  # what an agent step that runs again is given
+REASONS_SHOWN = 5  # what sent a step back since its last attempt, at most this many lines
+FILES_SHOWN = 20  # repo paths previous.md and changes.md list by name
+REENTRY_GIT_TIMEOUT = 30  # seconds for changes.md's git reads: flow_begin has 2 minutes, a hung git must not use them
+
+
+def reentry_files(run: runlog.Run, entry: dict[str, Any], attempt: int) -> list[Path]:
+    """The files a step that ended before in this run is given (`REENTRY_FILES`, in the `reentry/` folder of the
+    inputs folder of `attempt`: a folder of their own, so no template or source input of the same name overwrites one);
+    [] the first time. Pure, so flow_next names them before the step begins; `_write_reentry` writes them."""
+    if not any(r.ended and r.step == entry["id"] for r in run.steps):
+        return []
+    folder = inputs_folder(run.id, entry["id"], attempt) / "reentry"
+    return [folder / name for name in REENTRY_FILES]
+
+
+def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
+    """What sent the step back since its last attempt, one line each: a person who asked for changes (with their words),
+    a step that failed or was rejected (with its note). [] the first time, or when nothing did."""
     rows = [r for r in run.steps if r.ended]
     mine = [i for i, r in enumerate(rows) if r.step == entry["id"]]
     if not mine:
-        return ""
+        return []
     names = {e["id"]: e["name"] for e in plan(project, run.process)}
     notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
     why = []
-    for r in [rows[mine[-1]], *rows[mine[-1] + 1:]]:
-        said = notes.get(r.seq, "")
+    for r in rows[mine[-1]:]:
+        name, said = names.get(r.step, r.step), notes.get(r.seq, "")
         if r.result == "changes" and said:
-            why.append(f"- {names.get(r.step, r.step)}: the person asked for changes, in these words: {said}")
+            why.append(f"- {name}: the person asked for changes, in these words: {said}")
         elif r.result == "changes":
-            why.append(f"- {names.get(r.step, r.step)}: the person asked for changes. Read what they asked for in the task's and "
-                       "the pull request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
+            why.append(f"- {name}: the person asked for changes. Read what they asked for in the task's and the pull "
+                       "request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
                        "Questions, then do that.")
         elif r.result in ("failed", "rejected"):
-            why.append(f"- {names.get(r.step, r.step)} {r.result}" + (f": {said[:700]}" if said else "") + ".")
-    if not why:
+            why.append(f"- {name} {r.result}" + (f": {said[:700]}" if said else "") + ".")
+    return why[:REASONS_SHOWN]
+
+
+def sent_back(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> bool:
+    """The step runs again because something sent it back: what the catch-up merge before it (#362) is for."""
+    return bool(_reasons(project, run, entry))
+
+
+def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+    """The paragraph a step that runs again is told first, in its prompt and in feedback.md: why it runs again, what
+    the factory did before it, and the check every step that runs again owes. A stage whose work is done on paper
+    (every item ticked) would otherwise report done and send the run round again. "" the first time. Pure: reads the
+    run log only."""
+    mine = [r for r in run.steps if r.ended and r.step == entry["id"]]
+    if not mine:
         return ""
-    merged = ("\nThe factory merges origin/" + project.cfg.default_branch + " into the branch before this step. Resolve any "
-              "conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
-              if run.executor == "engine" else "")
-    return "This step runs again. What sent it back:\n" + "\n".join(why[:5]) + merged + (
+    why = _reasons(project, run, entry)
+    cut = (["- Your last attempt was interrupted (the machine slept): carry on from what it left."]
+           if mine[-1].result == "interrupted" else [])
+    merged = ("\nThe factory merges origin/" + project.cfg.default_branch + " into the branch before this step. "
+              "Resolve any conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
+              if why and run.executor == "engine" else "")
+    lines = cut + why or ["- Nothing sent it back: the run came round to it again."]
+    return "This step runs again. What sent it back:\n" + "\n".join(lines) + merged + (
         "\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
         "(`factory verify`), before you report it done.")
+
+
+def _previous_text(run: runlog.Run, last: runlog.StepRow, record: dict[str, Any]) -> str:
+    """previous.md: the step's last attempt as the run log has it."""
+    kept = ", ".join(k["name"] for k in record.get("kept") or []) or "none"
+    files = [f["path"] for f in record.get("files") or []]
+    changed = ", ".join(files[:FILES_SHOWN]) + (" …" if len(files) > FILES_SHOWN else "") if files else "nothing"
+    commit = f" (commit {record['commit_sha'][:10]})" if record.get("commit_sha") else ""
+    return "\n".join([
+        "# Your last attempt", "",
+        f"- Attempt {last.attempt} ended {last.result}.",
+        f"- Its kept files, in {outputs.folder(run.id, last.step, last.attempt)}: {kept}.",
+        f"- It changed in the repo{commit}: {changed}.",
+        f"- It said: {record.get('summary') or 'nothing'}",
+    ]) + "\n"
+
+
+def _changes_text(project: sdlc.Project, root: Path, base: str, now: str) -> str:
+    """changes.md: each path that differs between the work as the step's last attempt left it (`base`) and the work
+    as this attempt began (`now`, the tree `_open_outputs` recorded), with the command that shows one path's patch:
+    the agent reads a diff only where it needs one. Git gets `REENTRY_GIT_TIMEOUT` per read: a hung git is "could not
+    be told", never a step that fails."""
+    title = "# What changed since your last attempt\n\n"
+    files = None
+    if base and now:
+        try:
+            files = outputs.changes(root, base, now, outputs.sort_rules(project.cfg), timeout=REENTRY_GIT_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):  # a pruned base, no repo, a hung git: unknown, never a failure
+            files = None
+    if files is None:
+        return title + "It could not be told: read the work as it is.\n"
+    if not files:
+        return title + "Nothing in the work changed.\n"
+    lines = [f"{len(files)} path(s) changed. The patch of one: `git diff {base} -- <path>` (a path added since and "
+             "not committed shows no patch there: read the file itself).", ""]
+    lines += [f"- {f['path']}: {f['change']}" + (f" (+{f['added']} -{f['removed']})" if f["added"] is not None else "")
+              for f in files[:FILES_SHOWN]]
+    if len(files) > FILES_SHOWN:
+        lines.append(f"- … and {len(files) - FILES_SHOWN} more: `git diff --stat {base}` lists them all.")
+    return title + "\n".join(lines) + "\n"
+
+
+def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], row: runlog.StepRow) -> None:
+    """Write the files `reentry_files` names that are missing: once per attempt, so a begin tried again changes
+    nothing and one cut off before it wrote them writes the rest. Called after `_open_outputs`, which recorded the tree
+    this attempt begins from (after the catch-up merge), so changes.md holds what the merge brought in and never the
+    attempt's own work. Each file is written whole (a temporary file, then a rename). A file that cannot be written
+    (`OSError`, a folder it may not look in among them) is left unwritten: the step begins as usual."""
+    try:
+        missing = [p for p in reentry_files(run, entry, row.attempt) if not p.exists()]
+        if not missing:
+            return
+        last = [r for r in run.steps if r.ended and r.step == entry["id"]][-1]
+        records = {o["seq"]: o for o in runlog.outputs(run.id)}
+        record = records.get(last.seq, {})
+        texts: dict[str, Callable[[], str]] = {
+            "feedback.md": lambda: feedback(project, run, entry) + "\n",
+            "previous.md": lambda: _previous_text(run, last, record),
+            "changes.md": lambda: _changes_text(project, Path(run.root),
+                                                record.get("head") or record.get("after") or "",
+                                                records.get(row.seq, {}).get("base") or ""),
+        }
+        missing[0].parent.mkdir(parents=True, exist_ok=True)
+        for path in missing:
+            part = path.with_name(path.name + ".part")
+            part.write_text(texts[path.name]())
+            part.replace(path)
+    except OSError:  # a full disk, a folder it cannot make or look in: the files are not written, the step begins
+        pass
 
 
 def _open_outputs(run: runlog.Run, row: runlog.StepRow) -> None:
@@ -679,18 +785,20 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
     run = _reload(run_id)
     entry = _expect(project, run, step, ("agent",))
     if (open_row := run.open_step) is not None:
+        _write_reentry(project, run, entry, open_row)  # a begin cut off before it wrote them
         return {"step": step, "ok": True, "already": True, "hooks": [], "attempt": open_row.attempt,
                 "out": str(outputs.folder(run.id, step, open_row.attempt)),
                 "context": context(project, entry, run, open_row.attempt)}
     used = entry["model"] if entry["runs"] == "subagent" or own_session else model
     behind = ""
-    if run.executor == "engine" and reentry(project, run, entry):  # sent back: it works on the branch as it is now
+    if run.executor == "engine" and sent_back(project, run, entry):  # sent back: it works on the branch as it is now
         try:
             outputs.catch_up(Path(run.root), project.cfg.default_branch)
         except OSError as e:
             behind = str(e)
     row = runlog.begin(run_id, step, used)
     _open_outputs(run, row)  # after the merge: what it brought in is not this step's change
+    _write_reentry(project, run, entry, row)  # from the tree _open_outputs recorded, after the merge
     given, problem = prepare_inputs(project, run, entry, row.attempt)
     problem = behind or problem
     ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "before", entry["before"],
@@ -857,7 +965,7 @@ def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str
            person: bool = False, note: str = "", again: bool = False) -> dict[str, Any]:
     """A human step's answer: one of the catalog's outcomes, which picks the step's exit; recorded with who gave it
     and whether a person did (what a production step relies on). `note`: the person's words, kept with the step for
-    the one that runs again (`reentry`). `again`: the engine is trying the same answer a second time, so one already
+    the one that runs again (`feedback`). `again`: the engine is trying the same answer a second time, so one already
     recorded stands."""
     if outcome not in project.catalog.human_outcomes:
         raise FlowError(f"an answer is one of {', '.join(project.catalog.human_outcomes)}")
