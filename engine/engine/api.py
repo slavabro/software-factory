@@ -129,6 +129,17 @@ def _work_report(ctx: Ctx, p: dict[str, str]) -> Any:
     return {"report": data}
 
 
+def _base_flow(ctx: Ctx, p: dict[str, str]) -> Any:
+    catalogue, (fid,) = ops.flows_view(ctx.settings), _need(p, "id")
+    entry = next((x for x in catalogue.entries if x.id == fid and x.home == p.get("home", "")), None)
+    if entry is None:
+        raise Refused("no such flow", 404, "not-found")
+    try:
+        return ops.base_flow_view(ctx.settings, catalogue, entry)
+    except ops.OpError as e:
+        raise Refused(str(e)) from None
+
+
 def _need(fields: dict[str, str], *names: str) -> list[str]:
     missing = [n for n in names if not fields.get(n, "").strip()]
     if missing:
@@ -766,6 +777,8 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
     Read("flows", "/flows", "every flow, by department, with the projects that have it",
          lambda ctx, p: ops.flows_view(ctx.settings)),
+    Read("flow-base", "/flows/{id}", "one flow as every project starts from it (a project's own: home=): its steps "
+         "and the projects that have it", _base_flow),
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",
          lambda ctx, p: _work_report(ctx, p)),
     Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs", _flow),

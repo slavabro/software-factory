@@ -8,6 +8,7 @@ import io
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -196,6 +197,42 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
     def test_the_desk_cookie_never_opens_the_api(self):
         self.sign_in()
         self.assertEqual(self.get("/api/v1/machines")[0], 401)
+
+
+class BaseFlowReadTest(unittest.TestCase, Isolated, Served):
+    """Test 14 (#367): GET /api/v1/flows/{id} answers the flow as every project starts from it, as the Desk shows it."""
+
+    def setUp(self):
+        from tests.test_flows_desk import MINE, flow_file, make_project
+
+        self.base = self.isolate(self).resolve()
+        os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        self.web = make_project(self.base, "web", {flow_file("mine"): MINE})
+        install.SETTINGS.write_text(f'repos = ["{self.web}"]\ntime_zone = "UTC"\n')
+        self.settings = settings_mod.load()
+        self.serve(self)
+        self.read = tokens.make(self.settings, "laptop", "read", "person")
+
+    def call(self, path: str):
+        status, _, body = self.get(path, cookie="", headers={"Authorization": f"Bearer {self.read}"})
+        return status, json.loads(body)
+
+    def test_the_base_flow_read(self):
+        status, out = self.call("/api/v1/flows/upgrade")
+        self.assertEqual(status, 200, out)
+        self.assertEqual((out["data"]["project_id"], out["data"]["home"], out["data"]["editable"]), ("", "", False))
+        self.assertEqual([x["id"] for x in out["data"]["plan"]], ["upgrade"])
+        status, out = self.call("/api/v1/flows/mine?home=local/web")
+        self.assertEqual(status, 200, out)
+        self.assertEqual((out["data"]["project_id"], out["data"]["home"]), ("", "local/web"))
+        self.assertEqual([x["id"] for x in out["data"]["plan"]], ["a"])
+        status, out = self.call("/api/v1/flows/nothing")
+        self.assertEqual((status, out["error"]["code"]), (404, "not-found"))
+        real = ops.flows_view  # the home can't be read: a refusal in its words, never a 500
+        with mock.patch.object(ops, "flows_view", lambda s: replace(real(s), roots={})):
+            status, out = self.call("/api/v1/flows/mine?home=local/web")
+        self.assertEqual((status, out["error"]["message"]), (400, "local/web can't be read"))
 
 
 class CliTableTest(unittest.TestCase):

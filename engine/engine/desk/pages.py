@@ -24,7 +24,7 @@ from engine import delivery, health as engine_health, ops, production, registry,
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
-from engine.factory import deploy_policy, enginesource, flowgraph, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_fmt
+from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_fmt
 from engine.factory import targets as factory_targets
 from engine.settings import NAMESPACE, EngineSettings, config_path
 
@@ -353,6 +353,46 @@ def anchor(key: str) -> str:
 
 def flow_url(project_id: str, process: str) -> str:
     return "/flow?" + urlencode({"project": project_id, "process": process})
+
+
+def can_edit(view: ops.FlowView) -> bool:
+    """The face's one reading of whether forms render: the service's answer on the view (`FlowView.editable`)."""
+    return view.editable
+
+
+def base_flow_url(process: str, home: str = "") -> str:
+    """A flow's base page on the Flows page (a project's own flow: with its home)."""
+    return "/flows/one?" + urlencode({"id": process, **({"home": home} if home else {})})
+
+
+def scope_flow_url(view: ops.FlowView, process: str) -> str:
+    """The page of `process` in this view's scope: its base page from the base flow, else its page in the project."""
+    return (base_flow_url(process, view.call_homes.get(process, "")) if view.base
+            else flow_url(view.project_id, process))
+
+
+DEPENDS = {"agent": ("spend", "runs", "access", "last output"), "script": ("runs", "last output"),
+           "human": ("runs",)}  # what of a step of each kind only a project has
+DEPENDS_WORDS = {"spend": "its cost and tokens", "runs": "its recent runs", "access": "what it can reach",
+                 "last output": "what its last run left"}
+
+
+def depends_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    """What the base scope can't say about this step, by its kind, and where it is said: the same step in each project
+    that follows the flow as is; the flow's top in one that patched or copied it, since its steps may differ."""
+    def one(project: str, how: str) -> str:
+        same = how in (flowlib.AS_IS, flowlib.OWN)
+        note = {flowlib.CHANGED: " (patched)", flowlib.COPY: " (its own copy)"}.get(how, "")
+        return link(flow_url(project, view.process) + (f"#step-{entry['id']}" if same else ""),
+                    project_label(project)) + e(note)
+    words = [DEPENDS_WORDS[k] for k in DEPENDS[entry["kind"]]]
+    said = (", ".join(words[:-1]) + " and " + words[-1]) if len(words) > 1 else words[0]
+    if view.used_by:  # class "actions": the Desk's 44 px tap targets for its links
+        where = f'<p class="actions">Open this step in: {" · ".join(one(p, h) for p, h in view.used_by)}</p>'
+    else:
+        where = ('<p class="note">No project has this flow yet. Attach it to a project under Projects on this page '
+                 'to see them.</p>')
+    return f"<p>{e(said[0].upper() + said[1:])} depend on the project: they are on the project’s flow page.</p>" + where
 
 
 def processes_html(repo: ops.RepoView, departments: tuple[tuple[str, str], ...]) -> str:
@@ -978,10 +1018,12 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -
     without the form token."""
     fields = ops.step_fields(view, entry) if entry is not None else ops.flow_fields(view)
     rows = ""
+    tagged = False  # a setting shows the `default` tag
     for f in fields:
         value, source = ops.field_now(view, entry, f)
         fid = f"{entry['id'] if entry else 'flow'}-{f.key}".replace(".", "-")
         tag = '<span class="src">default</span>' if source and (value or f.widget == "choice") else ""
+        tagged = tagged or bool(tag)
         help_line = f'<span class="help">{e(f.help)}</span>' if f.help else ""
         wide = " wide" if f.widget == "longtext" else ""
         if form:
@@ -992,7 +1034,9 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -
             rows += (f'<div class="setting{wide}"><span class="label">{e(f.label)}{tag}</span>'
                      f'<span>{e(shown)}</span></div>')
     if not form:
-        return f'<div class="settings">{rows}</div>'
+        note = ('<p class="note">Default: set by the factory. A project may set its own.</p>'
+                if entry is not None and view.base and not view.home and tagged else "")
+        return f'<div class="settings">{rows}</div>{note}'
     where = {"project": view.project_id, "process": view.process, "step": entry["id"] if entry else ""}
     return draft_form(where, rows, "Add to the draft", form,
                       note="Nothing is published yet: the draft gathers changes, you review them, one PR opens.")
@@ -1065,10 +1109,12 @@ def prompt_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
 
 
 def skill_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
-    source = "the factory, the same in every repo" if entry["block"].startswith("factory:") else project_label(view.project_id)
-    url = "/skill?" + urlencode({"project": view.project_id, "process": view.process, "step": entry["id"]})
-    return (f'<p>{e(entry.get("does", "")) or "—"}</p><p class="note">From {e(source)} · '
-            f'{link(url, "Read the whole skill")}</p>')
+    source = "the factory, the same in every repo" if entry["block"].startswith("factory:") else (
+        project_label(view.home or view.project_id))  # the base of a project's own flow names its home
+    read = ("" if view.base else  # /skill reads a project's attached flow
+            " · " + link("/skill?" + urlencode({"project": view.project_id, "process": view.process,
+                                               "step": entry["id"]}), "Read the whole skill"))
+    return f'<p>{e(entry.get("does", "")) or "—"}</p><p class="note">From {e(source)}{read}</p>'
 
 
 def place_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
@@ -1270,13 +1316,14 @@ def inputs_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
 
 
 def output_part(view: ops.FlowView, entry: dict[str, Any], settings: EngineSettings) -> str:
-    """The panel's Output part: what the step's last run left, with that run."""
-    found = last_output(view, entry["id"])
+    """The panel's Output part: what the step must make and, in a project, what its last run left, with that run."""
+    found = None if view.base else last_output(view, entry["id"])
     if not found:
         made = (" It must make " + ", ".join(f"<code>{e(m)}</code>" for m in entry["makes"]) + "."
                 if entry.get("makes") else "")
+        lead = "" if view.base else "Not run yet. "
         return section("Output", makes_words(view, entry),
-                       f'<p class="note">Not run yet. A step leaves a result, its repo changes (one commit, sorted '
+                       f'<p class="note">{lead}A step leaves a result, its repo changes (one commit, sorted '
                        f'into code, tests, docs and config) and the files it keeps.{made}</p>')
     run, step = found
     head = (f'<p class="note">Last run: {link(run_url(view, run["id"]), run["subject"] or run["id"])} · '
@@ -1299,7 +1346,8 @@ def _spend_rows(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any
 def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None,
            prs: list[PR], names: dict[str, str], form: str, settings: EngineSettings) -> str:
     """What opens under a block: one sentence, then parts that each show one fact closed and open on demand —
-    settings first (what a person changes), then the skill, its prompt, the checks around it, spend and runs."""
+    settings first (what a person changes), then the skill, its prompt, the checks around it, spend and runs. The
+    same panel in both scopes: what depends on a project is those parts in a project's, one pointer in the base's."""
     parts = [f'<p class="sentence">{step_sentence(view, entry, names)}</p>']
     if entry.get("calls"):  # a called step is the called flow's: changed there, read only here
         return _called_panel(view, entry, spend, est, names, settings, parts)
@@ -1308,7 +1356,8 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
                      " ".join(link(pr.url, f"PR #{pr.number}", external=True) for pr in prs) +
                      ": it applies once merged.</p>")
     trust = ""
-    if entry["kind"] == "human" and entry.get("asks") == "until-trusted" and entry.get("trusted_since"):
+    if (not view.base and entry["kind"] == "human" and entry.get("asks") == "until-trusted"
+            and entry.get("trusted_since")):  # trust is a project's run log
         if entry.get("trust_lost"):
             trust = f'<p class="note">{trust_words(entry["trust_lost"])}</p>'
         else:
@@ -1325,14 +1374,10 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         checks = " · ".join(x for x in (f"{n_before} before" if n_before else "", f"{n_after} after" if n_after else "")
                             if x) or "none"
         parts.append(section("Checks around it", e(checks), actions_html(view, entry, form)))
-        reach, reach_body = access_html(view, entry)
-        parts.append(section("Access", e(reach), reach_body))
-        cost = spend["cost"]["plan"] + spend["cost"]["billed"]
-        whole = view.spend["total"]["cost"]["plan"] + view.spend["total"]["cost"]["billed"] if view.spend else 0
-        parts.append(section("Spend", f"{usd(cost)} in 30 days{_bar(cost, whole) if cost else ''}" if spend["tokens"]
-                             else "none in 30 days",
-                             facts(_spend_rows(spend, entry, est)) if spend["tokens"]
-                             else '<p class="note">No session counted for this step in 30 days.</p>'))
+        if not view.base:
+            reach, reach_body = access_html(view, entry)
+            parts.append(section("Access", e(reach), reach_body))
+            parts.append(_spend_section(view, entry, spend, est))
     if entry["kind"] == "human":
         sees = entry.get("sees") or {}
         parts.append(section("What you see", e(f"{sees.get('set_name', 'Quick look')}, {len(sees.get('views', []))} "
@@ -1344,33 +1389,47 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         fact = (f"needs {', '.join(missing)}" if missing else ", ".join(given) if given else "none")
         parts.append(section("Inputs", e(fact), inputs_html(view, entry, form), opened=bool(missing)))
         parts.append(output_part(view, entry, settings))
-    fact, table = step_runs_html(view, entry, settings)
-    parts.append(section("Recent runs", e(fact), table))
+    parts.append(_depends_section(view, entry) if view.base else _runs_section(view, entry, settings))
     if form and not entry.get("group"):
         parts.append(place_html(view, entry, form))
     return f'<div class="panel">{"".join(parts)}</div>'
 
 
+def _spend_section(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None) -> str:
+    """The Spend part of an agent step (also used by `_called_panel`)."""
+    cost = spend["cost"]["plan"] + spend["cost"]["billed"]
+    whole = view.spend["total"]["cost"]["plan"] + view.spend["total"]["cost"]["billed"] if view.spend else 0
+    return section("Spend", f"{usd(cost)} in 30 days{_bar(cost, whole) if cost else ''}" if spend["tokens"]
+                   else "none in 30 days",
+                   facts(_spend_rows(spend, entry, est)) if spend["tokens"]
+                   else '<p class="note">No session counted for this step in 30 days.</p>')
+
+
+def _runs_section(view: ops.FlowView, entry: dict[str, Any], settings: EngineSettings) -> str:
+    fact, table = step_runs_html(view, entry, settings)
+    return section("Recent runs", e(fact), table)
+
+
+def _depends_section(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    return section("Depends on the project", e(", ".join(DEPENDS[entry["kind"]])), depends_html(view, entry),
+                   opened=True)
+
+
 def _called_panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None,
                   names: dict[str, str], settings: EngineSettings, parts: list[str]) -> str:
     """A called step's panel: its sentence, access, spend, output and runs; where its settings were, the flow it is
-    part of, to change it there."""
+    part of, to change it there (in the base scope: to read it there, with what depends on a project pointed to)."""
     owner = entry["calls"][-1][1]
+    verb = "read" if view.base else "change"
     parts.append(f'<p>Part of {e(view.title_of(owner))}. '
-                 f'{link(flow_url(view.project_id, owner), "Open it to change this step")}</p>')
-    if entry["kind"] == "agent":
+                 f'{link(scope_flow_url(view, owner), f"Open it to {verb} this step")}</p>')
+    if entry["kind"] == "agent" and not view.base:
         reach, reach_body = access_html(view, entry)
         parts.append(section("Access", e(reach), reach_body))
-        cost = spend["cost"]["plan"] + spend["cost"]["billed"]
-        whole = view.spend["total"]["cost"]["plan"] + view.spend["total"]["cost"]["billed"] if view.spend else 0
-        parts.append(section("Spend", f"{usd(cost)} in 30 days{_bar(cost, whole) if cost else ''}" if spend["tokens"]
-                             else "none in 30 days",
-                             facts(_spend_rows(spend, entry, est)) if spend["tokens"]
-                             else '<p class="note">No session counted for this step in 30 days.</p>'))
+        parts.append(_spend_section(view, entry, spend, est))
     if entry["kind"] != "human":
         parts.append(output_part(view, entry, settings))
-    fact, table = step_runs_html(view, entry, settings)
-    parts.append(section("Recent runs", e(fact), table))
+    parts.append(_depends_section(view, entry) if view.base else _runs_section(view, entry, settings))
     return f'<div class="panel">{"".join(parts)}</div>'
 
 
@@ -1653,19 +1712,76 @@ def draft_strip(view: ops.FlowView, form: str, just_added: bool, refused: str = 
     return f'<div class="draft-strip">{lines}{head}</div>'
 
 
+def step_spends(view: ops.FlowView) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(spend by step id, its estimate by step id): empty in the base scope, which has no spend."""
+    steps = view.spend.get("steps", [])
+    return {s["id"]: s["spend"] for s in steps}, {s["id"]: s.get("estimate") for s in steps}
+
+
+def flow_body(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str,
+              scheduled: list[ops.FlowSchedule], just_added: str = "",
+              refused: tuple[str, str] | None = None) -> str:
+    """One flow's page body, in either scope: its flow settings, the picture, a step's panel for every box, and what
+    sits under them (a project's runs, or where they are for the base flow). `form` is blanked unless `can_edit`."""
+    form = form if can_edit(view) else ""
+    spends, estimates = step_spends(view)
+    names = {x["id"]: x["name"] for x in view.plan}
+    by_id = {x["id"]: x for x in view.plan}
+    numbers = {x["id"]: i for i, x in enumerate(view.plan, 1)}
+    step_prs = {i: step_open_prs(prs, view.process, i) for i in by_id}
+    drawers = ""
+    for i, entry in by_id.items():
+        drawers += drawer(f"step-{i}", f'{numbers[i]} · {face(entry)}', entry["name"],
+                          draft_strip(view, form, i == just_added, refused[1] if refused and refused[0] == i else "")
+                          + _panel(view, entry, spends.get(i, {}), estimates.get(i), step_prs[i], names, form,
+                                   settings))
+    first_of = {ids[0]: g for g, (_, ids) in enumerate(view.stages) if ids}
+
+    def node_face(node: flowgraph.Node) -> ui.NodeFace:
+        if node.kind == "flow":
+            return ui.NodeFace(href=scope_flow_url(view, node.flow))
+        entry = by_id.get(node.id, {})
+        sub = ""
+        if entry.get("kind") == "agent":
+            own = entry.get("runs") == "subagent" or not view.session  # in the engine every step is its own session
+            sub = e(model_word(entry["model"])) if own else "your conversation"
+        notes = [mark("running", "change open")] if step_prs.get(node.id) else []
+        if view.marks.get(node.id):
+            notes.append(f'<span class="draft-mark">{e(view.marks[node.id])}</span>')
+        return ui.NodeFace(href=f"#step-{node.id}", sub=sub, notes=notes)
+
+    def stage_of(node: flowgraph.Node) -> str:
+        g = first_of.get(node.id.removeprefix("stage-"), 0)
+        add = (f' <a class="add-tile" href="{e(add_url(view, str(g)))}">+ Add a step to {e(node.title)}</a>'
+               if form else "")
+        return f'<h3 class="fc-stage">{e(node.title)}{add}</h3>' + stage_tools(view, g, node.title, form)
+
+    blocks = str(ui.flow_key()) + str(ui.flowchart(flowgraph.nodes(view.plan, view.stages, view.title_of), node_face,
+                                          OUTCOME_WORDS, stage_of=stage_of))
+    if form and not (view.stages and view.stages[0][0]):  # the steps before any named stage: added to the first
+        blocks += (f'<p><a class="add-tile" href="{e(add_url(view, "0"))}">+ Add a step</a></p>')
+    hint = (BASE_HINT if view.base else "Open a step for how it runs, what it costs and what you can change.")
+    under = "" if view.base else runs_html(view, view.spend.get("runs", []), settings)  # the base: Projects says where
+    return (f'{flow_settings_html(view, scheduled, settings, form)}'
+            f'<p class="note hint">{hint}</p>{blocks}'
+            + (f'<p><a class="add-stage" href="{e(add_url(view, "new"))}">+ Add a step in a new stage</a></p>'
+               if form else "") + under + drawers)
+
+
+BASE_HINT = ("Open a step for how it runs and what it asks. What it costs and its runs are in each project’s flow: "
+             "see Projects.")
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
               refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None) -> str:
     """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
-    one sentence and one line of numbers; every explanation behind an ⓘ."""
-    spends = {s["id"]: s["spend"] for s in view.spend["steps"]}
-    estimates = {s["id"]: s.get("estimate") for s in view.spend["steps"]}
+    one sentence and one line of numbers; every explanation behind an ⓘ. The body is `flow_body`, the same as the
+    base flow's on the Flows page."""
+    spends, _ = step_spends(view)
     runs = view.spend.get("runs", [])
     total, outside = view.spend["total"], view.spend["outside"]
     whole = total["cost"]["plan"] + total["cost"]["billed"]
-    names = {x["id"]: x["name"] for x in view.plan}
-    by_id = {x["id"]: x for x in view.plan}
-    numbers = {x["id"]: i for i, x in enumerate(view.plan, 1)}
 
     def cost_of(i: str) -> float:
         return float(spends[i]["cost"]["plan"] + spends[i]["cost"]["billed"])
@@ -1693,45 +1809,10 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
     meta = (f'<div class="meta">{trigger_words(view)} · {e(view.department or "No department")}'
             f' · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}'
             f'{billed} · {last} {info(explain)}</div>')
-    drawers = ""
-    step_prs = {i: step_open_prs(prs, view.process, i) for i in by_id}
-    for i, entry in by_id.items():
-        drawers += drawer(f"step-{i}", f'{numbers[i]} · {face(entry)}', entry["name"],
-                          draft_strip(view, form, i == just_added, refused[1] if refused and refused[0] == i else "")
-                          + _panel(view, entry, spends[i], estimates.get(i), step_prs[i], names, form, settings))
-    first_of = {ids[0]: g for g, (_, ids) in enumerate(view.stages) if ids}
-
-    def node_face(node: flowgraph.Node) -> ui.NodeFace:
-        if node.kind == "flow":
-            return ui.NodeFace(href=flow_url(view.project_id, node.flow))
-        entry = by_id.get(node.id, {})
-        sub = ""
-        if entry.get("kind") == "agent":
-            own = entry.get("runs") == "subagent" or not view.session  # in the engine every step is its own session
-            sub = e(model_word(entry["model"])) if own else "your conversation"
-        notes = [mark("running", "change open")] if step_prs.get(node.id) else []
-        if view.marks.get(node.id):
-            notes.append(f'<span class="draft-mark">{e(view.marks[node.id])}</span>')
-        return ui.NodeFace(href=f"#step-{node.id}", sub=sub, notes=notes)
-
-    def stage_of(node: flowgraph.Node) -> str:
-        g = first_of.get(node.id.removeprefix("stage-"), 0)
-        add = (f' <a class="add-tile" href="{e(add_url(view, str(g)))}">+ Add a step to {e(node.title)}</a>'
-               if form else "")
-        return f'<h3 class="fc-stage">{e(node.title)}{add}</h3>' + stage_tools(view, g, node.title, form)
-
-    blocks = str(ui.flow_key()) + str(ui.flowchart(flowgraph.nodes(view.plan, view.stages, view.title_of), node_face,
-                                          OUTCOME_WORDS, stage_of=stage_of))
-    if form and not (view.stages and view.stages[0][0]):  # the steps before any named stage: added to the first
-        blocks += (f'<p><a class="add-tile" href="{e(add_url(view, "0"))}">+ Add a step</a></p>')
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
               f'{link("/projects#" + anchor(view.project_id), project_label(view.project_id))} › {e(view.name)}</p>')
-    body = (notice + lede(finding) + (as_of(spend_read) if spend_read else "")
-            + f'{meta}{flow_settings_html(view, scheduled or [], settings, form)}'
-            + f'<p class="note hint">Open a step for how it runs, what it costs and what you can change.</p>{blocks}'
-            + (f'<p><a class="add-stage" href="{e(add_url(view, "new"))}">+ Add a step in a new stage</a></p>'
-               if form else "")
-            + runs_html(view, runs, settings) + drawers)
+    body = (notice + lede(finding) + (as_of(spend_read) if spend_read else "") + meta
+            + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
         body = draft_bar(view, form) + body
     return layout(view.name, "/projects", settings, None, body, crumbs)

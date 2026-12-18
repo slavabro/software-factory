@@ -259,15 +259,14 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         # an action flow: every row disabled
         acted = self.page("/flows/one?id=task-apply")
         self.assertIn("every project has it", acted)
-        # an entry whose repo can't be read: the picture says why, the rest of the page is there
+        # a library flow is read from the library: a project's checkout that can't be read changes nothing
         view = ops.flows_view(self.settings)
         entry = next(x for x in view.entries if x.id == "upgrade")
         broken = replace(view, roots={WEB: str(self.base / "gone"), API: str(self.base / "gone")})
-        plan = ops.entry_plan(self.settings, broken, replace(entry, home="", uses=entry.uses))
-        self.assertTrue(plan.problem.startswith("Its steps can't be drawn"), plan)
+        self.assertEqual([x["id"] for x in ops.base_flow_view(self.settings, broken, entry).plan], ["upgrade"])
         # no form token: the same rows, no box
-        html = flows_pages.flow_entry_page(self.settings, view, entry, ops.entry_plan(self.settings, view, entry), [],
-                                           {}, {}, "")
+        html = flows_pages.flow_entry_page(self.settings, view, entry, ops.base_flow_view(self.settings, view, entry),
+                                           "", [], {}, {}, "")
         self.assertNotIn('type="checkbox"', html)
         self.assertNotIn('name="set.', html)
         self.assertIn(">api<", html)
@@ -370,6 +369,170 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         caller = next(x for x in ours if x.id == "caller")
         self.assertEqual(flows_pages.steps_words(replace(caller, shape=("script", "agent", "human", "flow"))),
                          "4 steps, 1 runs another flow")
+
+
+def drawer_of(page: str, step: str) -> str:
+    """One step's drawer, from its anchor to its end."""
+    return page.split(f'<aside class="drawer" id="step-{step}"')[1].split("</aside>")[0]
+
+
+def drawers(page: str) -> str:
+    return "".join(drawer_of(page, sid) for sid in re.findall(r'<aside class="drawer" id="step-([^"]+)"', page))
+
+
+class BaseFlowPageTest(Fixture, unittest.TestCase):
+    """The Flows page is the flow page in the base scope (#367): the same body, panels and sections as a project's,
+    read from the library (or a project's own flow at its home) with no project chosen, and no form."""
+
+    def entry(self, fid: str, home: str = "", view: ops.FlowsView | None = None) -> flowlib.Entry:
+        return next(x for x in (view or ops.flows_view(self.settings)).entries if x.id == fid and x.home == home)
+
+    def test_every_box_opens_its_panel_and_the_address_reopens_it(self):
+        """Tests 1 and 10: each non-call box links its step's drawer; ×, the scrim and Esc close it; the address
+        opens it again (CSS :target), so a served page holds every drawer under a stable id."""
+        self.desk()
+        view = ops.base_flow_view(self.settings, ops.flows_view(self.settings), self.entry("feature-delivery"))
+        page = self.page("/flows/one?id=feature-delivery")
+        chart = page.split('<div class="flowchart">')[1]
+        ids = [x["id"] for x in view.plan]
+        self.assertEqual(re.findall(r'<a class="fc-node kind-(?!flow)[^>]*href="#step-([^"]+)"', chart), ids)
+        for sid in ids:
+            self.assertEqual(page.count(f'<aside class="drawer" id="step-{sid}"'), 1, sid)
+            one = page.split(f'<aside class="drawer" id="step-{sid}"')[1].split("</header>")[0]
+            self.assertIn('<a class="scrim" href="#"', one)
+            self.assertIn('<a class="close" href="#" aria-label="Close" data-close>×</a>', one)
+        self.assertEqual(self.page("/flows/one?id=feature-delivery#step-review"), page)  # the anchor stays the client's
+
+    def test_the_base_panel_shows_the_flows_facts_and_none_of_a_projects(self):
+        """Test 2: every section about the step, from the library; what depends on a project, pointed to."""
+        settings = self.settings
+        view = ops.base_flow_view(settings, ops.flows_view(settings), self.entry("feature-delivery"))
+        gate = next(x for x in view.plan if x["id"] == "approve")
+        gate.update(asks="until-trusted", trusted_since="2026-11-30")
+        next(x for x in view.plan if x["id"] == "docs")["does"] = ""
+        page = pages.flow_body(settings, view, None, "", [])
+        design = drawer_of(page, "design")
+        for part in ('<p class="sentence">', '<span class="sub-title">Settings', "<code>/factory:design-task</code>", "Designs a task by key", "What it’s asked", "Checks around it",
+                     '<span class="sub-title">Inputs', '<span class="sub-title">Output'):
+            self.assertIn(part, design)
+        self.assertNotIn("Default: set by the factory", design)  # every setting of it is the step's own
+        start = drawer_of(page, "start")  # a setting tagged as the project page tags it, then the note, once
+        self.assertIn('<span class="src">default</span>', start)
+        self.assertEqual(start.count("Default: set by"), 1)
+        self.assertIn('</div><p class="note">Default: set by the factory. A project may set its own.</p>', start)
+        self.assertIn("It must make <code>build.md</code>.", drawer_of(page, "build"))
+        for gone in ("Spend", "Recent runs", "Access", "Not run yet", "Read the whole skill"):
+            self.assertNotIn(gone, drawers(page))
+        self.assertIn("<p>—</p>", drawer_of(page, "docs"))  # a block with no `does`
+        approve = drawer_of(page, "approve")
+        for gone in ("Approves itself", "Stop trusting", "Asks again"):
+            self.assertNotIn(gone, approve)
+        names = {x["id"]: x["name"] for x in view.plan}
+        project = pages._panel(replace(view, project_id=WEB, editable=True), gate, {}, None, [], names, "tok", settings)
+        self.assertIn("Approves itself since 2026-11-30.", project)
+        self.assertIn("Stop trusting", project)
+        facts_of = {sid: re.search(r'Depends on the project</span><span class="sub-fact">([^<]*)<',
+                                   drawer_of(page, sid)).group(1) for sid in ("design", "verify", "approve")}
+        self.assertEqual(facts_of, {"design": "spend, runs, access, last output", "verify": "runs, last output",
+                                    "approve": "runs"})
+        self.assertIn("Its recent runs depend on the project", text(approve))
+
+    def test_depends_on_the_project_links_the_step_in_each_project_that_has_the_flow(self):
+        """Test 3: as is links the step; patched and copied link the flow and say so; an unreadable one is left
+        out; a flow no project has says so."""
+        tools = make_project(self.base, "tools", {flow_file("upgrade"): sdlc.shipped("upgrade")})
+        gone = make_project(self.base, "gone", {flow_file("upgrade"): {"extends": "factory:upgrade"}})
+        settings = replace(self.settings, repos=(*self.settings.repos, str(tools), str(gone)))
+        catalogue = ops.flows_view(settings)
+        catalogue = replace(catalogue, roots={k: v for k, v in catalogue.roots.items() if k != "local/gone"})
+        view = ops.base_flow_view(settings, catalogue, self.entry("upgrade", view=catalogue))
+        self.assertEqual(dict(view.used_by), {WEB: flowlib.AS_IS, API: flowlib.CHANGED, "local/tools": flowlib.COPY})
+        said = drawer_of(pages.flow_body(settings, view, None, "", []), "upgrade")
+        self.assertIn('href="/flow?project=local%2Fweb&amp;process=upgrade#step-upgrade"', said)
+        self.assertIn('href="/flow?project=local%2Fapi&amp;process=upgrade">api</a> (patched)', said)
+        self.assertIn('href="/flow?project=local%2Ftools&amp;process=upgrade">tools</a> (its own copy)', said)
+        self.assertNotIn("gone", said)
+        self.assertIn('<p class="actions">Open this step in:', said)
+        unused = ops.base_flow_view(settings, catalogue, self.entry("efficiency", view=catalogue))
+        self.assertIn("No project has this flow yet.", pages.flow_body(settings, unused, None, "", []))
+
+    def test_no_edit_controls_and_the_old_line_is_gone(self):
+        """Test 4: the page has a form token (the picker uses it), the drawers and the picture none."""
+        self.desk()
+        page = self.page("/flows/one?id=feature-delivery")
+        self.assertIn('action="/confirm"', page)  # the Projects picker: signed in, with a token
+        the_flow = page.split("<h2>The flow</h2>")[1].split("<h2>Projects</h2>")[0]
+        for control in ("<form", "/act", "/confirm", "add-tile", "add-stage"):
+            self.assertNotIn(control, the_flow)
+        self.assertNotIn("Read only here: open it in a project to change a step.", page)
+
+    def test_a_called_step_and_a_call_box_link_the_called_flow_in_the_same_scope(self):
+        """Test 5: in the base scope the called flow's base page, with its home; in a project, the project's page."""
+        commit(self.api, {flow_file("called"): CALLED, flow_file("caller"): CALLER})
+        commit(self.web, {flow_file("lib-caller"): own("Lib caller", {"id": "first", "block": "repo:make"},
+                                                       {"id": "doc", "block": "factory:flow", "flow": "doctor"})})
+        self.desk()
+        for home, quoted in ((WEB, "local%2Fweb"), (API, "local%2Fapi")):
+            page = self.page(f"/flows/one?id=caller&home={home}")
+            url = f'href="/flows/one?id=called&amp;home={quoted}"'
+            self.assertIn(f'<a class="fc-node kind-flow" data-state="" {url}', page)
+            panel = drawer_of(page, "go.x")
+            self.assertIn("Part of Called.", panel)
+            self.assertIn(f'<a {url}>Open it to read this step</a>', panel)
+        library = self.page(f"/flows/one?id=lib-caller&home={WEB}")
+        self.assertIn('href="/flows/one?id=doctor"', library)
+        project = self.page(f"/flow?project={WEB}&process=caller")
+        self.assertIn('href="/flow?project=local%2Fweb&amp;process=called">Open it to change this step</a>', project)
+
+    def test_a_flow_that_cant_be_drawn_says_why(self):
+        """Test 6: an own flow whose home can't be read: the problem line names it, and no drawer."""
+        self.desk()
+        real = ops.flows_view
+        with mock.patch.object(ops, "flows_view", lambda s: replace(real(s), roots={API: str(self.api)})):
+            page = self.page(f"/flows/one?id=mine&home={WEB}")
+        self.assertIn(f"Its steps can’t be drawn: {WEB} can’t be read", text(page).replace("'", "’"))
+        self.assertNotIn('<aside class="drawer"', page)
+
+    def test_the_base_is_the_librarys_definition_and_nothing_of_a_project(self):
+        """Test 7: a project's patch and guidance stay on its own page; no readable project still draws a library
+        flow; a project's own flow is drawn from its home, without the factory-default note."""
+        skill = sdlc.factory_blocks()["factory:upgrade"].skill
+        commit(self.api, {flow_file("upgrade"): {"extends": "factory:upgrade", "patch": {
+            "set": {"upgrade": {"model": "haiku"}}}},
+            f".factory/guidance/{skill}.md": "OUR-OWN-GUIDANCE for this stage."})
+        self.desk()
+        base = drawer_of(self.page("/flows/one?id=upgrade"), "upgrade")
+        self.assertNotIn("Haiku", base)
+        self.assertNotIn("OUR-OWN-GUIDANCE", base)
+        theirs = self.page(f"/flow?project={API}&process=upgrade")
+        self.assertIn('<option value="haiku" selected>', theirs)
+        self.assertIn("OUR-OWN-GUIDANCE", theirs)
+        nobody = replace(self.settings, repos=())
+        alone = ops.flows_view(nobody)
+        lone = ops.base_flow_view(nobody, alone, self.entry("upgrade", view=alone))
+        self.assertEqual(([x["id"] for x in lone.plan], lone.used_by), (["upgrade"], ()))
+        self.assertIn('<aside class="drawer" id="step-upgrade"', pages.flow_body(nobody, lone, None, "", []))
+        mine = self.page(f"/flows/one?id=mine&home={WEB}")
+        self.assertIn('<aside class="drawer" id="step-a"', mine)
+        self.assertNotIn("Default: set by the factory", mine)
+
+    def test_base_flow_view(self):
+        """Test 8: the base view's fields; an unreadable home and a loader's failure come back as OpError."""
+        catalogue = ops.flows_view(self.settings)
+        view = ops.base_flow_view(self.settings, catalogue, self.entry("upgrade", view=catalogue))
+        self.assertEqual((view.project_id, view.base, view.editable, view.home, view.spend, view.draft),
+                         ("", True, False, "", {}, ()))
+        self.assertEqual(dict(view.used_by), {WEB: flowlib.AS_IS, API: flowlib.CHANGED})
+        shipped = sdlc.shipped("upgrade")
+        self.assertEqual((view.engine, view.session), ("engine" in shipped["runs_in"], "session" in shipped["runs_in"]))
+        caller = ops.base_flow_view(self.settings, catalogue, self.entry("caller", WEB, catalogue))
+        self.assertEqual((caller.project_id, caller.home, caller.call_homes), ("", WEB, {"called": WEB}))
+        with self.assertRaisesRegex(ops.OpError, "local/web can't be read"):
+            ops.base_flow_view(self.settings, replace(catalogue, roots={}), self.entry("mine", WEB, catalogue))
+        with mock.patch.object(factory_flow, "at_library", side_effect=ValueError("x" * 500)):
+            with self.assertRaises(ops.OpError) as said:
+                ops.base_flow_view(self.settings, catalogue, self.entry("upgrade", view=catalogue))
+        self.assertEqual(str(said.exception), "x" * 200)
 
 
 class PlanTest(Fixture, unittest.TestCase):

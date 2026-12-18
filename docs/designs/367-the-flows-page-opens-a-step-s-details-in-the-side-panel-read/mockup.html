@@ -1,0 +1,106 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mockup #367</title><style>
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);--line:hsl(0 0% 56%);--ink:hsl(213 32% 40%);--scrim:rgb(0 0 0 / .28);--shadow:rgb(0 0 0 / .12);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--radius:10px;--radius-s:4px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--line:hsl(0 0% 48%);--ink:hsl(213 34% 70%);--scrim:rgb(0 0 0 / .5);--shadow:rgb(0 0 0 / .4)}}
+body{margin:0;font:15px/1.45 var(--sans);background:var(--bg);color:var(--fg)}
+.banner{background:var(--fg);color:var(--bg);text-align:center;padding:6px;font-size:13px;font-weight:600}
+.frames{display:flex;flex-wrap:wrap;gap:24px;padding:16px;align-items:flex-start}
+.frame{position:relative;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;height:760px;background:var(--bg)}
+.frame.desk{width:980px;max-width:100%}.frame.phone{width:390px}
+.page{padding:16px 20px}h1{font:600 26px var(--serif);margin:6px 0}.crumbs,.note{font-size:13px;color:var(--muted)}
+a{color:var(--ink)}.lede{font:19px var(--serif);margin:6px 0 14px}
+ol.fc{list-style:none;display:flex;flex-wrap:wrap;gap:10px 14px;padding:0;margin:8px 0}
+.fc-stage{flex-basis:100%;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:8px 0 0}
+.fc-node{display:block;border:1.5px solid var(--line);border-radius:var(--radius);padding:8px 12px;min-height:44px;text-decoration:none;color:var(--fg);box-sizing:border-box}
+.fc-node.kind-script{border-radius:var(--radius-s)}.fc-node.kind-human{border-style:dashed}
+.fc-node.on{outline:2px solid var(--ink)}.fc-title{display:block;font-weight:600}.fc-kind{font-size:12px;color:var(--muted)}
+.drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(560px,100%);background:var(--card);box-shadow:-6px 0 18px var(--shadow);overflow:auto;padding:0 18px 18px;box-sizing:border-box}
+.scrim{position:absolute;inset:0;background:var(--scrim)}
+.drawer-head{position:sticky;top:0;background:var(--card);padding:14px 0 8px;border-bottom:1px solid var(--border)}
+.drawer-head h2{font:19px var(--serif);margin:2px 0}.kicker{font-size:13px;color:var(--muted)}
+.close{position:absolute;right:0;top:10px;min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center;font-size:22px;text-decoration:none;color:var(--fg)}
+.sentence{margin:14px 0 6px}details{border-top:1px solid var(--border);padding:6px 0}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:8px}
+summary .fact{margin-left:auto;font-size:13px;color:var(--muted);text-align:right}
+.setting{display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:13px;flex-wrap:wrap}.setting .label{color:var(--muted)}
+.src{margin-left:6px;font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:var(--radius-s);padding:0 6px}
+code{font:12px var(--mono);border:1px solid var(--border);border-radius:var(--radius-s);padding:1px 5px}
+.actions a{display:inline-flex;align-items:center;min-height:44px;margin-right:12px}
+.ro{font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:var(--radius-s);padding:1px 6px}
+.facts{display:grid;grid-template-columns:max-content 1fr;gap:2px 14px;font-size:13px;margin:0 0 12px}.facts dt{color:var(--muted)}.facts dd{margin:0}
+.part{border-top:1px solid var(--border);margin-top:14px;padding-top:6px}.part h2{font:600 17px var(--serif);margin:6px 0}
+.frame.small{height:auto;width:390px}.caption{font-size:12px;color:var(--muted);margin:0 0 6px}
+</style></head><body><div class="banner">MOCKUP: not production code</div><div class="frames">
+<div class="frame desk"><div class="page"><p class="crumbs">Flows › Feature delivery</p><h1>Feature delivery</h1>
+<p class="lede">From an idea to a merged pull request: design, review, build, gate. Used by 2 of 3 projects.</p>
+<dl class="facts"><dt>Department</dt><dd>Engineering</dd><dt>From</dt><dd>The factory’s library</dd><dt>Starts</dt><dd>When a person starts it</dd></dl>
+<section class="part"><h2>The flow</h2>
+<details><summary>Flow settings <span class="fact">runs in the engine · no schedule</span></summary></details>
+<p class="note">Open a step for how it runs and what it asks. What it costs and its runs are in each project’s flow: see Projects.</p>
+<ol class="fc"><li class="fc-stage">Design</li>
+<li><a class="fc-node" href="#step-design"><span class="fc-title">1 Design task</span><span class="fc-kind">Agent · Opus</span></a></li>
+<li><a class="fc-node on" href="#step-review"><span class="fc-title">2 Review design</span><span class="fc-kind">Agent · Opus</span></a></li>
+<li><a class="fc-node kind-human" href="#step-approve"><span class="fc-title">3 Approve the design</span><span class="fc-kind">Decision</span></a></li>
+<li class="fc-stage">Build</li>
+<li><a class="fc-node" href="#step-implement"><span class="fc-title">4 Implement feature</span><span class="fc-kind">Agent · Opus</span></a></li>
+<li><a class="fc-node kind-script" href="#step-verify"><span class="fc-title">5 Verify</span><span class="fc-kind">Check</span></a></li>
+<li><a class="fc-node" href="/flows/one?id=review-gate"><span class="fc-title">6 Review gate ↗</span><span class="fc-kind">Flow · 3 steps</span></a></li></ol></section>
+<section class="part"><h2>Projects</h2><p class="note">software-factory: as is · web-app: patched · billing: not attached</p></section></div>
+<a class="scrim" href="#" data-close aria-label="Close"></a>
+<div class="drawer-panel" role="dialog" aria-label="Review design">
+<header class="drawer-head"><span class="kicker">2 · Agent</span><a class="close" href="#" aria-label="Close" data-close>×</a><h2>Review design</h2></header>
+<p class="sentence">Runs <code>/factory:review-design</code> on Opus in its own context, up to 45 min.</p>
+<details open><summary>Settings <span class="fact">Opus · 45 min</span></summary>
+<div class="setting"><span class="label">Runs on</span><span>Opus</span></div>
+<div class="setting"><span class="label">Time budget<span class="src">default</span></span><span>45 min</span></div>
+<div class="setting"><span class="label">Extra instructions</span><span>—</span></div>
+<div class="setting"><span class="label">Must make<span class="src">default</span></span><span>REVIEW.md</span></div>
+<p class="note">Default: set by the factory. A project may set its own.</p></details>
+<details><summary>The skill <span class="fact"><code>/factory:review-design</code></span></summary><p>Reviews a design file through every applicable reviewer lens, one fresh-context subagent at a time.</p><p class="note">From the factory, the same in every repo</p></details>
+<details><summary>What it’s asked <span class="fact"></span></summary><p class="note">Review the design of the task, apply each lens's findings, sync REVIEW.md and the mockup.</p></details>
+<details><summary>Checks around it <span class="fact">none</span></summary></details>
+<details><summary>Inputs <span class="fact">design</span></summary><p>design from Design task</p></details>
+<details><summary>Output <span class="fact">REVIEW.md</span></summary><p class="note">A step leaves a result, its repo changes (one commit, sorted into code, tests, docs and config) and the files it keeps. It must make <code>REVIEW.md</code>.</p></details>
+<details open><summary>Depends on the project <span class="fact">spend, runs, access, last output</span></summary>
+<p>Its cost and tokens, its recent runs, what it can reach and what its last run left depend on the project: they are on the project’s flow page.</p>
+<p class="actions">Open this step in: <a href="#">software-factory</a> · <a href="#">web-app</a> (patched)</p></details>
+</div></div>
+<div class="frame phone"><div class="page"><p class="crumbs">Flows › Feature delivery</p><h1>Feature delivery</h1>
+<ol class="fc"><li class="fc-stage">Design</li><li><a class="fc-node on" href="#step-review"><span class="fc-title">2 Review design</span><span class="fc-kind">Agent · Opus</span></a></li></ol></div>
+<div class="drawer-panel" style="width:100%" role="dialog" aria-label="Review design">
+<header class="drawer-head"><span class="kicker">2 · Agent</span><a class="close" href="#" aria-label="Close" data-close>×</a><h2>Review design</h2></header>
+<p class="sentence">Runs <code>/factory:review-design</code> on Opus in its own context, up to 45 min.</p>
+<details open><summary>Settings <span class="fact">Opus · 45 min</span></summary>
+<div class="setting"><span class="label">Runs on</span><span>Opus</span></div>
+<div class="setting"><span class="label">Time budget<span class="src">default</span></span><span>45 min</span></div>
+<div class="setting"><span class="label">Extra instructions</span><span>—</span></div>
+<div class="setting"><span class="label">Must make<span class="src">default</span></span><span>REVIEW.md</span></div>
+<p class="note">Default: set by the factory. A project may set its own.</p></details>
+<details><summary>The skill <span class="fact"><code>/factory:review-design</code></span></summary><p>Reviews a design file through every applicable reviewer lens, one fresh-context subagent at a time.</p><p class="note">From the factory, the same in every repo</p></details>
+<details><summary>What it’s asked <span class="fact"></span></summary><p class="note">Review the design of the task, apply each lens's findings, sync REVIEW.md and the mockup.</p></details>
+<details><summary>Checks around it <span class="fact">none</span></summary></details>
+<details><summary>Inputs <span class="fact">design</span></summary><p>design from Design task</p></details>
+<details><summary>Output <span class="fact">REVIEW.md</span></summary><p class="note">A step leaves a result, its repo changes (one commit, sorted into code, tests, docs and config) and the files it keeps. It must make <code>REVIEW.md</code>.</p></details>
+<details open><summary>Depends on the project <span class="fact">spend, runs, access, last output</span></summary>
+<p>Its cost and tokens, its recent runs, what it can reach and what its last run left depend on the project: they are on the project’s flow page.</p>
+<p class="actions">Open this step in: <a href="#">software-factory</a> · <a href="#">web-app</a> (patched)</p></details>
+</div></div>
+<div><p class="caption">390 px · a called step (6.2, part of Review gate)</p><div class="frame small"><div class="drawer-panel" style="position:static;width:100%">
+<header class="drawer-head"><span class="kicker">6.2 · Agent</span><a class="close" href="#" aria-label="Close" data-close>×</a><h2>Code lens</h2></header>
+<p class="sentence">Runs <code>/factory:lens-code</code> on Sonnet in its own context.</p>
+<p>Part of Review gate. <a href="/flows/one?id=review-gate">Open it to read this step</a></p>
+<details><summary>Output <span class="fact">none named</span></summary><p class="note">A step leaves a result, its repo changes and the files it keeps.</p></details>
+<details open><summary>Depends on the project <span class="fact">spend, runs, access, last output</span></summary>
+<p>Its cost and tokens, its recent runs, what it can reach and what its last run left depend on the project: they are on the project’s flow page.</p>
+<p class="actions">Open this step in: <a href="#">software-factory</a> · <a href="#">web-app</a> (patched)</p></details></div></div>
+<p class="caption" style="margin-top:14px">390 px · a Decision step of a flow no project has yet</p><div class="frame small"><div class="drawer-panel" style="position:static;width:100%">
+<header class="drawer-head"><span class="kicker">3 · Decision</span><a class="close" href="#" aria-label="Close" data-close>×</a><h2>Approve the design</h2></header>
+<p class="sentence">Asks a person to approve or send back, until the step is trusted.</p>
+<details open><summary>Settings <span class="fact">until trusted</span></summary><div class="setting"><span class="label">Asks<span class="src">default</span></span><span>Until trusted</span></div>
+<p class="note">Default: set by the factory. A project may set its own.</p></details>
+<details><summary>What you see <span class="fact">Quick look, 3 views</span></summary></details>
+<details open><summary>Depends on the project <span class="fact">runs</span></summary>
+<p>Its recent runs depend on the project: they are on the project’s flow page.</p>
+<p class="note">No project has this flow yet. Attach it to a project under Projects on this page to see them.</p></details></div></div>
+<p class="caption" style="margin-top:14px">390 px · a flow that can't be drawn</p><div class="frame small"><div class="page"><section class="part"><h2>The flow</h2><p class="note">Its steps can't be drawn: web-app can't be read</p></section></div></div></div>
+</div></body></html>
