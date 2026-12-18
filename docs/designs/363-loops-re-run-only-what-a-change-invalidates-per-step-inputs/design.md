@@ -524,25 +524,25 @@ Fixtures to reuse: `make_project`, `Base`, `FEATURE`, `SHOP` and `git` of `tests
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sfactory/flow.py`: every agent step that ended before in the run gets `feedback.md`,
+- [x] `plugins/factory/sfactory/flow.py`: every agent step that ended before in the run gets `feedback.md`,
   `previous.md` and `changes.md` in the `reentry/` folder of its inputs folder, named in its prompt; the first attempt
   gets none (A1, A2).
-- [ ] The prompt keeps today's paragraph word for word, and `feedback.md` is the same text: the person's note
+- [x] The prompt keeps today's paragraph word for word, and `feedback.md` is the same text: the person's note
   verbatim, a failed step's note, an interrupted last attempt, the engine's merge note and the "done on paper" check;
   `flow.reentry` no longer exists (A2, A5, A6; `grep -n "def reentry" plugins/factory/sfactory/flow.py` finds
   nothing).
-- [ ] `changes.md` lists paths with the `git diff` command and no patch text, includes what the catch-up merge brought
+- [x] `changes.md` lists paths with the `git diff` command and no patch text, includes what the catch-up merge brought
   in, and says "could not be told" instead of failing (A2, A4, A6).
-- [ ] The files are written once per attempt, a begin tried again changes nothing, and the prompt `flow_next` builds
+- [x] The files are written once per attempt, a begin tried again changes nothing, and the prompt `flow_next` builds
   names the folder `begin` writes (A3, A6).
-- [ ] A step that comes round with nothing sending it back is told so, and main is not merged before it (A5, A7).
-- [ ] `plugins/factory/skills/review-design/SKILL.md` says to keep `review-findings.md` and to re-check incrementally,
+- [x] A step that comes round with nothing sending it back is told so, and main is not merged before it (A5, A7).
+- [x] `plugins/factory/skills/review-design/SKILL.md` says to keep `review-findings.md` and to re-check incrementally,
   with a full pass on "full review", no earlier findings, an unknown change or a rewrite: B1 proves the run hands it
   the files and the words, B2 the skill's text; whether the model follows the rule is checked by item 10, which
   compares each round's mode line with the rule.
-- [ ] `implement-feature`, `design-task` and `draft-task` are unchanged and the phrases they quote are in the prompt;
+- [x] `implement-feature`, `design-task` and `draft-task` are unchanged and the phrases they quote are in the prompt;
   skillcheck passes (B2, B3).
-- [ ] No file under `engine/`, and neither `runlog.py` nor `stores.py`, is changed (`git diff --stat $(git merge-base HEAD origin/main) -- engine plugins/factory/sfactory/runlog.py
+- [x] No file under `engine/`, and neither `runlog.py` nor `stores.py`, is changed (`git diff --stat $(git merge-base HEAD origin/main) -- engine plugins/factory/sfactory/runlog.py
   plugins/factory/sfactory/stores.py` is empty: against the fork point, since main moves on while the branch waits).
 - [ ] The pull request quotes "Spend before" (item 1), and "Spend after" is added once two loops have run on it (item 10).
 
