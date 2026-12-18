@@ -155,7 +155,7 @@ field, Desk control or run-store column is needed.
 ```python
 # plugins/factory/sfactory/flow.py  (replaces `reentry`; placed after `context`)
 REENTRY_FILES = ("feedback.md", "previous.md", "changes.md")  # what an agent step that runs again is given
-REASONS_SHOWN = 5  # what sent a step back since its last attempt, at most this many lines (as `reentry` did)
+REASONS_SHOWN = 5  # what sent a step back since its last attempt, at most this many lines
 FILES_SHOWN = 20  # repo paths previous.md and changes.md list by name
 REENTRY_GIT_TIMEOUT = 30  # seconds for changes.md's git reads: flow_begin has 2 minutes, a hung git must not use them
 
@@ -199,18 +199,18 @@ def sent_back(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> 
 
 
 def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
-    """The paragraph a step that runs again is told first, in its prompt and in feedback.md (today's `reentry` text,
-    word for word): why it runs again, what the factory did before it, and the check every step that runs again owes.
-    A stage whose work is done on paper (every item ticked) would otherwise report done and send the run round again.
-    "" the first time. Pure: reads the run log only."""
+    """The paragraph a step that runs again is told first, in its prompt and in feedback.md: why it runs again, what
+    the factory did before it, and the check every step that runs again owes. A stage whose work is done on paper
+    (every item ticked) would otherwise report done and send the run round again. "" the first time. Pure: reads the
+    run log only."""
     mine = [r for r in run.steps if r.ended and r.step == entry["id"]]
     if not mine:
         return ""
     why = _reasons(project, run, entry)
     cut = (["- Your last attempt was interrupted (the machine slept): carry on from what it left."]
            if mine[-1].result == "interrupted" else [])
-    merged = ("\nThe factory merges origin/" + project.cfg.default_branch + " into the branch before this step. Resolve "
-              "any conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
+    merged = ("\nThe factory merges origin/" + project.cfg.default_branch + " into the branch before this step. "
+              "Resolve any conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
               if why and run.executor == "engine" else "")
     lines = cut + why or ["- Nothing sent it back: the run came round to it again."]
     return "This step runs again. What sent it back:\n" + "\n".join(lines) + merged + (
@@ -305,8 +305,8 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
             lines.append(f"- {name}: {values[name]}{what}")
     if again := feedback(project, run, entry):
         lines.append(again)
-        lines.append(f"Read also, in {reentry_files(run, entry, attempt)[0].parent}: previous.md (your last attempt and "
-                     "what it left) and changes.md (what changed in the work since, with the command that shows the "
+        lines.append(f"Read also, in {reentry_files(run, entry, attempt)[0].parent}: previous.md (your last attempt "
+                     "and what it left) and changes.md (what changed in the work since, with the command that shows the "
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step.")
@@ -452,7 +452,11 @@ only what changed and carry the other lenses forward; the words "full review" in
 Through the real layers, nothing faked (`testing.real-subject`), no paid call (`testing.no-live-calls`): in the session
 executor the test does what the conversation does for an agent step (writes the files, then `flow.end`); on the engine
 executor it calls `flow.begin` and `flow.end` as the `flow_begin` and `flow_end` activities do, with a real worktree, a
-real origin and the real catch-up merge. The one thing no test proves is what a model does with the files; the
+real origin and the real catch-up merge. Two tests patch one thing each, recorded in the build: the hang case of
+A4 sets `flow.REENTRY_GIT_TIMEOUT` to 1 s with a real hanging `git` on PATH, and the unreadable-folder case of A3
+patches `Path.exists` for `reentry/` paths, because Python 3.15 does not raise there on a real mode-000 folder. The
+A4 "no record" case deletes the attempt's outputs row with SQL in the test, since `runlog.py` has no delete and may not
+change. The one thing no test proves is what a model does with the files; the
 measure covers that.
 
 | # | Test | File | Kind or tier | Description |
@@ -478,7 +482,7 @@ Fixtures to reuse: `make_project`, `Base`, `FEATURE`, `SHOP` and `git` of `tests
 
 **Phase A: the re-entry files**
 
-1. [x] Measure before: run `factory sdlc show feature-delivery --since 60d --json`, take from `runs` the two most recent
+1. [x] Measure before: run `factory sdlc show feature-delivery --spend --since 60d --json`, take from `runs` the two most recent
    runs with an `approve` answer `changes`, and write down per round the tokens and cost of `design`, `review` and
    `report`, for the pull request's description ("Spend before"), with the run ids.
 
@@ -503,7 +507,8 @@ Fixtures to reuse: `make_project`, `Base`, `FEATURE`, `SHOP` and `git` of `tests
 
 **Phase B: the review re-checks incrementally**
 
-5. [x] Add B1-B3 to `tests/test_reentry.py` and see B2 and B3's new assertions fail.
+5. [x] Add B1-B3 to `tests/test_reentry.py` and see B2 and B3's new assertions fail (B3, and B2's quoted-phrase
+   test, guard text that was already true, so they passed first: they catch a bad later edit).
 6. [x] Add "When this step runs again: review what changed" and "Keep the findings" to
    `plugins/factory/skills/review-design/SKILL.md`, and the two one-line changes ("Review only", "Finish").
 7. [x] Pass B1-B3 in `tests/test_reentry.py` and `factory skillcheck . --strict`.
@@ -537,7 +542,8 @@ Fixtures to reuse: `make_project`, `Base`, `FEATURE`, `SHOP` and `git` of `tests
   compares each round's mode line with the rule.
 - [ ] `implement-feature`, `design-task` and `draft-task` are unchanged and the phrases they quote are in the prompt;
   skillcheck passes (B2, B3).
-- [ ] No file under `engine/`, and neither `runlog.py` nor `stores.py`, is changed (`git diff --stat main`).
+- [ ] No file under `engine/`, and neither `runlog.py` nor `stores.py`, is changed (`git diff --stat $(git merge-base HEAD origin/main) -- engine plugins/factory/sfactory/runlog.py
+  plugins/factory/sfactory/stores.py` is empty: against the fork point, since main moves on while the branch waits).
 - [ ] The pull request quotes "Spend before" (item 1), and "Spend after" is added once two loops have run on it (item 10).
 
 ## Open Questions

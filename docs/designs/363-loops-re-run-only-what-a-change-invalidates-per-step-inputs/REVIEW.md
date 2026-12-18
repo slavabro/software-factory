@@ -21,13 +21,15 @@ When you answer "changes", every step that runs again still gets your words in i
 ## Modified Files
 
 - `plugins/factory/sfactory/flow.py`
-  Keeps today's paragraph in the prompt and writes it to `feedback.md`. Writes the three files once per attempt when the step begins, after the merge with main. A git that fails or hangs makes `changes.md` say "could not be told"; the step never fails because of it.
+  Keeps today's paragraph in the prompt and writes it to `feedback.md`. Writes the three files once per attempt when the step begins, after the merge with main, comparing against the work as the attempt began. `changes.md` names at most 20 files and gives the command that lists the rest. A git that fails or takes more than 30 s makes `changes.md` say "could not be told", and a file that cannot be written is left out; the step never fails because of either.
+- `plugins/factory/sfactory/outputs.py`
+  Its existing diff reader takes a time limit, so `changes.md` can cap git at 30 s without a second copy of that code. Other callers keep today's limit. (Added during the build.)
 - `plugins/factory/skills/review-design/SKILL.md`
   Keeps `review-findings.md`, written last so that a review cut off midway leaves none. Reviews incrementally on a re-run, with the full-review cases above.
 - `docs/factory-sdlc.md`
   Describes the three files and "full review" in your note.
 
-Totals: 1 new, 3 modified. `implement-feature`, `design-task` and `draft-task` are unchanged, because the paragraph they read stays in the prompt. No mockup: nothing you see on the Desk changes.
+Totals: 1 new, 4 modified. `implement-feature`, `design-task` and `draft-task` are unchanged, because the paragraph they read stays in the prompt. No mockup: nothing you see on the Desk changes.
 
 ## Key Decisions
 
