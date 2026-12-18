@@ -213,6 +213,8 @@ class WrittenOnce(Session):
         self.assertTrue(began["ok"], began)
         self.assertEqual([h["name"] for h in began["hooks"]], ["task is ready"])
         self.assertIn("A file missing there could not be written.", began["context"])
+        self.assertEqual(files_of(run_id, "design", 2), {})  # nothing was written into the folder it could not read
+
 
 class UnknownOrNothing(Session):
     def last_design(self, run_id: str) -> dict:
@@ -416,6 +418,26 @@ class SkillsAgree(Session):
             with self.subTest(skill=skill):
                 self.assertIn(f'"{phrase}', (skills / skill / "SKILL.md").read_text())
                 self.assertIn(phrase, context)
+
+    def test_b2_design_task_resets_a_reviewed_design_only_when_something_sent_it_back(self):
+        skill = " ".join((ROOT / "plugins" / "factory" / "skills" / "design-task" / "SKILL.md").read_text().split())
+        resets, keeps = ("the person asked for changes", "failed", "rejected"), ("Nothing sent it back", "interrupted")
+        for phrase in resets + keeps:  # the phrases the skill quotes, as the paragraph has them
+            with self.subTest(quoted=phrase):
+                self.assertIn(f'"{phrase}"', skill)
+        sent = paragraph(flow.begin(self.p, self.sent_back(), "design")["context"])
+        self.assertIn(resets[0], sent)
+        came = self.start("round", subject="T-2")
+        self.agent(came, "design", **{"design.md": "x\n"})
+        flow.answer(self.p, came, "approve", "approved")
+        cut = self.start(subject="T-3")
+        flow.begin(self.p, cut, "design")
+        flow.end(self.p, cut, "design", "interrupted")
+        for run_id, keep in ((came, keeps[0]), (cut, keeps[1])):
+            with self.subTest(keep=keep):
+                text = paragraph(flow.begin(self.p, run_id, "design")["context"])
+                self.assertIn(keep, text)
+                self.assertFalse([p for p in resets if p in text], text)
 
 
 class Skillcheck(unittest.TestCase):

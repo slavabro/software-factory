@@ -76,7 +76,7 @@ inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. An answer may carry a note (`--note`, the Desk's “What
 to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
-`flow.reentry_files` and `_write_reentry` own them). The design review (`factory:review-design`) uses them to re-check
+`flow.reentry_files` owns them). The design review (`factory:review-design`) uses them to re-check
 only what changed and carry the other lenses forward; the words “full review” in the note ask it for a full pass. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend; the
 hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and
