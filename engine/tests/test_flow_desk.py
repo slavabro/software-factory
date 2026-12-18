@@ -14,6 +14,7 @@ import subprocess
 import sys
 import unittest
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
@@ -146,6 +147,14 @@ def digest(html: str) -> str:
     return hashlib.sha256(html.encode()).hexdigest()
 
 
+class PinnedClock(datetime):
+    """The page writes a run's age ("19 days ago") from the clock: the pinned HTML is read on one fixed day."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).astimezone(tz)
+
+
 class OnePageTest(unittest.TestCase):
     """#367: one flow page in two scopes. A project's page is what it was; the base scope's forms are off by the one
     switch; the panel, its sections and the picture exist once."""
@@ -160,6 +169,7 @@ class OnePageTest(unittest.TestCase):
     def test_the_project_page_is_unchanged(self):
         """Test 9: the pinned HTML, and the promises it holds by name."""
         settings = settings_mod.EngineSettings(time_zone="UTC")
+        self.enterContext(mock.patch.object(pages, "datetime", PinnedClock))
         for form in ("", "tok"):
             for sid, html in self.panels(pinned_view(), form).items():
                 self.assertEqual(digest(html), PINNED[f"{sid}/{form}"], f"{sid} panel, form {form!r}")
