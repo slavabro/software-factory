@@ -700,6 +700,10 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(code, 0, out.getvalue())
             self.assertIn((TOOLS, "flow.attach", "architecture-doc"),
                           {(r.project, r.data.get("action"), r.data.get("flow_id")) for r in runlog.recent(50)})
+            # the runs 6c and 6d started finish first: one still syncing the checkout would show the flow below early
+            for r in runlog.recent(50):
+                if r.project == TOOLS and r.data.get("action") == "flow.attach" and r.workflow:
+                    await self.result(r.workflow)
             # 6e: the flow arrived on main after the preview: the step fails and says why
             other = self.base / "other"
             git("clone", "-q", str(self.base / "tools.git"), str(other), cwd=self.base)
