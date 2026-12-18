@@ -627,6 +627,30 @@ class RuntimeUsageError(RuntimeError):
     pass
 
 
+# Provider SDKs and aggregators: a project that depends on one calls models, so its spend is unknown, not zero, until
+# it reports usage (practice llm.record-usage). The same list the llm practice's one-gateway check reads.
+MODEL_SDKS = ("anthropic", "openai", "litellm", "google-genai", "google-generativeai", "langchain", "@anthropic-ai/sdk")
+MANIFESTS = ("pyproject.toml", "requirements.txt", "requirements.lock", "package.json")
+
+
+def model_sdk(root: Path) -> str:
+    """The first provider SDK a repo's dependency manifests (top level and one folder down) name, or ""."""
+    paths = [root / m for m in MANIFESTS]
+    try:
+        paths += [d / m for d in sorted(root.iterdir()) if d.is_dir() and not d.name.startswith(".") for m in MANIFESTS]
+    except OSError:
+        pass
+    for path in paths:
+        try:
+            text = path.read_text(errors="replace").lower()
+        except OSError:
+            continue
+        for sdk in MODEL_SDKS:
+            if re.search(rf"(?<![\w@/.-]){re.escape(sdk)}(?![\w-])", text):
+                return sdk
+    return ""
+
+
 def runtime_records(command: str, project: str, since: dt.datetime, *, cwd: Path | None = None,
                     prices: Prices | None = None, timeout: float = 120) -> list[UsageRecord]:
     """Run the product's usage command (`{since}` = the window start, ISO 8601, shell-quoted) and read its JSONL

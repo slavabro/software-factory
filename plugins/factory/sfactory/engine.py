@@ -50,7 +50,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
-from . import enginesource, hostos, locks
+from . import enginesource, hostos, locks, pin
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
 CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/software-factory")).expanduser()
@@ -70,6 +70,7 @@ COMPOSE = "engine/infra/docker-compose.yml"
 LABEL = os.environ.get("FACTORY_ENGINE_LABEL", "com.software-factory.engine")
 DESK = "desk"
 DESK_LABEL = f"{LABEL}.{DESK}"  # the Factory Desk's service: one label, always on the current build
+CODE_VAR = pin.VAR  # the factory code a process tree runs (pin.py)
 # Passed on to every service when set, so the services find the files where this command put them.
 SERVICE_ENV = {"FACTORY_ENGINE_STATE", "FACTORY_ENGINE_HOME", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_LABEL",
                "FACTORY_ENGINE_PROJECT", "SSH_AUTH_SOCK"}
@@ -585,6 +586,24 @@ def engine_cli(python: Path, *args: str, capture: bool = False) -> subprocess.Co
     return _run([str(python), "-m", "engine.cli", *args], env=env, capture_output=capture)
 
 
+def do(action: str, values: dict[str, str]) -> dict:
+    """One action of the engine's one table (engine/api.py) on the current build, as the API answers it: {"data": …}
+    or, when refused, {"error": {"code", "message"}}. A face's CLI reads what the action did from it."""
+    build = current_build()
+    if build is None:
+        raise SystemExit("factory engine: not installed; run `factory engine install --repo PATH`")
+    proc = engine_cli(BUILDS / build / ".venv" / "bin" / "python", "do", action,
+                      *(f"{k}={v}" for k, v in values.items()), capture=True)
+    try:
+        answer = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        answer = None
+    if not isinstance(answer, dict):
+        said = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise SystemExit(f"factory engine: {action}: {said[-1] if said else 'no answer'}")
+    return answer
+
+
 def current_build() -> str | None:
     return CURRENT.read_text().strip() if CURRENT.is_file() else None
 
@@ -706,8 +725,9 @@ def stop_desk() -> None:
 
 def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path) -> str:
     """Run `argv` so that it outlives whoever started it, even when that is a service being restarted (the desk
-    starts the upgrade that restarts the desk), with the services' environment (hostos.spawn_detached)."""
-    return hostos.spawn_detached(name, argv, cwd, log, service_env(), _ran)
+    starts the upgrade that restarts the desk), with the services' environment (hostos.spawn_detached). It runs the
+    code `argv` names, so the starter's pin to its own build (CODE_VAR) does not go with it."""
+    return hostos.spawn_detached(name, argv, cwd, log, {**service_env(), CODE_VAR: ""}, _ran)
 
 
 def _label_present(label: str) -> bool:

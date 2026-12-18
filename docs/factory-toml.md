@@ -70,6 +70,7 @@ isolation = "sandbox"         # how the agent is fenced. "sandbox" (default for 
 isolation_args = ["--settings", "{settings}", "--permission-mode", "dontAsk"]  # appended in a sandbox; {settings} = the run's file
 dir_args = ["--add-dir", "{dir}"]    # appended once per folder outside the worktree a step is told to save files in (the run's output folders); [] for a client with no such flag
 model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
+plugin_args = ["--plugin-dir", "{plugin}"]   # appended in an engine run: the engine build's plugin, instead of the installed copy ([] by default with your own `command`)
 result = "claude-stream"      # how its output is read (sfactory/agentresult.py; default `claude -p --output-format stream-json --verbose`, `claude-json` for the one-object mode): its last message (the run's digest) and the
                               # commands it was refused; the default command prints claude's JSON. A `command` you set here
                               # reads as "text" (no refusals known) unless this names a format
@@ -547,6 +548,10 @@ in the shared usage format (`sfactory/usage.py` `USAGE_FIELDS`: `ts`, `model` re
 is replaced by the window start (ISO 8601, shell-quoted). The costs page groups it by the product's own departments
 in its **Run** section; it is never added to agent spend. A failing command is reported by its exit code only.
 
+A project whose dependency manifests (`pyproject.toml`, `requirements*.txt`, `package.json`, at the top or one folder
+down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a note on the costs page and in
+`factory cost`: its own model spend is unknown, not zero.
+
 ## Safety model for unattended runs
 
 1. **Isolation** — every run is a fresh worktree off `origin/<default_branch>` with its own environments; the main
@@ -572,7 +577,7 @@ in its **Run** section; it is never added to agent spend. A failing command is r
 | `factory efficiency show SESSION [--json]` | one session's tool calls: paths, command names, result sizes, cost, flags E (error) P (approval) S (sleep) |
 | `factory task …` | the task system ([tasks.md](tasks.md)): `init`, `new`, `start`, `subtask`, `complete`, `close`, `set`, `show`, `check`, `check-pr`, `render`, `exists`; with `system = "commands"` only `new` / `exists`, running the repo's commands with every value shell-quoted |
 | `factory sdlc check` · `blocks` · `block REF` · `show P` · `starters` · `new P --from S` · `templates` · `template show\|override NAME` · `sources` | the repo's SDLC ([factory-sdlc.md](factory-sdlc.md)): validate its processes and gates, list blocks and their cards, resolve a process's settings, start a flow from a starter, list and override document templates, list sources |
-| `factory step open-pr` · `publish-release` · `add-to-file` · `production-facts` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)); `production-facts` keeps the run's environment's facts, only reading |
+| `factory step open-pr` · `publish-release` · `add-to-file` · `production-facts` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)); `production-facts` keeps the run's environment's facts, only reading. `factory step settings-change` opens a `settings.change` run's change as a PR ([factory-sdlc.md](factory-sdlc.md)) |
 | `factory brief RUN [--step S] [--json] [--facts-only]` · `factory inbox [--json]` | what a decision shows, as the Desk shows it; every decision that waits, from sessions and the engine, with its answer command ([factory-sdlc.md](factory-sdlc.md#what-you-see-when-you-decide)) |
 | `factory doc check [DOC] [--template T]` | every section of the document's template answered (a step's `document` and `template` inputs by default); exit 1 naming each unanswered section ([factory-sdlc.md](factory-sdlc.md)) |
 | `factory os check` | no OS-specific code outside `[os] owners` (and `[os.exempt]`, each with why); exit 1 naming each line and the fix |

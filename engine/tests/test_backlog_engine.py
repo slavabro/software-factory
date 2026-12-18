@@ -31,7 +31,7 @@ from engine import feeds, actions, api, backlog, ops
 from engine.cli import COMMANDS, parser
 from engine.factory import report_model, report_page, runlog
 from engine.factory import board as factory_board
-from engine.factory import tasks_port
+from engine.factory import tasks_form, tasks_port
 from engine.factory import install
 from engine.factory import tasks_store
 from engine.settings import NAMESPACE, EngineSettings
@@ -79,7 +79,7 @@ def make_backlog_repo(base: Path) -> Path:
     # a light variant of the main flow with a stage of its own: a flow the factory never heard of
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
         "name": "Triage", "extends": "feature-delivery", "patch": {
-            "skip": ["design", "review", "compact", "build", "docs", "verify", "complete", "gate", "open-pr",
+            "skip": ["design", "review", "build", "docs", "verify", "complete", "gate", "open-pr",
                      "name-in-pr", "report", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
     (repo / ".factory/tasks.toml").write_text(f'''
@@ -454,9 +454,8 @@ id = "feature"
 department = "engineering"
 name = "Feature"
 ''', "tasks.toml")
-        view = backlog.SettingsView("o/r", ".factory/tasks.toml", True, ("commands", "github"), now, "", "",
-                                    frozenset(), (), None, 60, 3600)
-        made = backlog.settings_from_form(view, {
+        path = ".factory/tasks.toml"
+        made = tasks_form.settings_from_form(now, path, {
             "tracker_kind": "commands", "tracker.name": "Renamed",
             "kind.0.id": "feature", "kind.0.department": "engineering", "kind.0.name": "Feature",
             "kind.1.id": "bug", "kind.1.department": "quality",
@@ -472,14 +471,14 @@ name = "Feature"
         self.assertEqual(made.order, ("M1, the first", "M2", "M3"))
         self.assertEqual([(k.id, k.department, k.name) for k in made.kinds],
                          [("feature", "engineering", "Feature"), ("bug", "quality", "")])
-        again = tasks_settings.parse(backlog.render_settings(made), "tasks.toml")
+        again = tasks_settings.parse(tasks_form.render_settings(made), "tasks.toml")
         self.assertEqual((dict(again.tracker), again.order, again.kinds), (dict(made.tracker), made.order, made.kinds))
-        other = backlog.settings_from_form(view, {"tracker_kind": "github", "tracker.repo": "o/r"})
+        other = tasks_form.settings_from_form(now, path, {"tracker_kind": "github", "tracker.repo": "o/r"})
         self.assertEqual(dict(other.tracker), {"repo": "o/r"})  # another source starts from its own options
         self.assertEqual(made.parked, ("Later",))
-        with self.assertRaisesRegex(ops.OpError, "needs a department"):  # a kind asked for by hand needs one
-            backlog.settings_from_form(view, {"kind.0.id": "bug"})
-        kept = backlog.settings_from_form(view, {"designs": "docs/{key}.md"})  # what a change leaves out stays
+        with self.assertRaisesRegex(tasks_settings.SettingsError, "needs a department"):  # asked for by hand: needs one
+            tasks_form.settings_from_form(now, path, {"kind.0.id": "bug"})
+        kept = tasks_form.settings_from_form(now, path, {"designs": "docs/{key}.md"})  # what a change leaves out stays
         self.assertEqual((kept.kinds, kept.order, kept.tracker_kind), (now.kinds, now.order, now.tracker_kind))
         changes = dict((w, (a, b)) for w, a, b in backlog.settings_changes(now, made))
         self.assertEqual(changes["Kind bug"], ("—", "Bug · quality"))
@@ -487,8 +486,9 @@ name = "Feature"
         self.assertEqual(changes["Parked"], ("—", "Later"))
         self.assertEqual(backlog.settings_changes(now, now), [])
         default = tasks_port.describe("github").map  # a field left at its source's default is not written
-        gh = backlog.settings_from_form(view, {"tracker_kind": "github", **{f"map.{k}": v for k, v in default.items()},
-                                               "map.kind": "label:type:"})
+        gh = tasks_form.settings_from_form(now, path, {"tracker_kind": "github",
+                                                      **{f"map.{k}": v for k, v in default.items()},
+                                                      "map.kind": "label:type:"})
         self.assertEqual(dict(gh.map), {"kind": "label:type:"})
         self.assertEqual([w for w, _, _ in backlog.settings_changes(gh, gh)], [])
 

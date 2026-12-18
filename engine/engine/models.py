@@ -68,6 +68,7 @@ class FlowInput(BaseModel):
 class FlowStart(BaseModel):
     ok: bool
     reason: str = ""  # why it didn't start
+    behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
     run_id: str = ""
     paths: RunPaths | None = None
     checkout: bool = True  # False: a light flow (no step needs the code), run with no worktree

@@ -143,6 +143,14 @@ def _project(ctx: Ctx, fields: dict[str, str]) -> str:
     return project
 
 
+def _saved(save: Callable[[Ctx, dict[str, str], Client], Coroutine[Any, Any, Any]]) -> Callable[[Ctx, dict[str, str]], Any]:
+    """A settings change: its checks run here, the change is the settings.change flow's run on the engine
+    (engine/settings_change.py)."""
+    def run(ctx: Ctx, f: dict[str, str]) -> Any:
+        return ctx.on_engine(lambda c: save(ctx, f, c))
+    return run
+
+
 # ---- the actions ----------------------------------------------------------------------------------------------------
 
 def _spend(on: bool) -> Callable[[Ctx, dict[str, str]], Any]:
@@ -573,7 +581,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("ci-tick", "/projects/{project}/ci/tick", "one pass of CI control: route, record, re-run what is stuck",
            lambda ctx, f: ops.ci_tick(ctx.settings, _project(ctx, f), who=ctx.who), (P,)),
     Action("ci-settings", "/projects/{project}/ci/settings", "change [ci] in .factory.toml: opens a PR",
-           lambda ctx, f: ops.ci_settings_save(ctx.settings, _project(ctx, f), _all_but_project(f), who=ctx.who),
+           _saved(lambda ctx, f, c: ops.ci_settings_save(c, ctx.settings, _project(ctx, f), _all_but_project(f),
+                                                         who=ctx.who, person=ctx.person)),
            (P,), preview=lambda ctx, f: {"changes": _rows(ops.ci_settings_preview(
                ctx.settings, _project(ctx, f), _all_but_project(f)))}),
     Action("flow-change", "/projects/{project}/flows/change", "change one step's settings: opens a PR",
@@ -597,7 +606,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            preview=_sdlc_preview),
     Action("template-override", "/projects/{project}/templates/override",
            "copy a factory template into the project to change it: opens a PR",
-           lambda ctx, f: ops.override_template(ctx.settings, _project(ctx, f), _need(f, "name")[0], who=ctx.who),
+           _saved(lambda ctx, f, c: ops.override_template(c, ctx.settings, _project(ctx, f), _need(f, "name")[0],
+                                                          who=ctx.who, person=ctx.person)),
            (P, Field("name", "the template's name")),
            preview=lambda ctx, f: {"copies": f.get("name", ""), "into": _project(ctx, f)}),
     Action("deploy", "/engine/deploy", "deploy the source checkout's HEAD to the engine",
@@ -650,8 +660,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                          else {"instance": f.get("instance", ""), "resumes": "its deployer may roll out again"})),
     Action("production-settings", "/projects/{project}/production/settings",
            "change how releases reach the product's environments (its delivery policy, in .factory.toml): opens a PR",
-           _prod(lambda ctx, f: production.policy_save(ctx.settings, _project(ctx, f), _all_but_project(f),
-                                                       ctx.who)),
+           _prod(_saved(lambda ctx, f, c: production.policy_save(c, ctx.settings, _project(ctx, f),
+                                                                 _all_but_project(f), ctx.who, person=ctx.person))),
            (P, Field("<where>.<setting>", "e.g. production.gate=ask, production/eu.gate= (follows its environment "
                                           "again), release=main; GET /production/policy lists them", False)),
            preview=_prod(lambda ctx, f: production.policy_preview(ctx.settings, _project(ctx, f),
@@ -687,7 +697,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (P, Field("full", "read everything, not only what changed", False))),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
-           lambda ctx, f: backlog.settings_save(ctx.settings, _project(ctx, f), _settings_form(f), who=ctx.who),
+           _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
+                                                          who=ctx.who, person=ctx.person)),
            (P,), preview=_tasks_settings_preview),
     Action("fleet-code", "/machines/code", f"a one-time code a new machine joins with ({tokens.JOIN_MINUTES} min)",
            _fleet_code, keeps_answer=False),

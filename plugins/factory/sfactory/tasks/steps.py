@@ -46,9 +46,9 @@ def context(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Path, TaskSe
         root = checkout_of(run.project, cwd)
     except LookupError as e:
         raise StepError(str(e)) from None
-    cfg = config_mod.load(root, run.project)
+    cfg = config_mod.governing(root, run.project, run.id)
     try:
-        settings = load(cfg, ref=f"origin/{cfg.default_branch}") or load(cfg)
+        settings = load(cfg, ref=config_mod.governing_ref(root, cfg.default_branch, run.id)) or load(cfg)
     except SettingsError as e:
         raise StepError(str(e)) from None
     if settings is None:
@@ -190,7 +190,7 @@ def move(env: Mapping[str, str], cwd: Path) -> str:
 def _choices(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Tracker, list[Task], list[str], list[str]]:
     """The run, its tracker, the tracker's tasks, and the kinds and plans a new task may name."""
     run, root, _, tracker = context(env, cwd)
-    cfg = config_mod.load(root, run.project)
+    cfg = config_mod.governing(root, run.project, run.id)
     try:
         kinds, buckets = ([v for v, _ in targets.CHOICE_BY_OF[of].options(cfg, "")] for of in ("kinds", "buckets"))
     except targets.TargetError as e:

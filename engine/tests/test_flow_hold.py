@@ -14,7 +14,7 @@ from temporalio.worker import Worker
 from factory_runtime.testing import time_skipping_env
 from engine.models import (FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
                            RunPaths, StepInput, StepResult)
-from engine.workflows.flow import HOLD_RECHECK, FlowWorkflow
+from engine.workflows.flow import BEHIND_LIMIT, BEHIND_RECHECK, HOLD_RECHECK, FlowWorkflow
 
 PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
 
@@ -29,11 +29,16 @@ class World:
         self.agents: list[str] = []
         self.nexts = 0
         self.session = StepResult(ok=True)  # what the agent session answers
+        self.behind = 0  # starts the engine's age refuses before it can read the repo
+        self.starts = 0
         self.ends: list[FlowStepInput] = []  # how each agent step ended, as flow_end was told
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
         async def start(inp: FlowInput) -> FlowStart:
+            self.starts += 1
+            if self.starts <= self.behind:
+                return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build")
             return FlowStart(ok=True, run_id="run-1", paths=PATHS, checkout=False)
 
         @activity.defn(name="flow_next")
@@ -147,3 +152,23 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    async def test_a_start_the_engines_age_refuses_waits_for_the_deploy_and_then_goes_on(self):
+        world = World(on=True)
+        world.behind = 3
+        handle = await self.start(world)
+        await self.env.sleep(BEHIND_RECHECK.total_seconds() + 1)
+        self.assertEqual((await handle.query(FlowWorkflow.status))["state"],
+                         "waiting: the engine is catching up with this repo")
+        got = await handle.result()
+        self.assertEqual((got.state, world.starts, world.agents), ("ok", 4, ["/write-plan T-1"]))
+
+    async def test_a_start_that_never_becomes_readable_is_skipped_saying_why_not_left_waiting(self):
+        world = World(on=True)
+        world.behind = 10_000
+        handle = await self.start(world)
+        got = await handle.result()
+        self.assertEqual((got.state, world.agents), ("skipped", []))
+        self.assertIn("ahead of this engine build", got.summary)
+        self.assertEqual(world.starts, 1 + int(BEHIND_LIMIT / BEHIND_RECHECK))  # bounded: history stays small

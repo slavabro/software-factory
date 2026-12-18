@@ -1,0 +1,11 @@
+{
+  "name": "Change a setting",
+  "description": "The factory's one way a face changes a project's settings (the Tasks page, CI, the delivery policy, a template override): one step that opens the change as a PR. Runs read the default branch, so it applies once the PR merges.",
+  "department": "cos",
+  "runs_in": ["engine", "session"],
+  "parallel": true,
+  "triggers": [{"manual": true}],
+  "steps": [
+    {"id": "publish", "block": "factory:settings-change", "stage": "Publish", "description": "Open the change as a PR"}
+  ]
+}

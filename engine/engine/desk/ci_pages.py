@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from engine import readings
 from engine.readings import Reading
 from engine.desk.pages import shown as with_age
-from engine.desk.pages import (Col, actions, ago, as_of, live_region, project_label, confirm_button, confirm_page, details, e, empty, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, as_of, change_started, live_region, project_label, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
 from engine.factory import ci_model, ci_view, ci_words, ui, ui_fmt
 from engine.settings import EngineSettings
@@ -414,7 +414,9 @@ def _lines(text: str) -> str:
 def ci_notice(done: str, snap: Snapshot | None, pr: str = "") -> str:
     """What the change did, read back from the CI system after the redirect (never echoed from the form)."""
     if done == "ci-settings":
-        return notice("running", "PR opened", f"the change to [ci] is {pr or 'opened'}; it applies once you merge it")
+        if not pr:  # the settings.change run still going when the page came back
+            return change_started()
+        return notice("running", "PR opened", f"the change to [ci] is {pr}; it applies once you merge it")
     if snap is None or done not in ("ci-use", "ci-tick"):
         return ""
     where = f"CI runs on {snap.current or 'no target yet'}; order {' → '.join(snap.order)}"

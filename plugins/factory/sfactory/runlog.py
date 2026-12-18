@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS outputs(run TEXT, seq INTEGER, step TEXT, attempt INT
     summary TEXT DEFAULT '', links TEXT DEFAULT '[]', note TEXT DEFAULT '', PRIMARY KEY(run, seq));
 """
 TRANSIENT = "transient"  # a step failure cause: the world failed (a cancelled runner, a network), not the work
+RESUMED = "resumed"  # a step cause: it ended interrupted (the machine slept) and a person resumed the run: it runs again
 ENGINE = "engine"  # a step failure cause: the engine failed while the step was open, not the work nor the world
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
 
@@ -143,6 +144,15 @@ class Run:
     def failures(self, step: str) -> int:
         """How many times the step's own work failed: a failure the world caused (`cause`) is not one."""
         return sum(s.step == step and s.result == "failed" and not s.cause for s in self.steps)
+
+    def interruptions(self, step: str) -> int:
+        """How many times the machine's sleep cut the step short: no verdict on the work, so not a failure."""
+        count = 0
+        for s in reversed(self.steps):  # back to the last time a person let the step go on
+            if s.step == step and s.cause == RESUMED:
+                break
+            count += s.step == step and s.result == "interrupted"
+        return count
 
     def transients(self, step: str) -> int:
         """How many times the step failed because of the world, not its work (a cancelled runner, a network)."""
@@ -470,10 +480,20 @@ def why(run: Run) -> str:
 
 
 def resumable(run: Run) -> bool:
-    """A run that failed with no step to blame: the engine's fault, not the work's, so it can go on from where it is."""
+    """A run that can go on from where it is: one that failed (its last step runs again, or the next one if the engine
+    failed it between steps), or one the machine's sleep cut short. A run a person ended starts anew."""
     last = run.steps[-1] if run.steps else None
-    return bool(run.ended) and run.result == "failed" and (
-        last is None or last.cause == ENGINE or last.result not in ("failed", "interrupted"))
+    if not run.ended:
+        return False
+    if run.result == "interrupted":
+        return last is not None and last.result == "interrupted"
+    return run.result == "failed"
+
+
+def reruns(run: Run) -> str:
+    """The step that runs again when `run` is resumed; "" when it goes on with the next one."""
+    last = run.steps[-1] if run.steps else None
+    return last.step if last and (last.result in ("failed", "interrupted") or last.cause == ENGINE) else ""
 
 
 def reopen(run_id: str) -> Run:
@@ -489,6 +509,8 @@ def reopen(run_id: str) -> Run:
         if other := _busy(con, run.project, run.process, run.target, run.subject):
             raise Busy(other)
         con.execute("UPDATE runs SET ended=NULL, result=NULL, says='' WHERE id=?", (run_id,))
+        if reruns(run):  # it runs again, however often it failed or was cut short: a person says its cause is fixed
+            con.execute("UPDATE steps SET cause=? WHERE run=? AND seq=?", (RESUMED, run_id, run.steps[-1].seq))
         con.commit()
     finally:
         con.close()

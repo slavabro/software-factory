@@ -19,6 +19,7 @@ from temporalio.worker import Worker, WorkerDeploymentConfig
 from factory_runtime.temporal import build_workflow_runner, get_client
 from engine import settings as settings_mod
 from engine.activities import all_activities
+from engine.awake import Awake
 from engine.factory import install
 from engine.settings import DEPLOYMENT, TASK_QUEUE, EngineSettings
 from engine.workflows import WORKFLOWS
@@ -56,6 +57,7 @@ def make_worker(
         activities=activities if activities is not None else all_activities(client, settings),
         workflow_runner=build_workflow_runner(PASSTHROUGH),
         deployment_config=deployment,
+        interceptors=[Awake()],  # the machine stays awake while work runs (engine/awake.py)
         # On stop: 10 s for activities to finish, then they are cancelled and an agent session kills its process
         # group (up to KILL_GRACE); the service manager allows SHUTDOWN_ALLOWANCE for all of it.
         graceful_shutdown_timeout=timedelta(seconds=10),

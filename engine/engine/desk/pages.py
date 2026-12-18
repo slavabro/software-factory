@@ -271,6 +271,14 @@ def notice(key: str, word: str, text: str) -> str:
     return f'<p class="notice" role="status">{mark(key, word)} {e(text)}</p>'
 
 
+def change_started(subject: str = "") -> str:
+    """A settings change whose settings.change run was still going when the page came back: it is started, not done,
+    and Runs shows its run. The one wording for every page that saves settings through a PR."""
+    lead = f"{e(subject)}: " if subject else ""
+    return (f'<p class="notice" role="status">{mark("running", "Started")} {lead}the change runs now; its PR is '
+            f'opened in a moment (<a href="/runs">Runs</a> shows its run); it applies once you merge it.</p>')
+
+
 # ---- page frame ---------------------------------------------------------------------------------------------------
 
 def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str, crumbs: str = "") -> str:
@@ -425,6 +433,8 @@ def confirm_template_override(settings: EngineSettings, project_id: str, name: s
 
 
 def template_notice(args: dict[str, str]) -> str:
+    if not args.get("pr"):  # the settings.change run still going when the page came back
+        return change_started(args.get("name", ""))
     return notice("running", "PR opened", f"{args.get('name', '')}: the override is opened as {args.get('pr', '')}; "
                   "it applies once merged.")
 
@@ -1677,7 +1687,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                f"is plan usage, not a bill{'; billed is charged per call' if billed else ''}. A session counts for a "
                "step from the moment its skill starts; a run through <code>/factory:run</code> or the engine records "
                f"each step exactly. {usd(outside['cost']['plan'] + outside['cost']['billed'])} went to turns outside any "
-               "step (before a step's skill started, or after /clear).</p><p>Read from "
+               "step (before a step's skill started, after /clear, or in a step the flow has since dropped).</p><p>Read from "
                f"<code>{e(view.ref)}</code>, what runs use. A change opens a PR in {e(project_label(view.project_id))}; it applies once "
                "you merge it.</p>")
     meta = (f'<div class="meta">{trigger_words(view)} · {e(view.department or "No department")}'

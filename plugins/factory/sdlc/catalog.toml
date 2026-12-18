@@ -8,6 +8,7 @@ executors = ["session", "engine"]             # where a process may run
 human_outcomes = ["approved", "changes", "rejected", "timeout"]   # a human step's exits
 trust_after = 10                              # approvals as is in a row before trust is offered (D-7)
 max_retries = 5                               # a script's on_fail.retries ceiling (and its transient_retries')
+sleep_retries = 3                             # an agent step the machine's sleep cut short runs again this many times before the run ends interrupted
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
 chain_depth = 3                               # processes starting each other through events stop at this depth
@@ -236,6 +237,17 @@ on = "project"
 flow = "move-tasks"
 needs = "create"
 inputs = [{ name = "from", label = "File", type = "text", required = true, help = "a JSON file on the engine's machine: {\"tasks\": [{marker, title, body, kind, bucket, priority, size, status, parent, blocked_by}]}" }]
+
+[actions."settings.change"]
+name = "Change settings"
+does = "opens a PR that changes one kind of the project's settings (tasks, ci, deploy-policy, template), from the fields a page checked"
+on = "project"
+flow = "settings-change"
+inputs = [
+  { name = "kind", label = "Kind", type = "text", required = true, help = "tasks, ci, deploy-policy or template" },
+  { name = "name", label = "Name", type = "text", help = "the template's name, for a template override" },
+  { name = "values", label = "Values", type = "long", help = "the fields, as a JSON object of text" },
+]
 
 [actions."environment.incident"]
 name = "Write up an incident"

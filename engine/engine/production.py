@@ -17,7 +17,7 @@ from typing import Any
 
 from engine import ops, schedules
 from engine.factory import (config as config_mod, deploy_health, deploy_inventory, deploy_policy, deploy_model,
-                            deploy_records, deploy_releases, deploy_settings, deploy_write, flow as factory_flow, identity,
+                            deploy_records, deploy_releases, deploy_settings, deploy_write, identity,
                             install)
 from engine.readings import Reading, Readings
 from engine.settings import EngineSettings
@@ -511,33 +511,19 @@ def policy_preview(settings: EngineSettings, project: str, fields: dict[str, str
             "applies": "once its PR merges: delivery reads the default branch"}
 
 
-def policy_save(settings: EngineSettings, project: str, fields: dict[str, str], who: str) -> dict[str, str]:
-    """The change as one PR off the default branch (only `.factory.toml` changes); logged with each setting's before
-    and after."""
-    shown = policy_preview(settings, project, fields)
-    root, _, _ = setup(settings, project)
-    cfg = config_mod.load_committed(root)
+async def policy_save(client: Any, settings: EngineSettings, project: str, fields: dict[str, str], who: str,
+                      person: bool = True) -> dict[str, str]:
+    """The change as one PR off the default branch (only `.factory.toml` changes), checked here as its preview was, then
+    opened by the settings.change flow (engine/settings_change.py); logged with each setting's before and after."""
+    from engine import settings_change  # it starts an action: engine/actions.py reads ops, which reads this module
 
+    shown = await asyncio.to_thread(policy_preview, settings, project, fields)
     asked = {k: v for k, v in fields.items() if not k.startswith("was.")}
-
-    def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / config_mod.CONFIG_NAME
-        text, changes = deploy_write.apply(path.read_text(), asked)
-        path.write_text(text)
-        said = [c.words() for c in changes]
-        lines = "\n".join(f"- **{w['where']} · {w['setting']}:** {w['before']} → {w['after']}"
-                          + (f" ({w['means']})" if w["means"] else "") for w in said)
-        title = (f"deploy({said[0]['where']}): {said[0]['setting'].lower()} → {said[0]['after'].lower()}"
-                 if len(said) == 1 else f"deploy: {len(said)} changes to the delivery policy")
-        body = (f"Changes how releases reach {identity.label(project)}'s environments, from the Factory Desk:\n\n"
-                f"{lines}\n\nOnly `.factory.toml` changes. Delivery reads the default branch, so it applies once "
-                "this merges.")
-        return [config_mod.CONFIG_NAME], title, body
-
     try:
-        made: dict[str, str] = dict(factory_flow.publish_change(cfg, "factory/deploy-policy", change))
-    except (deploy_settings.DeploySettingsError, factory_flow.FlowError) as e:
+        made = await settings_change.change(client, settings, project, "deploy-policy", "", asked, who, person)
+    except ops.OpError as e:
         raise ProductionError(str(e)) from None
     ops.log_action(settings, who, "production-settings", project,
-                   [[c["where"], c["setting"], c["before"], c["after"]] for c in shown["changes"]], {"pr": made["url"]})
+                   [[c["where"], c["setting"], c["before"], c["after"]] for c in shown["changes"]],
+                   {"pr": made["url"], "workflow": made["workflow"]})
     return made

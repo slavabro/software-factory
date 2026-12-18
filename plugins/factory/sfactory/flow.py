@@ -133,7 +133,7 @@ def session_problems(entries: list[dict[str, Any]]) -> list[str]:
         if e.get("production")]
 
 
-IN_FLOW = "FACTORY_FLOW_RUN"  # set in every flow step's environment (its commands, actions and agent): the run's id
+IN_FLOW = config_mod.FLOW_RUN  # set in every flow step's environment (its commands, actions and agent): the run's id
 
 
 def inside_step() -> str:
@@ -173,15 +173,26 @@ def _following(order: list[str], step: str) -> str | None:
     return order[i + 1] if i + 1 < len(order) else None
 
 
-def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> str | tuple[str, str]:
+def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
+           sleep_retries: int) -> str | tuple[str, str]:
     """The step after the run's last ended step, or ("end", result)."""
     last = run.steps[-1]
     entry = by.get(last.step)
+    if entry is None and (last.cause in (runlog.RESUMED, runlog.ENGINE)
+                          or run.executor == "engine" and last.result in ("ok", "skipped")):
+        # a resumed run reads the flow as merged now, which no longer has the step it stopped after: there is nothing
+        # to run again, so it goes on from the last step done that the flow still has
+        kept = next((s for s in reversed(run.steps) if s.step in by), None)
+        if kept is None:
+            return order[0]
+        last, entry = kept, by[kept.step]
     if entry is None:
         return ("end", "failed")  # the process changed under the run
     result, kind = last.result or "", entry["kind"]
-    if result == "interrupted":  # the machine slept, not the step: the run ends without a verdict on it
-        return ("end", "interrupted")
+    if last.cause == runlog.RESUMED:  # a person resumed a run the machine's sleep cut short: that step runs again
+        return last.step
+    if result == "interrupted":  # the machine slept, not the step: it runs again, then the run ends without a verdict
+        return last.step if run.interruptions(last.step) <= sleep_retries else ("end", "interrupted")
     if result == "skipped":  # its `when` wasn't set: the run goes on
         return _following(order, last.step) or ("end", "ok")
     if last.cause == runlog.ENGINE:  # a resumed run: the step the engine failed under runs again
@@ -248,7 +259,7 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             return {"state": "done", "result": run.result, "run": run.id}
         if (open_step := run.open_step) is not None:
             return _view(by[open_step.step], open_step.attempt, True)
-        target = order[0] if not run.steps else _after(run, by, order)
+        target = order[0] if not run.steps else _after(run, by, order, project.catalog.sleep_retries)
         if isinstance(target, tuple):
             run = runlog.finish(run.id, target[1])
             miss(run, by)
@@ -336,7 +347,7 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
     # The run's environment, for a step's command and its before/after actions as for its agent: the repo's own tools
     # (`[worktree] path`, e.g. its virtualenv's bin) come first on PATH.
     try:
-        cfg = config_mod.load(Path(run.root))
+        cfg = config_mod.governing(Path(run.root), run=run.id)
     except (config_mod.ConfigError, ValueError):  # a repo whose config cannot be read keeps the environment it had
         return env
     return runenv.with_tools(cfg, Path(run.root), env)
@@ -539,7 +550,10 @@ def reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> st
             why.append(f"- {names.get(r.step, r.step)} {r.result}" + (f": {said[:700]}" if said else "") + ".")
     if not why:
         return ""
-    return "This step runs again. What sent it back:\n" + "\n".join(why[:5]) + (
+    merged = ("\nThe factory merges origin/" + project.cfg.default_branch + " into the branch before this step. Resolve any "
+              "conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
+              if run.executor == "engine" else "")
+    return "This step runs again. What sent it back:\n" + "\n".join(why[:5]) + merged + (
         "\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
         "(`factory verify`), before you report it done.")
 
@@ -573,6 +587,7 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
                    + (f" (attempt {row.attempt})" if row.attempt > 1 else "") + f": {'ok' if ok else 'failed'}.")
         made = outputs.commit(root, outputs.touched(root, record["base"], after), message)
     except OSError as e:
+        ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
     kept = outputs.kept(out)
     summary, links, problem = outputs.read_result(out)
@@ -667,9 +682,16 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
                 "out": str(outputs.folder(run.id, step, open_row.attempt)),
                 "context": context(project, entry, run, open_row.attempt)}
     used = entry["model"] if entry["runs"] == "subagent" or own_session else model
+    behind = ""
+    if run.executor == "engine" and reentry(project, run, entry):  # sent back: it works on the branch as it is now
+        try:
+            outputs.catch_up(Path(run.root), project.cfg.default_branch)
+        except OSError as e:
+            behind = str(e)
     row = runlog.begin(run_id, step, used)
-    _open_outputs(run, row)
+    _open_outputs(run, row)  # after the merge: what it brought in is not this step's change
     given, problem = prepare_inputs(project, run, entry, row.attempt)
+    problem = behind or problem
     ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "before", entry["before"],
                                                        given)
     found: dict[str, Any] = {}
@@ -895,8 +917,9 @@ def stage_skills(project: sdlc.Project) -> set[str]:
 def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterable[runlog.Run]) -> dict[str, Any]:
     """Tokens and cost per step of one process. A turn inside a recorded run belongs to the step open at its time,
     billed as the run says; any other turn belongs to the step whose skill is its stage, on the plan. Turns in the
-    same sessions that match no step are `outside` (never dropped). Cost is split into plan (the subscription's
-    equivalent at API list rates) and billed (charged per call); the two are never added up as one bill."""
+    same sessions that match no step (a step the flow has since dropped included) are `outside` (never dropped).
+    Cost is split into plan (the subscription's equivalent at API list rates) and billed (charged per call); the two
+    are never added up as one bill."""
     entries = plan(project, pid)
     by_skill: dict[str, str] = {}
     for e in entries:
@@ -926,7 +949,7 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
             continue
         placed = False
         for begun, ended, step, billing, run_id in windows.get(root or r.session_id, ()):
-            if begun <= r.ts <= ended:
+            if begun <= r.ts <= ended and step in buckets:  # a step the flow has since dropped has no card
                 _add(buckets[step], r, billing, run_id)
                 _add(total, r, billing, run_id)
                 placed = True
@@ -1398,14 +1421,9 @@ def _open_pr(cfg: Config, branch: str, change: Any, gh: str, force: bool = False
         if not touched or not touched <= set(allowed):
             raise FlowError(f"the change touched {', '.join(sorted(touched - set(allowed))) or 'nothing'}")
         _git(["add", "--all", "--", *sorted(touched)], tree)
-        _git(["commit", "--quiet", "-m", title], tree)
+        _git(["commit", "--quiet", "-m", title, "-m", body], tree)  # the body too: a retry opens the PR from it
         _git(["push", "--quiet", *(["--force"] if force else []), "-u", "origin", branch], tree)
-        made = subprocess.run([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
-                               "--body", body], cwd=tree, capture_output=True, text=True)
-        if made.returncode:
-            raise FlowError(f"the branch {branch} is pushed, but the PR could not be opened: "
-                            f"{(made.stderr or made.stdout).strip()[-300:]}")
-        return {"url": made.stdout.strip().splitlines()[-1], "branch": branch, "title": title}
+        return _create_pr(cfg, branch, title, body, gh, tree)
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=root, capture_output=True)
         subprocess.run(["git", "branch", "-D", branch], cwd=root, capture_output=True)
@@ -1432,9 +1450,33 @@ def publish_once(cfg: Config, branch: str, change: Any, *, gh: str = "gh") -> di
     return _open_pr(cfg, branch, change, gh, force=True)
 
 
-def publish_change(cfg: Config, prefix: str, change: Any, *, gh: str = "gh") -> dict[str, str]:
-    """`change(tree) -> (repo paths it may touch, title, body)` as a PR off origin's default branch."""
-    return _open_pr(cfg, f"{prefix}-{_stamp()}", change, gh)
+def _create_pr(cfg: Config, branch: str, title: str, body: str, gh: str, cwd: Path) -> dict[str, str]:
+    made = subprocess.run([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
+                           "--body", body], cwd=cwd, capture_output=True, text=True)
+    if made.returncode:
+        raise FlowError(f"the branch {branch} is pushed, but the PR could not be opened: "
+                        f"{(made.stderr or made.stdout).strip()[-300:]}")
+    return {"url": made.stdout.strip().splitlines()[-1], "branch": branch, "title": title}
+
+
+def publish_change(cfg: Config, prefix: str, change: Any, key: str, *, gh: str = "gh") -> dict[str, str]:
+    """`change(tree) -> (repo paths it may touch, title, body)` as a PR off origin's default branch, on the branch
+    `<prefix>-<key>`. Safe to run again under the same key (a retried step): an open PR for the branch is returned as it
+    is, and a branch pushed without one gets only its PR, from the commit it holds."""
+    branch = f"{prefix}-{key}"
+    listed = subprocess.run([gh, "pr", "list", "--head", branch, "--state", "open", "--json", "url,title",
+                             "--limit", "1"], cwd=cfg.root, capture_output=True, text=True)
+    try:
+        found = json.loads(listed.stdout) if listed.returncode == 0 and listed.stdout.strip() else []
+    except json.JSONDecodeError:
+        found = []
+    if found and isinstance(found[0], dict) and found[0].get("url"):
+        return {"url": str(found[0]["url"]), "branch": branch, "title": str(found[0].get("title", ""))}
+    if _git(["ls-remote", "--heads", "origin", branch], cfg.root):
+        _git(["fetch", "--quiet", "origin", branch], cfg.root)
+        title, _, body = _git(["log", "-1", "--format=%B", "FETCH_HEAD"], cfg.root).partition("\n")
+        return _create_pr(cfg, branch, title.strip(), body.strip(), gh, cfg.root)
+    return _open_pr(cfg, branch, change, gh)
 
 
 def _stamp() -> str:
@@ -1630,7 +1672,7 @@ def _extract(root: Path, commit: str) -> _Tree:
     return _Tree(folder, cfg0.project)
 
 
-PIN = "refs/factory/flows"  # one ref per open run: the commit its flow was read at when it started
+pinned = config_mod.pinned  # the one reader of a run's pin
 
 
 def pin_run(root: Path, run_id: str, ref: str) -> str:
@@ -1640,24 +1682,16 @@ def pin_run(root: Path, run_id: str, ref: str) -> str:
     if found.returncode:
         raise FlowError(f"{ref} is not a commit in {root}")
     sha = found.stdout.strip()
-    done = subprocess.run(["git", "update-ref", f"{PIN}/{run_id}", sha], cwd=root, capture_output=True, text=True)
+    done = subprocess.run(["git", "update-ref", f"{config_mod.PIN}/{run_id}", sha], cwd=root, capture_output=True, text=True)
     if done.returncode:
         raise FlowError(f"could not pin run {run_id}: {done.stderr.strip()}")
     return sha
 
 
-def pinned(root: Path, run_id: str) -> str:
-    """The commit a run is pinned to; empty when it has none (a run from before pinning, or one already closed)."""
-    if not run_id:
-        return ""
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{PIN}/{run_id}^{{commit}}"], cwd=root, capture_output=True, text=True)
-    return found.stdout.strip() if found.returncode == 0 else ""
-
-
 def unpin_run(root: Path, run_id: str) -> None:
     """The run has ended: its pin goes (never an error: a pin already gone is the same end)."""
     if run_id:
-        subprocess.run(["git", "update-ref", "-d", f"{PIN}/{run_id}"], cwd=root, capture_output=True, text=True)
+        subprocess.run(["git", "update-ref", "-d", f"{config_mod.PIN}/{run_id}"], cwd=root, capture_output=True, text=True)
 
 
 @contextlib.contextmanager

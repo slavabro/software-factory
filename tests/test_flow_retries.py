@@ -2,6 +2,8 @@
 reason and can go on (runlog.why, runlog.resumable).
 Run: python3 -m unittest discover -s tests"""
 
+import os
+import subprocess
 import sys
 import threading
 import unittest
@@ -12,7 +14,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import engine, flow, runlog  # noqa: E402
+from sfactory import cli, config, engine, flow, runlog  # noqa: E402
 from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
 
 # the check is slow enough that a second try starts while the first runs, as after a timeout the machine's sleep caused
@@ -85,21 +87,65 @@ class Retries(Base):
         with self.assertRaises(runlog.Busy):  # another execution waits its turn
             runlog.start(SHOP, "", "feature", target="task", subject="T-8", executor="engine", execution="x2")
 
-    def test_a_run_the_engine_failed_keeps_why_and_goes_on_but_failed_work_does_not(self):
+    def test_a_run_the_engine_failed_keeps_why_and_goes_on_with_the_next_step(self):
         self.to_verify()
         runlog.finish(self.run_.id, "failed", says="the engine failed this run: it broke")
         run = runlog.get(self.run_.id)
-        self.assertEqual((runlog.why(run), runlog.resumable(run)), ("the engine failed this run: it broke", True))
+        self.assertEqual((runlog.why(run), runlog.resumable(run), runlog.reruns(run)),
+                         ("the engine failed this run: it broke", True, ""))
         self.assertEqual(runlog.reopen(run.id).ended, None)
         self.assertEqual(flow.advance(self.project, runlog.get(run.id))["step"]["id"], "verify")
-        runlog.begin(run.id, "verify")
-        runlog.end(run.id, "failed")
-        runlog.finish(run.id, "failed")
-        failed = runlog.get(run.id)
-        self.assertFalse(runlog.resumable(failed))
+
+    def test_a_failed_step_runs_again_once_resumed_and_the_steps_before_it_do_not(self):
+        self.to_verify()
+        runlog.begin(self.run_.id, "verify")
+        runlog.end(self.run_.id, "failed")
+        runlog.finish(self.run_.id, "failed")
+        failed = runlog.get(self.run_.id)
+        self.assertEqual((runlog.resumable(failed), runlog.reruns(failed)), (True, "verify"))
         self.assertIn("step `verify` failed", runlog.why(failed))
+        runlog.reopen(failed.id)
+        nxt = flow.advance(self.project, runlog.get(failed.id))
+        self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("verify", 2))
+        self.assertEqual(flow.execute(self.project, failed.id, "verify", attempt=2)["result"], "ok")
+        self.assertEqual([s[0] for s in self.steps()], ["design", "approve", "build", "verify", "verify"])
+
+    def test_a_run_a_person_ended_is_not_resumed(self):
+        runlog.finish(self.run_.id, "stopped")
+        self.assertFalse(runlog.resumable(runlog.get(self.run_.id)))
         with self.assertRaises(runlog.RunLogError):
-            runlog.reopen(run.id)
+            runlog.reopen(self.run_.id)
+
+
+class RunSettings(Base):
+    """A run's code is its build, so its settings are the ones it started with, whoever reads them: a setting a later
+    merge added, which that code cannot read, never reaches a step (in the worktree or on the branch)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"feature": FEATURE})
+        self.started = flow.pin_run(self.repo, "r1", "origin/main")
+        newer = self.repo / ".factory.toml"
+        newer.write_text(newer.read_text() + "\n[a_later_section]\nx = 1\n")
+        for args in (["commit", "-qam", "a newer setting"], ["push", "-q", "origin", "HEAD:main"], ["fetch", "-q"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+
+    def test_a_step_reads_the_settings_the_run_started_with(self):
+        with mock.patch.dict(os.environ, {flow.IN_FLOW: "r1"}):
+            for read in (config.governing, config.load_committed, config.trusted):
+                self.assertEqual(read(self.repo).verify, ["test -f built"], read.__name__)
+            with mock.patch.object(cli, "step", return_value=0) as ran:  # `factory step …`, as `open-pr` runs
+                cli.main(["step", "open-pr", "--repo", str(self.repo)])
+            self.assertEqual(ran.call_args.args[0].verify, ["test -f built"])
+        self.assertEqual(config.load_committed(self.repo, "r1").verify, ["test -f built"])  # the engine names the run
+
+    def test_outside_the_run_and_when_checking_a_tree_the_files_are_read_as_they_are(self):
+        for read in (config.governing, config.load_committed, config.trusted):
+            with self.assertRaisesRegex(config.ConfigError, "a_later_section"):
+                read(self.repo)
+        with mock.patch.dict(os.environ, {flow.IN_FLOW: "r1"}):
+            with self.assertRaisesRegex(config.ConfigError, "a_later_section"):
+                config.load(self.repo)  # a run's own check of its branch still judges the branch's file
 
 
 class SettingsGone(Base):

@@ -1678,29 +1678,20 @@ def templates_view(settings: EngineSettings, project_id: str) -> list[Any]:
         raise OpError(str(e)) from e
 
 
-def override_template(settings: EngineSettings, project_id: str, name: str, who: Who = "cli") -> dict[str, str]:
-    """Copy the factory's template into the repo's templates folder, as a PR (`factory sdlc template override --pr`)."""
-    found = {t.name: t for t in templates_view(settings, project_id)}
+async def override_template(client: Client, settings: EngineSettings, project_id: str, name: str, who: Who = "cli",
+                            person: bool = True) -> dict[str, str]:
+    """Copy the factory's template into the repo's templates folder, as a PR opened by the settings.change flow
+    (engine/settings_change.py; `factory sdlc template override --pr` starts the same)."""
+    from engine import settings_change
+
+    found = {t.name: t for t in await asyncio.to_thread(templates_view, settings, project_id)}
     if name not in found:
         raise OpError(f"no template {name}")
     if found[name].source != "factory":
         raise OpError(f"{project_id} has its own {name} already: change it in the repo")
-    _, cfg = _sdlc_repo(settings, project_id)
-    rel = f"{cfg.sdlc.dir}/templates/{name}.md"
-
-    def change(tree: Path) -> tuple[list[str], str, str]:
-        target = tree / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(factory_templates.override_text(name))
-        return [rel], f"sdlc: override the {name} template", (
-            f"A copy of the factory's `{name}` template in `{rel}`, for this project to change. It names the factory "
-            "version it was copied from, so the Desk can say when that one changes.")
-
-    try:
-        made: dict[str, str] = factory_flow.publish_change(cfg, f"factory/template-{name}", change)
-    except factory_flow.FlowError as e:
-        raise OpError(str(e)) from e
-    log_action(settings, who, "template-override", f"{project_id}/{name}", None, {"pr": made["url"]})
+    made = await settings_change.change(client, settings, project_id, "template", name, {}, who, person)
+    log_action(settings, who, "template-override", f"{project_id}/{name}", None,
+               {"pr": made["url"], "workflow": made["workflow"]})
     return made
 
 
@@ -1936,7 +1927,7 @@ def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
 
 
 def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
-    """What resuming a run would do: only one the engine failed between steps, whose worktree is still there."""
+    """What resuming a run would do: one that failed or that the machine's sleep cut short, whose worktree is there."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
@@ -1944,25 +1935,26 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
         raise OpError("this run is in a developer's session: resume it there")
     if not factory_runlog.resumable(run):
         raise OpError(f"run {run_id} {'is still open' if not run.ended else f'ended {run.result} on its own'}: "
-                      "only a run the engine failed between steps resumes")
+                      "only a run that failed, or one the machine's sleep cut short, resumes")
     if not Path(run.root).is_dir():
         raise OpError(f"run {run_id}'s worktree is gone: start a new run")
     if holder := factory_runlog.busy(run.project, run.process, run.target, run.subject):
         raise OpError(f"{holder.process} is running on it ({holder.id}): it finishes first")
     last = run.steps[-1].step if run.steps else ""
-    if run.steps and run.steps[-1].cause == factory_runlog.ENGINE:  # that step runs again: never a production one
+    if again := factory_runlog.reruns(run):  # never a production one
         with flow_acts.merged(FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project,
                                       process=run.process), run.id) as project:
-            if any(e["id"] == last and e.get("production") for e in factory_flow.plan(project, run.process)):
-                raise OpError(f"the engine failed while `{last}` was changing production: look at the Production page, "
+            if any(e["id"] == again and e["face"] == "production" for e in factory_flow.plan(project, run.process)):
+                raise OpError(f"the run failed while `{again}` was changing production: look at the Production page, "
                               "then start a new run")
     return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project",
             "after": last or "its start", "why": factory_runlog.why(run),
-            "then": "it opens again and goes on with the next step; the steps done are not run again"}
+            "then": (f"it opens again and step `{again}` runs again" if again else
+                     "it opens again and goes on with the next step") + "; the steps done before are not run again"}
 
 
 async def resume_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
-    """Go on with a run the engine failed (`factory engine flow resume`, the run page's Resume…): a new workflow on
+    """Go on with a failed or interrupted run (`factory engine flow resume`, the run page's Resume…): a new workflow on
     the same run, in the same worktree; logged."""
     said = resume_preview(settings, run_id)
     run = factory_runlog.get(run_id)
@@ -2186,13 +2178,16 @@ def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[
         raise OpError(str(e)) from None
 
 
-def ci_settings_save(settings: EngineSettings, project_id: str, fields: dict[str, str], who: Who = "cli") -> dict[str, str]:
-    """The change to the project's [ci] as one PR in the repo; logged with each setting before and after."""
-    root = ci_root(settings, project_id)
-    try:
-        rows = factory_ci.settings_preview(root, fields)
-        made: dict[str, str] = dict(factory_ci.settings_publish(root, fields))
-    except (factory_ci_settings.CiSettingsError, factory_ci_providers.ProviderError) as e:
-        raise OpError(str(e)) from None
-    log_action(settings, who, "ci-settings", project_id, [list(r) for r in rows], {"pr": made["url"]})
+async def ci_settings_save(client: Client, settings: EngineSettings, project_id: str, fields: dict[str, str],
+                           who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """The change to the project's [ci] as one PR, checked here as its preview was, then opened by the settings.change
+    flow (engine/settings_change.py); logged with each setting before and after."""
+    from engine import settings_change
+
+    rows = await asyncio.to_thread(ci_settings_preview, settings, project_id, fields)
+    if not rows:
+        raise OpError("nothing to change: the form matches the project's [ci]")
+    made = await settings_change.change(client, settings, project_id, "ci", "", fields, who, person)
+    log_action(settings, who, "ci-settings", project_id, [list(r) for r in rows],
+               {"pr": made["url"], "workflow": made["workflow"]})
     return made

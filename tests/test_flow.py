@@ -396,6 +396,27 @@ class SpendTests(Sandbox):
         self.assertEqual(got["total"]["input"], sum(s["input"] for s in steps.values()) + got["outside"]["input"])
         self.assertNotIn("z", json.dumps(got))
 
+    def test_a_run_of_a_step_the_flow_has_since_dropped_still_adds_up(self):
+        root = self.repo
+        self.session([turn(m, at(n), root, sid="s2", inp=100, out=0) for m, n in (("r1", 11), ("r2", 14))], "s2")
+        day = dt.datetime(2026, 11, 17, 10, tzinfo=dt.timezone.utc)
+
+        def ts(minute):
+            return (day + dt.timedelta(minutes=minute)).isoformat()
+
+        run = runlog.Run(id="r", project=SHOP, root=str(root), process="feature", target="project", subject="", who="", session="s2",
+                         executor="session", billing="billed", started=ts(10), ended=ts(17), result="ok", steps=[
+                             runlog.StepRow(1, "design", 1, ts(10), ts(12), "ok", "opus"),
+                             runlog.StepRow(2, "retired", 1, ts(13), ts(15), "ok", "sonnet")])
+        project = sdlc.load(config.load(root))
+        records = usage.records(stage_skills={SHOP: flow.stage_skills(project)})
+        got = flow.spend(project, "feature", records, [run])  # raised KeyError: 'retired'
+        steps = {s["id"]: s["spend"] for s in got["steps"]}
+        self.assertNotIn("retired", steps)
+        self.assertEqual(steps["design"]["input"], 100)
+        self.assertEqual(got["outside"]["input"], 100)  # the dropped step's turn: outside, not lost
+        self.assertEqual(got["total"]["input"], 200)
+
 
 class SettingTests(Base):
     def test_changes_are_previewed_then_applied_through_the_writer(self):

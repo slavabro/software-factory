@@ -1,0 +1,134 @@
+"""The kinds of settings a face may change, and the one way they change: the `settings.change` action's flow
+(plugins/factory/sdlc/flows/settings-change.json) runs `factory step settings-change`, which publishes the kind's
+change as one PR off the default branch (CLAUDE.md rule 9: a face checks and previews, the flow changes).
+
+A kind takes fields, never a file's content or a path: it decides which files it touches, and `flow.publish_change`
+refuses any other, so the action can't write an arbitrary file. Each reads the file from the tree off origin's default
+branch and applies the fields to that, never to a copy a face read earlier.
+
+    tasks          the project's tasks.toml, from the Tasks page's fields (sfactory/tasks/form.py)
+    ci             [ci] in .factory.toml, and the router workflow when it must follow (sfactory/ci/control.py)
+    deploy-policy  the delivery policy in .factory.toml (sfactory/deploy/write.py)
+    template       a copy of one of the factory's document templates, for the project to change (`name`)
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import flow as flow_mod
+from . import identity, templates
+from .ci import control as ci_control
+from .ci.settings import CiSettingsError
+from .config import CONFIG_NAME, Config
+from .deploy import write as deploy_write
+from .deploy.settings import DeploySettingsError
+from .tasks import form as tasks_form
+from .tasks import settings as tasks_settings
+
+Change = Callable[[Path], tuple[list[str], str, str]]  # (tree) -> (paths it may touch, title, body)
+
+
+class KindError(ValueError):
+    """A change that can't be made: an unknown kind or name, a bad field, nothing to change; the reason in words."""
+
+
+@dataclass(frozen=True)
+class Kind:
+    key: str  # "tasks", "ci", "deploy-policy", "template"
+    prefix: str  # its branch prefix: "factory/tasks-settings", ...
+    change: Callable[[Config, str, dict[str, str]], Change]  # (cfg, name, fields)
+
+
+def _no_name(kind: str, name: str) -> None:
+    if name:
+        raise KindError(f"a {kind} change takes no name (given {name!r})")
+
+
+def _tasks(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    _no_name("tasks", name)
+    rel = f"{cfg.sdlc.dir}/{tasks_settings.FILE}"
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        target = tree / rel
+        before = target.read_text() if target.is_file() else None
+        now = tasks_settings.parse(before, rel) if before is not None else None
+        text = tasks_form.render_settings(tasks_form.settings_from_form(now, rel, fields))
+        if text == before:
+            raise KindError(f"nothing to change: the form matches {rel}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        return [rel], f"tasks: {rel} from the Desk", (
+            f"The project's task settings, changed on the Desk's Tasks page.\n\n```toml\n{text}```\n")
+    return change
+
+
+def _deploy_policy(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    _no_name("delivery policy", name)
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / CONFIG_NAME
+        text, changes = deploy_write.apply(path.read_text() if path.is_file() else "", fields)
+        if not changes:
+            raise KindError("nothing to change: the form matches the project's [deploy]")
+        path.write_text(text)
+        said = [c.words() for c in changes]
+        lines = "\n".join(f"- **{w['where']} · {w['setting']}:** {w['before']} → {w['after']}"
+                          + (f" ({w['means']})" if w["means"] else "") for w in said)
+        title = (f"deploy({said[0]['where']}): {said[0]['setting'].lower()} → {said[0]['after'].lower()}"
+                 if len(said) == 1 else f"deploy: {len(said)} changes to the delivery policy")
+        body = (f"Changes how releases reach {identity.label(cfg.project)}'s environments, from the Factory Desk:\n\n"
+                f"{lines}\n\nOnly `.factory.toml` changes. Delivery reads the default branch, so it applies once "
+                "this merges.")
+        return [CONFIG_NAME], title, body
+    return change
+
+
+def _template(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    if name not in templates.factory_templates():
+        raise KindError(f"no factory template {name!r} (the factory's: {', '.join(sorted(templates.factory_templates()))})")
+    if fields:
+        raise KindError(f"a template override takes no fields (given {', '.join(sorted(fields))})")
+    rel = f"{cfg.sdlc.dir}/templates/{name}.md"
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        target = tree / rel
+        if target.exists():
+            raise KindError(f"nothing to change: {rel} is the project's own already; change it in the repo")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(templates.override_text(name))
+        return [rel], f"sdlc: override the {name} template", (
+            f"A copy of the factory's `{name}` template in `{rel}`, for this project to change. It names the factory "
+            "version it was copied from, so the Desk can say when that one changes.")
+    return change
+
+
+def _ci(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    return ci_control.settings_change(cfg, name, fields)
+
+
+KINDS: dict[str, Kind] = {k.key: k for k in (
+    Kind("tasks", "factory/tasks-settings", _tasks),
+    Kind("ci", "factory/ci-settings", _ci),
+    Kind("deploy-policy", "factory/deploy-policy", _deploy_policy),
+    Kind("template", "factory/template", _template),
+)}
+
+REFUSALS = (KindError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,
+            ci_control.ProviderError)  # what a kind refuses with: publish says each as a KindError
+
+
+def publish(cfg: Config, kind: str, name: str, fields: dict[str, str], key: str, *, gh: str = "gh") -> dict[str, str]:
+    """The kind's change as one PR off the default branch, on `<prefix>[-<name>]-<key>` (the run's id: a retry opens
+    no second PR). {url, branch, title}; KindError with the reason when it can't be made."""
+    found = KINDS.get(kind)
+    if found is None:
+        raise KindError(f"no kind of settings {kind!r} (one of {', '.join(KINDS)})")
+    try:
+        change = found.change(cfg, name, dict(fields))
+        prefix = f"{found.prefix}-{name}" if name else found.prefix
+        return flow_mod.publish_change(cfg, prefix, change, key, gh=gh)
+    except REFUSALS as e:
+        raise KindError(str(e)) from None
