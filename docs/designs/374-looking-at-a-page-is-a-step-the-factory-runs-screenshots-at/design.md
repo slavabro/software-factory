@@ -1171,19 +1171,19 @@ Fixtures: `tests/fixtures/look/session.json` is a list of `{"method", "params", 
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sdlc/blocks/look.toml` exists and `factory sdlc check` accepts the shipped `feature-delivery` flow with a `look` step after `verify` and a `look-again` step after `gate`, each of which `makes` `looks.md`.
-- [ ] `factory look DESIGN` on a design whose `## Looks` block names a page, two widths and two schemes keeps four PNGs under `$FACTORY_OUT/looks/` and a `looks.md` that opens with its verdict and the commit, then one `look:ID` line per image linking to it (tests 9, 15).
-- [ ] A look the browser did not apply the colour scheme to, a page with no response or a 4xx or a missing `wait` selector is a FAILED line and exit 1, never an image (tests 5, 10); a setup failure (no `serve`, no browser, the browser failing) is exit 75 and no `looks.md` (test 10).
-- [ ] Every `Driver` adapter passes one conformance suite, run against `MemoryDriver` always and `ChromeDriver` over recordings (test 5); `run.py` reaches a browser only through `Driver` (test 16).
-- [ ] The step runs in the flow's script step, not in an agent session: `factory:look` is a script block (test 14), and the four skills' new text tells agents to read the looks and never start a browser (read at Complete against Code Examples).
-- [ ] `plugins/factory/sfactory/look/providers/cdp.py` uses the standard library only and the framing tests pass against an in-process server (test 6).
-- [ ] The protocol part runs without a real browser from a recorded exchange, and once with a real browser, whose session is checked against that recording (tests 8, 15); launching the browser and each of its failures is tested without one (test 12).
-- [ ] `hostos.BROWSERS` is the only place a browser path or name appears, besides `[tools.chrome]`'s install commands (test 16); `factory os check` passes.
-- [ ] The width, scheme and settle-time rules are written once, in `look/settings.py`, and both `[look]` and a design's `## Looks` block are checked by them (tests 1, 3).
-- [ ] The `complete` step receives `look`'s `looks.md` as input; the merge report states `look-again`'s verdict and the merge approval shows its `looks.md`; `skills/complete-feature/SKILL.md` says a `look:ID` criterion is met by it; `design-task` and `data-presentation` say how to ask.
-- [ ] A design with no `## Looks` section passes the step with "No looks declared"; an unknown `look:ID` citation, or declared looks with no `[look] serve`, fails `factory look --check` (tests 4, 10).
-- [ ] A machine can install a browser through `factory machine setup` (`[tools.chrome]`, checked by `factory look --browser`).
-- [ ] `factory verify` passes.
+- [x] `plugins/factory/sdlc/blocks/look.toml` exists and `factory sdlc check` accepts the shipped `feature-delivery` flow with a `look` step after `verify` and a `look-again` step after `gate`, each of which `makes` `looks.md`.
+- [x] `factory look DESIGN` on a design whose `## Looks` block names a page, two widths and two schemes keeps four PNGs under `$FACTORY_OUT/looks/` and a `looks.md` that opens with its verdict and the commit, then one `look:ID` line per image linking to it (tests 9, 15).
+- [x] A look the browser did not apply the colour scheme to, a page with no response or a 4xx or a missing `wait` selector is a FAILED line and exit 1, never an image (tests 5, 10); a setup failure (no `serve`, no browser, the browser failing) is exit 75 and no `looks.md` (test 10).
+- [x] Every `Driver` adapter passes one conformance suite, run against `MemoryDriver` always and `ChromeDriver` over recordings (test 5); `run.py` reaches a browser only through `Driver` (test 16).
+- [x] The step runs in the flow's script step, not in an agent session: `factory:look` is a script block (test 14), and the four skills' new text tells agents to read the looks and never start a browser (read at Complete against Code Examples).
+- [x] `plugins/factory/sfactory/look/providers/cdp.py` uses the standard library only and the framing tests pass against an in-process server (test 6).
+- [x] The protocol part runs without a real browser from a recorded exchange, and once with a real browser, whose session is checked against that recording (tests 8, 15); launching the browser and each of its failures is tested without one (test 12).
+- [x] `hostos.BROWSERS` is the only place a browser path or name appears, besides `[tools.chrome]`'s install commands (test 16); `factory os check` passes.
+- [x] The width, scheme and settle-time rules are written once, in `look/settings.py`, and both `[look]` and a design's `## Looks` block are checked by them (tests 1, 3).
+- [x] The `complete` step receives `look`'s `looks.md` as input; the merge report states `look-again`'s verdict and the merge approval shows its `looks.md`; `skills/complete-feature/SKILL.md` says a `look:ID` criterion is met by it; `design-task` and `data-presentation` say how to ask.
+- [x] A design with no `## Looks` section passes the step with "No looks declared"; an unknown `look:ID` citation, or declared looks with no `[look] serve`, fails `factory look --check` (tests 4, 10).
+- [x] A machine can install a browser through `factory machine setup` (`[tools.chrome]`, checked by `factory look --browser`).
+- [x] `factory verify` passes.
 
 ## Open Questions
 
