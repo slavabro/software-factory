@@ -1,0 +1,67 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mockup #367</title><style>
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);--line:hsl(0 0% 56%);--ink:hsl(213 32% 40%);--scrim:rgb(0 0 0 / .28);--shadow:rgb(0 0 0 / .12);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--radius:10px;--radius-s:4px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--line:hsl(0 0% 48%);--ink:hsl(213 34% 70%);--scrim:rgb(0 0 0 / .5);--shadow:rgb(0 0 0 / .4)}}
+body{margin:0;font:15px/1.45 var(--sans);background:var(--bg);color:var(--fg)}
+.banner{background:var(--fg);color:var(--bg);text-align:center;padding:6px;font-size:13px;font-weight:600}
+.frames{display:flex;flex-wrap:wrap;gap:24px;padding:16px;align-items:flex-start}
+.frame{position:relative;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;height:760px;background:var(--bg)}
+.frame.desk{width:980px;max-width:100%}.frame.phone{width:390px}
+.page{padding:16px 20px}h1{font:600 26px var(--serif);margin:6px 0}.crumbs,.note{font-size:13px;color:var(--muted)}
+a{color:var(--ink)}.lede{font:19px var(--serif);margin:6px 0 14px}
+ol.fc{list-style:none;display:flex;flex-wrap:wrap;gap:10px 14px;padding:0;margin:8px 0}
+.fc-stage{flex-basis:100%;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:8px 0 0}
+.fc-node{display:block;border:1.5px solid var(--line);border-radius:var(--radius);padding:8px 12px;min-height:44px;text-decoration:none;color:var(--fg);box-sizing:border-box}
+.fc-node.kind-script{border-radius:var(--radius-s)}.fc-node.kind-human{border-style:dashed}
+.fc-node.on{outline:2px solid var(--ink)}.fc-title{display:block;font-weight:600}.fc-kind{font-size:12px;color:var(--muted)}
+.drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(560px,100%);background:var(--card);box-shadow:-6px 0 18px var(--shadow);overflow:auto;padding:0 18px 18px;box-sizing:border-box}
+.scrim{position:absolute;inset:0;background:var(--scrim)}
+.drawer-head{position:sticky;top:0;background:var(--card);padding:14px 0 8px;border-bottom:1px solid var(--border)}
+.drawer-head h2{font:19px var(--serif);margin:2px 0}.kicker{font-size:13px;color:var(--muted)}
+.close{position:absolute;right:0;top:10px;min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center;font-size:22px;text-decoration:none;color:var(--fg)}
+.sentence{margin:14px 0 6px}details{border-top:1px solid var(--border);padding:6px 0}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:8px}
+summary .fact{margin-left:auto;font-size:13px;color:var(--muted);text-align:right}
+.setting{display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:13px;flex-wrap:wrap}.setting .label{color:var(--muted)}
+.src{margin-left:6px;font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:var(--radius-s);padding:0 6px}
+code{font:12px var(--mono);border:1px solid var(--border);border-radius:var(--radius-s);padding:1px 5px}
+.links a{display:inline-flex;align-items:center;min-height:44px;margin-right:12px}
+.ro{font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:var(--radius-s);padding:1px 6px}
+</style></head><body><div class="banner">MOCKUP: not production code</div><div class="frames">
+
+<div class="frame desk"><div class="page"><p class="crumbs">Flows › Feature delivery</p><h1>Feature delivery</h1>
+<p class="lede">Eight steps from design to a merged pull request; used by 2 of 3 projects.</p>
+<p class="note">Open a step to read what it does. Changing a step is done in a project’s flow.</p>
+<ol class="fc"><li class="fc-stage">Design</li>
+<li><a class="fc-node" href="#"><span class="fc-title">1 Design task</span><span class="fc-kind">Agent · Opus 5.5</span></a></li>
+<li><a class="fc-node on" href="#"><span class="fc-title">2 Review design</span><span class="fc-kind">Agent · Opus 5.5</span></a></li>
+<li><a class="fc-node kind-human" href="#"><span class="fc-title">3 Approve</span><span class="fc-kind">Decision</span></a></li>
+<li class="fc-stage">Build</li>
+<li><a class="fc-node" href="#"><span class="fc-title">4 Implement feature</span><span class="fc-kind">Agent · Opus 5.5</span></a></li>
+<li><a class="fc-node kind-script" href="#"><span class="fc-title">5 Verify</span><span class="fc-kind">Check</span></a></li></ol></div>
+<div class="scrim"></div>
+<div class="drawer-panel" role="dialog" aria-label="Review design"><header class="drawer-head"><span class="kicker">2 · Agent</span><a class="close" href="#" aria-label="Close">×</a><h2>Review design</h2></header>
+<p class="sentence">Runs <code>/factory:review-design</code> on Opus 5.5 in its own context, up to 45 min.</p>
+<details open><summary>Settings <span class="fact">Opus 5.5 · 45 min</span></summary>
+<div class="setting"><span class="label">Runs on<span class="src">set in this flow</span></span><span>Opus 5.5</span></div>
+<div class="setting"><span class="label">Time budget<span class="src">the catalog’s default; a project may set its own</span></span><span>45 min</span></div>
+<div class="setting"><span class="label">Extra instructions</span><span>—</span></div>
+<div class="setting"><span class="label">Must make<span class="src">the block’s default</span></span><span>—</span></div></details>
+<details><summary>The skill <span class="fact"><code>/factory:review-design</code></span></summary><p>Reviews a design through every lens that applies.</p></details>
+<details><summary>What it’s asked <span class="fact"></span></summary></details>
+<details><summary>Checks around it <span class="fact">none</span></summary></details>
+<details><summary>Inputs <span class="fact">none</span></summary></details>
+<details open><summary>Depends on the project <span class="fact">spend, runs, access, last output</span></summary>
+<p>Cost and tokens, recent runs, what an agent step can reach and what its last run left belong to a project: they are on the project’s flow page.</p>
+<p class="links">Open this step in: <a href="#">software-factory</a> <a href="#">web-app</a></p></details>
+<p class="note">Read from software-factory’s library copy. A project that changed a step shows its own version on its flow page.</p></div></div>
+
+<div class="frame phone"><div class="page"><p class="crumbs">Flows › Feature delivery</p><h1>Feature delivery</h1>
+<ol class="fc"><li class="fc-stage">Design</li><li><a class="fc-node" href="#"><span class="fc-title">1 Design task</span></a></li><li><a class="fc-node on" href="#"><span class="fc-title">2 Review design</span></a></li></ol></div>
+<div class="drawer-panel" style="width:100%" role="dialog" aria-label="Review design"><header class="drawer-head"><span class="kicker">2 · Agent</span><a class="close" href="#" aria-label="Close">×</a><h2>Review design</h2></header>
+<p class="sentence">Runs <code>/factory:review-design</code> on Opus 5.5 in its own context.</p>
+<details open><summary>Settings <span class="fact">Opus 5.5 · 45 min</span></summary>
+<div class="setting"><span class="label">Runs on<span class="src">set in this flow</span></span><span>Opus 5.5</span></div>
+<div class="setting"><span class="label">Time budget<span class="src">catalog default; a project may set its own</span></span><span>45 min</span></div></details>
+<details open><summary>Depends on the project</summary><p>Spend, runs, access and the last output are each project’s.</p><p class="links"><a href="#">software-factory</a><a href="#">web-app</a></p></details></div></div>
+</div></body></html>
