@@ -1,13 +1,11 @@
 {
- "schema": 1,
+ "schema": 2,
  "updated": "2026-12-16T13:00:00Z",
  "subject": {
   "kind": "task",
   "key": "306",
   "title": "The agent sandbox fix"
  },
- "finding": "The agent sandbox fix is live. One task waits for your restart.",
- "words": "The fix is in and running. Agents can now run the project’s tests inside their sandbox, and when the sandbox blocks something they say so once, with the fix. The earlier run of “Backlog page alignment” failed before these fixes, so it needs a restart.",
  "states": [
   {
    "word": "done",
@@ -30,74 +28,6 @@
   "at": 5,
   "failed": false,
   "note": ""
- },
- "parts": {
-  "claim": "Two changes let the gate’s tests run inside the sandbox; the other two report what happens when they do.",
-  "nodes": [
-   {
-    "id": "a",
-    "name": "Process info",
-    "note": "read through the OS",
-    "state": "done",
-    "col": 0,
-    "row": 0
-   },
-   {
-    "id": "d",
-    "name": "Test servers",
-    "note": "fetched once",
-    "state": "done",
-    "col": 0,
-    "row": 1
-   },
-   {
-    "id": "t",
-    "name": "Tests in the sandbox",
-    "note": "439 of 439 pass",
-    "state": "done",
-    "role": "outcome",
-    "col": 1,
-    "row": 0.5
-   },
-   {
-    "id": "b",
-    "name": "Clear signal",
-    "note": "names what is blocked",
-    "state": "done",
-    "col": 2,
-    "row": 0
-   },
-   {
-    "id": "c",
-    "name": "Kept output",
-    "note": "survives a stop",
-    "state": "done",
-    "col": 2,
-    "row": 1
-   }
-  ],
-  "edges": [
-   {
-    "from": "a",
-    "to": "t",
-    "label": "lets processes run"
-   },
-   {
-    "from": "d",
-    "to": "t",
-    "label": "supplies its servers"
-   },
-   {
-    "from": "t",
-    "to": "b",
-    "label": "says what is blocked"
-   },
-   {
-    "from": "t",
-    "to": "c",
-    "label": "saves what it did"
-   }
-  ]
  },
  "proof": {
   "bars": [
@@ -122,43 +52,8 @@
     "total": 346,
     "note": "5 fail (test hygiene, filed)"
    }
-  ],
-  "facts": []
+  ]
  },
- "unknown": [
-  "A real Quality fix run with these fixes",
-  "A replay test of the workflow change"
- ],
- "decisions": [
-  {
-   "id": "restart",
-   "question": "Restart “Backlog page alignment”?",
-   "status": "open",
-   "options": [
-    {
-     "key": "A",
-     "label": "Start it now",
-     "recommended": true,
-     "time": "about 1 hour",
-     "reversible": "stoppable",
-     "effect": "changes nothing else",
-     "confirm": "Start “Backlog page alignment” now? About an hour; the same flow, with the fixes.",
-     "undo": true
-    },
-    {
-     "key": "B",
-     "label": "Not now",
-     "later": true,
-     "time": "no time",
-     "reversible": "decide later",
-     "effect": "changes nothing",
-     "confirm": "Leave it open for now?",
-     "undo": true
-    }
-   ],
-   "why": "The first run of Backlog page alignment failed before these fixes. Starting it again runs the same flow with the fixes in place."
-  }
- ],
  "details": [
   {
    "k": "Engine build",
@@ -168,33 +63,5 @@
    "k": "Pull request",
    "v": "Agent steps: the box runs the gate’s tests (#310)"
   }
- ],
- "context": {
-  "about": "Agents used to fail because their sandbox could not run the project's tests. This work lets them run, says clearly when the sandbox blocks something, and keeps what a stopped step did.",
-  "terms": [
-   {
-    "term": "Sandbox",
-    "meaning": "The locked box an agent works in: it can write only in its own folder and reach only a few websites."
-   },
-   {
-    "term": "Agent",
-    "meaning": "A model session the factory runs to do one step of the work, such as planning or building."
-   }
-  ],
-  "built": {
-   "summary": "Our own code now reads the process list through the operating system, and the Temporal test servers are fetched once.",
-   "pieces": [
-    {
-     "name": "Process reader",
-     "what": "Lists running processes without running ps",
-     "where": "runtime/factory_runtime/host.py"
-    },
-    {
-     "name": "Stream reader",
-     "what": "Reads an agent's output as it happens and spots refused commands",
-     "where": "plugins/factory/sfactory/agentresult.py"
-    }
-   ]
-  }
- }
+ ]
 }

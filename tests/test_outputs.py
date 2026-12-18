@@ -124,6 +124,15 @@ class StepsLeave(unittest.TestCase):
         self.assertIn("did not make notes.md", ended["outputs"]["note"])
         self.assertEqual(runlog.get(run.id).steps[0].result, "failed")
 
+    def test_a_step_that_makes_its_file_empty_has_not_made_it(self):
+        run = runlog.start("shop", str(self.repo), "notes")
+        with self.merged() as p:
+            began = flow.begin(p, run.id, "write")
+            (Path(began["out"]) / "notes.md").write_text("")
+            ended = flow.end(p, run.id, "write", "ok")
+        self.assertFalse(ended["ok"])
+        self.assertIn("did not make notes.md", ended["outputs"]["note"])
+
     def test_a_step_that_changes_nothing_leaves_no_commit_and_makes_is_validated(self):
         run = runlog.start("shop", str(self.repo), "notes")
         with self.merged() as p:

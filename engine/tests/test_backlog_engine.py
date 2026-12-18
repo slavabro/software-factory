@@ -28,6 +28,8 @@ from temporalio.client import Client
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import feeds, actions, api, backlog, ops
+from engine import reports as engine_reports
+from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser
 from engine.factory import report_model, report_page, runlog
 from engine.factory import board as factory_board
@@ -290,10 +292,11 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn('sandbox="allow-scripts"', page)
             self.assertIn("Feeds push and pull", page)
             self.assertEqual(headers.get("content-security-policy"), report_page.HOST_CSP)  # the page sets its own policy
-            self.assertIn("1 decision waits for you" if stored.get("decisions") else "Reports", page)
+            self.assertNotIn("waits for you", page)  # nothing on this page asks or answers: it states facts
+            self.assertEqual(set(stored) - {"schema", "subject", "updated"}, {"states", "stages", "timeline", "proof", "details", "runs"})  # the engine's blocks, no one's words
             status, _, page = self.get(f"/report?project={PROJECT}&subject=task-999")  # no run, no report: said, never worked out
             self.assertEqual(status, 404, page)
-            self.assertIn("No report for task-999 yet", page)
+            self.assertIn("There is no current report for task-999 yet", page)
             [waits] = ops.inbox(self.settings)
             status, _, page = self.get(f"/inbox?open={waits['run']}.{waits['step']}")
             self.assertIn("The full report", page)
@@ -313,6 +316,15 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(after["states"][0]["word"], "done")  # the run's: it finished
             self.assertNotIn("The task is done", [x["text"] for x in after["states"]])  # the task's: still open
             self.assertEqual(after["runs"], stored["runs"])  # the same runs: refreshing again never adds one
+            # a report file of the old schema is not shown, and the next refresh replaces it (the newest run starts the list again)
+            path = report_model.path_of(PROJECT, "task", task.key)
+            path.write_text(json.dumps({"schema": 1, "subject": after["subject"], "finding": "old words", "runs": ["older", "oldest"]}))
+            self.assertIsNone(report_model.read(path))
+            status, _, page = self.get(f"/report?project={PROJECT}&subject=task-{task.key}")
+            self.assertEqual(status, 404, page)
+            await asyncio.to_thread(flow_acts.report_current, engine_reports._ref(self.settings, PROJECT), waiting["run_id"])
+            replaced = report_model.read(path)
+            self.assertEqual((replaced["schema"], "finding" in replaced, replaced["runs"]), (report_model.SCHEMA, False, [waiting["run_id"]]))
 
     async def test_the_desk_creates_a_task_on_one_submit_and_opens_its_card(self):
         async with self.worker:

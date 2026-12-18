@@ -208,6 +208,13 @@ class Brief(unittest.TestCase):
             facts = brief.build(p, run, "approve", write=False, records=None)
             self.assertIn("written when the brief is built", {v["id"]: v for v in facts["views"]}["summary"]["pending"])
 
+    def test_a_file_the_decision_lists_but_the_run_did_not_keep_is_said_missing_not_blank(self):
+        run = self.waiting_run()
+        with flow.at_ref(self.repo, "origin/main") as p, mock.patch.object(brief, "_kept", return_value=[]):
+            made = brief.build(p, run, "approve", write=False, records=None)
+        self.assertTrue(made["files"][0]["missing"])
+        self.assertIn("== notes.md from build: not kept in this run ==", brief.text(made))
+
     def test_with_the_spend_switch_off_the_brief_is_built_without_its_agent_pass_and_says_so(self):
         run = self.waiting_run()
         with flow.at_ref(self.repo, "origin/main") as p:
