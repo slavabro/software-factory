@@ -79,6 +79,46 @@ class NodesTests(unittest.TestCase):
         self.assertEqual([(n.id, n.kind) for n in top], [("a", "script"), ("b", "script")])
 
 
+# A normal pass with a side path off it: `gate` routes a conflict to `sync`, which passes on to `recheck`, which goes
+# back to `push`. The side steps are off the line and unnumbered.
+SIDE = [
+    entry("build", "agent", face="agent"),
+    entry("push"),
+    entry("sync", "agent", face="agent", side=True),
+    entry("recheck", side=True, exits={"ok": "push"}, on_fail={"back_to": "sync"}),
+    entry("brief", "agent", face="agent"),
+    entry("gate", exits={"conflict": "sync"}, on_fail={"back_to": "build"}),
+    entry("land"),
+]
+
+
+class SidePathTests(unittest.TestCase):
+    def setUp(self):
+        self.top = flowgraph.nodes(SIDE, [("Build", ["build", "push", "sync", "recheck"]), ("Land", ["brief", "gate", "land"])],
+                                   str)
+
+    def test_side_steps_are_off_the_line_and_unnumbered(self):
+        build, land = self.top
+        self.assertEqual([(n.id, n.number) for n in build.inside], [("build", 1), ("push", 2)])
+        self.assertEqual([(n.id, n.number) for n in land.inside], [("brief", 3), ("gate", 4), ("land", 5)])
+        known = flowgraph.numbers(self.top)
+        self.assertNotIn("sync", known)
+        self.assertEqual(known["land"], (5, "Land"))
+
+    def test_a_side_path_is_a_branch_of_the_step_that_routes_to_it(self):
+        gate = self.top[1].inside[1]
+        self.assertEqual([(n.id, n.side, n.number) for n in gate.branch], [("sync", True, 0), ("recheck", True, 0)])
+        self.assertEqual(gate.branch[1].exits, (("ok", "push"), ("failure", "sync")))
+        self.assertEqual([n.branch for n in self.top[0].inside], [(), ()])
+
+    def test_a_stage_that_opens_with_a_side_step_opens_at_its_first_normal_step(self):
+        top = flowgraph.nodes(SIDE, [("Build", ["build", "push"]), ("Fix", ["sync", "recheck", "brief"]),
+                                     ("Land", ["gate", "land"])], str)
+        self.assertEqual([(n.title, [i.id for i in n.inside]) for n in top],
+                         [("Build", ["build", "push"]), ("Fix", ["brief"]), ("Land", ["gate", "land"])])
+        self.assertEqual(top[1].id, "stage-sync")  # the stage keeps its own first step's id (the editor's anchor)
+
+
 class CallStateTests(unittest.TestCase):
     def test_a_calls_state_from_its_steps(self):
         self.assertEqual(flowgraph.call_state(["done", "failed"]), "failed")

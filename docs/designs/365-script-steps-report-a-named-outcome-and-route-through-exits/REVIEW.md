@@ -30,7 +30,7 @@ A merge conflict at the end of a delivery run no longer sends the work back to B
 - `plugins/factory/sdlc/blocks/merge-gate.toml`
   Declares `conflict`.
 - `plugins/factory/sdlc/flows/feature-delivery.json`
-  Two new steps (`sync`, `recheck`) and three routes; the normal pass jumps over them.
+  Two new side steps (`sync`, `recheck`), entered only by the conflict route; the normal pass goes on past them.
 - `plugins/factory/sdlc/flows/design-to-main.json`
   Leaves the new path out, so that flow behaves as today.
 - `docs/factory-sdlc.md`, `tests/test_sdlc.py`, `tests/test_merge.py`

@@ -14,7 +14,7 @@ from . import targets
 KIND = "flow"
 BLOCK = "factory:flow"  # the one block of kind `flow` (sdlc.load_block refuses the kind on any other)
 SEP = "."  # between a call step's id and a called step's: an authored id cannot hold one
-CALL_KEYS = frozenset({"id", "block", "flow", "stage", "description", "when", "requires"})
+CALL_KEYS = frozenset({"id", "block", "flow", "stage", "description", "when", "requires", "side"})
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,8 @@ class Expanded:
     steps: list[dict[str, Any]] = field(default_factory=list)
     origins: dict[str, Origin] = field(default_factory=dict)  # expanded step id -> where it comes from
     problems: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # routes to side steps left out, and why (sdlc.side_pruned)
+    left_out: list[dict[str, Any]] = field(default_factory=list)  # the side steps left out, for `check` to read
 
 
 def is_call(step: Any) -> bool:
@@ -105,10 +107,13 @@ def _rewrite(step: dict[str, Any], rename: Mapping[str, str]) -> None:
 
 def expand(project: Any, pid: str, process: Mapping[str, Any] | None = None) -> Expanded:
     """The flow `pid` (or the definition given for it, a draft's) with every call replaced by the called flow's
-    steps. A call that breaks a rule adds its problem and contributes no steps."""
+    steps, and the side steps that cannot run here left out (sdlc.side_pruned). A call that breaks a rule adds its
+    problem and contributes no steps."""
+    from . import sdlc
+
     process = process if process is not None else project.processes[pid]
     out = Expanded()
-    out.steps = _expand(project, pid, process, (pid,), (), "", out)
+    out.steps, out.notes, out.left_out = sdlc.side_pruned(project, _expand(project, pid, process, (pid,), (), "", out))
     return out
 
 
@@ -169,6 +174,13 @@ def _call(project: Any, step: dict[str, Any], caller: Mapping[str, Any], stack: 
     if not inner:
         return refuse(f"`{target}` has no steps")
     every = [s for top in inner for s in (top, *top.get("steps", [])) if "steps" not in s]
+    if "side" in step and not isinstance(step["side"], bool):
+        return refuse(sdlc.SIDE_SHAPE)
+    if step.get("side"):  # a side call: its steps are one side path, entered by the route to the call
+        if group := next((s for s in inner if "steps" in s), None):
+            return refuse(f"a side call runs single steps: `{target}` has the parallel group `{group['id']}`")
+        for s in inner:
+            s["side"] = True
     if step.get("when"):
         if any(s.get("when") for s in every):
             return refuse(f"`when` on the call and on a step of `{target}`: keep one")
