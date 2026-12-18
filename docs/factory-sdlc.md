@@ -524,7 +524,8 @@ answered, no browser, the browser failed), the catalog's transient code, with no
 console errors are facts shown, not failures; a scheme line proves the setting took, not that the page reads in it,
 which is judged from the image. Feature delivery runs it as `look` after `verify` (Complete reads its `looks.md`) and
 as `look-again` after the review gate, whose `looks.md` the merge report states and the merge approval shows, taken at
-the head the approval binds. The design step's `after` runs `factory look --check`: the block, its citations, and a
+the head the approval binds (except after a merge-gate conflict: the sync path does not look again, so that approval
+shows the looks from before the merge, at the commit `looks.md` names). The design step's `after` runs `factory look --check`: the block, its citations, and a
 `serve` and a browser on this machine when looks are declared. `factory machine setup` installs a browser (the
 `chrome` tool; `factory look --browser` prints the one this machine drives).
 
@@ -680,7 +681,7 @@ then changes like any flow of its own:
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `feature-delivery` (start → design →
 design review → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
-held → name the task → **you approve the merge** → release → merge gate → merge → watch; a conflict at the merge gate takes sync → recheck → the PR pushed and named again → **you approve the merge again**, and Build and what follows it do not run again; its stage skills, reviewers and
+held → name the task → **you approve the merge** → release → merge gate → merge → watch; a conflict at the merge gate takes sync → recheck → the PR pushed and named again → **you approve the merge again**, and Build and what follows it, the looks included, do not run again; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`, `settings-change`.
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
