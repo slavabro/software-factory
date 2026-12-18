@@ -544,15 +544,15 @@ def decide_url(run_id: str, step: str) -> str:
 
 
 def report_url(project_id: str, kind: str, key: str) -> str:
-    """The page of a piece of work's report (engine/reports.py): where it stands, what is proven, what waits for you."""
+    """The page of a piece of work's report (engine/reports.py): the engine's facts about it."""
     return "/report?" + urlencode({"project": project_id, "subject": f"{kind}-{key}"})
 
 
 def has_report(project_id: str, kind: str, key: str) -> bool:
     """Whether the engine has written that report: a link is shown only where there is a page behind it (a run in a developer's
-    own session never passes through the engine, so it has none)."""
+    own session never passes through the engine, so it has none; a file of an older schema is not shown)."""
     try:
-        return bool(report_model.path_of(project_id, kind, key).is_file())
+        return report_model.read(report_model.path_of(project_id, kind, key)) is not None
     except report_model.ReportError:
         return False
 

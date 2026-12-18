@@ -494,8 +494,8 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
                     f'{e(c.run.flow_name)} is at <strong>{e(c.run.step)}</strong>. '
                     + (link("/inbox", "Answer it in the inbox") if c.waits else link(
                         run_url(project_id, c.run.flow, c.run.run), "Follow the run")) + "</p>")
-    report_note = (f'<p class="note">{link(report_url(project_id, "task", t.key), "Open its report")}: where it stands, what is proven, '
-                   f'what waits for you.</p>' if has_report(project_id, "task", t.key)
+    report_note = (f'<p class="note">{link(report_url(project_id, "task", t.key), "Open its report")}: the stage, the step times against their usual '
+                   f'and the proof counts.</p>' if has_report(project_id, "task", t.key)
                    else '<p class="note">Its report starts with the first run the engine makes on it.</p>')
     head = (f'<p class="where">On the board: <strong>{e(where)}</strong></p>{run_note}{report_note}'
             f'{actions(start, others, *quiet)}')

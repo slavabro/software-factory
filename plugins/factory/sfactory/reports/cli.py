@@ -1,13 +1,12 @@
-"""`factory report ...`: look at a report, draw it as a page, write a block, check a template, handle template files.
+"""`factory report ...`: look at the engine's report of a piece of work, draw it as a page, check a template, handle template files.
 
     factory report show SUBJECT [--json]                  the report as text (or its JSON)
     factory report render SUBJECT [--template NAME] [-o FILE]   the page: the template, locked in its frame, as one file
     factory report check [SUBJECT]                        every template (lint, names), or one report's data
-    factory report write SUBJECT BLOCK --file F [--create "title"]    an assistant's block, from a file ("-": stdin)
     factory report template list | show NAME | add FILE [--name N] | override NAME
 
 `template add` and `override` are local file helpers: they put a checked file in the project's reports folder for you to
-commit. Changing a template for the project, as a reviewed pull request, is the Desk's, the API's and the flows'.
+commit. The report is written by the engine only; what the principal reads before a decision is `brief.md` (skill `report`).
 """
 
 from __future__ import annotations
@@ -47,12 +46,6 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("-o", "--output", default="")
     c = sub.add_parser("check")
     c.add_argument("subject", nargs="?", default="")
-    c.add_argument("--written", action="store_true", help="also fail unless an assistant has written the finding (a step that was to write it)")
-    w = sub.add_parser("write")
-    w.add_argument("subject")
-    w.add_argument("block")
-    w.add_argument("--file", required=True)
-    w.add_argument("--create", default="", help="make the report with this title when there is none")
     t = sub.add_parser("template").add_subparsers(dest="action", required=True)
     t.add_parser("list")
     t.add_parser("show").add_argument("name")
@@ -101,8 +94,6 @@ def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
         if args.subject:
             _, report = _load(cfg, args.subject)
             problems = model.check(report)
-            if args.written and not report.get("finding"):
-                problems.append("no assistant has written the finding: the report holds only the engine's facts")
             names = [n for n in layout.names_for(report)]
             used, skipped = layout.usable(project, report)
             print(f"{args.subject}: " + ("fine" if not problems else "; ".join(problems)))
@@ -117,17 +108,6 @@ def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
             bad += 1
             print(line)
         return 1 if bad else 0
-    if args.cmd == "write":
-        kind, key = model.parse_subject(args.subject)
-        raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text()
-        try:
-            value = json.loads(raw)
-        except ValueError:
-            value = raw.strip()  # plain words
-        create = (kind, key, args.create) if args.create else None
-        model.set_block(model.path_of(cfg.project, kind, key), "assistant", args.block, value, create=create)
-        print(f"{args.subject}: wrote {args.block}")
-        return 0
     return _template(args, project)
 
 

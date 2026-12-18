@@ -1,6 +1,6 @@
 kind = "agent"
 name = "Write the report"
-does = "Writes what the principal reads about the work: the finding, a few plain words, how it works, what is not known and the decision this step's next question asks, into the work's report page (the Desk's Report page). The engine fills the facts itself."
+does = "Writes brief.md, the one document the principal reads on the decision page before they approve: where the work stands, what is proven and what is not, the words explained, how it is built, and the decision with its options. The decision step lists it in its review files. The engine's own facts (stages, times, proof) are on the Desk's Report page."
 skill = "report"
 runs_in = ["engine", "session"]
 [defaults]

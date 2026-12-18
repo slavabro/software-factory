@@ -1,14 +1,11 @@
 {
- "schema": 1,
+ "schema": 2,
  "updated": "2026-12-16T13:00:00Z",
  "subject": {
   "kind": "task",
   "key": "300",
   "title": "Backlog page alignment"
  },
- "stale": "Not refreshed for 41 minutes: showing the last state",
- "finding": "The fix was built and checked. The last step ran out of time.",
- "words": "The fix itself passed the project’s full checks. The last step, which saves the result, ran for 40 minutes instead of about 6 and was stopped, so nothing was pushed.",
  "states": [
   {
    "word": "failed",
@@ -97,62 +94,8 @@
     "total": 7,
     "note": "6 of 7; Complete failed"
    }
-  ],
-  "facts": [
-   "The project’s full gate passed at step Verify"
   ]
  },
- "unknown": [
-  "What the agent did for the 40 minutes (inferred, not recorded)"
- ],
- "decisions": [
-  {
-   "id": "next",
-   "question": "What now?",
-   "status": "open",
-   "options": [
-    {
-     "key": "A",
-     "label": "Start it again",
-     "recommended": true,
-     "time": "about 1 hour",
-     "reversible": "stoppable",
-     "effect": "causes are fixed",
-     "confirm": "Start “Backlog page alignment” again? The causes are fixed and deployed.",
-     "undo": true
-    },
-    {
-     "key": "B",
-     "label": "Push the kept work",
-     "careful": "skips a review",
-     "time": "minutes",
-     "reversible": "revert later",
-     "effect": "skips the review step",
-     "confirm": "Push the kept work as it is? It skips the review step that did not run.",
-     "undo": false
-    },
-    {
-     "key": "C",
-     "label": "Drop the task",
-     "time": "no time",
-     "reversible": "reopen later",
-     "effect": "page stays unfixed",
-     "confirm": "Drop the task?",
-     "undo": false
-    },
-    {
-     "key": "D",
-     "label": "Not now",
-     "later": true,
-     "time": "no time",
-     "reversible": "decide later",
-     "effect": "changes nothing",
-     "confirm": "Leave it open for now?",
-     "undo": true
-    }
-   ]
-  }
- ],
  "details": [
   {
    "k": "Run",

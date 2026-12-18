@@ -75,7 +75,7 @@ class Blocks(unittest.TestCase):
         self.assertEqual((by["You decide"]["flag"], by["You decide"]["usual"]), ("you", None))
         self.assertEqual((by["Plan the fix"]["flag"], by["Plan the fix"]["usual"]), ("", 1.2))
         self.assertEqual(t["claim"], "Build took 40 minutes against a usual 6 minutes")
-        self.assertEqual(model.check({"schema": 1, "subject": {"kind": "task", "key": "300", "title": "x"}, "timeline": t}), [])
+        self.assertEqual(model.check({"schema": model.SCHEMA, "subject": {"kind": "task", "key": "300", "title": "x"}, "timeline": t}), [])
         none = blocks(run([step(1, "plan", 0, 5, "ok")], ended=5, result="ok"))["timeline"]
         self.assertIsNone(none["rows"][0]["usual"])
         self.assertEqual(none["claim"], "1 step in 5 minutes")
@@ -97,6 +97,7 @@ class Blocks(unittest.TestCase):
         proof = blocks(r, hooks=[{"code": 0}, {"code": 1}, {"code": 0}])["proof"]
         self.assertEqual([(b["label"], b["ok"], b["bad"], b["total"]) for b in proof["bars"]],
                          [("Steps that passed", 2, 1, 3), ("Checks of the steps", 2, 1, 3)])
+        self.assertEqual(list(proof), ["bars"])  # the engine states counts only; no sentence of anyone's
 
     def test_a_run_with_nothing_to_show_has_no_empty_blocks(self):
         b = blocks(run([]))
@@ -110,7 +111,7 @@ class Blocks(unittest.TestCase):
 
     def test_every_block_it_makes_holds_the_contract(self):
         r = run([step(1, "start", 0, 1, "ok"), step(2, "approve", 1, person=True)])
-        report = {"schema": 1, "subject": {"kind": "task", "key": "300", "title": "x"}, **{k: v for k, v in blocks(r).items() if v is not None}}
+        report = {"schema": model.SCHEMA, "subject": {"kind": "task", "key": "300", "title": "x"}, **{k: v for k, v in blocks(r).items() if v is not None}}
         self.assertEqual(model.check(report), [])
 
 
