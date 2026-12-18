@@ -34,7 +34,8 @@ REFUSED = [
     (re.compile(r"\bimport\s*\("), "a dynamic import"),
     (re.compile(r"\beval\s*\(|\bnew\s+Function\s*\(|\bFunction\s*\(\s*[\"'`]"), "eval or Function: code built from text"),
     (re.compile(r"\bdocument\s*\.\s*cookie\b|\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b"), "browser storage: the page keeps nothing"),
-    (re.compile(r"\b(?:window\.)?(?:top|parent)\.(?!postMessage\b)[A-Za-z_$]|\b(?:top|parent)\s*\[|\bwindow\s*\.\s*open\b|\blocation\s*(?:\.\s*(?:href|assign|replace)\s*=|=[^=])"), "a way out of the box"),
+    (re.compile(r"\breportHost\b|\bpostMessage\b"), "a way to talk to the page around it (the frame sends its height and nothing else)"),
+    (re.compile(r"\b(?:window\.)?(?:top|parent)\.[A-Za-z_$]|\b(?:top|parent)\s*\[|\bwindow\s*\.\s*open\b|\blocation\s*(?:\.\s*(?:href|assign|replace)\s*=|=[^=])"), "a way out of the box"),
 ]
 
 

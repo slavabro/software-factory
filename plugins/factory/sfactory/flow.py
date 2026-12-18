@@ -699,7 +699,8 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     summary, links, problem = outputs.read_result(out)
     if problem:
         notes.append(problem)
-    missing = [m for m in entry.get("makes", []) if m not in {k["name"] for k in kept}]
+    made_files = {k["name"] for k in kept if k["bytes"] > 0}  # an empty file is not made: a decision must not show a blank
+    missing = [m for m in entry.get("makes", []) if m not in made_files]
     if ok and missing:
         ok = False
         notes.append("did not make " + ", ".join(missing))

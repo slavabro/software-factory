@@ -26,7 +26,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
-from engine.factory import agentresult, config, outputs, report_model, rulesguard, runner
+from engine.factory import agentresult, config, outputs, rulesguard, runner
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
@@ -81,8 +81,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         cfg = main
         result: tuple[list[str], dict[str, str]] | None = runner.agent_invocation(
             wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name), inp.model,
-            dirs=(str(outputs.root() / Path(inp.paths.log).stem),  # where the step is told to save its files
-                  str(report_model.reports_dir(cfg.project))),  # and where the reports of this project's work are kept (skill: report)
+            dirs=(str(outputs.root() / Path(inp.paths.log).stem),),  # where the step is told to save its files (the report's brief is one)
             edits_rules=inp.edits_rules,  # the project's rules are not writable; a block that keeps skills true may write those
         )
         return result

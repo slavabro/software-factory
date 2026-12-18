@@ -148,7 +148,7 @@ def engine_blocks(run: Any, usual_of: Callable[[str], float | None], info: Any |
     if hooks:
         passed = sum(1 for h in hooks if h.get("code") == 0)
         bars.append({"label": "Checks of the steps", "ok": passed, "bad": len(hooks) - passed, "total": len(hooks), "note": f"{passed} of {len(hooks)} passed"})
-    blocks["proof"] = {"bars": bars, "facts": []} if bars else None
+    blocks["proof"] = {"bars": bars} if bars else None
     blocks["details"] = [{"k": "Flow", "v": info.name if info else run.process}, {"k": "Run", "v": run.id},
                          {"k": "Started", "v": (run.started or "")[:16].replace("T", " ")}, {"k": "Started by", "v": run.who or run.trigger or "the factory"}]
     return blocks
@@ -175,5 +175,5 @@ def refresh(project: Any, run: Any) -> Path | None:
     blocks = engine_blocks(run, lambda step: usual.usual(run.process, step), flows.get(run.process), names, runlog.hooks(run.id), task,
                            dt.datetime.now(dt.timezone.utc))
     blocks["runs"] = [run.id] + [r for r in before.get("runs", []) if r != run.id]  # the order the events came in, newest first
-    model.set_blocks(path, "engine", blocks, create=(kind, key, task.title if task is not None else f"{kind.capitalize()} {key}"))
+    model.set_blocks(path, blocks, create=(kind, key, task.title if task is not None else f"{kind.capitalize()} {key}"))
     return path

@@ -766,7 +766,7 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
     Read("flows", "/flows", "every flow, by department, with the projects that have it",
          lambda ctx, p: ops.flows_view(ctx.settings)),
-    Read("report", "/projects/{project}/reports/{subject}", "one piece of work's report: where it stands, what is proven, what waits",
+    Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",
          lambda ctx, p: _work_report(ctx, p)),
     Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs", _flow),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",

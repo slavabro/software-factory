@@ -340,7 +340,7 @@ leaves its decision.
 - **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`
   (`<state>/outputs/<run>/<step>-<attempt>/`, beside the run log, never in the repo). An agent is told the folder
   in its prompt; `begin` prints it as `context`. A step's `makes` names files it must keep, and ending ok without
-  one fails it.
+  one fails it; a file with no bytes is not made.
 
 Scripts and actions see `$FACTORY_OUT` and `$FACTORY_RESULT` besides `$FACTORY_RUN`, `$FACTORY_STEP` and the rest.
 `factory sdlc run outputs RUN` prints it all. The Desk shows it on the run page, in a block's Output part, and as
@@ -420,27 +420,38 @@ by how it exits (`exit 75`), in any language; the factory reads no output for it
 **Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
 
-**Report templates** draw the page the principal reads about one piece of work (design: `docs/designs/308-reporting-to-the-principal`).
-A report is a JSON file per subject (`task-300`) that the factory fills (`sfactory/reports/model.py`: the contract, who may write
-which block, the principal's answers); a template is **one self-contained HTML file** that draws itself from `window.REPORT` with its
-own style and script. Which file draws a report is its **name**: the report's most urgent state (`failed`), then its stage (`design`),
-then `default`; a project's file of the same name wins, and a file that fails the lint is never used (the starter draws the page and
-says which file it skipped). The template runs in a locked frame (`sfactory/reports/page.py`): no network, no storage, no forms, no
-way to reach the page around it, and one door out, `window.reportHost`, whose messages the host page reads, confirms and acts on
-itself; the host draws the decision line, the stale notice and the confirm outside the frame, so no template can hide a decision or
-answer for the principal. `factory report show|render|check|write|template ...`: a report is a *kept output* like the brief (`write` is
-an assistant writing its own output, not a change to the project), and `template add|override` put a checked file in the project's
-reports folder for you to commit; changing a template for the project as a reviewed pull request, and answering a decision, are the
-Desk's and the API's flows, with the engine (the rules of an answer are in `reports/model.py`, called only by those flows).
+**Report templates** draw the page of the engine's facts about one piece of work (design: `docs/designs/308-reporting-to-the-principal`,
+amended by `docs/designs/368-…`). A report is a JSON file per subject (`task-300`) that **only the engine writes**
+(`sfactory/reports/model.py`: the contract and its one writer): the state, the stage, each step against what it usually takes, the
+proof counts, the technical details and the runs on the subject. A template is **one self-contained HTML file** that draws itself
+from `window.REPORT` with its own style and script. Which file draws a report is its **name**: the report's most urgent state
+(`failed`), then its stage (`design`), then `default`; a project's file of the same name wins, and a file that fails the lint is
+never used (the starter draws the page and says which file it skipped). The template runs in a locked frame
+(`sfactory/reports/page.py`): no network, no storage, no forms, no way to reach the page around it, and the only thing it sends
+the page is its height; nothing on the page acts. A template that reads `reportHost` (the door the first version had for answers)
+or calls `postMessage` fails the lint and is skipped with a notice, so a project's copy of the old starter is replaced by the new
+one until it is updated. `factory report show|render|check|template ...` look at a report and handle template files;
+`template add|override` put a checked file in the project's reports folder for you to commit. There is no command that writes a
+report: `factory report write` and `check --written` are gone.
 
 **The engine keeps the report current, and the Desk only reads it.** After every change to a run (`activities/flows.py` `report_current`),
 the engine writes the facts of that run into its subject's report (`reports/fill.py`): the state, the stage, the steps against their
 usual (recorded as steps finish, per step: the median of the last twelve once there are three), the proof counts. There is one report
-per subject *of a project* (`<outputs>/reports/<project>/<kind>-<key>.json`), so two projects with a task 300 never share one. Nothing is
-searched for or worked out when a page is opened: the Desk's `/report?project=…&subject=task-300` and the API's
-`GET /projects/{project}/reports/{subject}` read that one file, and say so when there is none yet (the engine's first run on the work
-makes it; a run in a developer's own session never passes through the engine, so it has none). The Backlog's task panel and the Inbox
-link to a report only where the file exists.
+per subject *of a project* (`<outputs>/reports/<project>/<kind>-<key>.json`), so two projects with a task 300 never share one. A
+report is a projection of the run record, so a file of another schema is not read and the next refresh replaces it (the list of runs
+starts again at the run that refreshes it). Nothing is searched for or worked out when a page is opened: the Desk's
+`/report?project=…&subject=task-300` and the API's `GET /projects/{project}/reports/{subject}` read that one file, and say so when
+there is none yet (the engine's first run on the work makes it; a run in a developer's own session never passes through the engine,
+so it has none). The Backlog's task panel and the Inbox link to a report only where the file is readable.
+
+**The report before an approval** is a document, not a block of that file. Feature delivery's step *Write the report* (block
+`factory:report`, skill `report`) `makes` `brief.md`: plain Markdown the agent shapes to the task, so the principal can decide
+without remembering anything (where things stand, the decision with what each option costs, what is proven and what is not known,
+the words explained, how it is built, where to look). The approval that follows lists it in `review.files`, so the decision page and
+the terminal brief show it in full beside the design, its review and the mockup, or the change and its checks. A step that makes no
+`brief.md`, or an empty one, fails. A project's own copy of feature delivery that still has the old `after` hook
+(`factory report check --written`) must delete it and add `makes` and `review.files`: the copy's `copied_from` drift mark says it is
+behind.
 
 **Document templates** say what a document must contain, never where it lives. A template is Markdown:
 - a paragraph before the first section says who it is for;
