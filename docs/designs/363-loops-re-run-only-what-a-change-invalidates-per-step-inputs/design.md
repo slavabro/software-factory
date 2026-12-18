@@ -1,6 +1,6 @@
 # #363: A re-entered step gets the person's feedback, its previous output and what changed; reviews re-check incrementally
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -8,8 +8,9 @@ When a person answers "changes", the run goes back to a named step and every ste
 step that runs again gets only a paragraph in its prompt (`flow.reentry`): it is not told what it made last time or what
 changed since, so the Opus design review re-runs every lens on every round. This task gives every agent step that runs
 again three fixed files (the person's feedback, its previous output, what changed since), and teaches `review-design`
-to re-check incrementally from them, as CodeRabbit and Devin review a new push. Nothing in the engine, the Desk or the
-run store changes.
+to re-check incrementally from them, as CodeRabbit and Devin review a new push. The paragraph stays in the prompt word
+for word, so every skill that reads it today, the factory's and every consumer project's, keeps working; `feedback.md`
+is the same text. Nothing in the engine, the Desk or the run store changes.
 
 ## Prior art
 
@@ -47,50 +48,62 @@ known until it is measured; the first and last checklist items measure it, and t
 
 | # | File | Action | Description |
 |---|---|---|---|
-| 1 | `plugins/factory/sfactory/flow.py` | Modify | `REENTRY_FILES`, `reentry_files` (pure: names them), `_write_reentry` (writes them once per attempt, after the catch-up merge), `feedback` and `_reasons` (today's `reentry` text, moved into `feedback.md`), `sent_back` (the catch-up condition), `_previous_text`, `_changes_text`; `context` names the files; `_begin` writes them; `reentry` is deleted. |
+| 1 | `plugins/factory/sfactory/flow.py` | Modify | `REENTRY_FILES`, `reentry_files` (pure: names them, in a `reentry/` folder of the inputs folder), `_write_reentry` (writes them once per attempt, after the catch-up merge), `feedback` (today's `reentry` paragraph word for word, plus a line for an interrupted last attempt), `_reasons`, `sent_back` (the catch-up condition), `_previous_text`, `_changes_text`; `context` keeps the paragraph inline and names the files; `_begin` writes them; `reentry` is replaced by `feedback`. |
 | 2 | `tests/test_reentry.py` | Create | Phase A: the files end to end on a temp run log and git repo, session and engine executors. Phase B: the review step through a changes answer, and the skills' contract. |
 | 3 | `plugins/factory/skills/review-design/SKILL.md` | Modify | Keep `review-findings.md`; on re-entry review incrementally from the three files; full on "full review", no earlier findings, an unknown change or a rewrite. |
-| 4 | `plugins/factory/skills/implement-feature/SKILL.md` | Modify | "When this step runs again" reads `feedback.md` instead of the deleted prompt paragraph. |
-| 5 | `plugins/factory/skills/design-task/SKILL.md` | Modify | Section 1.5 reads `feedback.md` first. |
-| 6 | `plugins/factory/skills/draft-task/SKILL.md` | Modify | The re-run line names `feedback.md`. |
-| 7 | `docs/factory-sdlc.md` | Modify | The re-entry files and "full review" in the answer's note. |
+| 4 | `docs/factory-sdlc.md` | Modify | The re-entry files and "full review" in the answer's note. |
 
-Seven files. The mockup of the earlier version is deleted: nothing a person sees on the Desk changes.
+Four files. The mockup of the earlier version is deleted: nothing a person sees on the Desk changes. The earlier rows
+for `implement-feature`, `design-task` and `draft-task` are removed (architect lens): the paragraph they read stays in
+the prompt word for word, so they need no change, and neither does a consumer project's own skill or step
+`instructions`.
 
 ## Technical Design
 
 ### What a step that runs again receives
 
-An agent step that ended before in this run (any attempt, any result) is given three files in its inputs folder
-(`flow.inputs_folder(run, step, attempt)`, beside its output folder, never in the repo, never committed):
+An agent step that ended before in this run (any attempt, any result) is given three files in a folder of their own,
+`reentry/` inside its inputs folder (`flow.inputs_folder(run, step, attempt) / "reentry"`, beside its output folder,
+never in the repo, never committed). Their own folder because the inputs folder has other writers: templates and
+sources are written there as `<name>.md` (a project may add a template called `changes`), and `production-act.json`.
 
 | File | Holds |
 |---|---|
-| `feedback.md` | Why it runs again: each thing that sent it back since its last attempt (a person's `changes` with their words verbatim, or a pointer to the comments when they gave none; a step that `failed` or was `rejected`, with its note), today's `reentry` lines unchanged; on the engine the catch-up merge note; and the "done on paper" check. With nothing to say: "Nothing sent it back: the run came round to it again." |
+| `feedback.md` | The paragraph the prompt carries, the same text (`feedback`): today's `reentry` paragraph word for word ("This step runs again. What sent it back:", each thing that sent it back since its last attempt: a person's `changes` with their words verbatim, or a pointer to the comments when they gave none; a step that `failed` or was `rejected`, with its note; on the engine the catch-up merge note; the "done on paper" check). New: a line when its own last attempt ended `interrupted` (the machine slept), and, with nothing else to say, "Nothing sent it back: the run came round to it again." |
 | `previous.md` | Its last attempt: the attempt and its result, its output folder and kept files, the repo paths it changed and its commit, its summary. |
-| `changes.md` | Each path that differs between the work as its last attempt left it (that attempt's `head` commit, else its `after` snapshot) and the work now, with kind of change and line counts, and the command for one path's patch: `git diff <base> -- <path>`. "Nothing in the work changed." when none; "It could not be told: read the work as it is." when git cannot say (no base, a base git no longer has). |
+| `changes.md` | Each path that differs between the work as its last attempt left it (that attempt's `head` commit, else its `after` snapshot) and the work now, with kind of change and line counts, and the command for one path's patch: `git diff <base> -- <path>`. "Nothing in the work changed." when none; "It could not be told: read the work as it is." when git cannot say (no base, a base git no longer has, a git that fails or hangs). |
 
-The prompt names them in one line (`context`): "This step runs again. Read first, in <folder>: feedback.md (...),
-previous.md (...) and changes.md (...)." The line keeps the words "This step runs again", which `design-task` and
-`implement-feature` already look for. No setting turns the files on or off and no step is named: every agent step of
+The prompt (`context`) keeps the paragraph inline, as today, then names the files in one line: "Read also, in
+<folder>: previous.md (...) and changes.md (...); feedback.md holds this paragraph." The person's words thus stay in
+every prompt: `design-task`, `implement-feature` and `draft-task`, and any consumer project's skills and step
+`instructions`, read what they read today. A step that ran before but that nothing sent back (a run that came round
+to it, a step the machine's sleep cut short) now gets the paragraph too, with the line that says so; the catch-up merge
+condition (`sent_back`) does not change. No setting turns the files on or off and no step is named: every agent step of
 every flow gets them, in a session and on the engine alike.
 
 ### Where they are named and written
 
 ```
-flow_next (engine) ─ advance ─ context(..., attempt) ── names the files      (pure: reads the run log only)
+flow_next (engine) ─ advance ─ context(..., attempt) ── the paragraph and the files' names  (pure: the run log only)
 flow_begin / session begin ─ _begin:
       catch_up (engine, when sent back) → runlog.begin → _open_outputs → _write_reentry   (writes what is missing)
 ```
 
 - **Named in `context`, written in `_begin`.** The engine builds the prompt in `flow_next`, before `flow_begin` merges
-  main into the branch (#362). The names are a pure function of the run (`reentry_files`), so `flow_next` can give them
-  then; the files are written in `_begin` after the merge, so `changes.md` holds what the merge brought in. A session
-  run gets the same context from `begin`.
+  main into the branch (#362). The paragraph (`feedback`) and the names (`reentry_files`) are pure functions of the
+  run log, so `flow_next` can give them then; the files are written in `_begin` after the merge, so `changes.md` holds
+  what the merge brought in. A session run gets the same context from `begin`.
 - **Once per attempt.** `_write_reentry` writes only the files that are missing, each through a temporary file and a
   rename, under the step attempt's lock (`_one`). A `flow_begin` tried again finds the step open and calls it again
   (`workflows.idempotent-activities`): one that was cut off before it wrote them writes the rest; one that wrote them
-  changes nothing.
+  changes nothing. On the engine the agent starts only after `flow_begin` returns, so a file the retry fills in still
+  describes the work before the agent; a session that calls `begin` again after its agent worked would list that work
+  in a `changes.md` it fills in late, which only happens when the first `begin` was cut off.
+- **Time.** `_write_reentry` adds one `snapshot` (the same `git add -A` into a scratch index that `_open_outputs`
+  already runs) and two `git diff` reads to `flow_begin`, whose `STATE` timeout is 2 minutes
+  (`engine/engine/workflows/flow.py`): seconds on a design-sized tree, beside the catch-up fetch and merge it already
+  holds. A git that fails or hangs (`OSError`, `subprocess.SubprocessError`) makes `changes.md` say "could not be told";
+  it never fails the step (workflows lens).
 - **Replay.** Nothing in the workflow changes: the files are effects of the `flow_begin` activity, and the prompt
   string is the `flow_next` activity's result, as today (`workflows.effects-in-activities`).
 - **The catch-up condition is unchanged in meaning.** `_begin` merges main when `sent_back(...)` holds: something sent
@@ -104,26 +117,29 @@ The engine knows nothing of lenses. The skill gets two additions (text below, us
   attempt N or carried forward from attempt M, and each finding applied or not with why. `previous.md` names that
   folder on the next round.
 - **Review what changed.** On re-entry it reads the three files. Full review when the person's words contain
-  "full review", when there are no earlier findings, when `changes.md` could not tell, or when the design file's
-  changed lines are more than half of its lines now. Otherwise it re-runs a lens that is newly applicable, had a
-  finding not applied, or whose domain the patch or the words touch (when unsure, it runs it), giving the lens its
+  "full review", when there are no earlier findings or the last review did not end ok, when `changes.md` could not
+  tell, or when the design file's changed lines are more than half of its lines now. Otherwise it re-runs a lens that
+  is newly applicable, had a finding not applied, whose domain the patch or the words touch, or whose ground moved (a
+  path the design names, a `CLAUDE.md` or a rules file changed outside the design folder); when unsure, it runs it,
+  giving the lens its
   earlier findings, the diff command and the words; every other lens is carried forward. The coherence pass always
   runs.
 
 The person asks for a full pass by writing "full review" in the answer's note ("What to change" on the Desk,
-`--note` on the CLI): the words reach `feedback.md` verbatim, as CodeRabbit's command does. No engine field, Desk
-control or run-store column is needed.
+`--note` on the CLI): the words reach the prompt and `feedback.md` verbatim, as CodeRabbit's command does. No engine
+field, Desk control or run-store column is needed.
 
 ### Decisions
 
 | Decision | Choice | Rationale |
 |---|---|---|
 | Re-entry context | Three fixed files for every agent step that ran before, no setting | Agent SDK: results passed to a fresh session; a file nobody reads costs one prompt line |
-| Where the files live | The step attempt's inputs folder | Already the place for what a step is given; outside the repo, so never committed or reviewed |
+| Where the files live | A `reentry/` folder in the step attempt's inputs folder | The place for what a step is given, outside the repo, so never committed or reviewed; a folder of their own so no template or source called `changes` can overwrite one (architect lens) |
 | When they are written | `_begin`, after the catch-up merge; named earlier by a pure function | `changes.md` must include what the merge brought in; the engine names them in `flow_next` before the merge |
 | `changes.md` content | Paths, kinds, line counts and the `git diff` command | Just-in-time: the agent reads a patch only for the paths it needs |
 | The base of `changes.md` | The last attempt's `head` commit, else its `after` snapshot | A commit on the branch is never pruned; a snapshot tree can be, after `git gc` while a run waits |
-| Today's `reentry` text | Moves into `feedback.md` unchanged | One owner of why a step runs again; the skills read one file |
+| Today's `reentry` text | Stays in the prompt word for word, built by `feedback`, which also writes it to `feedback.md` | One owner (`feedback`) of why a step runs again; moving the person's words out of the prompt would break every consumer skill that reads the paragraph (architect lens) |
+| Where the rendering lives | In `flow.py` beside `context` | About 60 lines; `feedback` needs the flow's plan and run log as `reentry` did; a new module is not worth a fifth file (the architect lens's `sources.py`/`reentry.py` suggestion is recorded, not applied) |
 | Incremental review | In `review-design`, not the engine | CodeRabbit, Devin and Bugbot do it in the reviewer; no store or workflow change |
 | Forcing a full pass | The words "full review" in the person's note | Works through the existing note; no engine, Desk or store change |
 | `review-code` | Gets the files; stays a full gate | The merge bar reads its block; a carried-forward form is a change of its own (follow-up) |
@@ -138,11 +154,12 @@ FILES_SHOWN = 20  # repo paths previous.md lists by name
 
 
 def reentry_files(run: runlog.Run, entry: dict[str, Any], attempt: int) -> list[Path]:
-    """The files a step that ended before in this run is given (`REENTRY_FILES`, in the inputs folder of `attempt`);
+    """The files a step that ended before in this run is given (`REENTRY_FILES`, in the `reentry/` folder of the
+    inputs folder of `attempt`: a folder of their own, so no template or source input of the same name overwrites one);
     [] the first time. Pure, so flow_next names them before the step begins; `_write_reentry` writes them."""
     if not any(r.ended and r.step == entry["id"] for r in run.steps):
         return []
-    folder = inputs_folder(run.id, entry["id"], attempt)
+    folder = inputs_folder(run.id, entry["id"], attempt) / "reentry"
     return [folder / name for name in REENTRY_FILES]
 
 
@@ -175,17 +192,23 @@ def sent_back(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> 
 
 
 def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
-    """feedback.md: why the step runs again, what the factory did before it, and the check every step that runs again
-    owes. A stage whose work is done on paper (every item ticked) would otherwise report done and send the run round
-    again."""
+    """The paragraph a step that runs again is told first, in its prompt and in feedback.md (today's `reentry` text,
+    word for word): why it runs again, what the factory did before it, and the check every step that runs again owes.
+    A stage whose work is done on paper (every item ticked) would otherwise report done and send the run round again.
+    "" the first time. Pure: reads the run log only."""
+    mine = [r for r in run.steps if r.ended and r.step == entry["id"]]
+    if not mine:
+        return ""
     why = _reasons(project, run, entry)
-    lines = ["# Why this step runs again", "", *(why or ["- Nothing sent it back: the run came round to it again."])]
-    if why and run.executor == "engine":
-        lines += ["", f"The factory merged origin/{project.cfg.default_branch} into the branch before this step. Resolve "
-                  "any conflict it left (`git status`) and do not merge or commit it yourself: the factory commits."]
-    lines += ["", "The work may be done on paper (a ticked checklist): check it against this, and run the project's "
-              "gate (`factory verify`), before you report it done."]
-    return "\n".join(lines) + "\n"
+    cut = (["- Your last attempt was interrupted (the machine slept): carry on from what it left."]
+           if mine[-1].result == "interrupted" else [])
+    merged = ("\nThe factory merges origin/" + project.cfg.default_branch + " into the branch before this step. Resolve "
+              "any conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
+              if why and run.executor == "engine" else "")
+    lines = cut + why or ["- Nothing sent it back: the run came round to it again."]
+    return "This step runs again. What sent it back:\n" + "\n".join(lines) + merged + (
+        "\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
+        "(`factory verify`), before you report it done.")
 
 
 def _previous_text(run: runlog.Run, last: runlog.StepRow, record: dict[str, Any]) -> str:
@@ -212,7 +235,7 @@ def _changes_text(project: sdlc.Project, root: Path, base: str) -> str:
         try:
             now = outputs.snapshot(root)
             files = outputs.changes(root, base, now, outputs.sort_rules(project.cfg)) if now else []
-        except OSError:  # a base git no longer has, or no repo: unknown, never an error of the step
+        except (OSError, subprocess.SubprocessError):  # a pruned base, no repo, a hung git: unknown, never a failure
             now, files = "", []
     if not now:
         return title + "It could not be told: read the work as it is.\n"
@@ -234,7 +257,7 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
     last = [r for r in run.steps if r.ended and r.step == entry["id"]][-1]
     record = next((o for o in runlog.outputs(run.id) if o["seq"] == last.seq), {})
     texts: dict[str, Callable[[], str]] = {
-        "feedback.md": lambda: feedback(project, run, entry),
+        "feedback.md": lambda: feedback(project, run, entry) + "\n",
         "previous.md": lambda: _previous_text(run, last, record),
         "changes.md": lambda: _changes_text(project, Path(run.root), record.get("head") or record.get("after") or ""),
     }
@@ -245,13 +268,14 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
         part.replace(path)
 ```
 
-`Callable` is already imported in `flow.py` (`Act` uses it); no import is added.
+`Callable` and `subprocess` are already imported in `flow.py`; no import is added.
 
 ```python
 # plugins/factory/sfactory/flow.py  (context: the `reentry` call replaced; the rest unchanged)
 def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
-    """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, the files
-    a step that runs again reads first, where to keep files, and the ones it must make."""
+    """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, why it
+    runs again and the files that say what it left and what changed since, where to keep files, and the ones it must
+    make."""
     out = outputs.folder(run.id, entry["id"], attempt)
     lines = []
     if entry.get("inputs"):
@@ -260,10 +284,11 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         for name, item in entry["inputs"].items():
             what = _ABOUT[sdlc.input_kind(item)](item)
             lines.append(f"- {name}: {values[name]}{what}")
-    if files := reentry_files(run, entry, attempt):
-        lines.append(f"This step runs again. Read first, in {files[0].parent}: feedback.md (what sent it back, in the "
-                     "person's own words when they gave some), previous.md (your last attempt and what it left) and "
-                     "changes.md (what changed in the work since, with the command that shows the patch).")
+    if again := feedback(project, run, entry):
+        lines.append(again)
+        lines.append(f"Read also, in {reentry_files(run, entry, attempt)[0].parent}: previous.md (your last attempt and "
+                     "what it left) and changes.md (what changed in the work since, with the command that shows the "
+                     "patch); feedback.md holds this paragraph.")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step.")
     if entry.get("makes"):
@@ -305,18 +330,21 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
             **({"outputs": found} if found else {}), **({"problem": problem} if problem else {})}
 ```
 
-`answer`'s docstring says the note is kept "for the one that runs again (its feedback.md)" instead of "(`reentry`)".
-`reentry` is deleted; nothing else calls it (the engine reaches the text only through `context`).
+`answer`'s docstring says the note is kept "for the one that runs again (`feedback`)" instead of "(`reentry`)".
+`reentry` is deleted, its body now `feedback`'s; nothing else calls it (grep: `flow.py` only; the engine reaches the
+text only through `context`, and the Desk and engine strings "the step that runs again reads your words" stay true).
 
 The `review-design` additions, used as written. After section 2 ("Choose the lenses"):
 
 ```markdown
 ## 2b. When this step runs again: review what changed
 
-Your prompt says "This step runs again" and names `feedback.md`, `previous.md` and `changes.md`: read all three first.
+Your prompt has the paragraph "This step runs again" and names the folder that holds `feedback.md` (that paragraph),
+`previous.md` and `changes.md`: read all three first.
 Review in full (sections 3 to 5 as written) when any of these holds, and say which:
 
-- `previous.md` lists no `review-findings.md` among its kept files: there is nothing to carry forward;
+- `previous.md` lists no `review-findings.md` among its kept files, or says the last attempt did not end ok: there is
+  nothing whole to carry forward;
 - the person's words in `feedback.md` contain "full review" (in any case): they asked for a full pass;
 - `changes.md` says the change could not be told;
 - `changes.md` shows the design file with more changed lines (added plus removed) than half of its lines now.
@@ -327,8 +355,11 @@ Otherwise review incrementally, as a reviewer of a new push does:
    command `changes.md` gives, for the design folder.
 2. Choose the lenses with `factory lenses --design FILE --json`, as in section 2. Run a lens again when it was not in
    the earlier findings, when it had a finding that was not applied, or when the patch or the person's words touch
-   what it judges (its skill's description says what that is); when unsure, run it. Carry every other lens forward:
-   its earlier findings stand as they are.
+   what it judges (its skill's description says what that is); when unsure, run it. Run it again too when the ground
+   it judged against moved: `changes.md` lists a path outside the design folder that the design names, a `CLAUDE.md`,
+   or a file of the project's rules or SDLC folder (a catch-up merge can bring these in). When the person gave no
+   words, read what they asked where the paragraph points (the task's and the pull request's comments) and judge from
+   that. Carry every other lens forward: its earlier findings stand as they are.
 3. Before the first lens, say which lenses run and which are carried forward, each with why.
 4. Run each chosen lens as in section 3, adding to its prompt:
 
@@ -340,12 +371,15 @@ Otherwise review incrementally, as a reviewer of a new push does:
 5. Do the coherence pass (section 4) in full. Sync `REVIEW.md` and the mockup (section 5) only when the design changed
    in this round.
 
-When nothing changed and the person said nothing, no lens runs: do the coherence pass and say so.
+When `changes.md` says nothing in the work changed and the person asked for nothing, no lens runs: do the coherence
+pass and say so.
 
 ## Keep the findings
 
 In a flow (your prompt names a folder for files worth keeping), save `review-findings.md` there on every run, full or
 incremental, so the next round can carry it forward. Attempt N is the number your prompt's folder name ends with.
+Write it last, after `REVIEW.md` is synced, so a review cut off midway leaves none and the next one is full. A lens
+carried forward keeps its findings copied under its heading, so the latest file always holds every lens.
 
     # Review findings
 
@@ -364,31 +398,25 @@ And in `review-design`: the "Review only" paragraph adds "and, in a flow, `revie
 prompt names for kept files"; section 6 ("Finish") reports the mode first: "Full or incremental, and why; the lenses
 run and carried forward."
 
-The other skills, one sentence each (used as written):
+The other skills are not changed: `implement-feature` quotes "This step runs again. What sent it back: ...",
+`design-task` looks for "This step runs again" and `draft-task` says "the prompt says what the person asked you to
+change"; all three stay true because the paragraph stays in the prompt word for word (B2 holds them to it).
 
-- `implement-feature`, "When this step runs again": "If your prompt says "This step runs again", or the checklist is
-  already fully ticked, do not report done on paper. Run `factory verify`, then read what failed or what the person
-  asked for: `feedback.md` (named in your prompt), the task's comments (`factory task show KEY`), the pull request's
-  comments (`gh pr view --comments`) and the design's `## Open Questions`." The rest of the paragraph stays.
-- `design-task`, section 1.5: "Read `feedback.md` first (named in your prompt: the person's words), then the requests in
-  the task's comments ..." The rest stays.
-- `draft-task`: "When the step runs again, `feedback.md` (named in your prompt) says what the person asked you to
-  change: change that, keep the rest."
-
-`docs/factory-sdlc.md`, the sentence after "An answer may carry a note": "the step that runs again is told those words"
-becomes: "every agent step that runs again reads, first, three files in its inputs folder: `feedback.md` (why, with
-those words), `previous.md` (its last attempt) and `changes.md` (the paths changed since, with the `git diff` command).
-The design review uses them to re-check only what changed and carries the other lenses forward; the words "full
-review" in the note ask it for a full pass."
+`docs/factory-sdlc.md`, after "the step that runs again is told those words": "Every agent step that runs again also
+finds three files in a `reentry/` folder of its inputs folder: `feedback.md` (that paragraph), `previous.md` (its last
+attempt) and `changes.md` (the paths changed since, with the `git diff` command). The design review uses them to
+re-check only what changed and carries the other lenses forward; the words "full review" in the note ask it for a full
+pass."
 
 ## Constraints & Verification
 
 - Names: `feedback.md`, `previous.md`, `changes.md` (`flow.REENTRY_FILES`), `review-findings.md`; functions
-  `reentry_files`, `_write_reentry`, `feedback`, `_reasons`, `sent_back`, `_previous_text`, `_changes_text`. `reentry`
-  is deleted, with no alias.
+  `reentry_files`, `_write_reentry`, `feedback`, `_reasons`, `sent_back`, `_previous_text`, `_changes_text`; the folder
+  `reentry/`. `reentry` is deleted, with no alias; its paragraph is `feedback`'s, word for word.
 - Generic: `flow.py` names no step, skill, lens or project path; every agent step of every flow gets the files.
   `tests/test_no_consumer_names.py` stays green.
-- Errors: git cannot tell what changed (no base, a pruned base, no repo): `changes.md` says so and the step runs as
+- Errors: git cannot tell what changed (no base, a pruned base, no repo, a git that errors or times out):
+  `changes.md` says so and the step runs as
   usual, never fails for it. No outputs record for the last attempt: `previous.md` says "none" and "nothing". A begin
   cut off mid-write: the `.part` file is never read, and the next begin writes the file whole.
 - Not to do: no engine, Temporal workflow, Desk, API or CLI change; no change to `runlog.py` or `stores.py` (the run
@@ -406,15 +434,16 @@ measure covers that.
 
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
-| A1 | The first attempt gets none | `tests/test_reentry.py` | integration (temp run log and git repo, session executor) | `began["context"]` has no "This step runs again" and the inputs folder holds none of the three files |
-| A2 | Sent back with words | `tests/test_reentry.py` | integration | Test flow design → review (an agent that edits the design) → approve (`changes` → design): after `answer(..., "changes", note="Name the table orders")`, design attempt 2's context names the three files in `inputs_folder(run, "design", 2)`; `feedback.md` holds the words verbatim; `previous.md` names attempt 1, its output folder, the path it changed and its commit; `changes.md` names the design file with the review's line counts, and running its `git diff` command in the repo prints the line the review added |
-| A3 | Written once per attempt | `tests/test_reentry.py` | integration | `begin` again on the open attempt leaves the three files byte for byte; with `changes.md` deleted, `begin` again writes it and leaves the other two as they were; no `.part` file is left |
-| A4 | Nothing changed, or unknown | `tests/test_reentry.py` | integration | A round where nothing touched the tree: `changes.md` says "Nothing in the work changed."; with the last attempt's `head` and `after` blanked (`runlog.output_end`), or `head` set to an id git does not have, it says "could not be told" and the step begins ok |
-| A5 | A failed step's note | `tests/test_reentry.py` | integration | The `FEATURE` flow of `tests/test_flow.py`: verify fails, build attempt 2's `feedback.md` names the failed step and its note, and has the "done on paper" line |
-| A6 | Engine: after the catch-up merge | `tests/test_reentry.py` | integration (engine executor, worktree and origin of `tests/test_catch_up.py`) | Main moves a file while the run waits; design attempt 2's `changes.md` lists that file (written after the merge) and `feedback.md` has the merge note; a session-executor run's `feedback.md` has none |
-| B1 | The design review through a changes answer | `tests/test_reentry.py` | integration (session executor, the shipped `factory:review-design` block) | Test flow design → review (`factory:review-design`) → approve: review attempt 1 keeps `review-findings.md`; after `changes` with "please do a full review", review attempt 2's context names the three files; its `previous.md` names `review-findings.md` and attempt 1's folder; its `feedback.md` holds "full review" verbatim; its `changes.md` names the design file design attempt 2 edited |
-| B2 | The skills read the files | `tests/test_reentry.py` | unit | `review-design` names `feedback.md`, `previous.md`, `changes.md`, `review-findings.md`, "full review" and "carried forward from attempt"; `implement-feature`, `design-task` and `draft-task` name `feedback.md`; no skill names "What sent it back" (the deleted paragraph) |
-| B3 | Skillcheck | `tests/test_reentry.py` | unit | `skillcheck.cli.check_root(ROOT, scope="project")` returns no finding in the four changed skill files |
+| A1 | The first attempt gets none | `tests/test_reentry.py` | integration (temp run log and git repo, session executor) | `began["context"]` has no "This step runs again" and the inputs folder has no `reentry/` folder |
+| A2 | Sent back with words | `tests/test_reentry.py` | integration | Test flow design → review (an agent that edits the design) → approve (`changes` → design): after `answer(..., "changes", note="Name the table orders")`, design attempt 2's context holds "This step runs again. What sent it back:" with the words verbatim and names the folder `inputs_folder(run, "design", 2) / "reentry"`; the paragraph equals, exactly, the text the test builds from its own inputs (step name, note, executor: today's `reentry` wording, a declared contract), and `feedback.md` there is that paragraph; the review's edit adds exactly one line, and `changes.md` says `(+1 -0)` for the design file; `previous.md` names attempt 1, its output folder, the path it changed and its commit; `changes.md` names the design file with the review's line counts, and running its `git diff` command in the repo prints the line the review added |
+| A3 | Written once per attempt | `tests/test_reentry.py` | integration | `begin` again on the open attempt leaves the three files byte for byte; with `changes.md` deleted, `begin` again writes it and leaves the other two as they were; with a stale `changes.md.part` (garbage) left and `changes.md` missing, `begin` again writes `changes.md` whole, without the garbage; no `.part` file is left |
+| A4 | Nothing changed, unknown, or no record | `tests/test_reentry.py` | integration | A round where nothing touched the tree: `changes.md` says "Nothing in the work changed."; with the last attempt's `head` and `after` blanked (`runlog.output_end`), or `head` set to an id git does not have, it says "could not be told" and the step begins ok; with no outputs record for the last attempt, `previous.md` says "none" and "nothing"; with 21 paths changed by the last attempt, `previous.md` lists 20 and "…" |
+| A5 | A failed step's note; an interrupted attempt | `tests/test_reentry.py` | integration | The `FEATURE` flow of `tests/test_flow.py`: verify fails, build attempt 2's paragraph equals the text the test builds (the failed step, its note, the "done on paper" line), and so does `feedback.md`. A step ended `interrupted`: its next attempt's paragraph says the last attempt was interrupted, and an engine run does not merge main before it (`sent_back` is false) |
+| A6 | Engine: the prompt `flow_next` builds, then the catch-up merge | `tests/test_reentry.py` | integration (engine executor, worktree and origin of `tests/test_catch_up.py`) | Main moves a file while the run waits; the test builds the prompt as `flow_next` does (`flow.advance`, then `flow.context` with its `attempt`) before `flow.begin`, and the folder that prompt names is the one where `begin` wrote the three files; design attempt 2's `changes.md` lists the file main moved (written after the merge); the paragraph equals the expected text with the merge note; a session-executor run's has none |
+| A7 | Came round with nothing sending it back | `tests/test_reentry.py` | integration | A test flow whose human step's `approved` exit (`exits`) goes back to the agent step: its next attempt's paragraph has "Nothing sent it back: the run came round to it again.", `sent_back` is false, and on the engine main is not merged before it. If the flow schema refuses such a flow, the line is unreachable: delete it from `feedback` and this case with it |
+| B1 | The design review through a changes answer | `tests/test_reentry.py` | integration (session executor, the shipped `factory:review-design` block) | Test flow design → review (`factory:review-design`) → approve: review attempt 1 keeps `review-findings.md`; after `changes` with "please do a full review", review attempt 2's context names its `reentry/` folder, which holds the three files; its `previous.md` names `review-findings.md` and attempt 1's folder; its `feedback.md` holds "full review" verbatim; its `changes.md` names the design file design attempt 2 edited |
+| B2 | The skills and the prompt agree | `tests/test_reentry.py` | unit | `review-design` names `feedback.md`, `previous.md`, `changes.md`, `review-findings.md`, "full review", "carried forward from attempt", "did not end ok" and "Write it last" (the safe defaults); the phrase each re-entry reader quotes ("This step runs again. What sent it back:" in `implement-feature`, "This step runs again" in `design-task`) is in the context A2 built |
+| B3 | Skillcheck | `tests/test_reentry.py` | unit | `skillcheck.cli.check_root(ROOT, scope="project")` returns no finding in `review-design/SKILL.md` |
 
 Existing tests that must stay green unchanged: `tests/test_catch_up.py` (the catch-up condition through `sent_back`),
 `tests/test_flow.py`, `tests/test_inputs.py`, `tests/test_outputs.py`, `engine/tests/test_flow_engine.py`.
@@ -429,44 +458,51 @@ Fixtures to reuse: `make_project`, `Base`, `FEATURE`, `SHOP` and `git` of `tests
 1. Measure before: run `factory sdlc show feature-delivery --since 60d --json`, take from `runs` the two most recent
    runs with an `approve` answer `changes`, and write down per round the tokens and cost of `design`, `review` and
    `report`, for the pull request's description ("Spend before"), with the run ids.
-2. Create `tests/test_reentry.py` with A1-A6 and see each fail for its stated cause.
+2. Create `tests/test_reentry.py` with A1-A7 and see each fail for its stated cause.
 3. Add `REENTRY_FILES`, `reentry_files`, `_reasons`, `sent_back`, `feedback`, `_previous_text`, `_changes_text` and
-   `_write_reentry` to `plugins/factory/sfactory/flow.py`; name the files in `context`; write them in `_begin` (both
-   paths) and make its catch-up condition `sent_back`; delete `reentry`; update `answer`'s docstring.
-4. Pass A1-A6 in `tests/test_reentry.py`, the end-to-end tests of the files, and the existing flow tests.
+   `_write_reentry` to `plugins/factory/sfactory/flow.py`; in `context` put `feedback`'s paragraph where `reentry`'s
+   was and name the files; write them in `_begin` (both paths) and make its catch-up condition `sent_back`; delete
+   `reentry`; update `answer`'s docstring.
+4. Pass A1-A7 in `tests/test_reentry.py`, the end-to-end tests of the files, and the existing flow tests.
 
 **Phase B: the review re-checks incrementally**
 
 5. Add B1-B3 to `tests/test_reentry.py` and see B2 and B3's new assertions fail.
 6. Add "When this step runs again: review what changed" and "Keep the findings" to
    `plugins/factory/skills/review-design/SKILL.md`, and the two one-line changes ("Review only", "Finish").
-7. Point `plugins/factory/skills/implement-feature/SKILL.md`, `plugins/factory/skills/design-task/SKILL.md` and
-   `plugins/factory/skills/draft-task/SKILL.md` at `feedback.md`.
-8. Pass B1-B3 in `tests/test_reentry.py` and `factory skillcheck . --strict`.
+7. Pass B1-B3 in `tests/test_reentry.py` and `factory skillcheck . --strict`.
 
 **Phase C: docs and the measure**
 
-9. Document the re-entry files and "full review" in `docs/factory-sdlc.md`.
-10. Run the project's gate (`factory verify`) and fix what it reports.
-11. After the merge, once two design loops with a `changes` answer have run on it, add their per-step spend (same
-    command, same fields) and each review's mode line from `review-findings.md` to the pull request as "Spend after",
-    and say on #366 whether any round could have kept a whole step.
+8. Document the re-entry files and "full review" in `docs/factory-sdlc.md`.
+9. Run the project's gate (`factory verify`) and fix what it reports.
+10. After the merge, once two design loops with a `changes` answer have run on it, add their per-step spend (same
+    command, same fields) and each review's mode line from `review-findings.md` to the pull request as "Spend after";
+    check each mode line against the rule (a note with "full review", no earlier findings or a rewrite must say
+    "full"), and say on #366 any mismatch and whether any round could have kept a whole step.
 
 ## Acceptance Criteria
 
 - [ ] `plugins/factory/sfactory/flow.py`: every agent step that ended before in the run gets `feedback.md`,
-  `previous.md` and `changes.md` in its inputs folder, named in its prompt; the first attempt gets none (A1, A2).
-- [ ] `feedback.md` carries the person's note verbatim, a failed step's note, the engine's merge note and the "done on
-  paper" check; `flow.reentry` no longer exists (A2, A5, A6; `grep -n "def reentry" plugins/factory/sfactory/flow.py`
-  finds nothing).
+  `previous.md` and `changes.md` in the `reentry/` folder of its inputs folder, named in its prompt; the first attempt
+  gets none (A1, A2).
+- [ ] The prompt keeps today's paragraph word for word, and `feedback.md` is the same text: the person's note
+  verbatim, a failed step's note, an interrupted last attempt, the engine's merge note and the "done on paper" check;
+  `flow.reentry` no longer exists (A2, A5, A6; `grep -n "def reentry" plugins/factory/sfactory/flow.py` finds
+  nothing).
 - [ ] `changes.md` lists paths with the `git diff` command and no patch text, includes what the catch-up merge brought
   in, and says "could not be told" instead of failing (A2, A4, A6).
-- [ ] The files are written once per attempt and a begin tried again changes nothing (A3).
-- [ ] `plugins/factory/skills/review-design/SKILL.md` keeps `review-findings.md` and re-checks incrementally, with a
-  full pass on "full review", no earlier findings, an unknown change or a rewrite (B1, B2).
-- [ ] `implement-feature`, `design-task` and `draft-task` read `feedback.md`, and skillcheck passes (B2, B3).
+- [ ] The files are written once per attempt, a begin tried again changes nothing, and the prompt `flow_next` builds
+  names the folder `begin` writes (A3, A6).
+- [ ] A step that comes round with nothing sending it back is told so, and main is not merged before it (A5, A7).
+- [ ] `plugins/factory/skills/review-design/SKILL.md` says to keep `review-findings.md` and to re-check incrementally,
+  with a full pass on "full review", no earlier findings, an unknown change or a rewrite: B1 proves the run hands it
+  the files and the words, B2 the skill's text; whether the model follows the rule is checked by item 10, which
+  compares each round's mode line with the rule.
+- [ ] `implement-feature`, `design-task` and `draft-task` are unchanged and the phrases they quote are in the prompt;
+  skillcheck passes (B2, B3).
 - [ ] No file under `engine/`, and neither `runlog.py` nor `stores.py`, is changed (`git diff --stat main`).
-- [ ] The pull request quotes "Spend before" (item 1), and "Spend after" is added once two loops have run on it (item 11).
+- [ ] The pull request quotes "Spend before" (item 1), and "Spend after" is added once two loops have run on it (item 10).
 
 ## Open Questions
 
@@ -476,10 +512,10 @@ Fixtures to reuse: `make_project`, `Base`, `FEATURE`, `SHOP` and `git` of `tests
   the skill never guesses at a person's intent; the docs name it. A Desk hint beside "What to change" would need a Desk
   change and waits for #366.
 - [ ] "Spend after" can only be measured once the change is on the default branch (runs follow the merged flows and
-  skills). Recommended: record it on the merged pull request and on #366 (item 11), not block the merge on it.
+  skills). Recommended: record it on the merged pull request and on #366 (item 10), not block the merge on it.
 - [ ] `review-code` incremental in the merge loop's gate. Recommended: a follow-up task, after the design loop's measure,
   because the gate's block is what the merge bar reads and a carried-forward lens needs its own form there.
 - [x] Does anything need the engine? Decided: no. The engine already builds the prompt through `flow.context` in
   `flow_next` and begins the step through `flow.begin` in `flow_begin`; the files are named in the first and written in
   the second.
-- [x] Split the work? Decided: no, seven files in three phases, each with its own end-to-end test.
+- [x] Split the work? Decided: no, four files in three phases, each with its own end-to-end test.
