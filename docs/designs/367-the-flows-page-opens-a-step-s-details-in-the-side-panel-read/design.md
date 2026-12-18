@@ -1,6 +1,6 @@
 # #367: The Flows page opens a step's details in the side panel, read only, without picking a project first
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -17,44 +17,52 @@ project and links to it.
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `engine/engine/ops.py` | Modify | `FlowView`: `used_by` field and `base` property (no project); `flow_view(..., base, used_by)` reads the base definition, with no draft and no spend; add `base_flow_view`; delete `entry_plan` (its one caller moves to `base_flow_view`); `EntryPlan` stays for a run's picture |
-| 2 | `engine/engine/desk/pages.py` | Modify | The one page: `flow_body` (picture, step drawers, what sits under them) extracted from `flow_page`, which calls it; `_panel` and `_called_panel` take the scope from `view`; `skill_html`, `output_part`, `settings_form` read the scope; add `can_edit` (the switch), `scope_flow_url` and `depends_html` |
-| 3 | `engine/engine/desk/flows_pages.py` | Modify | `flow_entry_page` takes a `FlowView` (base) and puts `pages.flow_body` where the read-only picture was; delete the "Read only here" line; the Projects picker stays |
-| 4 | `engine/engine/desk/server.py` | Modify | `/flows/one` reads `ops.base_flow_view` instead of `ops.entry_plan`; an `OpError` becomes the page's problem line |
-| 5 | `engine/tests/test_flows_desk.py` | Modify | Base-scope page tests (1-8, 10); `entry_plan` tests move to `base_flow_view` |
-| 6 | `engine/tests/test_flow_desk.py` | Modify | Test 9: the project page's output is unchanged; test 11: the switch |
-| 7 | `docs/factory-sdlc.md` | Modify | Where the Flows page is described: one flow page in two scopes; how write access plugs in later (section "Write access later" below, one paragraph) |
+| 1 | `plugins/factory/sfactory/flow.py` | Modify | Add `at_library()` beside `at_ref`: the library as an `sdlc.Project` of its own (the factory's catalog, blocks and shipped flows; a default `Config` rooted in an empty folder, `project == ""`); `plan` reads no `trust_lost` when `cfg.project` is empty |
+| 2 | `tests/test_flow.py` | Modify | Test 13: `at_library` holds no project's guidance, tools, review defaults, extra models or patch; a call resolves to the library's flow |
+| 3 | `engine/engine/ops.py` | Modify | `FlowView`: `home`, `used_by`, `call_homes` and `editable` fields and a `base` property (no project); `flow_view(..., base=True)` reads the base definition (`at_library`, or a project's own flow at its home) with no draft and no spend, and sets `editable` false; add `base_flow_view`; delete `entry_plan` (its one caller moves to `base_flow_view`); `EntryPlan` stays for a run's picture |
+| 4 | `engine/engine/api.py` | Modify | Add the read `flow-base` (`GET /api/v1/flows/{id}`, `home` optional): `ops.base_flow_view`, so the API face has what the Desk shows |
+| 5 | `engine/tests/test_api.py` | Modify | Test 14: the read answers a library flow's base view, and 404 for an unknown id |
+| 6 | `engine/engine/desk/pages.py` | Modify | The one page: `flow_body` (picture, step drawers, what sits under them) extracted from `flow_page`, which calls it; `_panel` and `_called_panel` take the scope from `view`; `skill_html`, `output_part`, `settings_form` read the scope; add `can_edit` (the switch), `base_flow_url` (moved from `flows_pages.entry_url`), `scope_flow_url` and `depends_html` |
+| 7 | `engine/engine/desk/flows_pages.py` | Modify | `flow_entry_page` takes a `FlowView` (base) and puts `pages.flow_body` where the read-only picture was; `entry_url` calls `pages.base_flow_url`; delete the "Read only here" line; the Projects picker stays |
+| 8 | `engine/engine/desk/server.py` | Modify | `/flows/one` reads `ops.base_flow_view` instead of `ops.entry_plan`; an `OpError` becomes the page's problem line |
+| 9 | `engine/tests/test_flows_desk.py` | Modify | Base-scope page tests (1-8, 10); `entry_plan` tests move to `base_flow_view` |
+| 10 | `engine/tests/test_flow_desk.py` | Modify | Test 9: the project page's output is unchanged; tests 11 and 12: the switch and one component |
+| 11 | `docs/factory-sdlc.md` | Modify | Where the Flows page is described: one flow page in two scopes; the API read; how write access plugs in later (section "Write access later" below, one paragraph) |
 
-No new module: the page, the panel and its sections already live in `pages.py`; one scope-aware panel needs no second
-assembler, no `step_panel.py`, no `markup.py` and no subject protocol.
+No new module: the page, the panel and its sections already live in `pages.py`; one scoped panel needs no second
+assembler, no `step_panel.py`, no `markup.py` and no subject protocol. The library's reader (`at_library`) sits beside
+a project's (`at_ref`) in `sfactory/flow.py`, which owns both the plan and the reading of a checkout.
 
 ## Technical Design
 
 ### Shape
 
 ```
-/flow?project=P&process=F          /flows/one?id=F
-  server → ops.flow_view(P, F)       server → ops.base_flow_view(F)
-        │  FlowView(project_id=P)          │  FlowView(project_id="", used_by=(P1, P2))   ← "base"
+/flow?project=P&process=F          /flows/one?id=F[&home=H]           GET /api/v1/flows/F[?home=H]
+  server → ops.flow_view(P, F)       server → ops.base_flow_view(F)      api → ops.base_flow_view(F)
+        │  FlowView(project_id=P)          │  FlowView(project_id="", used_by=((P1, "as-is"), (P2, "changed")))  ← "base"
         └──────────────┬───────────────────┘
                  pages.flow_body(view, …)        ONE page body: picture, one drawer per step, what is under them
                        └─► pages._panel(view, entry, …)     ONE step panel: the same sections, in the same order
 ```
 
 A **scope** is a `FlowView`: the flow's definition plus whose it is. A project's scope is `flow_view(project, flow)`,
-as today. The base scope is `flow_view(..., base=True)`: the flow as the library defines it (a project's own flow, as
-its home has it), read through one project's checkout and catalog, attributed to no project (`project_id == ""`, so a
-leak shows as an empty name, never as a project's value), with no draft and no spend. Both pages, the picture, the
-drawers and every section read only a `FlowView`; where a section is about a project it asks `view.base`. The Flows
-page keeps what is its own (the description, the department, the Projects picker) around `flow_body`; a project's page
-keeps its own (the finding, the cost line, the draft bar) around the same `flow_body`.
+as today. The base scope is `flow_view("", flow, base=True)`: the flow as the library defines it, read from the
+library alone (`factory_flow.at_library()`: the factory's catalog, blocks and shipped flows, and nothing of any project:
+no guidance, tools, review defaults, extra models, patches or run log), attributed to no project (`project_id == ""`,
+so a leak shows as an empty name, never as a project's value), with no draft and no spend. A project's own flow has no
+library definition: its base is `flow_view(home, flow, base=True)`, its home's committed definition (`at_ref`), the
+only place it exists, still attributed to no project. Both pages, the picture, the drawers and every section read only a
+`FlowView`; where a section is about a project it asks `view.base`. The Flows page keeps what is its own (the
+description, the department, the Projects picker) around `flow_body`; a project's page keeps its own (the finding, the
+cost line, the draft bar) around the same `flow_body`.
 
 | Section of a step's panel | Project scope (as today) | Base scope |
 |---|---|---|
 | Sentence, Settings, The skill, What it's asked, Checks, What you see, Inputs | the same code | the same code; Settings read only; the "Read the whole skill" link is left out |
 | Output | the contract and the last run | the contract only ("It must make …") |
-| Access, Spend, Recent runs, Change open | each its own section | one section "Depends on the project": names them and links the step in each project that has the flow |
-| Where it sits, forms, trust | with the form token | none (`can_edit` is false) |
+| Access, Spend, Recent runs, Change open | each its own section | one section "Depends on the project": names those the step's kind has and links the step in each project that has the flow |
+| Where it sits, forms, trust | with the form token | none (`can_edit` is false; trust is a project's run log) |
 
 ### Decisions
 
@@ -63,11 +71,13 @@ keeps its own (the finding, the cost line, the draft bar) around the same `flow_
 | One page or two | One body (`flow_body`) both pages call; the Flows page and the project page differ only in the furniture around it and in the `FlowView` they pass | The ask: one page, one panel, one set of sections, parameterised by scope |
 | What a scope is | The `FlowView` itself: `project_id == ""` is the base (`view.base`) | The view is already the one subject of every section; a second type or a protocol would be a copy of it. The base view is a `FlowView` with the project-only fields empty (`spend={}`, `draft=()`) |
 | Removed | `flow_page_panel`, `StepSubject`, `EntryPlan.entries` growth, `step_panel.py`, `markup.py`, `where_read`, `project_section`, `READ_FROM`, `entry_plan` | One scoped panel does the job, so the second assembler and the read-only subject have no reason to exist |
-| Which definition the base shows | The library's (`sdlc.shipped(id)`) over whatever a project patched; for a project's own flow, its home's definition | "The base flow that applies to all projects": a project's patch is that project's scope. The panel never says "read from project X" |
-| Where read | Through `base_holder` (the flow's home, else the first readable project that has it, else the first readable project); the catalog's models and decision views come from that project's catalog | The factory's catalog is the same in every repo; a project may add models, so the page says nothing about models beyond what the settings list |
-| Settings provenance | The project page's `default` tag, unchanged, plus one note line in the base scope: "default = the block’s or the catalog’s; a project may set its own." | Reuse: the tag is the same word in both scopes; the note is the one fact that is true only without a project |
-| The switch | `can_edit(view)` returns `not view.base`; `flow_body` blanks the form token when it is false | One named place decides whether forms render; read only is the first state of the base scope, not a different page. Even a caller that passes a token gets no form in the base scope (test 11) |
-| Called step | Panel says "Part of X"; the link goes to X's page in the same scope (`scope_flow_url`): X's base page, or X in the project | One behaviour in both scopes |
+| Which definition the base shows | A library flow: the library's, read by `at_library`, whatever any project patched. A project's own flow: its home's | "The base flow that applies to all projects": a project's patch is that project's scope. The panel never says "read from project X" |
+| Where read | A library flow is read from the library alone, with no project's checkout; a project's own flow at its home's merged commit | Reading a library flow through some project's checkout would show that project's guidance in "What it's asked", its review defaults in "What you see", its `extra_models`, its patched called flows and its trust: values of one project on the page of all of them. Without a holder the page also draws when no project is readable |
+| Called flows | In the base scope a call resolves as the library does (`at_library` has only the library's flows); from a project's own flow, to the home's own flow of that id, else the library's. `base_flow_view` puts each called flow's home on `FlowView.call_homes` | Two projects' own flows may share an id, so a base link needs `home` as `/flows/one` matches it |
+| Settings provenance | The project page's `default` tag, unchanged, plus one note line on a library flow's base: "Default: set by the factory. A project may set its own." | Reuse: the tag is the same word in both scopes; the note is the one fact that is true only without a project |
+| The switch | `FlowView.editable`, set by the service (`flow_view`: false for the base); `pages.can_edit(view)` returns it; `flow_body` blanks the form token when it is false | Rights and scope are the service's to decide (engineering rules §3); the face renders the decision in one named place. Read only is the first state of the base scope, not a different page. Even a caller that passes a token gets no form in the base scope (test 11) |
+| Called step | Panel says "Part of X"; the link goes to X's page in the same scope (`scope_flow_url`): X's base page (with its home), or X in the project | One behaviour in both scopes |
+| Every face | The API gets `GET /api/v1/flows/{id}` (`flow-base`), the same `ops.base_flow_view` | Engineering rules §3: each face has every capability; the Flows catalogue already has its API read |
 | Stored data / migrations | None | A read |
 | Change of state | None, so no flow run | Reads come from the same projections |
 
@@ -75,15 +85,16 @@ keeps its own (the finding, the cost line, the draft bar) around the same `flow_
 
 Turning editing on for the base scope is a switch and a target, not a rewrite:
 
-1. **The switch.** `can_edit` returns true for the base scope (for a person allowed to change the library). `flow_body`
-   then passes the form token on, and every section already renders its form when it has one (settings, checks, inputs,
-   review, place, add a step). No page, panel or assembler changes.
+1. **The switch.** The service decides: `flow_view` (or the action's check it calls) sets `FlowView.editable` from the
+   scope and the caller's right to change the library; `pages.can_edit` only reads it. `flow_body` then passes the
+   form token on, and every section already renders its form when it has one (settings, checks, inputs, review, place,
+   add a step). No page, panel or assembler changes.
 2. **Where a change goes.** The forms already post the project and the flow (`hidden` fields) to `/confirm`, whose action
    runs a flow run and previews with `ops.change_preview(view, …)`; that preview already works on a `FlowView`. The
    forms add the scope to those fields: in the **base scope** the action opens a pull request to the **library** (the
    factory repo's shipped flow) and lands through the factory's gate; in a **project scope** it is, as today, a patch to
    that project (`CHANGED`), and a flow a project follows can be made the project's **own copy** (`COPY`) from the same
-   panel when the person wants to diverge, not patch.
+   panel when the person wants to diverge, not patch. The action re-checks the right; the face never does.
 3. **Drafts.** Today a draft is kept per project and flow (`draft_ops`); the base scope's draft needs its own key. That
    and the library-PR action are the work of the follow-up task; nothing here fixes their shape beyond the scope field.
 
@@ -92,110 +103,146 @@ This is stated in `docs/factory-sdlc.md` in one paragraph so the next task start
 ### Code Examples
 
 ```python
-# engine/engine/ops.py  (FlowView: one field and one property; place `used_by` last, `base` after title_of)
+# plugins/factory/sfactory/flow.py  (beside at_ref)
+@contextlib.contextmanager
+def at_library() -> Iterator[sdlc.Project]:
+    """The factory's library as a project of its own: its catalog, blocks and shipped flows (each `sdlc.shipped`, the
+    starters and the action flows), under a default Config rooted in an empty folder and naming no project. So no
+    project's guidance, tools, review defaults, extra models, patches or run log is read; a call resolves to the
+    library's flow. Every call gets its own Project."""
+    with tempfile.TemporaryDirectory() as folder:
+        catalog = sdlc.load_catalog()
+        ids = {**sdlc.starters(), **sdlc.action_flows()}
+        flows = {fid: dict(data) for fid in sorted(ids) if (data := sdlc.shipped(fid)) is not None}
+        yield sdlc.Project(config_mod.Config(root=Path(folder)), catalog, sdlc.factory_blocks(catalog), flows,
+                           {}, sdlc.Report())
+
+# in plan(): the trust a step lost is in a project's run log; the library has none
+        if entry["kind"] == "human" and entry.get("trusted_since") and project.cfg.project:
+```
+
+```python
+# engine/engine/ops.py  (FlowView: four fields and one property; the fields go last, `base` after title_of)
     department: str = ""  # flowlib.department's, by its name ("" none): shown, not set here
-    used_by: tuple[str, ...] = ()  # the base scope: the readable projects that have the flow
+    home: str = ""  # the base scope: the project whose own flow this is ("" a library flow); never a scope
+    used_by: tuple[tuple[str, str], ...] = ()  # the base scope: (project, how it has the flow), readable projects only
+    call_homes: dict[str, str] = field(default_factory=dict)  # the base scope: each called flow's home ("" library)
+    editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
 
     @property
     def base(self) -> bool:
         """The base flow, the one that applies to every project: read with no project, so it holds no spend, runs or
         draft, and its project-only parts are not shown."""
         return not self.project_id
-
-    def title_of(self, flow_id: str) -> str:
-        return self.calls.get(flow_id, flow_id)
 ```
 
 ```python
-# engine/engine/ops.py  (flow_view: the changed lines only are new; shown whole with its docstring)
+# engine/engine/ops.py  (flow_view: the changed lines only; the rest is today's)
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
-              usage: factory_flow.Usage | None = None, with_spend: bool = True, base: bool = False,
-              used_by: tuple[str, ...] = ()) -> FlowView:
-    """A process as its default branch defines it, with its draft applied when it has one: its steps in order, with
-    their settings, and each step's tokens and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as
-    `factory sdlc show --spend`), worked out from `usage` (read here when not given). `with_spend=False` is the
-    flow's shape alone (`spend` empty), for a change that only needs to check it. `base=True` is the base flow: the
-    library's definition (a project's own flow, as its home has it) read through `project_id`'s checkout and catalog,
-    attributed to no project (`FlowView.project_id` is empty), with no draft and no spend; `used_by` names the
-    projects that have it."""
+              usage: factory_flow.Usage | None = None, with_spend: bool = True, base: bool = False) -> FlowView:
+    """... (today's words) ... `base=True` is the base flow, attributed to no project, with no draft and no spend:
+    with no `project_id` the library's definition (`at_library`); with one, that project's own flow as committed."""
     if base:
         with_draft = with_spend = False
-    root, cfg = _sdlc_repo(settings, project_id)
-    ref = f"origin/{cfg.default_branch}"
-    since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
-    draft_done: tuple[Any, ...] = ()
-    draft_error = ""
-    names = dict(_departments())  # once per read: the page shows the department by its name
-    known = frozenset(names)
-    try:
-        with factory_flow.at_ref(root, ref) as project:
-            library = factory_sdlc.shipped(process) if base else None
-            if library is not None:  # the base, whatever this project patched or does not have
-                project.processes[process] = dict(library)
+    if base and not project_id:
+        root, ref, source = "", "the library", factory_flow.at_library()
+    else:
+        root, cfg = _sdlc_repo(settings, project_id)
+        ref = f"origin/{cfg.default_branch}"
+        source = factory_flow.at_ref(root, ref)
+    # ...
+        with source as project:
             if process not in project.processes:
-                raise OpError(f"{project_id} has no process {process} on {ref}")
+                raise OpError(f"{project_id} has no process {process} on {ref}" if project_id
+                              else f"the library has no flow {process}")
             # ... every line from `ops = draft_ops(...)` to `review = {...}` is unchanged ...
-    except factory_flow.FlowError as e:
-        raise OpError(str(e)) from e
-    # ... the marks loop is unchanged ...
-    return FlowView("" if base else project_id, str(root), process, name, ref, plan, spend, models, stages, triggers,
-                    engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks,
-                    templates, tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views,
-                    review_sets, review, calls, department, used_by)
+    # ...
+    return FlowView("" if base else project_id, str(root), process, ..., calls, department, editable=not base)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
-    """The base flow of a Flows entry, for its page: read at the merged commit of the project that holds it (its
-    home, else the first readable project that has it, else the first readable project, with the library definition
-    probed in). An unreadable repo or a flow that can't be drawn raises `OpError` in the page's words: never a failed
-    page."""
-    holder = entry.home or next((u.project for u in entry.uses if u.project in view.roots), "") \
-        or next(iter(view.projects), "")
-    if not holder or holder not in view.roots:
-        raise OpError("no project can be read")
-    used_by = tuple(u.project for u in entry.uses if u.project in view.roots)
+    """The base flow of a Flows entry, for its page and the API: a library flow from the library, a project's own at its
+    home. An unreadable home or a flow that can't be drawn raises `OpError` in the page's words: never a failed page."""
+    if entry.home and entry.home not in view.roots:
+        raise OpError(f"{entry.home} can't be read")
     try:
-        return flow_view(settings, holder, entry.id, base=True, used_by=used_by)
+        flow = flow_view(settings, entry.home, entry.id, base=True)
     except OpError:
         raise
     except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
         raise OpError(str(e)[:200]) from e
+    known = {(x.home, x.id) for x in view.entries}
+    homes = {fid: entry.home if (entry.home, fid) in known else "" for fid in flow.calls}
+    return dataclasses.replace(flow, home=entry.home, call_homes=homes,
+                               used_by=tuple((u.project, u.how) for u in entry.uses if u.project in view.roots))
 ```
 
-(The build deletes `entry_plan` and, in `_drawn`'s callers, nothing else: `run_plan` and `EntryPlan` stay for a run's
-picture. `FlowView` is built positionally in tests with defaults after `department`, so `used_by` last keeps them valid.)
+(The build deletes `entry_plan`; `run_plan` and `EntryPlan` stay for a run's picture. `FlowView` is built positionally
+in tests with defaults after `department`, so the new fields last keep them valid.)
+
+```python
+# engine/engine/api.py  (a read beside "flows")
+def _base_flow(ctx: Ctx, p: dict[str, str]) -> Any:
+    catalogue, (fid,) = ops.flows_view(ctx.settings), _need(p, "id")
+    entry = next((x for x in catalogue.entries if x.id == fid and x.home == p.get("home", "")), None)
+    if entry is None:
+        raise Refused("no such flow", 404, "not-found")
+    try:
+        return ops.base_flow_view(ctx.settings, catalogue, entry)
+    except ops.OpError as e:
+        raise Refused(str(e)) from None
+
+    Read("flow-base", "/flows/{id}", "one flow as every project starts from it (a project's own: home=): its steps "
+         "and the projects that have it", _base_flow),
+```
 
 ```python
 # engine/engine/desk/pages.py  (new helpers, placed beside flow_url)
 def can_edit(view: ops.FlowView) -> bool:
-    """The switch for forms: a project's flow can be changed here; the base flow, which every project follows, is read
-    only until its change path (a pull request to the library) exists. The one place that decides."""
-    return not view.base
+    """The face's one reading of whether forms render: the service's answer on the view (`FlowView.editable`)."""
+    return view.editable
+
+
+def base_flow_url(process: str, home: str = "") -> str:
+    """A flow's base page on the Flows page (a project's own flow: with its home). Moved from flows_pages.entry_url."""
+    return "/flows/one?" + urlencode({"id": process, **({"home": home} if home else {})})
 
 
 def scope_flow_url(view: ops.FlowView, process: str) -> str:
     """The page of `process` in this view's scope: its base page from the base flow, else its page in the project."""
-    return flow_url(view.project_id, process) if view.project_id else "/flows/one?" + urlencode({"id": process})
+    return (base_flow_url(process, view.call_homes.get(process, "")) if view.base
+            else flow_url(view.project_id, process))
 
 
-def depends_html(view: ops.FlowView, step: str = "") -> str:
-    """What the base scope can't say: cost, runs, access and a last run are each project's. Links open the same step (or
-    the flow) in each project that has it."""
-    if view.used_by:
-        links = " · ".join(link(flow_url(p, view.process) + (f"#step-{step}" if step else ""), project_label(p))
-                           for p in view.used_by)
-        where = f"<p>Open {'this step' if step else 'the flow'} in: {links}</p>"
+DEPENDS = {"agent": ("spend", "runs", "access", "last output"), "script": ("runs", "last output"),
+           "human": ("runs",)}  # what of a step of each kind only a project has
+DEPENDS_WORDS = {"spend": "its cost and tokens", "runs": "its recent runs", "access": "what it can reach",
+                 "last output": "what its last run left"}
+
+
+def depends_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    """What the base scope can't say about this step, by its kind, and where it is said: the same step in each project
+    that follows the flow as is; the flow's top in one that patched or copied it, since its steps may differ."""
+    def one(project: str, how: str) -> str:
+        same = how in (flowlib.AS_IS, flowlib.OWN)
+        note = {flowlib.CHANGED: " (patched)", flowlib.COPY: " (its own copy)"}.get(how, "")
+        return link(flow_url(project, view.process) + (f"#step-{entry['id']}" if same else ""),
+                    project_label(project)) + e(note)
+    words = [DEPENDS_WORDS[k] for k in DEPENDS[entry["kind"]]]
+    said = (", ".join(words[:-1]) + " and " + words[-1]) if len(words) > 1 else words[0]
+    if view.used_by:  # class "actions": the Desk's 44 px tap targets for its links
+        where = f'<p class="actions">Open this step in: {" · ".join(one(p, h) for p, h in view.used_by)}</p>'
     else:
-        where = '<p class="note">No project has this flow yet: attach it to one below to see them.</p>'
-    return ("<p>Cost and tokens, recent runs, what an agent step can reach and what its last run left depend on the "
-            "project: they are on the project’s flow page.</p>" + where)
+        where = ('<p class="note">No project has this flow yet. Attach it to a project under Projects on this page '
+                 'to see them.</p>')
+    return f"<p>{e(said[0].upper() + said[1:])} depend on the project: they are on the project’s flow page.</p>" + where
 ```
 
 ```python
 # engine/engine/desk/pages.py  (skill_html, output_part: the scope changes the link and the last run)
 def skill_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
     source = "the factory, the same in every repo" if entry["block"].startswith("factory:") else (
-        "this flow’s project" if view.base else project_label(view.project_id))
+        project_label(view.home or view.project_id))  # the base of a project's own flow names its home
     read = ("" if view.base else  # /skill reads a project's attached flow
             " · " + link("/skill?" + urlencode({"project": view.project_id, "process": view.process,
                                                "step": entry["id"]}), "Read the whole skill"))
@@ -234,7 +281,8 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
                      " ".join(link(pr.url, f"PR #{pr.number}", external=True) for pr in prs) +
                      ": it applies once merged.</p>")
     trust = ""
-    if entry["kind"] == "human" and entry.get("asks") == "until-trusted" and entry.get("trusted_since"):
+    if (not view.base and entry["kind"] == "human" and entry.get("asks") == "until-trusted"
+            and entry.get("trusted_since")):  # trust is a project's run log
         if entry.get("trust_lost"):
             trust = f'<p class="note">{trust_words(entry["trust_lost"])}</p>'
         else:
@@ -266,7 +314,7 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         fact = (f"needs {', '.join(missing)}" if missing else ", ".join(given) if given else "none")
         parts.append(section("Inputs", e(fact), inputs_html(view, entry, form), opened=bool(missing)))
         parts.append(output_part(view, entry, settings))
-    parts.append(_depends_section(view, entry["id"]) if view.base else _runs_section(view, entry, settings))
+    parts.append(_depends_section(view, entry) if view.base else _runs_section(view, entry, settings))
     if form and not entry.get("group"):
         parts.append(place_html(view, entry, form))
     return f'<div class="panel">{"".join(parts)}</div>'
@@ -287,8 +335,9 @@ def _runs_section(view: ops.FlowView, entry: dict[str, Any], settings: EngineSet
     return section("Recent runs", e(fact), table)
 
 
-def _depends_section(view: ops.FlowView, step: str) -> str:
-    return section("Depends on the project", "spend, runs, access, last output", depends_html(view, step), opened=True)
+def _depends_section(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    return section("Depends on the project", e(", ".join(DEPENDS[entry["kind"]])), depends_html(view, entry),
+                   opened=True)
 
 
 def _called_panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None,
@@ -304,13 +353,13 @@ def _called_panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, An
         parts.append(_spend_section(view, entry, spend, est))
     if entry["kind"] != "human":
         parts.append(output_part(view, entry, settings))
-    parts.append(_depends_section(view, entry["id"]) if view.base else _runs_section(view, entry, settings))
+    parts.append(_depends_section(view, entry) if view.base else _runs_section(view, entry, settings))
     return f'<div class="panel">{"".join(parts)}</div>'
 ```
 
-`settings_form` gets one added line for the base scope (the rest is today's): when `not form and view.base` and the step
-has a setting tagged `default`, `rows` is followed by
-`<p class="note">default: the block’s or the catalog’s; a project may set its own.</p>`. `settings_form` for the flow
+`settings_form` gets one added line for a library flow's base (the rest is today's): when `not form and view.base and
+not view.home` and the step has a setting tagged `default`, `rows` is followed by
+`<p class="note">Default: set by the factory. A project may set its own.</p>` (inside the Settings section). `settings_form` for the flow
 level (`entry is None`) is unchanged. In `_panel` the project scope's `Spend`, `Recent runs` and `Output` keep the
 order they have today (access, spend, inputs, output, runs).
 
@@ -365,18 +414,22 @@ def flow_body(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                                           OUTCOME_WORDS, stage_of=stage_of))
     if form and not (view.stages and view.stages[0][0]):  # the steps before any named stage: added to the first
         blocks += (f'<p><a class="add-tile" href="{e(add_url(view, "0"))}">+ Add a step</a></p>')
-    under = (part("Runs, spend and access", depends_html(view)) if view.base
-             else runs_html(view, view.spend.get("runs", []), settings))
+    hint = (BASE_HINT if view.base else "Open a step for how it runs, what it costs and what you can change.")
+    under = "" if view.base else runs_html(view, view.spend.get("runs", []), settings)  # the base: Projects says where
     return (f'{flow_settings_html(view, scheduled, settings, form)}'
-            f'<p class="note hint">Open a step for how it runs, what it costs and what you can change.</p>{blocks}'
+            f'<p class="note hint">{hint}</p>{blocks}'
             + (f'<p><a class="add-stage" href="{e(add_url(view, "new"))}">+ Add a step in a new stage</a></p>'
                if form else "") + under + drawers)
+
+
+BASE_HINT = ("Open a step for how it runs and what it asks. What it costs and its runs are in each project’s flow: "
+             "see Projects.")
 ```
 
 In the base scope `spends` is empty, so `_panel` gets `{}` for spend: its agent branch never reads it there
-(`if not view.base`). The hint line reads, in the base scope, "Open a step for how it runs and what it asks; what it
-costs and what you can change are in a project’s flow." and keeps today's words in a project's: `flow_body` picks by
-`view.base`.
+(`if not view.base`). The base page has no "Runs, spend and access" part: the hint line and the Flows page's own
+Projects part (right after "The flow") say where they are, and each panel's "Depends on the project" links the step.
+The project scope's hint keeps today's words.
 
 ```python
 # engine/engine/desk/pages.py  (flow_page keeps its header and layout; the rest of its body is flow_body)
@@ -401,15 +454,20 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
     body += facts([("Department", e(names.get(entry.department, NONE))), ("From", from_words(entry)),
                    ("Starts", e(starts_words(entry))),
                    *([("Based on", e(entry.based_on))] if entry.based_on else [])])
-    body += part("The flow", flow_body(settings, flow, None, "", [])  # "" : the base scope is read only
+    body += part("The flow", flow_body(settings, flow, None, form, [])  # can_edit blanks it for the base
                  if flow else f'<p class="note">{e(problem)}</p>')
     picks = project_picks(view, entry, github, paused)
     ...  # the Projects part and the layout are unchanged
+
+
+def entry_url(entry: flowlib.Entry) -> str:
+    return pages.base_flow_url(entry.id, entry.home)
 ```
 
-`flows_pages` imports `flow_body` from `pages` (it already imports from there). The "Read only here: open it in a
-project to change a step." line is deleted. The drawers sit in the `part()` card; if the card's `overflow` clips them,
-render them after it (`ui.panel` is `position:fixed`, so normally no clipping).
+`flows_pages` imports `flow_body` and `base_flow_url` from `pages` (it already imports from there). The page passes its
+own form token: `can_edit` blanks it, so the switch is the only thing standing between the base page and its forms. The
+"Read only here: open it in a project to change a step." line is deleted. The drawers sit in the `part()` card; if the
+card's `overflow` clips them, render them after it (`ui.panel` is `position:fixed`, so normally no clipping).
 
 ```python
 # engine/engine/desk/server.py  (the /flows/one branch; replaces `plan = ops.entry_plan(...)` and the call)
@@ -426,40 +484,47 @@ render them after it (`ui.panel` is `position:fixed`, so normally no clipping).
 1. A person on `/flows/one?id=feature-delivery` clicks box 3: the link is `#step-review`; `:target` opens the drawer.
    No request is made. × and the backdrop link to `#`; Esc clicks `[data-close]` (the shared script in `html.py`).
 2. Reload or share the address: `/flows/one?id=…#step-review` opens it again.
-3. "Depends on the project" links open `/flow?project=P&process=F#step-review`: the same panel, in P's scope.
+3. "Depends on the project" links open `/flow?project=P&process=F#step-review` for a project that follows the flow as
+   is: the same panel, in P's scope. A project that patched or copied it opens at the flow's top.
 
 ## Constraints & Verification
 
-- **Names.** `FlowView.base` (property), `FlowView.used_by`, `ops.base_flow_view`, `pages.flow_body`, `pages.can_edit`,
-  `pages.scope_flow_url`, `pages.depends_html`, `pages._depends_section`, `_spend_section`, `_runs_section`,
-  `pages.step_spends`. No new module. No other file writes the drawer markup: call `pages.drawer` / `ui.panel`.
+- **Names.** `factory_flow.at_library`, `FlowView.base` (property), `FlowView.used_by`, `FlowView.call_homes`,
+  `FlowView.editable`, `FlowView.home`, `ops.base_flow_view`, the API read `flow-base`, `pages.flow_body`, `pages.can_edit`,
+  `pages.base_flow_url`, `pages.scope_flow_url`, `pages.depends_html`, `pages._depends_section`, `pages.DEPENDS`, `pages.BASE_HINT`, `_spend_section`,
+  `_runs_section`, `pages.step_spends`. No new module. No other file writes the drawer markup: call `pages.drawer` /
+  `ui.panel`.
 - **One owner.** The panel, its sections and the picture exist once, in `pages.py`; `flows_pages.py` holds no panel,
-  section, drawer or settings code. A grep for `flow_page_panel`, `StepSubject`, `step_panel`, `entry_plan` and "Read
-  only here" in the repo finds nothing.
-- **No project, no guess.** In the base scope `project_id` is empty; no spend, run, access, last-run or trust value is
-  read or shown. `access_html`, `step_runs_html`, `last_output`, `_spend_section`, `place_html` and the forms are not
-  called. Meaning is in words, not colour.
-- **The switch is one function.** `can_edit` is the only test of whether forms render; `flow_body` blanks `form` through
-  it. Do not add a `read_only` argument to any section, and do not test `view.base` for editing anywhere else (it is
-  also true that sections which depend on a project test `view.base`: that is scope, not permission).
+  section, drawer or settings code. A base flow's address is built in one place (`pages.base_flow_url`). A grep for
+  `flow_page_panel`, `StepSubject`, `step_panel`, `entry_plan` and "Read only here" in the repo finds nothing.
+- **No project, no guess.** A library flow's base is read with no project's checkout (`at_library`): no guidance,
+  tools, review defaults, extra models, patched called flow, trust or run log of any project. In the base scope
+  `project_id` is empty; `access_html`, `step_runs_html`, `last_output`, `_spend_section`, `place_html`, the trust part
+  and the forms are not called. Meaning is in words, not colour.
+- **The switch is one field and one reader.** The service sets `FlowView.editable`; `pages.can_edit` is the only place
+  the face reads it; `flow_body` blanks `form` through it. Do not add a `read_only` argument to any section, and do not
+  test `view.base` for editing anywhere else (sections which depend on a project test `view.base`: that is scope, not
+  permission).
 - **Project page unchanged.** For a project's `FlowView` every panel and the page body are byte-identical to today
   (test 9). The build captures `_panel` output and the page for the shared fixture before it moves any line, outside
   the repo, and compares after (a build step; test 9 is the committed guard).
-- **Errors.** A base flow that can't be read: `base_flow_view` raises `OpError`; the page shows the problem line and no
-  picture or drawers. A step whose block has no `does`: "—". A called flow not listed: its box has the link the
-  project page gives (`scope_flow_url`); the Flows page of an unknown id answers 404 as today. A flow no project has
-  attached: `used_by` is empty and "Depends on the project" says no project has it.
-- **Library definition.** `flow_view(base=True)` sets `project.processes[process]` from `sdlc.shipped` before anything
-  reads the plan. The build confirms that `factory_flow.plan` and `sdlc.stages` read only `project.processes[process]`
-  (a patch applied anywhere else would leak into the base): if a patch is applied elsewhere, drop it there for the base.
-- **Delete what is obsolete.** `entry_plan` and its tests, the "Read only here" line. `EntryPlan` and `run_plan` stay:
-  a run's picture still uses them. No alias, no re-export.
-- **What not to do.** No second panel or assembler, no `StepSubject`, no `read_only` flag, no query parameter for the
-  open step, no project picker before the panel, no transcripts or spend read for the base flow.
+- **Errors.** A base flow that can't be read (a project's own flow whose home is unreadable, or a flow that can't be
+  drawn): `base_flow_view` raises `OpError`; the page shows the problem line and no picture or drawers; the API answers
+  it as a refusal. A step whose block has no `does`: "—". A called flow not listed: its box has the link
+  `scope_flow_url` gives; the Flows page of an unknown id answers 404 as today. A flow no project has attached:
+  `used_by` is empty and "Depends on the project" says no project has it.
+- **Library definition.** `at_library` builds its flows from `sdlc.shipped` only, and `flow.plan` and `sdlc.stages` read
+  only the project they are given, so no patch can leak in. Its `Config` is rooted in an empty folder, so
+  `sdlc.guidance_path` finds nothing and `factory_templates.available` lists only the factory's.
+- **Delete what is obsolete.** `entry_plan` and its tests, the "Read only here" line, `flows_pages.entry_url`'s own URL
+  code. `EntryPlan` and `run_plan` stay: a run's picture still uses them. No alias, no re-export.
+- **What not to do.** No second panel or assembler, no `StepSubject`, no `read_only` flag, no rights check in the face,
+  no query parameter for the open step, no project picker before the panel, no transcripts or spend read for the base
+  flow, no project checkout read for a library flow.
 - **Look.** Checked at 1280 px and 390 px, light and dark: the drawer is full width on the phone, labels do not wrap into
-  the next box, the links in "Depends on the project" wrap and keep 44 px targets, nothing rests on colour alone.
-- **Documents.** `docs/factory-sdlc.md`: the Flows page is the base scope of the flow page; the "Write access later"
-  paragraph.
+  the next box, the links in "Depends on the project" wrap and keep 44 px targets (`<p class="actions">`, the Desk's existing rule), nothing rests on colour alone.
+- **Documents.** `docs/factory-sdlc.md`: the Flows page is the base scope of the flow page; the API read; the "Write
+  access later" paragraph.
 - **Gate.** `factory verify` (`factory verify --list` shows what it runs).
 
 ## Testing Approach
@@ -467,57 +532,65 @@ render them after it (`ui.panel` is `position:fixed`, so normally no clipping).
 | # | Test | File | Kind or tier | Description |
 |---|------|------|--------------|-------------|
 | 1 | Every non-call box opens its panel | `engine/tests/test_flows_desk.py` | integration (served Desk) | on `/flows/one`, each non-call `fc-node` has `href="#step-<id>"` and the page holds one `<aside class="drawer" id="step-<id>">`; × and the scrim link to `#` and carry `data-close` |
-| 2 | The base panel shows the flow's facts and none of a project's | `engine/tests/test_flows_desk.py` | integration | an agent step's panel holds its sentence, settings (each with its `default` tag as on the project page and the base note), skill name and what it does, what it's asked, checks, inputs, the output contract; no Spend, Recent runs, Access or "Not run yet" |
-| 3 | "Depends on the project" links each project | `engine/tests/test_flows_desk.py` | integration | two readable projects have the flow, one is not in `roots`: the section links exactly `/flow?project=<p>&process=<id>#step-<id>` for the two; an unattached library flow says no project has it |
-| 4 | No edit controls, the old line is gone | `engine/tests/test_flows_desk.py` | integration | no `<form`, `/act`, `/confirm` in the drawers; the page does not contain "Read only here: open it in a project to change a step." |
-| 5 | A called step and a call box | `engine/tests/test_flows_desk.py` | integration | the panel says "Part of X" with a link to X's `/flows/one`; the call box links there; the same flow in a project scope links to the project's page of X |
-| 6 | A flow that can't be drawn | `engine/tests/test_flows_desk.py` | integration | `OpError` from `base_flow_view` shows the problem line; no drawer |
-| 7 | The base is the library's definition | `engine/tests/test_flows_desk.py` | integration (fixture project, real loaders) | a project that patched a step: the Flows page shows the library's value, the project's page shows the patch; an unattached library flow and a project's own flow are both drawn |
-| 8 | `base_flow_view` | `engine/tests/test_flows_desk.py` | integration | `project_id == ""`, `base` true, `used_by` the projects that have it, `spend == {}`, `draft == ()`, `engine`/`session` per `runs_in`; the holder is the home, else the first user, else the first readable project |
-| 9 | The project page is unchanged | `engine/tests/test_flow_desk.py` | integration | for the shared fixture, an agent, a human and a called step's panels (with and without a form token) equal the HTML pinned in the test from before the change, and the existing tests at their lines pass untouched |
+| 2 | The base panel shows the flow's facts and none of a project's | `engine/tests/test_flows_desk.py` | integration | on a library flow with an agent, a script, a human `until-trusted` step with `trusted_since` (the pattern at `test_flow_desk.py:464`) and a block with no `does`: the agent panel holds its sentence, settings (each `default` tag as on the project page, then exactly "Default: set by the factory. A project may set its own."), skill name and what it does, what it's asked, checks, inputs, the output contract; no Spend, Recent runs, Access or "Not run yet". The human panel has no "Approves itself", "Stop trusting" or trust-lost words, while the same entry in a project view has them. "Depends on the project" lists exactly spend, runs, access, last output (agent), runs, last output (script), runs (human, whose sentence reads "Its recent runs depend on the project"). The block with no `does` shows "—" |
+| 3 | "Depends on the project" links each project | `engine/tests/test_flows_desk.py` | integration | three readable projects have the flow (as is, patched, copied), one is not in `roots`: the section links `/flow?project=<p>&process=<id>#step-<id>` for the one as is, the flow without the anchor and the words "(patched)" / "(its own copy)" for the others, and nothing for the unreadable one; an unattached library flow says no project has it |
+| 4 | No edit controls, the old line is gone | `engine/tests/test_flows_desk.py` | integration | no `<form`, `/act`, `/confirm` in the drawers although the page had a form token; the page does not contain "Read only here: open it in a project to change a step." |
+| 5 | A called step and a call box | `engine/tests/test_flows_desk.py` | integration | the panel says "Part of X" with a link to X's `/flows/one`; the call box links there; two projects each own a flow of the same called id and each own caller's base page links with its own `home=`; a call from an own flow to a library flow links with no `home`; the same flow in a project scope links to the project's page of X |
+| 6 | A flow that can't be drawn | `engine/tests/test_flows_desk.py` | integration | served `/flows/one` for a project's own flow whose home is not in `roots` shows "Its steps can't be drawn: …" naming the home, and no drawer |
+| 7 | The base is the library's definition, and nothing of a project | `engine/tests/test_flows_desk.py` | integration (fixture projects, real loaders) | a project that patched a step and a called flow and has its own guidance for a block's skill: the Flows page shows the library's value, the library's called flow and no guidance text; the project's page shows its patch and guidance; with no readable project a library flow is still drawn; a project's own flow is drawn from its home, without the "Default: set by the factory" note |
+| 8 | `base_flow_view` | `engine/tests/test_flows_desk.py` | integration | `project_id == ""`, `base` true, `editable` false, `home` the entry's, `used_by` the readable projects with how they have it, `call_homes` per called flow, `spend == {}`, `draft == ()`, `engine`/`session` per `runs_in`; an own-flow entry whose home is not in `roots` raises `OpError` naming the home; a loader that raises comes back as an `OpError` cut to 200 characters |
+| 9 | The project page is unchanged | `engine/tests/test_flow_desk.py` | integration | the principal's guard: for the shared fixture, an agent, a human and a called step's panels (with and without a form token) equal the HTML pinned from before the change. Beside it, assertions that name the promise: the agent panel has Access, Spend, Recent runs and the last-run Output line; the human `until-trusted` panel has "Approves itself since …" and, given a token, "Stop trusting"; no panel has "Depends on the project". The existing tests pass untouched |
 | 10 | Direct address reopens | `engine/tests/test_flows_desk.py` | integration | `/flows/one?id=…` serves every drawer with a stable `step-<id>` |
-| 11 | The switch | `engine/tests/test_flow_desk.py` | unit | `can_edit` is false for a base view and true for a project's; `flow_body` of a base view given a form token still renders no `<form`; of a project view given one, it does |
-| 12 | One component | `engine/tests/test_flow_desk.py` | unit | a source scan: `flows_pages.py` defines no function that builds a `<details`, `<aside` or settings row; `pages.flow_body` is the one place both pages draw the picture from |
+| 11 | The switch | `engine/tests/test_flow_desk.py` | unit | `can_edit` returns `view.editable`; `flow_body` of a view with `editable=False` given a form token renders no `<form`; of a project view given one, it does |
+| 12 | One component | `engine/tests/test_flow_desk.py` | unit | a source scan: `flows_pages.py` defines no function that builds a `<details`, `<aside` or settings row; `pages.flow_body` is the one place both pages draw the picture from; `ops` has no `entry_plan`, `pages` no `flow_page_panel` or `StepSubject`, and `engine.desk.step_panel` / `engine.desk.markup` do not import (`importlib.util.find_spec`) |
+| 13 | `at_library` | `tests/test_flow.py` | unit (stdlib) | its project names no project, its folder holds no `.factory`, `guidance_path` is "" for every agent block, `cfg.review` and the agent tools are the defaults, its catalog's models are the factory's; `plan` of a library flow that calls another expands the library's called flow and reads no run log |
+| 14 | The API read | `engine/tests/test_api.py` | integration | `GET /api/v1/flows/<id>` answers the base view (`project_id == ""`, its plan); `?home=<p>` answers that project's own flow (`home == p`, `project_id == ""`); an own flow whose home can't be read answers a refusal, not a 500; an unknown id answers 404 `not-found` |
 
 Reuse: `Fixture`, `make_project`, `flow_file`, `no_github`, `own` in `test_flows_desk.py`; `Served`; the demo
-`FlowView` builder of `test_flow_desk.py` (line ~110) and its `__dict__` replace pattern. No paid calls; time is not
-read. The visual check is a manual step of the build, recorded in the PR.
+`FlowView` builder of `test_flow_desk.py` (line ~110) and its `__dict__` replace pattern; `test_api.py`'s own client.
+No paid calls; time is not read. The visual check is a manual step of the build, recorded in the PR.
 
 ## Implementation Checklist
 
-1. Capture, outside the repo, the project page's panels and body HTML for the shared fixture (agent, human, called step; with and without a form token) before any line moves (`engine/tests/test_flow_desk.py` item 9's pinned HTML).
-2. Modify `engine/engine/ops.py`: add `FlowView.used_by` and `base`, the `base`/`used_by` parameters of `flow_view` with the library definition, add `base_flow_view`, delete `entry_plan`.
-3. Modify `engine/engine/desk/pages.py`: add `can_edit`, `scope_flow_url`, `depends_html`, `step_spends`; extract `_spend_section`, `_runs_section`, `_depends_section`; make `_panel`, `_called_panel`, `skill_html`, `output_part` and `settings_form` read the scope as shown.
-4. Modify `engine/engine/desk/pages.py`: extract `flow_body` from `flow_page` and make `flow_page` call it; check the project page's HTML is identical to item 1's capture.
-5. Modify `engine/engine/desk/flows_pages.py`: `flow_entry_page` takes the base `FlowView` and a problem and draws `flow_body`; delete the "Read only here" line.
-6. Modify `engine/engine/desk/server.py`: the `/flows/one` branch reads `ops.base_flow_view` and turns an `OpError` into the problem line.
-7. Modify `engine/tests/test_flows_desk.py`: replace the `entry_plan` tests with `base_flow_view` tests and add tests 1-8 and 10.
-8. Modify `engine/tests/test_flow_desk.py`: add tests 9, 11 and 12, with the HTML pinned from item 1.
-9. Modify `docs/factory-sdlc.md`: the Flows page is the base scope of the flow page; add the "Write access later" paragraph.
-10. Run the Desk and look at both pages at 1280 px and 390 px, light and dark; record it in the PR.
-11. Run the project's gate (`factory verify`) and fix what it reports.
+1. Capture, outside the repo, the project page's panels and body HTML for the shared fixture (agent, human, called step; with and without a form token) before any line moves (test 9's pinned HTML).
+2. Modify `plugins/factory/sfactory/flow.py`: add `at_library()` and the `cfg.project` guard on `trust_lost` in `plan`.
+3. Modify `tests/test_flow.py`: add test 13.
+4. Modify `engine/engine/ops.py`: add `FlowView.home`, `used_by`, `call_homes`, `editable` and `base`; give `flow_view` its `base` parameter reading `at_library` or the home; add `base_flow_view`; delete `entry_plan`.
+5. Modify `engine/engine/desk/pages.py`: add `can_edit`, `base_flow_url`, `scope_flow_url`, `DEPENDS`, `depends_html`, `step_spends`, `BASE_HINT`; extract `_spend_section`, `_runs_section`, `_depends_section`; make `_panel`, `_called_panel`, `skill_html`, `output_part` and `settings_form` read the scope as shown.
+6. Modify `engine/engine/desk/pages.py`: extract `flow_body` from `flow_page` and make `flow_page` call it; check the project page's HTML is identical to item 1's capture.
+7. Modify `engine/engine/desk/flows_pages.py`: `flow_entry_page` takes the base `FlowView` and a problem and draws `flow_body`; `entry_url` calls `pages.base_flow_url`; delete the "Read only here" line.
+8. Modify `engine/engine/desk/server.py`: the `/flows/one` branch reads `ops.base_flow_view` and turns an `OpError` into the problem line.
+9. Modify `engine/engine/api.py`: add the `flow-base` read.
+10. Modify `engine/tests/test_flows_desk.py`: replace the `entry_plan` tests with `base_flow_view` tests and add tests 1-8 and 10.
+11. Modify `engine/tests/test_flow_desk.py`: add tests 9, 11 and 12, with the HTML pinned from item 1.
+12. Modify `engine/tests/test_api.py`: add test 14.
+13. Modify `docs/factory-sdlc.md`: the Flows page is the base scope of the flow page; the API read; add the "Write access later" paragraph.
+14. Run the Desk and look at both pages at 1280 px and 390 px, light and dark; record it in the PR.
+15. Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
 - [ ] `/flows/one` draws its picture and its step panels through `pages.flow_body`, the same function the project's `/flow` page uses; `flows_pages.py` holds no panel, section or drawer code (tests 1, 12).
-- [ ] `pages._panel` is the only step panel; `flow_page_panel`, `StepSubject`, `step_panel.py`, `markup.py` and `ops.entry_plan` do not exist (grep).
+- [ ] `pages._panel` is the only step panel; `flow_page_panel`, `StepSubject`, `step_panel.py`, `markup.py` and `ops.entry_plan` do not exist (test 12).
 - [ ] Every non-call box of the base page has `href="#step-<id>"` and a drawer with that id; × , the backdrop and Esc close it and the address reopens it (tests 1, 10).
 - [ ] The base panel shows the step's sentence, kind, settings with their tags, skill, prompt, checks, inputs and output contract, with no project chosen (test 2).
-- [ ] In the base scope Spend, Recent runs, Access and the last run are absent; one section "Depends on the project" says so and links the step in each project that has the flow (tests 2, 3).
-- [ ] The base page shows the library's definition, not a project's patch (test 7); `base_flow_view` returns `project_id == ""`, no spend and no draft (test 8).
-- [ ] `pages.can_edit` is the one switch: a base view never renders a form, even given a token; a project's does (test 11).
-- [ ] A project's flow page is byte-identical to before for panels and body (test 9).
-- [ ] A called step's panel and call box link to the called flow's page in the same scope (test 5).
+- [ ] In the base scope Spend, Recent runs, Access, trust and the last run are absent; one section "Depends on the project" says so and links the step in each project that follows the flow as is, and the flow in each that patched or copied it (tests 2, 3).
+- [ ] A library flow's base page shows the library's definition and called flows, and no project's patch or guidance, even with no project readable (tests 7, 13); `base_flow_view` returns `project_id == ""`, `editable` false, no spend and no draft (test 8).
+- [ ] `FlowView.editable`, set by the service, is the one switch, read by `pages.can_edit` alone: a base view never renders a form, even given a token; a project's does (test 11).
+- [ ] A project's flow page is byte-identical to before for panels and body, and keeps its project sections (test 9).
+- [ ] A called step's panel and call box link to the called flow's page in the same scope, with its home when it is a project's own flow (test 5).
+- [ ] `GET /api/v1/flows/{id}` answers the base flow view (test 14).
 - [ ] "Read only here: open it in a project to change a step." is gone from the repo (test 4).
-- [ ] `docs/factory-sdlc.md` says how write access plugs in later: base flow by a pull request to the library, a project by a patch or its own copy.
+- [ ] `docs/factory-sdlc.md` says how write access plugs in later: the service sets `editable`; base flow by a pull request to the library, a project by a patch or its own copy.
 - [ ] The Desk was viewed at desk and phone width in light and dark and the PR says so.
 - [ ] `factory verify` is green.
 
 ## Open Questions
 
 - [x] One page or a read-only variant beside it? Decided by the principal: one page, one panel, one set of sections, parameterised by scope; this design does that and removes the second assembler and the protocol.
+- [x] Which catalog supplies the models and decision views the base panel lists? Decided in review: the library's own (`at_library`), so no project's `extra_models` or review defaults show on the base flow.
 - [ ] Should "Read the whole skill" work in the base scope? Recommended: not in this task, because `/skill` reads through a project's attached flow; the skill's name and what it does show. A later step can give `/skill` a base scope like the page's.
 - [ ] Should a call box open a panel of its own in the base scope? Recommended: link to the called flow's page, as the project page does.
-- [ ] Which project's catalog supplies the models and decision views the base panel lists? Recommended: the holder's (home, else first user, else first readable), since the factory's catalog is the same in every repo; revisit when a project may add models and the base should list only the library's.
 - [ ] Base drafts and the library pull request (write access, base scope) need a design of their own. Recommended: draft that task after this merges, from the "Write access later" section.
-- [ ] `factory task show` could not open the task store in this run (the sandbox blocked its database); the ask was read from the existing design and the principal's note. Recommended: re-read the task before the design review in case it carries fields this design did not see.
+- [ ] Should test 9 keep a pinned copy of the project page's HTML? The testing lens holds that a golden file breaks on every later legitimate change and says only "different". Recommended: keep it, because the principal asked for a test that the project page's output is unchanged; it sits beside assertions that name each promise, and the change that later alters a project panel re-pins it in the same change.
+- [ ] `factory task show` could not open the task store in this run (the sandbox blocked its database); the ask was read from the existing design and the principal's note. Recommended: re-read the task before the build in case it carries fields this design did not see.

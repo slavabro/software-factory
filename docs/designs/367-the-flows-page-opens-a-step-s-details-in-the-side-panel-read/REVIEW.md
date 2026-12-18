@@ -4,48 +4,64 @@
 
 ## What This Does
 
-The Flows page and a project's flow page become **one page with one step panel**, switched by scope: the base flow (the one every project follows; a project may patch or copy it) or one project. Today the Flows page has a picture whose boxes open nothing.
+The Flows page and a project's flow page become one page with one step panel, switched by scope: the base flow (the one every project follows; a project may patch or copy it) or one project.
 
 - Every box on the Flows page opens the same side panel as on a project's page: what the step does, its settings, skill, prompt, checks, inputs and what it must make.
-- The base scope is read only. That is only the first state of the scope: the forms are switched off in one place (`can_edit`), so turning them on later needs no new page, panel or assembler.
-- Spend, recent runs, access and the last output depend on a project. In a project's scope they show as today; in the base scope one section says they depend on the project and links to the same step in each project that has the flow.
-- The base flow shows the library's definition, not a project's patch.
-- The project page's output does not change (a test pins it).
+- The base flow is read from the factory's library itself, not through some project: no project's guidance, review defaults, extra models, patched called flows or trust shows on it, and it draws even when no project can be read.
+- Spend, recent runs, access and the last output depend on a project. In a project's scope they show as today; in the base scope one section names those the step has and links to the same step in each project that follows the flow (to the flow's top where a project patched or copied it).
+- Read only is the first state of the base scope: the service marks a view editable or not, and the page reads that in one place, so turning editing on later needs no new page, panel or assembler.
+- The API gets the same read: one flow as every project starts from it.
+- The project page's output does not change (a test pins it, beside tests that name each section it keeps).
 
 ## Write access later (not built)
 
-- **Base flow:** a change opens a pull request to the library, through the factory's gate.
-- **A project:** a patch to that project, or its own copy of the flow when it should diverge.
-- The forms already carry the project and flow to the confirm page; the follow-up adds the scope. Drafts for the base flow need their own key: that is the follow-up's design.
+- The service decides whether a scope may be changed by this person; the page only shows that answer.
+- Base flow: a change opens a pull request to the library, through the factory's gate.
+- A project: a patch to that project, or its own copy of the flow when it should diverge.
+- Drafts for the base flow need their own key: that is the follow-up's design.
 
 ## New Files
 
-None. The earlier plan for `step_panel.py` and `markup.py` is dropped: one scoped panel needs no second module, no second assembler and no read-only subject protocol.
+None. The earlier plan for a second panel module and a read-only subject protocol is dropped.
 
 ## Modified Files
 
-- `engine/engine/ops.py`: the flow view gains a base scope (no project, no spend, no draft) and `base_flow_view`; `entry_plan` is removed.
-- `engine/engine/desk/pages.py`: the page body is extracted as `flow_body`; the panel and its skill, output and settings parts read the scope; `can_edit` is the switch.
-- `engine/engine/desk/flows_pages.py`: draws `flow_body`; the "Read only here" line is gone.
-- `engine/engine/desk/server.py`: the Flows page reads the base flow view.
-- `engine/tests/test_flows_desk.py`, `engine/tests/test_flow_desk.py`: base-scope tests, the project page pin, the switch.
-- `docs/factory-sdlc.md`: one flow page in two scopes, and how write access plugs in.
+- `plugins/factory/sfactory/flow.py`
+  Adds a reader for the library on its own, beside the one that reads a project's checkout.
+- `tests/test_flow.py`
+  Proves the library reader carries nothing of any project.
+- `engine/engine/ops.py`
+  The flow view gains a base scope (no project, no spend, no draft, not editable) and the read for the Flows page; the old picture-only read is removed.
+- `engine/engine/api.py`
+  A new read: one flow as the library defines it.
+- `engine/tests/test_api.py`
+  Tests the new read, its refusals and its 404.
+- `engine/engine/desk/pages.py`
+  The page body is shared by both pages; the panel and its parts read the scope; one function reads whether forms show.
+- `engine/engine/desk/flows_pages.py`
+  Draws the shared body; the "Read only here" line is gone; its flow links come from the shared page code.
+- `engine/engine/desk/server.py`
+  The Flows page reads the base flow view.
+- `engine/tests/test_flows_desk.py`, `engine/tests/test_flow_desk.py`
+  Base-scope tests, the project page pin, the switch, one component.
+- `docs/factory-sdlc.md`
+  One flow page in two scopes, the API read, and how write access plugs in.
 
-Totals: 0 new, 7 modified
+Totals: 0 new, 11 modified
 
 ## Key Decisions
 
-- **One page, not a variant.** Both pages call one body; they differ in their furniture and in the flow view they pass.
-- **Scope is the flow view.** No project means the base; project-only sections ask that one question.
-- **Library over patch.** The base page shows what every project starts from.
+- Why read the base flow from the library and not through a project? Reading through any one project would put that project's guidance, models, patched called flows and trust on the page meant for all of them.
+- Why does the service, not the page, decide whether a scope can be edited? Rights belong to the service; the page only renders its answer, so write access later is a change in one place.
+- Why keep a pinned copy of the project page's HTML? You asked for a test that the project page's output stays the same; the testing reviewer prefers tests that name each promise, so both are there.
 
 ## Open Questions
 
-- **Should "Read the whole skill" work in the base scope?** Recommended: not in this task; the skill's name and what it does show.
-- **Should a call box open a panel of its own?** Recommended: link to the called flow's page, as the project page does.
-- **Which catalog supplies the models the base panel lists?** Recommended: the holding project's, since the factory's catalog is the same everywhere.
-- **Base drafts and the library pull request.** Recommended: their own task after this merges.
-- **Is the task fully read?** The task store could not be opened in this run. Recommended: re-read it before the design review.
+- Should "Read the whole skill" work in the base scope? Recommended: not in this task; the skill's name and what it does show.
+- Should a call box open a panel of its own? Recommended: link to the called flow's page, as the project page does.
+- Base drafts and the library pull request. Recommended: their own task after this merges.
+- Keep the pinned HTML in the project page test? Recommended: yes, as you asked; the change that later alters a project panel re-pins it.
+- Is the task fully read? The task store could not be opened in this run. Recommended: re-read it before the build.
 
 ## Approval
 
