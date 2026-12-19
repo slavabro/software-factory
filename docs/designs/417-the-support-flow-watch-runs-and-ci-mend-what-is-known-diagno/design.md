@@ -1939,6 +1939,10 @@ schemes = ["light", "dark"]
 - [ ] Should `sync-branch` resolve conflicts without asking? Recommended: yes (`auto`), because the gate, CI and your merge approval still judge the result; set it to `ask` per project.
 - [ ] `look:inbox-cases` is not taken in this repo today (`.factory.toml` has no `[look] serve`), so that one criterion stays unticked and the flow's report names it. Recommended: accept, and make `[look] serve` for the Desk its own task.
 - [ ] With the spend switch off, should model-free operations still run? Recommended: no, cases wait: one switch stops everything support does.
+- [ ] `pr.behind` reads GitHub's `mergeStateStatus == "BEHIND"`, which (not tested) is given only where a rule requires
+  branches to be up to date; this repo has none. Recommended: a follow-up task that reads how far behind a branch is
+  from a comparison with the default branch.
+- [ ] Turn support on for the factory once it lands? No step here sets `[support]`. Recommended: yes, right after.
 - [x] CI failures on other branches: their own event names, so a project's flow for a red main is untouched.
 - [ ] Open-case count on the Backlog strip, and a `dispatch.stalled` signal? Recommended: both with #415.
 - [x] Should a filed fix auto-approve? No (the principal): it waits; the task flows decide what takes it on.
