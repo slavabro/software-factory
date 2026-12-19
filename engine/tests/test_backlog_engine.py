@@ -81,7 +81,7 @@ def make_backlog_repo(base: Path) -> Path:
     # a light variant of the main flow with a stage of its own: a flow the factory never heard of
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
         "name": "Triage", "extends": "feature-delivery", "patch": {
-            "skip": ["design", "review", "build", "docs", "verify", "look", "complete", "gate", "look-again", "open-pr",
+            "skip": ["design", "review", "look-plan", "build", "docs", "verify", "look", "complete", "gate", "look-again", "open-pr",
                      "name-in-pr", "report", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
     (repo / ".factory/tasks.toml").write_text(f'''

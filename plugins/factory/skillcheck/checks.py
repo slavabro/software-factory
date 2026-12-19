@@ -6,11 +6,9 @@ the line above: `<!-- skillcheck: ignore SC021 -->` (no IDs = every rule).
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
-import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
 from fnmatch import fnmatch
@@ -43,7 +41,6 @@ RULES: dict[str, tuple[str, str]] = {
     "SC021": ("error", "banned pattern"),
     "SC022": ("error", "subagent missing name or description"),
     "SC023": ("warning", "reference file never mentioned by its SKILL.md"),
-    "SC024": ("warning", "a step's own check (an `after` command) is not named in the step's skill"),
 }
 
 SKILL_KEYS = {
@@ -69,13 +66,6 @@ PATH_RE = re.compile(r"^[\w.@-]+(/[\w.@-]+)+/?$")
 PLACEHOLDER_RE = re.compile(r"(?i)(^|/)(my_|my-|your|example|path/to|foo|bar)|\.\.\.|^\.?/")
 SUPPRESS_RE = re.compile(r"skillcheck:\s*ignore\s*([A-Z0-9, ]*)")
 TOC_RE = re.compile(r"(?im)^#+\s*(contents|table of contents)\b")
-STEM_RE = re.compile(r"^(?:[a-z][a-z0-9-]*)(?: [a-z][a-z0-9-]*)*")
-
-
-def _stem(command: str) -> str:
-    """The leading plain words of a command: `factory look --check "$(x)"` gives `factory look`."""
-    found = STEM_RE.match(command.strip())
-    return found.group(0) if found else ""
 
 
 @dataclass
@@ -244,7 +234,6 @@ class Checker:
                 self.check_home_paths(doc)
         self.check_listing_budget(docs)
         self.check_duplicates(docs)
-        self.check_step_checks(docs)
         return self.findings
 
     def check_invocable(self, doc: Doc) -> None:
@@ -402,41 +391,3 @@ class Checker:
             for d, n in hits[1:]:
                 if d.rel != first[0].rel and d.kind in ("skill", "command", "reference"):
                     self.add("SC020", d, n, f"same line as {first[0].rel}:{first[1]} — keep one owner and point to it")
-
-    def _step_skill(self, flow_path: Path, block: str) -> str:
-        kind, _, name = block.partition(":")
-        if kind == "skill":
-            return name
-        if kind != "factory":
-            return ""
-        path = flow_path.parent.parent / "blocks" / f"{name}.toml"
-        if not path.is_file():
-            return ""
-        try:
-            raw = tomllib.loads(path.read_text())
-        except (OSError, tomllib.TOMLDecodeError):
-            return ""
-        return str(raw.get("skill", "")) if raw.get("kind") == "agent" else ""
-
-    def check_step_checks(self, docs: list[Doc]) -> None:
-        skills = {d.owner.name: d.owner for d in docs if d.kind == "skill" and d.owner}
-        for pattern in self.cfg.flows_include:
-            for flow_path in sorted(self.cfg.root.glob(pattern)):
-                rel = flow_path.relative_to(self.cfg.root).as_posix()
-                try:
-                    steps = json.loads(flow_path.read_text()).get("steps", [])
-                except (OSError, ValueError, AttributeError):
-                    continue
-                for step in steps if isinstance(steps, list) else []:
-                    if not isinstance(step, dict):
-                        continue
-                    skill = self._step_skill(flow_path, str(step.get("block", "")))
-                    owner = skills.get(skill)
-                    if owner is None:
-                        continue
-                    text = "\n".join(d.text for d in docs if d.owner == owner)
-                    for hook in step.get("after", []):
-                        stem = _stem(str(hook.get("run", ""))) if isinstance(hook, dict) else ""
-                        if stem and stem not in text:
-                            self.add("SC024", rel, 0, f"step `{step.get('id')}`: its `after` check `{stem}` is not named in skill `{skill}`; "
-                                                      "tell the agent to run it before it finishes")

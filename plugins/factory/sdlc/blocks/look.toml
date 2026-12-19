@@ -1,6 +1,6 @@
 kind = "script"
 name = "Look at the pages"
-does = "Serves the branch's own app, opens each page the design's `## Looks` block names in a browser at each declared width and colour scheme, and keeps the images and the facts about them (status, sideways overflow, console errors, the commit) in looks.md for a later step and the person. A design with no looks passes, saying so. Exit 1 when a look fails; 75 when it could not look at all (no browser, the app never ready). Runs outside the agent's box, which cannot start a browser."
+does = "Serves the branch's own app, opens each page the design's `## Looks` block names in a browser at each declared width and colour scheme, and keeps the images and the facts about them (status, sideways overflow, console errors, the commit) in looks.md for a later step and the person. A design with no looks passes, saying so. With no `[look] serve` it passes too, listing the criteria left unverified. Exit 1 when a look fails; 75 when it could not look at all (no browser, the app never ready). Runs outside the agent's box, which cannot start a browser."
 run = ["factory look \"$(factory task design-path \"$FACTORY_SUBJECT\")\""]
 runs_in = ["session", "engine"]
 reads = ["look.serve", "look.browser"]

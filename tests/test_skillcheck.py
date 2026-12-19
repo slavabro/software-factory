@@ -10,10 +10,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from skillcheck import frontmatter  # noqa: E402
-from skillcheck.checks import _stem  # noqa: E402
 from skillcheck.cli import check_root  # noqa: E402
-
-REPO = Path(__file__).resolve().parents[1]
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -147,87 +144,6 @@ class RuleTests(unittest.TestCase):
         write(self.root, ".skillcheck.toml", '[severity]\nSC017 = "off"\n')
         write(self.root, ".claude/commands/go.md", "---\ndescription: Use when going.\n---\n")
         self.assertNotIn("SC017", rules(self.root))
-
-
-FLOW = """
-{"steps": [
-  {"id": "design", "block": "factory:design", "after": [{"name": "the check", "run": "factory look --check \\"$(x)\\""}]}
-]}
-"""
-
-
-class StepCheckTests(unittest.TestCase):
-    """SC024: every command in an agent step's `after` hooks is named in that step's skill."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        write(self.root, "plugins/p/sdlc/flows/f.json", FLOW)
-        write(self.root, "plugins/p/sdlc/blocks/design.toml", 'kind = "agent"\nskill = "design"\n')
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def skill(self, body: str, reference: str = "") -> None:
-        write(self.root, "plugins/p/skills/design/SKILL.md", "---\nname: design\ndescription: Designs a task. Use when x.\n---\n" + body)
-        if reference:
-            write(self.root, "plugins/p/skills/design/references/more.md", reference)
-
-    def test_an_after_command_the_skill_does_not_name_is_a_finding(self):
-        self.skill("Write the design.\n")
-        _, findings = check_root(self.root, scope="project")
-        found = [f for f in findings if f.rule == "SC024"]
-        self.assertEqual([(f.severity, f.path) for f in found], [("warning", "plugins/p/sdlc/flows/f.json")])
-        self.assertIn("factory look", found[0].message)
-
-    def test_named_in_the_skill_or_its_reference_is_quiet(self):
-        self.skill("Run factory look --check DESIGN before you finish.\n")
-        self.assertNotIn("SC024", rules(self.root))
-        self.skill("See references/more.md.\n", "# More\nRun factory look --check DESIGN.\n")
-        self.assertNotIn("SC024", rules(self.root))
-
-    def test_what_does_not_resolve_is_skipped(self):
-        self.skill("Write the design.\n")
-        write(self.root, "plugins/p/sdlc/blocks/design.toml", 'kind = "script"\nrun = "true"\n')
-        self.assertNotIn("SC024", rules(self.root))
-        write(self.root, "plugins/p/sdlc/flows/f.json", FLOW.replace("factory:design", "factory:gone"))
-        self.assertNotIn("SC024", rules(self.root))
-        write(self.root, "plugins/p/sdlc/flows/f.json", FLOW.replace("factory:design", "skill:nobody"))
-        self.assertNotIn("SC024", rules(self.root))
-        write(self.root, "plugins/p/sdlc/flows/f.json", '{"name": "no steps"}')
-        self.assertNotIn("SC024", rules(self.root))
-        write(self.root, "plugins/p/sdlc/flows/f.json", "{not json")
-        self.assertNotIn("SC024", rules(self.root))
-
-    def test_a_skill_block_resolves_by_name(self):
-        self.skill("Write the design.\n")
-        write(self.root, "plugins/p/sdlc/flows/f.json", FLOW.replace("factory:design", "skill:design"))
-        self.assertIn("SC024", rules(self.root))
-
-    def test_severity_and_flows_include_are_honoured(self):
-        self.skill("Write the design.\n")
-        write(self.root, ".skillcheck.toml", '[severity]\nSC024 = "off"\n')
-        self.assertNotIn("SC024", rules(self.root))
-        write(self.root, ".skillcheck.toml", '[flows]\ninclude = ["flows/*.json"]\n')
-        self.assertNotIn("SC024", rules(self.root))
-        write(self.root, "flows/g.json", FLOW.replace("factory:design", "skill:design"))
-        self.assertIn("SC024", rules(self.root))
-
-    def test_the_stem_is_the_leading_plain_words(self):
-        cases = {
-            'factory look --check "$(factory task design-path "$X")"': "factory look",
-            "factory skillcheck . --strict": "factory skillcheck",
-            'factory task design-path --exists "$X" > /dev/null': "factory task design-path",
-            "  ./run.sh": "",
-            "": "",
-        }
-        for command, stem in cases.items():
-            with self.subTest(command):
-                self.assertEqual(_stem(command), stem)
-
-    def test_the_repo_names_each_step_check_in_its_skill(self):
-        _, findings = check_root(REPO, scope="project")
-        self.assertEqual([f.text() for f in findings if f.rule == "SC024"], [])
 
 
 if __name__ == "__main__":

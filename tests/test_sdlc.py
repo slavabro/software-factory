@@ -106,6 +106,18 @@ class FactoryLayer(unittest.TestCase):
         self.assertIn({"from": "look-again", "file": "looks.md"}, steps["approve-merge"]["review"]["files"])
         self.assertTrue(any("factory look --check" in h["run"] for h in steps["design"]["after"]))
 
+    def test_feature_delivery_says_before_the_design_approval_what_will_be_looked_at(self):
+        self.assertEqual(sdlc.factory_blocks()["factory:look-plan"].kind, "script")
+        flow = sdlc.shipped("feature-delivery")
+        steps = {s["id"]: s for s in flow["steps"]}
+        order = [s["id"] for s in flow["steps"]]
+        self.assertEqual(order[order.index("review") + 1], "look-plan")
+        self.assertLess(order.index("look-plan"), order.index("report"))
+        self.assertEqual((steps["look-plan"]["block"], steps["look-plan"]["makes"]), ("factory:look-plan", ["looks.md"]))
+        self.assertEqual(steps["look-plan"]["on_fail"]["back_to"], "design")
+        self.assertEqual(steps["report"]["inputs"]["looks"], {"from": "look-plan", "file": "looks.md"})
+        self.assertIn({"from": "look-plan", "file": "looks.md"}, steps["approve"]["review"]["files"])
+
     def test_every_shipped_variant_fits_the_shipped_main_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / ".factory.toml").write_text("[verify]\ncommands = ['true']\n")

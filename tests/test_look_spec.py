@@ -77,6 +77,24 @@ class CitationTest(unittest.TestCase):
         self.assertEqual(spec.read("# x\n\n## Acceptance Criteria\n\n- [ ] it works\n", DEFAULTS), ([], []))
 
 
+class CriteriaTest(unittest.TestCase):
+    TEXT = ('# x\n\n## Implementation Checklist\n\n- [ ] build it (look:a)\n\n## Acceptance Criteria\n\n'
+            '- [ ] No sideways scroll at\n  phone width (look:a)\n- [x] Reads in both themes (look:a, look:b)\n'
+            '- a plain note (look:b)\n  and its wrap\n\nProse after the list.\n\n## Open Questions\n\n- [ ] Is it (look:b)?\n')
+
+    def test_a_wrapped_item_is_one_line_and_only_the_criteria_section_counts(self):
+        self.assertEqual(spec.criteria(self.TEXT),
+                         ["No sideways scroll at phone width (look:a)", "Reads in both themes (look:a, look:b)"])
+        self.assertEqual(spec.criteria("# x\n\n- [ ] no such section\n"), [])
+
+    def test_each_look_comes_with_the_criteria_that_cite_it(self):
+        a, b, c = (spec.Look(i, f"/{i}", (390,), ("dark",), "", 0) for i in "abc")
+        self.assertEqual(spec.cited_by(self.TEXT, [a, b, c]), [
+            (a, ["No sideways scroll at phone width (look:a)", "Reads in both themes (look:a, look:b)"]),
+            (b, ["Reads in both themes (look:a, look:b)"]),
+            (c, [])])
+
+
 def heading(body: str) -> str:
     """A design with a `## Looks` heading followed by `body` and no toml block of its own."""
     return f"# A design\n\n## Acceptance Criteria\n\n- [ ] it works\n\n## Looks\n\n{body}\n## Open Questions\n\nNone.\n"
