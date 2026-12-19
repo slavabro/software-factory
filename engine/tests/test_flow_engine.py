@@ -7,6 +7,8 @@ Schedules, and the spend switch."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import re
 import json
 import os
@@ -21,11 +23,15 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import ops, schedules
-from engine.cli import COMMANDS, parser
+from engine import actions, ops, schedules
+from engine.activities import flows as flow_acts
+from engine.cli import COMMANDS, parser, run_line
 from engine.factory import brief, install, runlog, tasks_model, tasks_store
+from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
-from engine.models import CiControlResult, FlowRef, SweepResult
+from engine.factory import sdlc as factory_sdlc
+from engine.factory import starts as factory_starts
+from engine.models import CiControlResult, FlowInput, FlowRef, FlowStepInput, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
@@ -474,6 +480,160 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state.paused, n == 2, n)
         self.assertIn("paused after 3 failed runs in a row", state.note)
         self.assertEqual(runlog.failed_in_a_row("local/demo", "after"), 3)
+
+
+SOLO = {"name": "Solo", "runs_in": ["session"], "triggers": [{"manual": True}],
+        "steps": [{"id": "approve", "block": "factory:approve"}]}
+NIGHTLY = {"name": "Nightly", "triggers": [{"schedule": "0 6 * * 2"}],  # no runs_in: the project's default
+           "steps": [{"id": "note", "block": "factory:verify"}]}
+
+
+def steps_table() -> list[tuple]:
+    """Every row of the run log's steps, as stored: what a read must leave as it was."""
+    con = runlog.connect()
+    try:
+        return con.execute("SELECT * FROM steps ORDER BY run, seq").fetchall()
+    finally:
+        con.close()
+
+
+class StartsAndWaits(unittest.TestCase):
+    """Where a run may start and the one record of a wait, on the engine's side, with no Temporal server: every starter
+    refuses through starts.check, flow_wait opens the decision through flow.wait_for_person, and the inbox, the
+    terminal's run line and the Desk's marks read through brief.waiting (docs/factory-sdlc.md, "Where a run
+    executes")."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.repo = make_flow_repo(self.base)
+        self.commit({".factory/processes/solo.json": json.dumps(SOLO), ".factory/processes/nightly.json": json.dumps(NIGHTLY)})
+        self.toml = self.base / "engine.toml"
+        self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = false\n')  # no brief agent pass
+        for patch in (mock.patch.object(install, "SETTINGS", self.toml),
+                      mock.patch.object(flow_acts, "report_current"),  # a report is not what is proven here
+                      mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
+                                                   "FACTORY_RUNS_DB": str(self.base / "runs.db"),
+                                                   "FACTORY_TASKS_DB": str(self.base / "tasks.db")})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
+        tasks_store.TaskStore().apply("local/demo", "memory", [
+            tasks_model.Task(key=f"T-{n}", title=f"Task {n}", updated="2026-12-01T00:00:00Z") for n in range(1, 5)])
+
+    def commit(self, files: dict[str, str]) -> None:
+        for rel, text in files.items():
+            (self.repo / rel).write_text(text)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "change", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+    def ref(self, process: str = "demo") -> FlowRef:
+        return FlowRef(repo=str(self.repo), project_id="local/demo", process=process)
+
+    def started(self, executor: str, subject: str) -> runlog.Run:
+        """A run of the demo flow on a task, begun through the one start, its first (agent) step not begun yet."""
+        with flow_acts.merged(self.ref()) as project:
+            return factory_starts.begin(project, "demo", executor, target="task", subject=subject, root=str(self.repo),
+                                        who="cli")
+
+    def flow_wait(self, run_id: str) -> str:
+        done = asyncio.run(flow_acts.FlowActivities(None, self.settings).flow_wait(  # type: ignore[arg-type]
+            FlowStepInput(ref=self.ref(), run_id=run_id, step="approve")))
+        return done.message
+
+    def test_every_engine_starter_refuses_a_session_only_flow_in_the_same_words(self):
+        said = ("flow `solo` doesn't run in the engine (runs_in: session); start it with "
+                "factory sdlc run start solo (a Claude session: /factory:run solo)")
+        got = asyncio.run(flow_acts.FlowActivities(None, self.settings).flow_start(  # type: ignore[arg-type]
+            FlowInput(ref=self.ref("solo"), who="cli", person=True)))
+        self.assertEqual((got.ok, got.reason), (False, said))
+        self.assertEqual(actions.plan(self.settings, "local/demo", "project.doctor", flow="solo").refused, said)
+        with self.assertRaises(ops.OpError) as refused:
+            asyncio.run(ops.run_flow(None, self.settings, str(self.repo), "solo"))  # type: ignore[arg-type]
+        self.assertEqual(str(refused.exception), said)
+        self.assertEqual(runlog.open_runs(), [])
+
+    def test_a_schedule_is_wanted_only_where_the_flow_runs_in_the_engine(self):
+        nightly, after = self.ref("nightly").schedule_id(0), self.ref("after").schedule_id(1)
+        self.assertLessEqual({nightly, after}, set(schedules.desired(self.settings).schedules))  # default ["engine"]
+        toml = (self.repo / ".factory.toml").read_text()
+        self.commit({".factory.toml": toml + '\n[sdlc]\nruns_in = ["session"]\n'})
+        wanted = set(schedules.desired(self.settings).schedules)
+        self.assertNotIn(nightly, wanted)  # a defaulted flow now runs in sessions only
+        self.assertIn(after, wanted)  # a flow that says engine still does
+
+    def test_flow_wait_opens_the_decision_through_the_one_writer_once_and_without_the_flow(self):
+        run = self.started("engine", "T-1")
+        runlog.begin(run.id, "plan")
+        runlog.end(run.id, "ok")
+        said = self.flow_wait(run.id)
+        self.assertTrue(said.startswith("waiting for an answer to approve; its brief is kept"), said)
+        self.assertEqual(runlog.get(run.id).open_step.step, "approve")
+        self.assertEqual(brief.load(run.id, "approve")["executor"], "engine")
+        before = steps_table()
+        self.flow_wait(run.id)  # a retry
+        self.assertEqual(steps_table(), before)
+        other = self.started("engine", "T-2")
+        runlog.begin(other.id, "plan")
+        runlog.end(other.id, "ok")
+        with mock.patch.object(flow_acts, "merged", side_effect=RuntimeError("the clone is gone")):
+            said = self.flow_wait(other.id)
+        self.assertEqual(said, "waiting for an answer to approve; no brief: the flow could not be read (factory brief "
+                               "RUN builds it): the clone is gone")
+        self.assertEqual(runlog.get(other.id).open_step.step, "approve")
+
+    def test_the_engines_inbox_lists_a_session_run_in_a_repo_it_does_not_host(self):
+        engine_run = self.started("engine", "T-1")
+        runlog.begin(engine_run.id, "plan")
+        runlog.end(engine_run.id, "ok")
+        self.flow_wait(engine_run.id)
+        solo = self.base / "solo"  # another clone, so another project the engine does not serve: local/solo
+        git("clone", "-q", str(self.base / "origin.git"), str(solo), cwd=self.base)
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = factory_sdlc.main(["run", "start", "solo"], factory_config.load(solo))  # its first step asks
+        self.assertEqual(code, 0, err.getvalue())
+        session_id = json.loads(out.getvalue())["run"]
+        items = {i["run"]: i for i in ops.inbox(self.settings)}
+        self.assertEqual(set(items), {engine_run.id, session_id})
+        for rid, executor in ((engine_run.id, "engine"), (session_id, "session")):
+            self.assertEqual((items[rid]["step"], items[rid]["executor"]), ("approve", executor))
+            self.assertLessEqual({"boxes", "case", "title", "answer"}, set(items[rid]))
+        self.assertEqual(items[engine_run.id]["boxes"], ["Tests cover the change", "No rule of the repository is broken"])
+        self.assertEqual(runlog.get(session_id).project, "local/solo")
+        self.assertIn(f"--repo {solo}", items[session_id]["answer"])
+
+    def test_every_reader_agrees_in_every_state_of_either_executor(self):
+        runs = {"engine": self.started("engine", "T-1"), "session": self.started("session", "T-2")}
+
+        def readers() -> dict[str, tuple[bool, bool, bool, bool]]:
+            listed = {i["run"] for i in brief.waiting()}
+            ids = ops.waiting_ids(self.settings)
+            marks = {r.id: r.waits_for_you for r in ops.open_flow_runs(self.settings, "local/demo")}
+            before = steps_table()
+            lines = {r.id: run_line(runlog.get(r.id), ids) for r in runs.values()}
+            self.assertEqual(steps_table(), before)  # the run line reads only
+            return {x: (r.id in listed, r.id in ids, "Waits for you" in lines[r.id], marks.get(r.id, False))
+                    for x, r in runs.items()}
+
+        no, yes = (False,) * 4, (True,) * 4
+        for executor, run in runs.items():
+            with self.subTest(executor=executor):
+                self.assertEqual(readers()[executor], no)  # started, between steps
+                runlog.begin(run.id, "plan")
+                self.assertEqual(readers()[executor], no)  # an agent step open
+                runlog.end(run.id, "ok")
+                self.assertEqual(readers()[executor], no)  # between steps, the decision not reached yet
+                if executor == "engine":
+                    self.flow_wait(run.id)
+                else:
+                    with flow_acts.merged(self.ref()) as project:
+                        factory_flow.session_next(project, runlog.get(run.id))
+                self.assertEqual(readers()[executor], yes)  # the decision is open
+                runlog.end(run.id, "rejected")
+                runlog.finish(run.id, "rejected")
+                self.assertEqual(readers()[executor], no)  # ended
 
 
 if __name__ == "__main__":

@@ -493,13 +493,13 @@ def action_flows() -> dict[str, Path]:
     return {p.stem: p for p in sorted(ACTION_FLOWS.glob("*.json"))}
 
 
-def catalog_table_problems(catalog: Catalog) -> list[str]:
+def catalog_table_problems(catalog: Catalog, cfg: Config) -> list[str]:
     """The catalog's department tables against the org and the factory's own flows (bindings.department_table_problems):
     the same check CI and `factory sdlc check` run, so a new department or flow cannot be left out."""
     from . import bindings, org
 
     flows = {pid: _json(path)[0] for pid, path in action_flows().items()}
-    return bindings.department_table_problems(catalog.actions, flows, [d.id for d in org.load().departments])
+    return bindings.department_table_problems(cfg, catalog.actions, flows, [d.id for d in org.load().departments])
 
 
 def shipped(flow_id: str, stack: tuple[str, ...] = ()) -> dict[str, Any] | None:
@@ -1261,11 +1261,14 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         known = [d.id for d in org_mod.load().departments]
         if process["department"] not in known:
             problems.append(f"department: one of the org's ({', '.join(known)})")
-    runs_in = process.get("runs_in")
-    if not _strs(runs_in) or not runs_in:
-        problems.append(f"`runs_in` lists where it may run ({', '.join(cat.executors)})")
+    runs_in = process.get("runs_in", [])
+    if "runs_in" in process and (not _strs(runs_in) or not runs_in):
+        problems.append(f"`runs_in` lists where it may run ({', '.join(cat.executors)}), or is left out for the project's default")
         runs_in = []
     problems += [f"runs_in: unknown executor `{x}`" for x in runs_in if x not in cat.executors]
+    runs_in = list(runs_in) or list(project.cfg.sdlc.runs_in)  # a flow that says nothing runs where the project says
+    if not runs_in:
+        problems.append("no executor can run this flow: its `runs_in` is empty and [sdlc] runs_in gives no default")
     problems += _trigger_problems(process.get("triggers"), known_events, project.cfg)
     if not isinstance(process.get("parallel", False), bool):
         problems.append("`parallel` is true or false: whether a run may start while another of this flow is open")
@@ -1738,6 +1741,8 @@ def check(cfg: Config) -> Report:
                         for note, pids in said.items()]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
+    report.errors += [f"{cfg.root / CONFIG_NAME}: [sdlc] runs_in: unknown executor `{x}` (one of "
+                      f"{', '.join(project.catalog.executors)})" for x in cfg.sdlc.runs_in if x not in project.catalog.executors]
     if cfg.review.form:
         from . import templates
 
@@ -1801,7 +1806,7 @@ def check(cfg: Config) -> Report:
                                    f"`{library.get('department', 'no department')}`, which a project's change of it "
                                    "can't move")
     report.errors += bindings.problems(cfg, project)
-    report.errors += catalog_table_problems(project.catalog)
+    report.errors += catalog_table_problems(project.catalog, cfg)
     for cycle in event_cycles(project):
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")
@@ -2050,7 +2055,10 @@ def main(argv: list[str], cfg: Config) -> int:
         if args.json:
             print(json.dumps({"process": args.process, "name": proc.get("name"), "steps": steps}, indent=2))
         else:
-            print(f"{proc.get('name')} ({args.process}), runs in {', '.join(proc.get('runs_in', []))}")
+            from . import starts
+
+            default = "" if proc.get("runs_in") else " (project default)"
+            print(f"{proc.get('name')} ({args.process}), runs in {', '.join(starts.allowed(cfg, proc))}{default}")
             for s in steps:
                 settings = ", ".join(f"{k} {v['value']} ({v['from']})" for k, v in s["settings"].items())
                 print(f"  {s['id']:<16} {s['type']:<8} {s['block'] or '':<26} {settings}")
@@ -2188,7 +2196,7 @@ def _entered(entries: list[dict[str, Any]], side: dict[str, Any]) -> str:
 def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
     """`plan`, `set`, `run …` and `show --spend`: the flow's commands (sfactory/flow.py). JSON out for `run`, which
     the /factory:run skill reads; exit 1 when a step or an action failed, or the request was refused."""
-    from . import flow, runlog
+    from . import flow, runlog, starts
 
     def out(data: Any) -> None:
         print(json.dumps(data, indent=2, default=str))
@@ -2275,20 +2283,15 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                         f"--{t.data}" for t in on))
                 target = on[0].key if on else targets.PROJECT.key
                 subject = getattr(args, on[0].data) if on else ""
-                try:  # the one check every start passes: the subject exists and the flow takes it
-                    targets.check(merged.cfg, merged.processes[args.process], args.process, target, subject)
-                except targets.TargetError as e:
-                    raise flow.FlowError(str(e)) from None
-                if unmet := unmet_needs(merged, args.process):
-                    raise flow.FlowError(f"{args.process} cannot start here: " + "; ".join(unmet))
                 try:
-                    run = runlog.start(cfg.project, str(cfg.root), args.process, target=target, subject=subject,
-                                       who="cli", person=True, session=args.session, executor="session",
-                                       billing=args.billing, data=run_data(args.data),
-                                       parallel=bool(merged.processes[args.process].get("parallel")))
+                    run = starts.begin(merged, args.process, "session", target=target, subject=subject,
+                                       root=str(cfg.root), who="cli", person=True, session=args.session,
+                                       billing=args.billing, data=run_data(args.data))
+                except starts.StartRefused as e:
+                    raise flow.FlowError(str(e)) from None
                 except runlog.Busy as e:
                     raise flow.FlowError(f"{e} (`{e.stop_command}` ends it)") from None
-                out({"run": run.id, "plan": entries, "next": flow.advance(merged, run)})
+                out({"run": run.id, "plan": entries, "next": flow.session_next(merged, run)})
             return 0
         run = runlog.get(args.run)
         if run is None:
@@ -2304,7 +2307,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             return 0
         with flow.at_ref(Path(run.root), f"origin/{cfg.default_branch}") as merged:
             if args.run_action == "next":
-                out(flow.advance(merged, run))
+                out(flow.session_next(merged, run))
                 return 0
             if args.run_action == "begin":
                 result = flow.begin(merged, run.id, args.step, args.model)
@@ -2326,7 +2329,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 result = flow.answer(merged, run.id, args.step, args.outcome, who="cli", person=True, note=args.note)
             fresh = runlog.get(run.id)
             assert fresh is not None
-            out(result | {"next": flow.advance(merged, fresh)})
+            out(result | {"next": flow.session_next(merged, fresh)})
             return 0 if result.get("ok") else 1
     except (flow.FlowError, runlog.RunLogError, SdlcError) as e:
         print(f"factory sdlc: {e}", file=sys.stderr)

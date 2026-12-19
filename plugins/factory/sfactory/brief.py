@@ -9,12 +9,13 @@ in full, how much, and a form. The brief is built from what the run's steps left
 - a view that doesn't apply to the run says so and shows nothing.
 
 The same brief is printed in the terminal (`factory brief RUN`), listed by `factory inbox` and shown on the Desk.
-The engine writes it when a run starts waiting; the run skill shows it before it asks.
+Either executor keeps it when a run starts waiting (flow.wait_for_person; a session's without the written views); the
+run skill shows it before it asks.
 
     build(project, run, step) -> dict          the brief (JSON-able)
     save(brief) / load(run_id, step)           kept as <outputs>/<run>/brief-<step>.json
     text(brief) -> str                         for a terminal
-    waiting() -> list[dict]                    every decision that waits, from sessions and the engine
+    waiting(resolve, extra) -> list[dict]      every decision that waits, from sessions and the engine
 """
 
 from __future__ import annotations
@@ -549,31 +550,37 @@ def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def waiting() -> list[dict[str, Any]]:
-    """Every decision that waits, oldest first, from sessions and the engine: its saved brief's head (written when it
-    started waiting), else what the run's own checkout says."""
+def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
+            extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> list[dict[str, Any]]:
+    """Every decision that waits, oldest first, from sessions and the engine: a run waits when its open step is a human
+    step (flow.waiting). It reads only. `resolve(run)` is a context manager giving the project as merged (default: the
+    run's own checkout on origin's default branch; the engine passes its own); `extra` adds what a face shows to each
+    item. Without `extra` a kept brief answers without opening the checkout."""
     from . import config, flow
+
+    def own(run: runlog.Run) -> Any:
+        root = Path(run.root)
+        return flow.at_ref(root, f"origin/{config.load(root).default_branch}") if root.is_dir() else None
 
     found = []
     for run in runlog.open_runs():
         open_step = run.open_step
         if open_step is None:
             continue
-        saved = load(run.id, open_step.step)
+        saved = load(run.id, open_step.step) if extra is None else None
         if saved is None:
-            root = Path(run.root)
-            if not root.is_dir():
-                continue
             try:
-                cfg = config.load(root)
-                with flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+                opened = (resolve(run) if resolve else None) or own(run)
+                if opened is None:
+                    continue
+                with opened as project:
                     item = flow.waiting(project, run)
+                    if item is None:
+                        continue
+                    if extra is not None:
+                        extra(project, run, item)
             except Exception:  # noqa: BLE001 — one unreadable run never hides the others
                 continue
-            if item is None:
-                continue
             saved = {**item, "answer": answer_command(run, item["step"])}
-        found.append({k: saved.get(k) for k in ("run", "project", "process", "name", "target", "subject", "executor", "step",
-                                                 "step_name", "since", "outcomes", "answer")}
-                     | {"since": open_step.begun})
+        found.append({**saved, "since": open_step.begun})
     return found

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import targets
+from . import starts, targets
 from .config import Config
 
 if TYPE_CHECKING:
@@ -61,12 +61,13 @@ def resolve(bindings: Bindings, action: str, value: str, spec: Mapping[str, Any]
                 f"(`[{action}]` then `{value or ANY} = \"<flow>\"`), or change the task's kind")
 
 
-def department_table_problems(actions: Mapping[str, Mapping[str, Any]], processes: Mapping[str, Mapping[str, Any]],
-                              departments: Iterable[str]) -> list[str]:
+def department_table_problems(cfg: Config, actions: Mapping[str, Mapping[str, Any]],
+                              processes: Mapping[str, Mapping[str, Any]], departments: Iterable[str]) -> list[str]:
     """What is wrong with the catalog's department tables (`by_department`): the contract that keeps one main flow per
     action. A table has a default `flow` for every department it does not name; every key is a department; every flow
     in it is the factory's, a variant of the default (`extends`), runs in the engine and takes the action's target.
-    `processes`: the factory's flows as their files are."""
+    `processes`: the factory's flows as their files are; `cfg`: the project whose `[sdlc] runs_in` a flow that names no
+    executor takes (starts.allowed)."""
     found = []
     known = set(departments)
     for action, spec in actions.items():
@@ -87,7 +88,7 @@ def department_table_problems(actions: Mapping[str, Mapping[str, Any]], processe
             if str(process.get("extends", "")).removeprefix("factory:") != main:
                 found.append(f"{where} by_department: flow `{flow}` is not a variant of `{main}` (it `extends` it)")
             whole = {**processes.get(main, {}), **process}  # a patch says only what differs from its base
-            if "engine" not in whole.get("runs_in", []):
+            if "engine" not in starts.allowed(cfg, whole):
                 found.append(f"{where} by_department: flow `{flow}` doesn't run in the engine (runs_in)")
             if not targets.takes(whole, spec.get("on", ""), ""):
                 found.append(f"{where} by_department: flow `{flow}` doesn't take a {spec.get('on', '')}")
@@ -179,7 +180,7 @@ def problems(cfg: Config, project: "Project") -> list[str]:
             if process is None:
                 found.append(f"{where}: {value} runs flow `{flow}`, which isn't one of the project's")
                 continue
-            if "engine" not in process.get("runs_in", []):
+            if "engine" not in starts.allowed(cfg, process):
                 found.append(f"{where}: flow `{flow}` doesn't run in the engine (runs_in)")
             if not targets.takes(process, target.key, "" if value == ANY else value):
                 on = f', "on": "{target.key}"' if target.key != targets.PROJECT.key else ""

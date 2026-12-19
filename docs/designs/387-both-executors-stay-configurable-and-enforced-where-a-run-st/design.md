@@ -528,23 +528,23 @@ says otherwise. The root suite (`tests/`) imports only `sfactory.*`; whatever ca
 
 ## Implementation Checklist
 
-1. Create `tests/test_waits.py` with row 7 (the #365 reproduction) and run it: it must fail on today's code because `brief.waiting` lists nothing.
-2. Add `runs_in` to `Sdlc` and its validation in `plugins/factory/sfactory/config.py`.
-3. Create `tests/test_starts.py` rows 1, 2, 14 against the contract of `starts` (failing first), then create `plugins/factory/sfactory/starts.py`.
-4. Modify `plugins/factory/sfactory/flow.py`: add `wait_for_person` and `session_next`; leave `_advance` as it is.
-5. Modify `plugins/factory/sfactory/brief.py`: replace `waiting` with the `resolve`/`extra` reader.
-6. Modify `plugins/factory/sfactory/sdlc.py`: `run start` through `starts.begin`; `run start`, `next` and `answer` through `flow.session_next`; the flow check's effective `runs_in`, the "no executor" problem and the `[sdlc] runs_in` name check; `sdlc show` through `starts.allowed`.
-7. Modify `plugins/factory/sfactory/doctor.py`: its self-test starts its stand-in flow through `starts.begin`.
-8. Extend `tests/test_waits.py` (rows 8, 10, the session cells of 12), `tests/test_sdlc.py` (rows 3, 17), `tests/test_starts.py` (row 4), `tests/test_doctor.py` (row 15) and run them: row 7 now passes.
-9. Modify `plugins/factory/sfactory/bindings.py` to read `starts.allowed`, and extend `tests/test_bindings.py` (row 6, bindings half).
-10. Modify `plugins/factory/sfactory/settingskinds.py`: the `executors` kind, with `tests/test_settings_kinds.py` (row 13).
-11. Modify `engine/engine/activities/flows.py`: `flow_start` through `starts.check`/`begin`, `flow_wait` through `wait_for_person`.
-12. Modify `engine/engine/actions.py`, `engine/engine/ops.py` (`run_flow`, `inbox`, `waiting_ids`, `open_flow_runs`, FlowView, `step_choices`, the "Runs in" field with its project default) and `engine/engine/schedules.py`.
-13. Modify `engine/engine/cli.py`: `run_line` and its callers.
-14. Extend `engine/tests/test_flow_engine.py` (rows 5, 6 schedules half, 9, 11, the engine cells of 12) and `engine/tests/test_flow_desk.py` (row 16).
-15. Modify `docs/factory-sdlc.md`: one paragraph "Where a run executes" (the three levels, who starts where, the refusal, a wait is one record with no deadline and its age shown, open runs finish where they began); fix "the engine's inbox" sentences that said session runs appear only once answered.
-16. Modify `docs/factory-toml.md` (`[sdlc] runs_in`) and `plugins/factory/skills/run/SKILL.md` to point at that paragraph, not restate it.
-17. Run the project's gate (`factory verify`) and fix what it reports.
+1. [x] Create `tests/test_waits.py` with row 7 (the #365 reproduction) and run it: it must fail on today's code because `brief.waiting` lists nothing.
+2. [x] Add `runs_in` to `Sdlc` and its validation in `plugins/factory/sfactory/config.py`.
+3. [x] Create `tests/test_starts.py` rows 1, 2, 14 against the contract of `starts` (failing first), then create `plugins/factory/sfactory/starts.py`.
+4. [x] Modify `plugins/factory/sfactory/flow.py`: add `wait_for_person` and `session_next`; leave `_advance` as it is.
+5. [x] Modify `plugins/factory/sfactory/brief.py`: replace `waiting` with the `resolve`/`extra` reader.
+6. [x] Modify `plugins/factory/sfactory/sdlc.py`: `run start` through `starts.begin`; `run start`, `next` and `answer` through `flow.session_next`; the flow check's effective `runs_in`, the "no executor" problem and the `[sdlc] runs_in` name check; `sdlc show` through `starts.allowed`.
+7. [x] Modify `plugins/factory/sfactory/doctor.py`: its self-test starts its stand-in flow through `starts.begin`.
+8. [x] Extend `tests/test_waits.py` (rows 8, 10, the session cells of 12), `tests/test_sdlc.py` (rows 3, 17), `tests/test_starts.py` (row 4), `tests/test_doctor.py` (row 15) and run them: row 7 now passes.
+9. [x] Modify `plugins/factory/sfactory/bindings.py` to read `starts.allowed`, and extend `tests/test_bindings.py` (row 6, bindings half).
+10. [x] Modify `plugins/factory/sfactory/settingskinds.py`: the `executors` kind, with `tests/test_settings_kinds.py` (row 13).
+11. [x] Modify `engine/engine/activities/flows.py`: `flow_start` through `starts.check`/`begin`, `flow_wait` through `wait_for_person`.
+12. [x] Modify `engine/engine/actions.py`, `engine/engine/ops.py` (`run_flow`, `inbox`, `waiting_ids`, `open_flow_runs`, FlowView, `step_choices`, the "Runs in" field with its project default) and `engine/engine/schedules.py`.
+13. [x] Modify `engine/engine/cli.py`: `run_line` and its callers.
+14. [x] Extend `engine/tests/test_flow_engine.py` (rows 5, 6 schedules half, 9, 11, the engine cells of 12) and `engine/tests/test_flow_desk.py` (row 16).
+15. [x] Modify `docs/factory-sdlc.md`: one paragraph "Where a run executes" (the three levels, who starts where, the refusal, a wait is one record with no deadline and its age shown, open runs finish where they began); fix "the engine's inbox" sentences that said session runs appear only once answered.
+16. [x] Modify `docs/factory-toml.md` (`[sdlc] runs_in`) and `plugins/factory/skills/run/SKILL.md` to point at that paragraph, not restate it.
+17. [x] Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -569,3 +569,8 @@ says otherwise. The root suite (`tests/`) imports only `sfactory.*`; whatever ca
 - [ ] Should the project default also decide which executor a both-allowed flow uses when a starter has no opinion? Recommended: no starter lacks one, so it would be dead code; each starter names its executor.
 - [ ] Should a recorded wait have a deadline (remind or escalate after a time)? Recommended: not in this change; file a follow-up task for a timeout path on `flow.wait_for_person`, because a wait now sits in the inbox with its age for both executors, which answers #365's "nobody saw it", and a deadline is a new behaviour with its own design.
 - [ ] Does a person naming an executor need a flag (`factory sdlc run start --executor`)? Recommended: no: the command names the executor (`sdlc run start` is the session, `engine flow run` the engine), which is what the refusal text points to.
+- [ ] (build) The engine reaches `sfactory` only through its shim, `engine/engine/factory.py`, which the file table does not list. Recommended and done: add `starts` to the shim's import line and `__all__`, as every other module is reached (`from engine.factory import starts as factory_starts`, in place of the design's `import factory.starts`).
+- [ ] (build) `bindings.department_table_problems` (the catalog's department tables) has no project config to pass to `starts.allowed`. Recommended and done: it takes `cfg` first, and `sdlc.catalog_table_problems(catalog, cfg)` passes the config `sdlc.check` already holds; `tests/test_bindings.py` passes this repo's config.
+- [ ] (build) With the doctor's start going through `begin`, a project missing what the doctor flow's blocks need is refused at the start, not at a step. Recommended and done: the doctor prints the refusal (`factory doctor: ...`) and exits 1, as it does when the project has no doctor flow.
+- [ ] (build) `brief.waiting`'s own-checkout opener reads the run's `.factory.toml`, which can raise. Recommended and done: opening the run's project is inside the reader's per-run `try`, so one unreadable run still hides no other (the design's code opened it outside).
+- [ ] (build) The catalog's `settings.change` action help (`plugins/factory/sdlc/catalog.toml`) lists the kinds by hand and was already missing `verify`. Recommended: a follow-up that derives that help from `settingskinds.KINDS`; not changed here (not in this design's files). `docs/factory-sdlc.md`'s list of kinds gains `executors`.

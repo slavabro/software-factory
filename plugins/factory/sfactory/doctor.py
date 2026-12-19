@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import flow, runenv, runlog, runner, sdlc
+from . import flow, runenv, runlog, runner, sdlc, starts
 from . import config as config_mod
 
 PROCESS = "doctor"
@@ -130,7 +130,11 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool 
             return 1
         os.environ["PATH"] = f"{_shim(tmp / 'bin')}{os.pathsep}{old_path}"
         data = {"sandbox": "yes", **({"model": model} if model else {})} if agent else {}
-        run_ = runlog.start(wcfg.project, str(tree), PROCESS, executor="session", data=data)
+        try:
+            run_ = starts.begin(project, PROCESS, "session", root=str(tree), data=data)
+        except (starts.StartRefused, runlog.Busy) as e:
+            out(f"factory doctor: {e}")
+            return 1
         while True:
             nxt = flow.advance(project, runlog.get(run_.id))
             if nxt["state"] == "done":

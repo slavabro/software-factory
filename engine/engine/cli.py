@@ -45,10 +45,11 @@ async def cmd_reconcile(client: Client, settings: EngineSettings, a: argparse.Na
     return 0
 
 
-def run_line(run: runlog.Run) -> str:
-    """One flow run in the shared status words: `✕ Failed`, `▶ Running`, never a colour or a raw enum name."""
+def run_line(run: runlog.Run, waits: frozenset[str] = frozenset()) -> str:
+    """One flow run in the shared status words: `✕ Failed`, `▶ Running`, `◆ Waits for you`, never a colour or a raw
+    enum name. `waits`: the runs that wait for a person (ops.waiting_ids, the inbox's reader), listed once by the caller."""
     if run.ended is None:
-        state = status.text("running", "Running") if run.open_step else status.text("paused", "Waiting for you")
+        state = status.text("waiting", "Waits for you") if run.id in waits else status.text("running", "Running")
     else:
         key = {"ok": "done"}.get(run.result or "", run.result or "")
         state = status.text(key if key in status.STATUSES else "unknown", (run.result or "?").replace("ok", "done").capitalize())
@@ -74,8 +75,10 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
         print(line)
     for s in snap.schedules:
         print(schedule_line(s))
-    for run in runlog.recent(a.recent):
-        print(run_line(run))
+    recent = runlog.recent(a.recent)
+    waits = ops.waiting_ids(settings) if any(r.ended is None for r in recent) else frozenset()
+    for run in recent:
+        print(run_line(run, waits))
     if not snap.settings.unattended:
         print(f"spend switch: {status.text('paused', 'Off')} — no flow starts an agent session (factory engine spend on)")
     print("what ships, and when: the factory's release gate on the Production page (auto or ask), like every product")

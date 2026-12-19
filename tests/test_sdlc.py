@@ -692,5 +692,47 @@ class ShowSays(Project):
         self.assertLess(text.index("replaced by skill:mine"), text.index("guidance .factory/guidance/mine.md"))
 
 
+class ProjectDefault(Project):
+    """A flow with no `runs_in` runs where the project's `[sdlc] runs_in` says (docs/factory-sdlc.md, "Where a run
+    executes"); `check` reads that effective set."""
+
+    def default(self, runs_in: str):
+        self.write(".factory.toml", f"[verify]\ncommands = ['true']\n[sdlc]\nruns_in = {runs_in}\n")
+
+    def plain(self, **over):
+        flow = process(**over)
+        del flow["runs_in"]
+        return flow
+
+    def test_a_flow_without_runs_in_is_accepted_when_the_default_covers_its_blocks(self):
+        self.proc("sample", self.plain())  # factory:verify runs in both; the default is ["engine"]
+        self.assertEqual(self.errors(), [])
+        self.default('["session"]')
+        self.assertEqual(self.errors(), [])
+
+    def test_a_flow_no_executor_can_run_is_reported(self):
+        self.default("[]")
+        self.proc("sample", self.plain())
+        self.assertProblem("sample.json: no executor can run this flow: its `runs_in` is empty and [sdlc] runs_in "
+                           "gives no default")
+
+    def test_a_defaulted_flow_whose_block_lacks_the_default_executor_is_reported(self):
+        self.write(".factory/blocks/here.toml", 'kind = "script"\nname = "Here"\ndoes = "Runs here."\nrun = ["true"]\n'
+                                                'runs_in = ["session"]\n')
+        self.proc("sample", self.plain(steps=[{"id": "here", "block": "repo:here"}]))
+        self.assertProblem("block `repo:here` can't run in engine (it runs in session)")
+        self.default('["session"]')
+        self.assertEqual(self.errors(), [])
+
+    def test_an_unknown_name_in_the_default_is_named_and_show_marks_the_default(self):
+        self.default('["mars"]')
+        self.assertProblem("[sdlc] runs_in: unknown executor `mars` (one of ")
+        self.default('["session"]')
+        self.proc("sample", self.plain())
+        self.proc("own", process())
+        self.assertIn("Sample (sample), runs in session (project default)", self.run_cli("show", "sample")[1])
+        self.assertIn("Sample (own), runs in engine\n", self.run_cli("show", "own")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

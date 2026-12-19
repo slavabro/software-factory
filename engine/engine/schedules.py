@@ -42,7 +42,7 @@ from temporalio.client import (
 from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine.factory import config, deploy_records, events, flow, identity, install, targets
+from engine.factory import config, deploy_records, events, flow, identity, install, starts, targets
 from engine.models import FlowInput, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
 
@@ -198,7 +198,7 @@ def desired(settings: EngineSettings) -> Wanted:
         out.delivery |= repo.cfg.deploy.declared and record is not None and "request" in record.can
         out.delivery |= repo.cfg.deploy.declared and bool(flow.events_listened(repo.processes) & set(events.PRODUCTION_EVENTS))  # production's events
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
-            if "engine" in repo.processes[pid].get("runs_in", []):
+            if "engine" in starts.allowed(repo.cfg, repo.processes[pid]):  # its runs_in, else the project's
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
                 on, subject = targets.scheduled_on(repo.processes[pid]["triggers"][i])
                 out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron, on, subject)
