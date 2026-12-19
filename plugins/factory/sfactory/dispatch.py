@@ -136,10 +136,14 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
 
 
 def kept(run: runlog.Run, name: str) -> Any:
-    """The run's latest kept JSON file of that name; None when there is none."""
+    """The run's latest kept JSON file of that name; None when there is none, {} when it is not JSON (an agent wrote
+    it: the run it failed says so, its readers go on)."""
     for row in reversed(runlog.outputs(run.id)):
         if path := outputs.kept_file(run.id, row["seq"], name):
-            return json.loads(path.read_text())
+            try:
+                return json.loads(path.read_text())
+            except ValueError:
+                return {}
     return None
 
 
@@ -172,7 +176,7 @@ def check(triage: Any, now: Queue) -> tuple[list[dict[str, Any]], dict[str, str]
     `auto_approve` skips the design approval, only a simple task that skips it may take a `simple_only` flow, and a
     complex one takes a flow that shows a person its design."""
     if not (isinstance(triage, Mapping) and isinstance(triage.get("starts"), list)
-            and all(_shaped(s) for s in triage["starts"])):
+            and all(_shaped(s) for s in triage["starts"]) and isinstance(triage.get("skipped", []), list)):
         raise DispatchError('triage.json is {"starts": [{"task", "flow", "level": ' + "|".join(LEVELS)
                             + ', "flags": [' + "|".join(FLAGS) + '], "why"}], "skipped": [{"task", "why"}]}')
     ready = {c.key: c for c in now.ready}

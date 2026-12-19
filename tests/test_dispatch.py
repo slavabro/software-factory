@@ -141,7 +141,8 @@ class TheGuard(unittest.TestCase):
     def test_a_triage_of_another_shape_is_refused_whole(self):
         for bad in (None, [], {}, {"starts": "1"}, {"starts": ["1"]}, {"starts": [{"task": "1"}]},
                     {"starts": [pick("1", MAIN, "tiny")]}, {"starts": [pick("1", MAIN, "simple", "odd")]},
-                    {"starts": [{**pick("1"), "flags": "money"}]}, {"starts": [{**pick("1"), "why": None}]}):
+                    {"starts": [{**pick("1"), "flags": "money"}]}, {"starts": [{**pick("1"), "why": None}]},
+                    {"starts": [], "skipped": None}, {"starts": [], "skipped": "1"}):
             with self.subTest(bad=bad), self.assertRaisesRegex(dispatch.DispatchError, "triage.json is"):
                 dispatch.check(bad, queue(card("1")))
 
@@ -190,15 +191,15 @@ class TheSteps(Base):
         out = outputs.folder(run.id, name, 1)
         out.mkdir(parents=True, exist_ok=True)
         for file, body in files.items():
-            (out / f"{file}.json").write_text(json.dumps(body))
+            (out / f"{file}.json").write_text(body if isinstance(body, str) else json.dumps(body))
         row = runlog.begin(run.id, name)
         runlog.output_begin(run.id, row.seq, name, 1, "")
         runlog.output_end(run.id, row.seq, kept=[{"name": p.name, "bytes": p.stat().st_size, "sha256": ""}
                                                  for p in sorted(out.iterdir())])
         runlog.end(run.id, result)
 
-    def look(self, trigger: str = "schedule", late: int = 0, triage: dict[str, Any] | None = None, result: str = "ok",
-             refused: dict[str, str] | None = None) -> dict[str, Any]:
+    def look(self, trigger: str = "schedule", late: int = 0, triage: dict[str, Any] | str | None = None,
+             result: str = "ok", refused: dict[str, str] | None = None) -> dict[str, Any]:
         """A dispatch run to its end: what `look` reported, with its queue; the triage, when it asked for one."""
         run = runlog.start(SHOP, "", dispatch.FLOW, executor="engine", trigger=trigger)
         env = self.step(run, "look")
@@ -255,6 +256,11 @@ class TheSteps(Base):
     def test_a_failed_triage_is_asked_again(self):
         self.look(triage={"starts": []}, result="failed")
         self.assertEqual(self.look()["outcome"], "")
+
+    def test_a_triage_that_was_not_json_stops_neither_the_next_look_nor_the_page(self):
+        self.look(triage="I chose 1", result="failed")
+        self.assertEqual(self.passed_over(), {})
+        self.assertEqual(self.look()["outcome"], "")  # asked again, as after any failed triage
 
     def test_a_chosen_task_still_ready_is_triaged_once_more_then_waits(self):
         chose = {"starts": [pick("#1")]}
