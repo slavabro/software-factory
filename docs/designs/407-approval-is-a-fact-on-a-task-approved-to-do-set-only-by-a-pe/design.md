@@ -683,3 +683,5 @@ page = "/backlog?project=slavabro/software-factory&task=415"
 - [ ] Jira gets no `approve` capability here. Recommended: add it when a Jira project turns dispatch on.
 - [ ] Later support runbooks may want to auto-approve some fix kinds (parent design §2). Recommended: decide in that task; it needs its own rule beside `person = true`.
 - [ ] This repo's `.factory.toml` has no `[look] serve`, so the looks above are not taken and their criterion stays unticked. Recommended: accept it here, the mockup shows both widths; serving the Desk for looks is its own task.
+- [ ] A comment on the task says "no model field" and leaves how the stage is kept to the design. Is `Task.approved` acceptable? Recommended: yes; it is the one yes/no that keeps the stage, with no who/when and no rank.
+- [ ] The guard refuses `gh api` writes only when `-X` or `--method` is written; `gh api … -f` posts without either (read from `guard.py`, not run), so an unattended agent could add the approval label that way. Recommended: also refuse `gh api` calls that send fields to an issue's labels or create an issue, with a case in test 10.

@@ -55,6 +55,8 @@ Totals: 1 new, 29 modified
 - Jira support now? Recommended: later, when a Jira project turns dispatch on.
 - Auto-approval for support fixes? Recommended: decide in that later task.
 - This repo has no setting that serves the Desk for automatic screenshots, so the phone-width and dark-theme check stays unproven. Recommended: accept it here; the mockup shows both widths.
+- A comment on the task says "no model field". Is one yes/no on the task acceptable? Recommended: yes; it is what keeps the stage.
+- An unattended agent could add the label with `gh api … -f`, which the guard does not refuse (read from its code, not run). Recommended: refuse it too, with a test.
 
 ## Approval
 
