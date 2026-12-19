@@ -34,7 +34,7 @@ h2{font-size:13px;margin:0;color:var(--muted)}h3{font:19px var(--serif);margin:0
     <h3>Desk width: dispatch on</h3>
     <p class="lede">12 open: 1 waits for you, 1 in a flow, 1 blocked.</p>
     <div class="stats">
-      <div class="stat"><div class="label">Dispatch</div><div class="value">On</div><div class="note">looks every 10 minutes</div></div>
+      <div class="stat"><div class="label">Dispatch</div><div class="value">On</div><div class="note">starts when you approve or a place frees</div></div>
       <div class="stat"><div class="label">Running</div><div class="value">1 of 1</div><div class="note">runs at once</div></div>
       <div class="stat"><div class="label">Next up</div><div class="value">#417</div><div class="note">The support flow: watch runs and CI</div></div>
     </div>
@@ -60,7 +60,7 @@ h2{font-size:13px;margin:0;color:var(--muted)}h3{font:19px var(--serif);margin:0
     <p class="lede">Turn dispatch on?</p>
     <div class="card">
       <p>The factory then starts approved tasks by itself, up to 1 run at once: this spends money.</p>
-      <p>A task of size M or smaller goes on to Build without asking you about its design, when the design review leaves nothing blocking. Every merge still asks you.</p>
+      <p>A task judged simple or standard goes on to Build without asking you about its design, when the design review agrees. Every merge still asks you.</p>
       <p>First: #417 The support flow: watch runs and CI.</p>
       <button type="button" class="main">Turn on</button> <a href="#">Cancel</a>
     </div>

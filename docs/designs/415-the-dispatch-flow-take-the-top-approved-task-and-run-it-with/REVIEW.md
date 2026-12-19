@@ -4,75 +4,101 @@
 
 ## What This Does
 
-You approve tasks and walk away: a flow takes them from the top of Approved · To do and starts each one.
+You approve tasks and walk away. Dispatch is an ordinary flow, run on Temporal like every other.
 
-- Every ten minutes it looks. With nothing to start, or nothing new since it last chose, no model is called.
-- An agent picks from the top, up to your limit (one at a time by default), and names each task's flow.
-- Code checks the choice, then starts it the same way the Start button does.
-- It is off until you turn it on from the Backlog, on a page that says first what it allows. Turning it off is one
-  click: nothing new starts, and runs already started go on.
-- Tasks of size M or smaller skip your design approval, but only when the design review says nothing blocks. The run's
-  page then reads "Approved automatically". You still approve every merge.
+- **It starts on events, not on a 10 minute poll:** a task is approved, a blocker is done, or a task's run ends or waits
+  for you. A check every 30 minutes catches anything an event missed.
+- **One dispatch runs at a time.** Ten approvals in a row make one run and one more, not ten.
+- **An agent judges each task it takes,** reading the task and the code: simple, standard or complex, and the red flags.
+  Size is only a hint.
+- It is off until you turn it on from the Backlog, and off again in one click.
 
-**It needs #407 (the Approved stage) merged first.** #407 is built, in pull request #423, and not merged yet.
+## The entire flow
+
+```
+ task approved │ blocker done │ a run ended or waits for you │ every 30 min │ "Dispatch now"
+                                        │
+ DISPATCH   look (script) ─▶ triage (agent) ─▶ start (script: guard)
+              └ nothing to do: end, no model call      │
+                                                       ▼  same action as the Start button
+ simple             quick-change:      design → build → checks → code review → PR
+ standard, complex  feature-delivery:  design → design review → report
+                                       → your design approval (see the table)
+                                       → build → checks → code review → PR
+ all                                   → YOU approve the merge → merge
+                                                       │
+                                        run ended or waits ─▶ dispatch again
+```
+
+The step by step version is in the design, "The whole flow".
+
+## Who decides what
+
+| Level | Means | Your design approval |
+|---|---|---|
+| simple | one local change, a clear ask, easy to prove | no (quick change has none) |
+| standard | a known pattern over a few files, no red flag | skipped if the design review agrees |
+| complex | any red flag, new structure, or several areas | yes |
+
+Red flags: stored data, a public interface, security, money, hard to undo, a decision that is yours. The criteria are
+words in a skill (`triage-tasks`) you can edit. Code only holds the ceiling: a flag means complex. You approve every
+merge.
+
+## Is this the best practice
+
+Yes: events for speed, a slow check as a safety net, one decider at a time, and the limit enforced where a run is
+recorded. The run limit was not the reason for polling. A freed place is itself an event. The old design polled only
+because two events could start two dispatchers, which this one prevents.
+
+## Flow or new code
+
+- **In the flow and its words (you can change them):** when it wakes, its steps, how a task is judged and routed, when
+  the design review lets a design through.
+- **New engine parts any flow can use:** one run at a time with wake-ups, "a run ended" and "a run waits" events, a step
+  that starts other flows, the run limit, a skippable approval, a worktree only when needed.
+- **Only for dispatch:** reading the queue, the guard, the strip on the Backlog.
 
 ## Data Changes
 
 - `.factory.toml [dispatch]`
-  The project's limit, retries, kinds taken and which sizes skip the design approval.
+  The project's limit, retries, kinds taken, and `auto_approve` (the highest level that may skip your design approval).
 - `engine.toml`
   `max_parallel`: the machine's limit across projects.
 
 ## New Files
 
-- `plugins/factory/sfactory/dispatch.py` and `dispatch_steps.py`
-  Which tasks may start, and the two script steps.
-- `plugins/factory/sdlc/flows/dispatch.json`, three blocks, and the `dispatch-tasks` skill
-  The flow you can read and change.
-- `engine/engine/handover.py`
-  Lets a flow step start other flows. It is general, so the support flow (#417) can use it too.
-- `tests/test_dispatch.py` and `tests/test_runlog.py`
-  The queue's rules, and the limit when two processes start at once.
+- `plugins/factory/sfactory/dispatch.py`, `dispatch_steps.py`: the queue, the guard, the two script steps.
+- `plugins/factory/sdlc/flows/dispatch.json`, three blocks, the `triage-tasks` skill: the flow and its criteria.
+- `engine/engine/handover.py`: lets a flow step start other flows.
+- `tests/test_dispatch.py`, `tests/test_runlog.py`.
 
 ## Modified Files
 
-- `plugins/factory/sfactory/runlog.py`
-  Counts the runs at work in the same write that records a new one, so the limit holds during a deploy too.
-- `plugins/factory/sfactory/flow.py` and `sdlc.py`
-  A successful step can end a run early; a run can carry a pre-approval.
-- `engine/engine/workflows/flow.py` and `engine/engine/activities/flows.py`
-  The worktree is made only when a step needs it, so idle ticks stay cheap. This changes every flow. A worktree that
-  can't be made now counts towards pausing a flow's schedule.
-- `plugins/factory/sdlc/flows/feature-delivery.json`
-  The design approval can be skipped for a dispatched task.
-- `engine/engine/desk/backlog_pages.py`, `server.py` and `pages.py`
-  A strip on the Backlog (on or off, running, next up), the page that turns it on, and the automatic approval's words.
+- `engine/engine/activities/flows.py`, `workflows/flow.py`, `schedules.py`: wake-ups, one run at a time, the two events,
+  the limit, the worktree on demand. The worktree change affects every flow.
+- `plugins/factory/sfactory/flow.py`, `sdlc.py`, `runlog.py`: routed outcomes, a skippable approval, the limit.
+- `plugins/factory/sdlc/flows/feature-delivery.json`: the design review says whether you need to see the design.
+- `engine/engine/desk/`: the Backlog strip, the page that turns dispatch on, "Approved automatically".
 
-Totals: 10 new, 36 modified
+The full list is the design's Files table.
 
 ## Key Decisions
 
+- Why does pausing the flow's schedule also stop the events? One switch turns dispatch off.
 - Why does a run waiting for you not count against the limit? With a limit of one, one unanswered approval would stop
   all work.
-- Why never restart a run you stopped or rejected? It would undo your answer ten minutes later.
-- Why must the review say nothing blocks, rather than say what does? A review that forgets then asks you, instead of
-  building unseen.
+- Why never restart a run you stopped or rejected? It would undo your answer.
+- Why judge twice, before the work and after the design? The design shows what the task really takes.
 
 ## Open Questions
 
-- #407 is not merged, and its pull request has no `board.APPROVED`, which this design expects. Recommended: merge
-  it first; this build reads the column id `approved` and adds that constant.
-- The milestone says a twice-failed task is parked *and escalated*; this design only holds it. Recommended: escalation
-  comes with the support flow (#417).
-- The milestone says the interval is a setting; here it is a fixed ten minutes in the flow file. Recommended: accept.
-- Split into three tasks? It is 46 files now. Recommended: keep one; the general parts are built and tested first.
-- Waiting runs hold no slot? Recommended: yes, they hold none.
-- One agent step for picking and routing? Recommended: one.
-- Start at once on approval? Recommended: not now.
-- Sizes that skip the design approval? Recommended: up to M.
-- Small bug fixes (`quality-fix`) always ask you about their plan, since that flow has no design review. Recommended:
-  accept.
-- Idle ticks show in Runs? Recommended: accept.
+- Which levels may skip your design approval? Recommended: simple and standard. This replaces "up to size M".
+- One agent step to pick and judge? Recommended: one.
+- A task that fails twice is held, and nobody is told. Recommended: alerts come with the support flow (#417).
+- A setting for the 30 minute check? Recommended: no.
+- Split into three tasks? Recommended: keep one.
+- Waiting runs hold no place? Recommended: yes, they hold none.
+- `quality-fix` always asks about its plan. Recommended: accept.
 - A Desk form for the limits? Recommended: not now.
 - This repo cannot take page looks yet. Recommended: accept here.
 
