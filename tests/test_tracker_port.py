@@ -4,6 +4,7 @@ tracker (tests/tracker_standins.py)."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 import tempfile
@@ -66,7 +67,7 @@ class Contract:
         got = t.get(key)
         self.assertEqual((got.bucket, got.priority, got.kind), ("", "", "feature"))
 
-    def test_status_moves_through_all_four_and_back(self):
+    def test_status_moves_through_every_one_and_back(self):
         t = self.make()
         key = t.create(Draft(title="Move me", kind="feature")).key
         self.assertEqual(t.update(key, Change({"status": "in_progress"})).status, "in_progress")
@@ -75,6 +76,23 @@ class Contract:
         self.assertEqual(t.update(key, Change({"status": "open"})).closed, "")
         self.assertEqual(t.update(key, Change({"status": "dropped"})).status, "dropped")
         self.assertEqual(t.get(key).status, "dropped")
+
+    def test_approved_is_a_stage_a_task_enters_keeps_and_leaves(self):
+        t = self.make()
+        key = t.create(Draft(title="Approve me", kind="feature")).key
+        _, cursor = t.changes("")
+        approved = t.update(key, Change({"status": "approved"}))
+        self.assertEqual((approved.status, approved.closed), ("approved", ""))
+        self.assertEqual((t.get(key).status, t.get(key).closed), ("approved", ""))
+        later, _ = t.changes(cursor)
+        self.assertEqual([x.status for x in later if x.key == key], ["approved"])
+        self.assertEqual(t.update(key, Change({"title": "Approved still"})).status, "approved")  # a field, not the stage
+        for leaves in ("open", "in_progress", "dropped"):
+            with self.subTest(leaves):
+                t.update(key, Change({"status": "open"}))
+                self.assertEqual(t.update(key, Change({"status": "approved"})).status, "approved")
+                t.update(key, Change({"status": leaves}))
+                self.assertEqual(t.get(key).status, leaves)
 
     def test_every_task_is_listed_open_or_closed(self):
         t = self.make()
@@ -162,6 +180,23 @@ class GitHubIssues(Contract, unittest.TestCase):
         self.assertEqual((issue["state"], issue["stateReason"], issue["labels"]), ("CLOSED", "NOT_PLANNED", ["kind:feature"]))
         self.assertEqual(t.reference(key, closing=True), f"Closes #{key}")
 
+    def test_approved_is_a_label_beside_the_others(self):
+        t = self.make()
+        key = t.create(Draft(title="x", kind="bug")).key
+        labels = self.fake.issues[int(key)]["labels"]
+        labels += ["good first issue", "status:approved"]  # added by hand, on GitHub
+        got = t.get(key)
+        self.assertEqual((got.status, got.extra["labels"]), ("approved", ["good first issue"]))
+        t.update(key, Change({"status": "open"}))
+        self.assertEqual(sorted(self.fake.issues[int(key)]["labels"]), ["good first issue", "kind:bug"])
+        t.update(key, Change({"status": "approved"}))
+        self.assertEqual(sorted(self.fake.issues[int(key)]["labels"]), ["good first issue", "kind:bug", "status:approved"])
+        self.fake.issues[int(key)]["labels"].append("status:in-progress")  # both: work has started
+        got = t.get(key)
+        self.assertEqual((got.status, got.extra["labels"]), ("in_progress", ["good first issue"]))
+        t.setup()
+        self.assertIn("status:approved", self.fake.labels)
+
     def test_labels_it_does_not_map_are_kept_and_shown(self):
         t = self.make()
         key = t.create(Draft(title="x", kind="bug")).key
@@ -184,9 +219,43 @@ class Jira(Contract, unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         os.environ["TEST_JIRA_USER"], os.environ["TEST_JIRA_TOKEN"] = "me@example.com", "secret"
 
-    def make(self):
-        return port.open_tracker(settings("jira", url=f"http://127.0.0.1:{self.server.server_port}", project="FO",
-                                          user_env="TEST_JIRA_USER", token_env="TEST_JIRA_TOKEN"), Path("."))
+    def make(self, **mapped: str):
+        base = settings("jira", url=f"http://127.0.0.1:{self.server.server_port}", project="FO",
+                        user_env="TEST_JIRA_USER", token_env="TEST_JIRA_TOKEN")
+        return port.open_tracker(dataclasses.replace(base, map=mapped or {"approved": "status:Approved"}), Path("."))
+
+    def test_approved_is_the_status_the_project_names(self):
+        t = self.make()
+        key = t.create(Draft(title="x")).key
+        t.update(key, Change({"status": "approved"}))
+        self.assertEqual(self.fake.issues[key]["status"], "Approved")
+        t.update(key, Change({"status": "open"}))
+        self.assertEqual(self.fake.issues[key]["status"], "To Do")  # never Approved, though it is listed first
+
+    def test_a_status_the_workflow_lacks_is_refused_naming_the_setting(self):
+        t = self.make(approved="status:Ready")
+        key = t.create(Draft(title="x")).key
+        with self.assertRaisesRegex(Refused, r"\[tracker\.map\] approved"):
+            t.update(key, Change({"status": "approved"}))
+        [problem] = self.make(approved="label:approved").check()
+        self.assertIn("[tracker.map] approved", problem)
+
+    def test_with_no_status_named_nothing_is_approved(self):
+        t = self.make(size="label:size:")  # a map that leaves approved out
+        key = t.create(Draft(title="x")).key
+        self.fake.issues[key]["status"] = "Approved"  # the team's own status: not the factory's approval
+        self.assertEqual(t.get(key).status, "open")
+        with self.assertRaisesRegex(Refused, r"\[tracker\.map\] approved"):
+            t.update(key, Change({"status": "approved"}))
+        self.assertEqual(t.check(), [])
+
+    def test_an_approved_status_in_progress_by_its_category_is_still_approved(self):
+        self.fake.CATEGORIES = {"To Do": "new", "Approved": "indeterminate", "In Progress": "indeterminate", "Done": "done"}
+        t = self.make()
+        key = t.create(Draft(title="x")).key
+        self.assertEqual(t.update(key, Change({"status": "approved"})).status, "approved")
+        self.assertEqual(t.update(key, Change({"status": "in_progress"})).status, "in_progress")
+        self.assertEqual(self.fake.issues[key]["status"], "In Progress")
 
     def tearDown(self):
         os.environ.pop("TEST_JIRA_USER", None)
@@ -206,6 +275,12 @@ class Commands(Contract, unittest.TestCase):
     def make(self):
         return port.open_tracker(settings("commands", commands=self.commands, can=["parent", "blocked_by"]),
                                  Path(self.tmp.name))
+
+    def test_a_command_that_refuses_a_stage_says_why_in_its_last_line(self):
+        key = self.make().create(Draft(title="x")).key
+        self.commands["update"] = "echo reading >&2; echo 'no stage approved here' >&2; exit 1"
+        with self.assertRaisesRegex(Refused, "no stage approved here$"):
+            self.make().update(key, Change({"status": "approved"}))
 
 
 if __name__ == "__main__":

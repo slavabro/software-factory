@@ -1,8 +1,8 @@
 # The task system (`factory task`)
 
 **Being replaced** (D-40, D-41): a project whose `.factory/tasks.toml` names a tracker keeps its tasks there, and
-`factory task` works on the tracker (`board`, `show`, `new`, `run`, `change`, `drop`, `sync`, `check`, `setup`,
-`migrate`; each change a flow run): [designs/backlog.md](designs/backlog.md). What follows is the file system it
+`factory task` works on the tracker (`board`, `show`, `new`, `run`, `change`, `drop`, `approve`, `unapprove`,
+`sync`, `check`, `setup`, `migrate`; each change a flow run): [designs/backlog.md](designs/backlog.md). What follows is the file system it
 replaces, kept until both projects have moved (F-77).
 
 Every task is one Markdown spec; its front matter is the record. `docs/BACKLOG.md` and `docs/COMPLETED.md` hold

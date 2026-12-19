@@ -72,6 +72,7 @@ class Target:
     find: Callable[[Config, str], Subject] | None = None  # a subject by id; TargetError when there is none
     values: Callable[[Config], list[str] | None] = lambda cfg: []  # what its filter may name; None: can't be read
     show: Callable[[str], str] = lambda subject: subject  # a subject as a page names it
+    refuses: Callable[[Config, str, Subject], str] | None = None  # why an action can't act on the subject as it is
 
     def display(self, subject: str) -> str:
         """A subject as a page names it: "#12" for a numbered task, an environment by its name."""
@@ -153,6 +154,27 @@ def _task(cfg: Config, key: str) -> Subject:
                    fields={k: str(v) for k, v in task.to_dict().items() if isinstance(v, str)})
 
 
+def _task_refuses(cfg: Config, action: str, found: Subject) -> str:
+    """Why the task can't make the action's move: it is in another stage, or the project hasn't named where its
+    tracker keeps the stage (the adapter's map holds "" for it). "" when it can."""
+    from .tasks import port, settings
+    from .tasks.model import MOVES, STATUS_WORDS, move_problems
+
+    if problems := move_problems(_task_key(found.id), found.fields["status"], action):
+        return "; ".join(problems)
+    if action not in MOVES:
+        return ""
+    try:
+        ts = settings.load(cfg)
+        adapter = port.describe(ts.tracker_kind) if ts else None
+    except (settings.SettingsError, port.TrackerError):
+        return ""  # opening the tracker, next in the plan, says why
+    to = MOVES[action][1]
+    if ts and adapter and {**adapter.map, **ts.map}.get(to) == "":
+        return f"this project hasn't named its {adapter.name} status for {STATUS_WORDS[to]}: set it in Tasks settings"
+    return ""
+
+
 def _env_subject(cfg: Config, name: str) -> Subject:
     env = _environment(cfg, name)
     return Subject(id=env.name, title=env.name, value=env.name)
@@ -179,7 +201,8 @@ def _task_key(key: str) -> str:
 PROJECT = Target("project", "the project", "", "", "", False, exclusive=False, page="/projects",
                  page_url="/projects", port=None)
 TASK = Target("task", "a task", "a task id", "task", "kinds", False, exclusive=True, page="/backlog",
-              page_url="/backlog?project={project}", port=TRACKER, find=_task, values=_kinds, show=_task_key)
+              page_url="/backlog?project={project}", port=TRACKER, find=_task, values=_kinds, show=_task_key,
+              refuses=_task_refuses)
 ENVIRONMENT = Target("environment", "an environment", "an environment name", "environment", "environments", True,
                      exclusive=False, page="/production", page_url="/production/project?project={project}",
                      port=RECORD, find=_env_subject, values=_environments)

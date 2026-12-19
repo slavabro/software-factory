@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from sfactory import bindings as bindings_mod, board, config, flow, outputs, runlog, sdlc, targets  # noqa: E402
 from sfactory.tasks import migrate, settings as ts, steps  # noqa: E402
-from sfactory.tasks.model import Change, Draft, Task, applied, change_problems, draft_problems  # noqa: E402
+from sfactory.tasks.model import Change, Draft, Task, applied, change_problems, draft_problems, move_problems  # noqa: E402
 from sfactory.tasks.port import Bucket, open_tracker  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
@@ -63,6 +63,18 @@ class Model(unittest.TestCase):
         self.assertIn("`url` can't be changed", change_problems(Change({"url": "x"}))[0])
         self.assertIn("at least one", change_problems(Change({}))[0])
         self.assertIn("is not a task key", change_problems(Change({"blocked_by": ("a b",)}))[0])
+
+    def test_a_named_move_is_made_from_one_stage_only_and_repeating_it_is_harmless(self):
+        said = {(action, status): move_problems("#4", status, action) for action in ("task.approve", "task.unapprove")
+                for status in ("open", "approved", "in_progress", "done", "dropped")}
+        self.assertEqual({k: v for k, v in said.items() if v}, {
+            ("task.approve", "in_progress"): ["#4 is in progress, not open"],
+            ("task.approve", "done"): ["#4 is done, not open"],
+            ("task.approve", "dropped"): ["#4 is dropped, not open"],
+            ("task.unapprove", "in_progress"): ["#4 is in progress, not approved"],
+            ("task.unapprove", "done"): ["#4 is done, not approved"],
+            ("task.unapprove", "dropped"): ["#4 is dropped, not approved"]})
+        self.assertEqual(move_problems("#4", "done", "task.drop"), [])  # no named move: nothing to say
 
     def test_closing_stamps_closed_and_reopening_clears_it(self):
         done = applied(task("1"), Change({"status": "done"}), "2026-12-02T00:00:00Z")
@@ -115,6 +127,20 @@ class Store(unittest.TestCase):
         self.assertEqual((feed.cursor, feed.source, feed.error), ("c4", "Mem", ""))
         self.assertEqual([b.name for b in self.store.buckets("p")], ["Now"])
 
+    def test_entering_approved_is_an_event_and_taking_it_back_is_a_change(self):
+        def events(**values: object) -> list[str]:
+            return [m.event for m in self.store.apply("p", "Mem", [task("1", **values)])]
+
+        self.store.apply("p", "Mem", [task("1")])
+        self.assertEqual(events(status="approved"), ["task.approved"])
+        self.assertEqual(events(status="approved", title="Other"), ["task.changed"])
+        self.assertEqual(events(status="open"), ["task.changed"])
+        events(status="approved")
+        self.assertEqual(events(status="in_progress"), ["task.started"])
+        self.assertEqual(events(status="open"), ["task.reopened"])
+        [new] = self.store.apply("p", "Mem", [task("2", status="approved")])
+        self.assertEqual(new.event, "task.created")  # first read already approved
+
     def test_a_failed_read_keeps_the_copy_and_says_why(self):
         self.store.apply("p", "Mem", [task("1")], "c1")
         self.store.failed("p", "Mem", "rate limited")
@@ -161,8 +187,29 @@ class Board(unittest.TestCase):
     def test_columns_are_one_set_of_stages_however_many_flows_run(self):
         b = self.make([task("1"), task("2", status="done", closed="2026-12-04T00:00:00Z")])
         self.assertEqual([c.id for c in b.columns],
-                         ["open", "stage:Design", "stage:Build", "stage:Land", "done", "dropped"])
+                         ["open", "approved", "stage:Design", "stage:Build", "stage:Land", "done", "dropped"])
         self.assertEqual(b.card("2").column, "done")
+
+    def test_an_approved_task_sits_in_its_column_until_a_run_takes_it(self):
+        from sfactory.tasks import cli as tasks_cli
+        b = self.make([task("1", status="approved"), task("2")])
+        self.assertEqual((b.card("1").column, b.column("approved").name, b.column("approved").count),
+                         ("approved", "Approved · To do", 1))
+        self.assertEqual((b.counts["open"], b.counts["approved"]), (2, 1))
+        self.assertIn("2 open · 1 approved · ", tasks_cli.header(b))
+        head, row = tasks_cli.render_plan(b).splitlines()[-2:]
+        self.assertIn("  Approved · To do  ", head)
+        end = head.index("Approved · To do") + len("Approved · To do")
+        self.assertEqual((len(row), row[end - 1]), (len(head), "1"))  # the figure stands under its column's name
+        with runs_db():
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+            runlog.begin(r.id, "start")
+            b = self.make([task("1", status="approved")], [runlog.get(r.id)])
+            self.assertEqual((b.card("1").column, b.counts["approved"]), ("stage:Design", 0))
+            runlog.end(r.id, "failed")
+            runlog.finish(r.id, "failed")
+            b = self.make([task("1", status="approved")], [runlog.get(r.id)])
+        self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("approved", "failed"))
 
     def test_a_run_in_flight_puts_its_card_in_its_stage_and_a_human_step_waits(self):
         with runs_db():
@@ -190,14 +237,14 @@ class Board(unittest.TestCase):
                             bindings_mod.Bindings(), "feature-delivery", board.Filters(), {}, now=self.NOW)
             return [c.name for c in b.columns]
 
-        stages = ["Open", "Design", "Build", "Land", "Done", "Dropped"]
+        stages = ["Open", "Approved · To do", "Design", "Build", "Land", "Done", "Dropped"]
         self.assertEqual([n for n in names([]) if n != "In progress, no flow"], stages)
         for pid, step, column in (("own", "check", "Sign-off"), ("plain", "s", "Plain"), ("quality-fix", "start", None)):
             with self.subTest(pid), runs_db():
                 r = runlog.start("o/r", "/x", pid, target="task", subject="1", executor="engine")
                 runlog.begin(r.id, step)
                 got = names([runlog.get(r.id)])
-                self.assertEqual(got, stages[:4] + ([column] if column else []) + stages[4:])
+                self.assertEqual(got, stages[:5] + ([column] if column else []) + stages[5:])
 
     def test_in_progress_by_hand_gets_its_own_column_only_when_there_is_one(self):
         b = self.make([task("1", status="in_progress")])
@@ -337,6 +384,48 @@ class Steps(unittest.TestCase):
         got = self.tracker.get(key)
         self.assertEqual((got.title, got.bucket, got.priority), ("x", "", "P0"))
 
+    def test_approve_moves_the_task_once_and_unapprove_moves_it_back(self):
+        key = self.tracker.create(Draft(title="Wanted")).key
+        TaskStore().apply(self.project, "Mem", [self.tracker.get(key)])
+
+        def said(action: str) -> list[str]:
+            run = runlog.start(self.project, str(self.repo), "task-apply", target="task", subject=key)
+            env = self.env(run, action=action)
+            steps.apply(env, self.repo)
+            runlog.finish(run.id, "ok")  # one run on a task at a time
+            return [x["event"] for x in json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]]
+
+        self.assertEqual(said("task.approve"), ["task.approved"])
+        self.assertEqual((self.tracker.get(key).status, TaskStore().get(self.project, key).status), ("approved",) * 2)
+        before, writes = self.tracker.get(key), len(memory.board("shop").log)
+        self.assertEqual(said("task.approve"), [])  # a rerun of the step: the move is made
+        self.assertEqual((self.tracker.get(key), len(memory.board("shop").log)), (before, writes))
+        self.assertEqual(said("task.unapprove"), ["task.changed"])
+        self.assertEqual((self.tracker.get(key).status, TaskStore().get(self.project, key).status), ("open",) * 2)
+
+    def test_approve_asks_the_tracker_not_the_copy_and_refuses_another_stage(self):
+        key = self.tracker.create(Draft(title="Over")).key
+        TaskStore().apply(self.project, "Mem", [self.tracker.get(key)])  # the copy says open
+        done = self.tracker.update(key, Change({"status": "done"}))
+        run = runlog.start(self.project, str(self.repo), "task-apply", target="task", subject=key)
+        with self.assertRaisesRegex(steps.StepError, f"^{key} is done, not open$"):
+            steps.apply(self.env(run, action="task.approve"), self.repo)
+        self.assertEqual(self.tracker.get(key), done)
+
+    def test_a_stage_the_project_has_not_named_is_refused_before_anything_runs(self):
+        open_task = targets.Subject(id="FO-1", title="x", value="", fields={"status": "open"})
+
+        def refused(tracker: str, action: str = "task.approve") -> str:
+            (self.repo / ".factory/tasks.toml").write_text(tracker)
+            return targets.TASK.refuses(config.load(self.repo), action, open_task)
+
+        jira = '[tracker]\nkind = "jira"\nurl = "https://x.atlassian.net"\nproject = "FO"\n'
+        self.assertIn("set it in Tasks settings", refused(jira))
+        self.assertIn("Jira status for Approved", refused(jira))
+        self.assertEqual(refused(jira, "task.drop"), "")
+        self.assertEqual(refused(jira + '[tracker.map]\napproved = "status:Ready"\n'), "")
+        self.assertEqual(refused('[tracker]\nkind = "github"\nrepo = "o/r"\n'), "")
+
     def test_the_cli_shows_the_board_a_task_and_checks_the_settings(self):
         from sfactory.tasks import cli as tasks_cli
         run = runlog.start(self.project, str(self.repo), "task-apply")
@@ -415,10 +504,12 @@ class Migrate(unittest.TestCase):
 class SdlcParts(unittest.TestCase):
     def test_the_catalogs_actions_and_their_default_flows_are_every_projects(self):
         project = sdlc.load(config.load(ROOT))
-        self.assertEqual(sorted(project.catalog.actions), ["environment.incident", "environment.run", "flow.attach",
-                                                           "flow.configure", "flow.detach", "project.doctor",
-                                                           "settings.change", "task.capture", "task.create",
-                                                           "task.drop", "task.move", "task.start", "task.update"])
+        self.assertLessEqual({"environment.incident", "environment.run", "flow.attach", "flow.configure", "flow.detach",
+                              "project.doctor", "settings.change", "task.approve", "task.capture", "task.create",
+                              "task.drop", "task.move", "task.start", "task.unapprove", "task.update"},
+                             set(project.catalog.actions))
+        self.assertEqual({project.catalog.actions[a]["flow"] for a in ("task.approve", "task.unapprove")}, {"task-apply"})
+        self.assertIn("task.approved", project.catalog.events)
         self.assertLessEqual({"feature-delivery", "quality-fix", "design-to-main", "task-apply", "move-tasks", "incident",
                               "flow-apply", "settings-change"}, project.factory_flows)
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])

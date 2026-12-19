@@ -41,7 +41,8 @@ MODEL_ORDER = ("status", "kind", "department", "bucket", "priority", "size", "pa
 FIELD_WORDS = {"blocked_by": "Blocked by", "url": "In the tracker", "kind": "Kind", "department": "Department",
                "bucket": "Bucket", "priority": "Priority", "size": "Size", "parent": "Part of", "design": "Design",
                "created": "Created", "updated": "Updated", "closed": "Closed", "status": "Status"}
-STATUS_MARK = {"open": ("active", "Open"), "in_progress": ("running", "In progress"), "done": ("done", "Done"),
+STATUS_MARK = {"open": ("active", "Open"), "approved": ("queued", "Approved"),
+               "in_progress": ("running", "In progress"), "done": ("done", "Done"),
                "dropped": ("skipped", "Dropped")}
 URL = re.compile(r"https?://[^\s<>\"']+")
 ISO = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$")
@@ -206,6 +207,10 @@ def card_html(view: BoardView, c: Card, b: Board, project_id: str) -> str:
         bound = runnable(view, c)
         attrs = {"draggable": "true", "data-key": t.key, "data-col": c.column,
                  "data-drop": act_url(project_id, "task.drop", t.key)}
+        if t.status == "open" and not c.unmapped:  # an unmapped card would not move
+            attrs["data-approve"] = act_url(project_id, "task.approve", t.key)
+        elif t.status == "approved" and not c.unmapped:
+            attrs["data-unapprove"] = act_url(project_id, "task.unapprove", t.key)
         if bound and bound[0][1]:  # only the flow bound to its kind: a drag never picks another
             f0 = bound[0][0]
             attrs |= {"data-start": act_url(project_id, "task.start", t.key, f0.id), "data-flow": f0.name,
@@ -230,7 +235,7 @@ def column_head(col: Any) -> str:
 def lane_summary(lane: Any, b: Board) -> str:
     parts = [f"{len(cards)} {next(c.name for c in b.columns if c.id == cid).lower()}"
              for cid, cards in lane.cards.items() if cards]
-    return " · ".join(parts)
+    return ", ".join(parts)  # a column's name may hold " · "
 
 
 def board_html(view: BoardView, b: Board, project_id: str) -> str:
@@ -244,7 +249,7 @@ def board_html(view: BoardView, b: Board, project_id: str) -> str:
         cells = []
         for col in b.columns:
             cards = lane.cards.get(col.id, [])
-            drop = {"done": "", "dropped": "drop"}.get(col.id, "")
+            drop = {"open": "unapprove", "approved": "approve", "dropped": "drop"}.get(col.id, "")
             if col.stage:
                 drop = "start"  # for a card whose flow starts in this stage
             body = "".join(card_html(view, c, b, project_id) for c in cards) or '<span class="cempty" aria-hidden="true"></span>'
@@ -262,8 +267,9 @@ def board_html(view: BoardView, b: Board, project_id: str) -> str:
             f'<div class="lane-cols cols-{n}">{"".join(cells)}</div></details>')
     return (f'<div class="kanban" role="region" aria-label="Board" tabindex="0">'
             f'<div class="colheads cols-{n}">{"".join(heads)}</div>{"".join(lanes)}</div>'
-            '<p class="note drag-note" hidden data-drag-note>Drag a card to the first stage to start it, or to Dropped '
-            "to drop it. Only a run moves a card between stages.</p>")
+            '<p class="note drag-note" hidden data-drag-note>Drag a card to Approved · To do to approve it (back to '
+            'Open to un-approve), to its flow&rsquo;s first stage to start it, or to Dropped to drop it. Only a run moves a card '
+            'between stages.</p>')
 
 
 SORT_WORDS = {"key": "Key", "title": "Title", "column": "Where", "bucket": "Bucket", "kind": "Kind",
@@ -397,6 +403,8 @@ def finding(b: Board, project_id: str) -> str:
                         "The engine&rsquo;s feed reads it within a minute of starting; <em>Read now</em> asks at once.")
         return lede(f"No tasks in {e(b.source)} yet. Add the first one.")
     parts = [f"{n['open']} open"]
+    if n["approved"]:
+        parts.append(f"{n['approved']} approved")
     if n["waits"]:
         parts.append(f'<a href="/inbox">{n["waits"]} {"waits" if n["waits"] == 1 else "wait"} for you</a>')
     if n["in_flow"] - n["waits"] > 0:
@@ -482,6 +490,10 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
         start = f'<a class="button" href="{e(act_url(project_id, "task.start", t.key, f0.id))}">Start · {e(f0.name)}</a>'
     quiet = []
     if "update" in view.can and not t.is_closed and c.run is None:
+        if t.status == "open":
+            quiet.append(link(act_url(project_id, "task.approve", t.key), "Approve…"))
+        elif t.status == "approved":
+            quiet.append(link(act_url(project_id, "task.unapprove", t.key), "Un-approve…"))
         quiet += [link(act_url(project_id, "task.update", t.key), "Change…"),
                   link(act_url(project_id, "task.drop", t.key), "Drop…")]
     others = run_menu(view, c, project_id, "Other flows ▸") if len(flows) > 1 or (flows and not flows[0][1]) else ""
@@ -1175,14 +1187,17 @@ document.querySelectorAll("[data-reload]").forEach((sel) => {
 document.addEventListener("click", (ev) => {
   document.querySelectorAll("details.runmenu[open]").forEach((d) => { if (!d.contains(ev.target)) d.open = false; });
 });
-// drag a card to its flow's first stage to start it, or to Dropped to drop it: either opens the action's confirm
-// page (nothing changes from a drop alone); only a run moves a card between stages
+// drag a card to Approved to approve it (back to Open to un-approve), to its flow's first stage to start it, or to
+// Dropped to drop it: each opens the action's confirm page (nothing changes from a drop alone); only a run moves a
+// card between stages
 let dragged = null;
 const cards = document.querySelectorAll(".tcard[draggable=true]");
 if (cards.length) document.querySelector("[data-drag-note]")?.removeAttribute("hidden");
 const target = (col) => {
   if (!dragged || !col) return "";
   if (col.dataset.accept === "start" && dragged.dataset.start && col.dataset.col === dragged.dataset.startColumn) return dragged.dataset.start;
+  if (col.dataset.accept === "approve" && dragged.dataset.approve) return dragged.dataset.approve;
+  if (col.dataset.accept === "unapprove" && dragged.dataset.unapprove) return dragged.dataset.unapprove;
   if (col.dataset.accept === "drop" && dragged.dataset.drop) return dragged.dataset.drop;
   return "";
 };
