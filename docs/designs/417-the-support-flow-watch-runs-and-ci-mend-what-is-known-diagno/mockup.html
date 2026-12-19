@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: open support cases on the Inbox</title>
+<style>
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);
+--warn:hsl(34 58% 37%);--ink:hsl(213 32% 40%);color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);
+--border:hsl(0 0% 20%);--warn:hsl(38 55% 62%);--ink:hsl(213 34% 70%)}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.banner{background:var(--card);border-bottom:2px dashed var(--warn);padding:8px 14px;font-size:13px}
+main{max-width:1100px;margin:0 auto;padding:22px 14px}
+h1{font:26px "Iowan Old Style",Palatino,Georgia,serif;margin:0 0 8px}
+h2{font:19px "Iowan Old Style",Palatino,Georgia,serif;margin:32px 0 8px}
+.muted{color:var(--muted);font-size:13px}
+a{color:var(--ink)}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:12px;color:var(--muted);font-weight:600}
+th,td{padding:8px;border-bottom:1px solid var(--border);vertical-align:top}
+summary{cursor:pointer;min-height:32px;color:var(--ink)}
+input{font-size:16px;width:100%;box-sizing:border-box;margin:4px 0}
+button{min-height:44px;border:1px solid var(--border);border-radius:10px;background:var(--card);color:var(--fg);padding:0 14px}
+.frame{border:1px solid var(--border);border-radius:10px;margin:22px auto;overflow:hidden}
+.phone{width:390px;max-width:100%}
+.phone thead{display:none}
+.phone tr{display:block;border-bottom:1px solid var(--border);padding:8px 0}
+.phone td{display:block;border:0;padding:2px 0;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<div class="banner">MOCKUP: not production code. The new part is "Open support cases", below the decision queue. Desk width first, then 390 px.</div>
+<main id="desk">
+<h1>Inbox</h1>
+<p>1 decision waits for you, asked 12 minutes ago.</p>
+<p class="muted">What to do about it · Support · software-factory</p>
+<h2>Open support cases</h2>
+<table>
+<thead><tr><th>Cause</th><th>Level</th><th>State</th><th>Seen</th><th></th></tr></thead>
+<tbody>
+<tr><td><a href="#">CI "ci" failed on main</a></td><td>L1 runbook</td><td>◷ verifying until 14:05</td><td>1 time, since 13:31</td><td><details><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+<tr><td><a href="#">run.failed: flow feature-delivery 398</a></td><td>L2 diagnosis</td><td>▸ fix task #431</td><td>3 times, since yesterday</td><td><details><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+<tr><td><a href="#">production/factory-engine is degraded</a></td><td>L3 you</td><td><strong>◆ waits for you</strong></td><td>2 times, since 09:12</td><td><details><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+<tr><td><a href="#">schedule.paused: flow upgrade</a></td><td>—</td><td>‖ waits: spend switch off</td><td>4 times, since 06:00</td><td><details><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+</tbody>
+</table>
+</main>
+<div class="frame phone"><main id="phone"></main></div>
+<script>document.getElementById("phone").innerHTML = document.getElementById("desk").innerHTML;</script>
+</body>
+</html>
