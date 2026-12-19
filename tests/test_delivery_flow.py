@@ -375,6 +375,71 @@ class APatchFlowChangesOneThing(unittest.TestCase):
         self.assertTrue(any("has changed since" in w for w in sdlc.check(cfg).warnings))
 
 
+class QuickChange(unittest.TestCase):
+    """quick-change is a flow of its own in the library (#381): a person picks it for a small task, per task."""
+
+    def setUp(self):
+        self.project = sdlc.load(config.load(ROOT))
+        self.flow = self.project.processes["quick-change"]
+        self.ids = [s["id"] for s in self.flow["steps"]]
+
+    def test_it_is_a_whole_flow_of_the_library_and_passes_check(self):
+        self.assertIn("quick-change", self.project.factory_flows)
+        self.assertNotIn("extends", sdlc.shipped("quick-change"))
+        self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
+
+    def test_it_has_one_design_step_and_no_review_report_or_approval_of_it(self):
+        for gone in ("review", "report", "approve", "look", "look-again"):
+            self.assertNotIn(gone, self.ids)
+        self.assertEqual(self.ids[:3], ["start", "design", "build"])
+        design = next(s for s in self.flow["steps"] if s["id"] == "design")
+        self.assertEqual(design["block"], "factory:design-task")
+
+    def test_it_keeps_every_gate_to_the_merge(self):
+        self.assertEqual(self.ids, ["start", "design", "build", "docs", "verify", "complete", "gate", "open-pr", "name-in-pr",
+                                    "sync", "recheck", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"])
+        main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
+        mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
+        self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))
+
+    def test_a_merge_conflict_takes_the_main_flows_short_path_and_asks_again(self):
+        by = {s["id"]: s for s in self.flow["steps"]}
+        main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
+        self.assertEqual(by["merge-gate"]["exits"], main["merge-gate"]["exits"])
+        self.assertEqual((by["recheck"]["exits"], by["recheck"]["on_fail"]), (main["recheck"]["exits"], main["recheck"]["on_fail"]))
+        self.assertTrue(by["sync"]["side"] and by["recheck"]["side"])
+        self.assertNotIn("inputs", by["sync"])  # no design approval to hand it
+
+    def test_the_steps_it_shares_with_the_main_flow_are_the_main_flows_own(self):
+        """It is a copy of the main flow's merge path (the principal's call: a flow of its own, not a patch), so what keeps
+        the two in step is this: each shared step is the same, unless it names a step or a file this flow leaves out."""
+        by = {s["id"]: s for s in self.flow["steps"]}
+        main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
+        differ = {"start": "its stage", "build": "its block", "sync": "its block and input", "gate": "its looks input",
+                  "complete": "its looks input", "report-merge": "its looks", "approve-merge": "its looks"}
+        for sid in by:
+            if sid in ("design", "build") or sid in differ:
+                continue
+            with self.subTest(step=sid):
+                self.assertEqual({k: v for k, v in by[sid].items() if k != "stage"},
+                                 {k: v for k, v in main[sid].items() if k != "stage"})
+        for sid in ("gate", "complete", "report-merge", "approve-merge"):
+            with self.subTest(looks_only=sid):
+                keep = lambda step: {k: v for k, v in step.items() if k not in ("inputs", "instructions", "shows", "review")}
+                self.assertEqual(keep(by[sid]), keep(main[sid]))
+
+    def test_its_build_is_the_quick_skill_and_needs_no_approval_of_the_design(self):
+        build = next(s for s in self.flow["steps"] if s["id"] == "build")
+        self.assertEqual(build["block"], "factory:quick-change")
+        self.assertNotIn("requires", build)
+        self.assertNotIn("inputs", build)
+
+    def test_a_person_can_start_it_on_any_task_and_no_kind_runs_it_by_itself(self):
+        from sfactory import targets
+        self.assertTrue(targets.takes(self.flow, "task", "feature"))
+        self.assertNotIn("quick-change", self.project.catalog.actions["task.start"]["by_department"].values())
+
+
 class VariantsFollowTheProjectsMainFlow(unittest.TestCase):
     """feature-delivery is the main flow; quality-fix and design-to-main are patches of it (#322)."""
 

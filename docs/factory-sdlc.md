@@ -191,6 +191,13 @@ factory's.
 | quality, upkeep | `quality-fix` | a short plan for the design; no design review or deploy watch |
 | design | `design-to-main` | nothing is built: the design, or a written decision, is what the PR lands |
 
+`quick-change` is listed under Engineering on the Desk but is no kind's default: it is a flow of its own for a small, local task (a colour, a touch-up, a copy
+fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has one
+short design step (the main flow's design block) and then the build, with no design review, report or design approval; its
+build step is the `quick-change` skill (the design's checklist and tests; it fails with "needs the full flow" when the
+task is not small), and the gate, the review gate, your approval of the merge, the merge gate (with the main flow's conflict path) and the deploy watch stay. A
+project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
+
 One flow, and only a merge you approve closes a task: an approval moves it to the next step, and Drop is the explicit
 way out. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
 is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
@@ -683,7 +690,7 @@ then changes like any flow of its own:
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `feature-delivery` (start → design →
 design review → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
 held → name the task → **you approve the merge** → release → merge gate → merge → watch; a conflict at the merge gate takes sync → recheck → the PR pushed and named again → **you approve the merge again**, and Build and what follows it, the looks included, do not run again; its stage skills, reviewers and
-hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `incident`, `task-apply`, `move-tasks`, `settings-change`.
+hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `quick-change`, `incident`, `task-apply`, `move-tasks`, `settings-change`.
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
 
