@@ -19,7 +19,7 @@ never depend on a model's judgment: facts, guards and readers.
 ```
  BACKLOG ─approve─▶ APPROVED · TO DO ─dispatch flow─▶ DESIGN ─▶ BUILD ─▶ LAND ─▶ DONE      DROPPED
  all open tasks     your order = the       the stages of whichever flow was chosen
- (ranked list)      dispatcher's order     (◆ waiting on you, ■ stopped)
+ (the board's order) dispatcher's order     (◆ waiting on you, ■ stopped)
 ```
 
 The backlog stays the one prioritised list. Approving a task moves it into **Approved · To do**; the top of that
@@ -31,7 +31,7 @@ status strip (dispatch on or off, "running 2 of 3", next up).
 ## 2. The flows
 
 ```
- you ──approve──▶ [task.approve flow] ─▶ task.approved event
+ you ──drag the card to Approved──▶ (a move, run as a flow like any other)
  DISPATCH flow (subject: the project; schedule + task.approved + run-ended events)
    look     script  reads the queue and the free capacity; nothing to do ends the run here (no model call)
    pick     AGENT   skill pick-task: from the eligible, ordered list, up to the free slots. Default the top;
