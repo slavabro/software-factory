@@ -19,6 +19,8 @@ principal. Arguments: `$ARGUMENTS` = `PROCESS [--task ID]`; without a process, s
 `--data NAME=VALUE`). It prints JSON: `run` (its id), `plan` (the steps in order) and `next`.
 Tell the principal the plan in one line per step: its id, what it does, and how it runs (`conversation`, `subagent`
 on a model, `exec`, `ask`). The run uses the process as merged on the default branch, not this checkout's edits.
+A flow that may not run in a session is refused with the command that starts it where it may: show the principal
+that command (docs/factory-sdlc.md, "Where a run executes").
 
 ## 2. Each step
 
@@ -41,7 +43,9 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   cheap agent pass, kept per commit.) Then ask with AskUserQuestion: the step's name and `shows`, with the outcomes
   as options (`approved`, `changes`, `rejected`). When the brief has a form with boxes, ask first, as a multi-select,
   which boxes hold. Approve only when every box is ticked, with `factory sdlc run answer RUN STEP approved --ticked`;
-  otherwise answer `changes`. Send any other outcome as `factory sdlc run answer RUN STEP <outcome>`.
+  otherwise answer `changes`. Send any other outcome as `factory sdlc run answer RUN STEP <outcome>`. The wait is
+  already recorded when `next` names this step: it stays in `factory inbox` and on the Desk until answered, from
+  here or later with the command the inbox prints (docs/factory-sdlc.md, "Where a run executes").
 
 An `after` action that is not blocking may fail while the step stays ok: mention it, don't stop.
 

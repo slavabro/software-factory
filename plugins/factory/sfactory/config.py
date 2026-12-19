@@ -134,6 +134,7 @@ class Sdlc:
     skills_dirs: list[str] = field(default_factory=lambda: [".claude/skills"])  # where `repo:` agent skills live
     extra_models: list[str] = field(default_factory=list)  # model aliases beyond the factory catalog's
     extra_events: list[str] = field(default_factory=list)  # event names this repo's sources deliver
+    runs_in: list[str] = field(default_factory=lambda: ["engine"])  # where a flow that has no `runs_in` of its own may run
     replace: dict = field(default_factory=dict)  # a factory block -> the repo's own block that runs in its place (explicit, checked)
 
 
@@ -341,7 +342,7 @@ def _check(raw: dict, path: Path) -> None:
                 and isinstance(new, str) and re.fullmatch(r"(repo|skill):[a-z][a-z0-9-]*", new)):
             raise ConfigError(f"{path}: sdlc.replace must map a factory block to the repo's own, "
                               f'e.g. {{ "factory:design-task" = "skill:my-design" }}; got {old!r} = {new!r}')
-    for key in ("skills_dirs", "extra_models", "extra_events"):
+    for key in ("skills_dirs", "extra_models", "extra_events", "runs_in"):
         if not all(isinstance(v, str) and v.strip() for v in sdlc.get(key, [])):
             raise ConfigError(f"{path}: sdlc.{key} must be a list of non-empty strings")
     if not all(_inside(d) for d in sdlc.get("skills_dirs", [])):

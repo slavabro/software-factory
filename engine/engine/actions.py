@@ -31,6 +31,7 @@ from engine.factory import flowlib as factory_flowlib
 from engine.factory import org as factory_org
 from engine.factory import runlog as factory_runlog
 from engine.factory import sdlc as factory_sdlc
+from engine.factory import starts as factory_starts
 from engine.factory import targets as factory_targets
 from engine.models import FlowInput, FlowRef
 from engine.settings import EngineSettings
@@ -167,10 +168,9 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
             refused = f"{project_id} has no flow `{chosen}`"
         elif not refused and process is not None and (taken := _takes(cfg, process, chosen, target.key, subject)):
             refused = taken
-        elif not refused and process is not None and "engine" not in process.get("runs_in", []):
-            refused = f"flow `{chosen}` doesn't run in the engine (runs_in)"
-        elif not refused and process is not None and (unmet := factory_sdlc.unmet_needs(project, chosen)):
-            refused = f"flow `{chosen}` cannot start here: " + "; ".join(unmet)
+        elif not refused and process is not None and (
+                said := factory_starts.check(project, chosen, "engine", target.key, subject)):
+            refused = said  # the executor, the subject, what its blocks need: what the run's own start checks
         unknown = sorted(set(given) - {i.name for i in inputs})
         if not refused and unknown:
             refused = f"{spec['name']} doesn't take {', '.join(unknown)}"

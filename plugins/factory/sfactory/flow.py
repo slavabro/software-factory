@@ -1336,7 +1336,10 @@ def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None
         else:
             limits[change.key.split(".", 1)[1]] = change.value
     elif change.key in PROCESS_SETTINGS:
-        process[change.key] = change.value
+        if change.value is None:  # back to the default: `runs_in` gone is the project's [sdlc] runs_in
+            process.pop(change.key, None)
+        else:
+            process[change.key] = change.value
     else:
         raise FlowError(f"`{change.key}` is not a flow setting ({', '.join(PROCESS_SETTINGS)}, schedule.<n>)")
 
@@ -1979,3 +1982,38 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
             "step": entry["id"], "step_name": entry["name"], "shows": entry.get("shows", ""),
             "outcomes": entry.get("outcomes", []), "exits": entry.get("exits", {}), "since": open_step.begun,
             "executor": run.executor}
+
+
+def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,
+                    unwritten: str = "") -> str:
+    """The one place a run comes to wait for a person, in either executor: its human step opens first (an open human
+    step is the record of the wait), then its brief is kept, so the decision is in `factory inbox` and the Desk whether
+    or not the conversation or worker that reached it is still there. Asking again changes nothing. `project` None
+    (the merged project could not be read): the step still opens, with no brief. Returns a note for the run's message;
+    a brief that can't be made never stops the run from waiting. `write_views`: the written views are an agent pass
+    (the engine's, with the spend switch on); a session leaves them to `factory brief`."""
+    from . import brief
+
+    with _one(run_id, step):  # an engine retry of flow_wait and a second `next` meet here, and the second opens nothing
+        fresh = _reload(run_id)
+        if fresh.open_step is None:
+            runlog.begin(run_id, step)
+            fresh = _reload(run_id)
+    if project is None:
+        return "no brief: the flow could not be read (factory brief RUN builds it)"
+    try:
+        made = brief.build(project, fresh, step, write=write_views, unwritten=unwritten)
+        brief.save(made)
+    except Exception as e:  # noqa: BLE001 — the decision is still asked; the brief is built on request
+        return f"no brief: {str(e)[:200]}"
+    return f"its brief is kept{' (' + made['written'] + ')' if made['written'] else ''}"
+
+
+def session_next(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
+    """What a session run does next (`advance`), and when that is a human step that asks, the wait is recorded now,
+    so any face lists it, not only this conversation. The engine records its wait in `flow_wait`, not here."""
+    nxt = advance(project, run)
+    if nxt["state"] == "step" and nxt["how"] == "ask" and not nxt["open"]:
+        wait_for_person(run.id, nxt["step"]["id"], project)
+        return {**nxt, "open": True}
+    return nxt

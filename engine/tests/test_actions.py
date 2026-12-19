@@ -177,7 +177,7 @@ class ARunNeedsWhatItsBlocksNeed(Base):
     def test_a_flow_whose_block_needs_a_setting_the_project_has_not_stated_is_refused_by_step(self):
         settings = self.settings()
         plan = actions.plan(settings, PROJECT, "proj.prove")
-        self.assertIn("flow `proven` cannot start here: step `gate` (factory:verify) needs `verify` set in .factory.toml", plan.refused)
+        self.assertIn("proven cannot start here: step `gate` (factory:verify) needs `verify` set in .factory.toml", plan.refused)
 
     def test_a_schedules_or_an_events_start_is_refused_for_it_too_before_any_spend(self):
         settings = self.settings()

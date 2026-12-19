@@ -114,7 +114,7 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
     return ops.FlowView("demo", "/tmp/demo", "feature", "Feature delivery", "origin/main", plan, {
         "steps": [{"id": "design", "spend": bucket}, {"id": "approve", "spend": bucket},
                   {"id": "build", "spend": spent, "estimate": estimate}],
-        "outside": bucket, "total": spent, "runs": [run]}, ("opus", "sonnet", "haiku"))
+        "outside": bucket, "total": spent, "runs": [run]}, ("opus", "sonnet", "haiku"), default_runs_in=("engine",))
 
 
 def pinned_view() -> ops.FlowView:
@@ -139,7 +139,7 @@ PINNED = {
     "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
     "check/tok": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
     "body/": "c81efddc7b37b7d0542385b8660fa5eb33d3c72101d3872dc85457df26433b4c",
-    "body/tok": "a964e736b079b3fa59a1a9a73a69db0c6c165dec87fd3c9a2ac9f5a594f990e8",
+    "body/tok": "190f281f4845db89b0eb9573b6ffd82b7c42c5db8ebd01c77ac316e27d87edb6",  # #387: Runs in offers the project default
 }
 
 
@@ -411,6 +411,45 @@ class FlowSettingsTest(unittest.TestCase):
         html = pages.flow_settings_html(v, [], settings_mod.EngineSettings(time_zone="UTC"), "tok")
         self.assertIn('<span class="sub-fact">Mondays 06:00 · cost cap $5 · engine or session</span>', html)
         self.assertIn('name="f.limits.budget_usd"', html)
+
+    def test_runs_in_offers_the_project_default_and_a_flow_can_go_back_to_it(self):
+        C = factory_flow.Change
+        defaulted = replace(view(), runs_in_own=False, default_runs_in=("engine",), engine=True, session=False)
+        field = next(f for f in ops.flow_fields(defaulted) if f.key == "runs_in")
+        self.assertEqual(field.options[0], ("default", "Project default (engine)"))
+        self.assertEqual(ops.field_now(defaulted, None, field), ("default", "default"))  # shown as inherited
+        with self.assertRaisesRegex(ops.OpError, "nothing changes"):  # saved as it is: it stays on the default
+            ops.form_changes(defaulted, "", {"f.runs_in": "default"})
+        self.assertEqual(ops.form_changes(defaulted, "", {"f.runs_in": "session"}), [C("", "runs_in", ["session"])])
+        own = replace(view(), runs_in_own=True, default_runs_in=("engine",), engine=True, session=True)
+        self.assertEqual(ops.field_now(own, None, field), ("both", ""))
+        self.assertEqual(ops.form_changes(own, "", {"f.runs_in": "default"}), [C("", "runs_in", None)])  # removed
+
+    def test_a_defaulted_flow_is_offered_only_blocks_that_run_where_the_project_says(self):
+        from tempfile import TemporaryDirectory
+
+        from tests.test_flow_engine import make_flow_repo
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = make_flow_repo(Path(tmp.name).resolve())
+        (repo / ".factory/blocks/here.toml").write_text(
+            'kind = "script"\nname = "Here"\ndoes = "Runs in a session."\nrun = ["true"]\nruns_in = ["session"]\n')
+        (repo / ".factory/processes/plain.json").write_text(json.dumps(
+            {"name": "Plain", "triggers": [{"manual": True}], "steps": [{"id": "note", "block": "factory:verify"}]}))
+        settings = settings_mod.EngineSettings(repos=(str(repo),), time_zone="UTC")
+
+        def offered() -> set[str]:
+            git("add", "-A", cwd=repo)
+            git("commit", "-q", "-m", "change", cwd=repo)
+            git("push", "-q", "origin", "main", cwd=repo)
+            return {c.ref for _, found in ops.step_choices(settings, "local/demo", "plain") for c in found}
+
+        under_engine = offered()
+        self.assertIn("repo:plan", under_engine)  # it runs in both: offered under the default, the engine
+        self.assertNotIn("repo:here", under_engine)  # a session-only block is not
+        (repo / ".factory.toml").write_text((repo / ".factory.toml").read_text() + '\n[sdlc]\nruns_in = ["session"]\n')
+        self.assertLessEqual({"repo:plan", "repo:here"}, offered())
 
 
 class InboxRenderTest(unittest.TestCase):

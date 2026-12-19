@@ -125,6 +125,7 @@ dir = ".factory"              # repo-relative folder: processes/*.json, gates.js
 skills_dirs = [".claude/skills"]  # where a repo agent block's skill lives
 extra_models = []             # model aliases beyond the factory catalog's
 extra_events = []             # event names this repo's sources deliver, beyond the catalog's
+runs_in = ["engine"]          # where a flow with no runs_in of its own may run (docs/factory-sdlc.md, "Where a run executes")
 replace = { "factory:design-task" = "skill:my-design" }  # a factory block the repo's own runs in place of, on purpose; checked, shown
 
 # The reviewers the delivery flow runs on a design and on a diff (docs/designs/delivery-flow.md). The factory ships the general

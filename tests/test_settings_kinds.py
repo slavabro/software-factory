@@ -47,6 +47,7 @@ CASES = {
     "deploy-policy": ("", {"production.gate": "ask"}, {"production.nope": "x"}),
     "template": ("release-notes", {}, {"body": "anything"}),
     "verify": ("", {"commands": "make test\nmake lint"}, {"command": "make test"}),
+    "executors": ("", {"runs_in": "engine session"}, {"runs_in": "engine ci"}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """
@@ -166,6 +167,19 @@ class EveryKindKeepsOneContract(Fixture):
         with self.assertRaisesRegex(settingskinds.KindError, "takes no name"):
             settingskinds.publish(self.cfg, "tasks", "x", {"designs": "d/{key}.md"}, "k", gh=str(self.gh))
         self.assertEqual(self.creates(), [])
+
+    def test_an_executors_change_writes_the_project_default_and_refuses_what_no_executor_is(self):
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        paths, title, _ = settingskinds.KINDS["executors"].change(self.cfg, "", {"runs_in": "session"})(tree)
+        self.assertEqual((paths, title), ([".factory.toml"], "sdlc: flows with no runs_in run in session"))
+        self.assertEqual(config.load(tree).sdlc.runs_in, ["session"])
+        for fields, said in (({"runs_in": "mars"}, "one or both of"), ({"runs_in": " "}, "one or both of"),
+                             ({"runs_in": "engine", "default": "x"}, "takes only `runs_in`")):
+            with self.subTest(fields), self.assertRaisesRegex(settingskinds.KindError, said):
+                settingskinds.KINDS["executors"].change(self.cfg, "", fields)
+        with self.assertRaisesRegex(settingskinds.KindError, "already says that"):
+            settingskinds.KINDS["executors"].change(self.cfg, "", {"runs_in": "session"})(tree)
 
     def test_a_tasks_change_reads_the_default_branch_not_the_checkout(self):
         (self.repo / ".factory/tasks.toml").write_text(TASKS.replace("engineering", "local-only"))  # never pushed
