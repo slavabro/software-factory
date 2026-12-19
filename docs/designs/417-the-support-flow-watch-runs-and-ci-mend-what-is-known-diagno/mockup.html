@@ -24,25 +24,51 @@ input{font-size:16px;width:100%;box-sizing:border-box;margin:4px 0}
 button{min-height:44px;border:1px solid var(--border);border-radius:10px;background:var(--card);color:var(--fg);padding:0 14px}
 .frame{border:1px solid var(--border);border-radius:10px;margin:22px auto;overflow:hidden}
 .phone{width:390px;max-width:100%}
+.lede{font:19px "Iowan Old Style",Palatino,Georgia,serif}
+.row{display:flex;flex-wrap:wrap;gap:0 14px;align-items:center;border:solid var(--border);border-width:1px 0;padding:8px 0}
+.row>a{flex:1 1 320px;color:var(--fg);text-decoration:none}.row>a span{display:block}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+button,details.answer>summary{min-height:44px;box-sizing:border-box;border:1px solid var(--border);border-radius:10px;background:var(--card);
+color:var(--fg);padding:0 14px;font:inherit;display:inline-flex;align-items:center;cursor:pointer}
+summary{list-style:none}
+.panel{border:1px solid var(--border);border-radius:10px;background:var(--card);padding:14px;margin:22px 0}
+ul.options{list-style:none;padding:0}ul.options li{border-bottom:1px solid var(--border);padding:8px 0}ul.options span{display:block}
+.pill{display:inline!important;font-weight:600}
 .phone thead{display:none}
 .phone tr{display:block;border-bottom:1px solid var(--border);padding:8px 0}
 .phone td{display:block;border:0;padding:2px 0;overflow-wrap:anywhere}
+.phone td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px}
 </style>
 </head>
 <body>
-<div class="banner">MOCKUP: not production code. The new part is "Open support cases", below the decision queue. Desk width first, then 390 px.</div>
+<div class="banner">MOCKUP: not production code. New: the support question (its row and its open panel) and "Open support cases". The rows show every wording, not one moment. Desk width first, then 390 px.</div>
 <main id="desk">
 <h1>Inbox</h1>
-<p>1 decision waits for you, asked 12 minutes ago.</p>
-<p class="muted">What to do about it · Support · software-factory</p>
+<p class="lede">1 decision waits for you, asked 12 minutes ago.</p>
+<h2>Waiting for you 1</h2>
+<div class="row"><a href="#"><strong>factory-engine in production is degraded</strong><span>The health check answers, but its database check fails; nothing in this repo explains it.</span><span class="muted">What to do about it · Support · software-factory · 12 minutes ago</span></a>
+<div class="acts"><button>Approve</button><details class="answer"><summary>Ask for changes…</summary></details><details class="answer"><summary>Reject…</summary></details></div></div>
+<section class="panel" aria-label="The open decision">
+<p class="lede">factory-engine in production is degraded. The health check answers, but its database check fails; nothing in this repo explains it.</p>
+<p>Tried: one diagnosis. No automatic fix fits this cause.</p>
+<h3>You are deciding</h3><p><strong>What should support do about it?</strong></p>
+<h3>What each answer does</h3>
+<ul class="options">
+<li><strong>Approve: try again</strong><span>A new round: the automatic fix if one fits, then a new diagnosis, which may file a new fix task.</span><span class="muted">Undo: close the case</span></li>
+<li><strong>Ask for changes: try again with your note</strong> <span class="pill">★ Recommended</span><span>The same, and the diagnosis reads your words.</span><span class="muted">Undo: close the case</span></li>
+<li><strong>Reject: leave it</strong><span>Closes the case; the same cause stays quiet for 24 hours.</span><span class="muted">Undo: it opens a new case if it fails after that</span></li>
+</ul>
+<div class="acts"><button>Approve</button><details class="answer"><summary>Ask for changes…</summary></details><details class="answer"><summary>Reject…</summary></details></div>
+</section>
 <h2>Open support cases</h2>
 <table>
-<thead><tr><th>Cause</th><th>Level</th><th>State</th><th>Seen</th><th></th></tr></thead>
+<thead><tr><th>Cause</th><th>Tried</th><th>State</th><th>Seen</th><th></th></tr></thead>
 <tbody>
-<tr><td><a href="#">CI "ci" failed on main</a></td><td>L1 runbook</td><td>◷ verifying until 14:05</td><td>1 time, since 13:31</td><td><details><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
-<tr><td><a href="#">run.failed: flow feature-delivery 398</a></td><td>L2 diagnosis</td><td>▸ fix task #431</td><td>3 times, since yesterday</td><td><details><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
-<tr><td><a href="#">production/factory-engine is degraded</a></td><td>L3 you</td><td><strong>◆ waits for you</strong></td><td>2 times, since 09:12</td><td><details><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
-<tr><td><a href="#">schedule.paused: flow upgrade</a></td><td>—</td><td>‖ waits: spend switch off</td><td>4 times, since 06:00</td><td><details><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+<tr><td data-label="Cause"><a href="#">CI workflow ci failed on main</a><br><span class="muted">software-factory</span></td><td data-label="Tried">automatic fix</td><td data-label="State">waits for the CI run to end</td><td data-label="Seen">1 time, since 13:31</td><td><details class="answer"><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+<tr><td data-label="Cause"><a href="#">Feature delivery failed on #398</a><br><span class="muted">software-factory</span></td><td data-label="Tried">diagnosis</td><td data-label="State">waits for the fix, task 431</td><td data-label="Seen">3 times, since yesterday</td><td><details class="answer"><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+<tr><td data-label="Cause"><a href="#">factory-engine in production is degraded</a><br><span class="muted">software-factory</span></td><td data-label="Tried">you</td><td data-label="State"><a href="#"><strong>waits for you</strong></a></td><td data-label="Seen">2 times, since 09:12</td><td><details class="answer"><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+<tr><td data-label="Cause"><a href="#">CI workflow ci failed on main</a><br><span class="muted">FamilyOffice</span></td><td data-label="Tried">not tried yet</td><td data-label="State">stopped: support failed twice; tried again after Sun 20 Dec 06:00</td><td data-label="Seen">1 time, since 06:00</td><td><details class="answer"><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
+<tr><td data-label="Cause">Upgrade is paused after repeated failures<br><span class="muted">software-factory</span></td><td data-label="Tried">not tried yet</td><td data-label="State">waits: the spend switch is off</td><td data-label="Seen">4 times, since 06:00</td><td><details class="answer"><summary>Close…</summary><input placeholder="Why (required)" aria-label="Why"><button>Close case</button></details></td></tr>
 </tbody>
 </table>
 </main>
