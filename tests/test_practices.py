@@ -407,6 +407,10 @@ class ShippedPractices(unittest.TestCase):
             problems = practices.load_dir(folder(description=desc), "practice-widgets", "factory", "w")[1]
             self.assertTrue(any(said in p for p in problems), (desc[:30], problems))
 
+    def test_the_practice_that_says_a_project_has_a_ui_ships(self):
+        from sfactory.look import ready  # `factory look --ready` reads it as "this project has a UI"; renamed away, the check passes silently
+        self.assertIn(ready.UI_PRACTICE, practices.shipped())
+
     def test_every_fixture_names_a_rule_the_practice_has(self):
         for name, practice in practices.shipped().items():
             with self.subTest(practice=name):
