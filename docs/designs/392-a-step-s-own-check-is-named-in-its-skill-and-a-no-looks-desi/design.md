@@ -168,16 +168,65 @@ argument; add a small helper for a heading with no block).
 
 ## Implementation Checklist
 
-1. Add the failing tests in `tests/test_look_spec.py` and `tests/test_skillcheck.py` (tests 1-8).
-2. Modify `plugins/factory/sfactory/look/spec.py` so a heading with no usable block is a problem.
-3. Modify `plugins/factory/skillcheck/config.py` with `flows_include`.
-4. Modify `plugins/factory/skillcheck/checks.py`: `SC024`, `_stem`, `_step_skill`, `check_step_checks`, the call in `run`.
-5. Modify `plugins/factory/skills/skills-review/references/rules.md` with the SC024 row (source: task 392, the 380 failure).
-6. Modify `plugins/factory/skills/design-task/SKILL.md` to the one no-looks form.
-7. Modify `plugins/factory/sdlc/flows/quick-change.json` instruction to "Omit the `## Looks` section".
-8. Modify `plugins/factory/skills/sync-docs/SKILL.md` to tell the agent to run `factory skillcheck . --strict`.
-9. Modify the doc that lists `.skillcheck.toml` keys (found by grepping `scan` / `skip_dirs` in `docs/`) with `[flows]`.
-10. Run the project's gate (`factory verify`) and fix what it reports.
+1. [x] Add the failing tests in `tests/test_look_spec.py` and `tests/test_skillcheck.py` (tests 1-8).
+2. [x] Modify `plugins/factory/sfactory/look/spec.py` so a heading with no usable block is a problem.
+3. [x] Modify `plugins/factory/skillcheck/config.py` with `flows_include`.
+4. [x] Modify `plugins/factory/skillcheck/checks.py`: `SC024`, `_stem`, `_step_skill`, `check_step_checks`, the call in `run`.
+5. [x] Modify `plugins/factory/skills/skills-review/references/rules.md` with the SC024 row (source: task 392, the 380 failure).
+6. [x] Modify `plugins/factory/skills/design-task/SKILL.md` to the one no-looks form.
+7. [x] Modify `plugins/factory/sdlc/flows/quick-change.json` instruction to "Omit the `## Looks` section".
+8. [x] Modify `plugins/factory/skills/sync-docs/SKILL.md` to tell the agent to run `factory skillcheck . --strict`.
+9. [x] Modify the doc that lists `.skillcheck.toml` keys (found by grepping `scan` / `skip_dirs` in `docs/`) with `[flows]`.
+10. [x] Run the project's gate (`factory verify`) and fix what it reports.
+
+## Open Questions` as `- [ ] These criteria cannot be looked at: this
+project has no [look] serve. Recommended: add one (docs/factory-toml.md#look in software-factory); a later design or
+review can then look at these pages.`
+```
+
+Quick-change flow instruction: replace "Declare no looks: this flow takes none." with "Omit the `## Looks` section: this
+flow takes none." The sync-docs line 100 "Do not run the project's gate or `skillcheck`: the flow does." becomes "Do not run
+the project's gate: the flow does. Run `factory skillcheck . --strict` before you finish, and fix what it reports."
+(line 17's remark that the flow runs skillcheck right after stays true: the flow runs it again as the proof).
+
+## Constraints & Verification
+
+- Names: `SC024`, `check_step_checks`, `_stem`, `_step_skill`, config `[flows] include`; no project name in any of them.
+- The finding anchors on the flow file, line 0 (no line to suppress: turn the rule `off` or `[exclude]` in `.skillcheck.toml`).
+- Errors: unreadable or non-JSON flow file, a block or skill that does not resolve, a flow without `steps`: skipped
+  silently (other checks and `factory flow check` own those).
+- Do not restate the look block's contract in the skill; do not add a compatibility path accepting an empty section.
+- Gate: `factory verify`, then the CLAUDE.md commands including `PYTHONPATH=plugins/factory python3 -m skillcheck . --strict`
+  (the repo must be clean under its own new rule; if another shipped step's skill lacks its check, fix that skill in this change).
+
+## Testing Approach
+
+| # | Test | File | Kind or tier | Description |
+|---|------|------|--------------|-------------|
+| 1 | an `after` command not in the skill is SC024 | `tests/test_skillcheck.py` | unit, throwaway repo | flow + agent block + skill without the command |
+| 2 | named in the skill or in a reference: no finding | same | unit | both places |
+| 3 | script block, unresolved block, no `steps`, bad JSON: skipped | same | unit | no crash, no finding |
+| 4 | severity `off` and `[flows] include` honoured | same | unit | config |
+| 5 | the stem drops flags and substitutions | same | unit | `_stem` cases |
+| 6 | empty `## Looks`, prose-only section, block with no `[[look]]` are problems that say "omits the section" | `tests/test_look_spec.py` | unit | the three forms |
+| 7 | no heading and no citation: no looks, no problems | same | unit | the one form |
+| 8 | the real repo passes SC024 | `tests/test_skillcheck.py` | unit | `check_root(repo root)` has no SC024 finding |
+
+Reuse `write()`/`rules()` in `tests/test_skillcheck.py` and `design()` in `tests/test_look_spec.py` (its `after`
+argument; add a small helper for a heading with no block).
+
+## Implementation Checklist
+
+1. [x] Add the failing tests in `tests/test_look_spec.py` and `tests/test_skillcheck.py` (tests 1-8).
+2. [x] Modify `plugins/factory/sfactory/look/spec.py` so a heading with no usable block is a problem.
+3. [x] Modify `plugins/factory/skillcheck/config.py` with `flows_include`.
+4. [x] Modify `plugins/factory/skillcheck/checks.py`: `SC024`, `_stem`, `_step_skill`, `check_step_checks`, the call in `run`.
+5. [x] Modify `plugins/factory/skills/skills-review/references/rules.md` with the SC024 row (source: task 392, the 380 failure).
+6. [x] Modify `plugins/factory/skills/design-task/SKILL.md` to the one no-looks form.
+7. [x] Modify `plugins/factory/sdlc/flows/quick-change.json` instruction to "Omit the `## Looks` section".
+8. [x] Modify `plugins/factory/skills/sync-docs/SKILL.md` to tell the agent to run `factory skillcheck . --strict`.
+9. [x] Modify the doc that lists `.skillcheck.toml` keys (found by grepping `scan` / `skip_dirs` in `docs/`) with `[flows]`.
+10. [x] Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -193,3 +242,8 @@ argument; add a small helper for a heading with no block).
   rule checks that the skill names the check, and the sync-docs line is changed to tell the agent to run it.
 - [ ] Should project flows (`.factory/processes/*.json`) be covered by default? Recommended: no, they are a project's
   to opt into with `[flows] include`; this repo's own flows there can be added to its `.skillcheck.toml` later.
+- [ ] Item 9 names `docs/`, but the one place that lists `.skillcheck.toml` keys is `README.md` (its skillcheck
+  "Config" line); nothing under `docs/` lists them. Recommended: name `[flows] include` there, done in this build.
+- [ ] Item 8 changes only line 100 of `sync-docs/SKILL.md`, but its intro said "It runs no check of its own", which the
+  new line makes false. Recommended: drop that clause and keep "The flow runs `skillcheck` right after this step",
+  done in this build.

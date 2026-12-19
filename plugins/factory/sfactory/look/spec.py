@@ -38,19 +38,22 @@ def section(text: str) -> str:
 
 
 def read(text: str, defaults: LookSettings) -> tuple[list[Look], list[str]]:
-    """(the looks, the problems) of a design's text. No `## Looks` section: no looks and no problems."""
-    body = section(text)
+    """(the looks, the problems) of a design's text. No `## Looks` heading: no looks and no problems. A design with no
+    looks has no such heading; one with a heading must hold looks."""
     problems: list[str] = []
     looks: list[Look] = []
-    if not body.strip():
+    if not HEADING.search(text):
         return looks, [f"`look:{c}` is cited but the design has no `## Looks` section" for c in sorted(set(CITE.findall(text)))]
+    body = section(text)
     blocks = BLOCK.findall(body)
     if len(blocks) != 1:
-        return looks, ["the `## Looks` section holds exactly one ```toml block of [[look]] tables"]
+        return looks, ["the `## Looks` section holds exactly one ```toml block of [[look]] tables; a design with no looks omits the section"]
     try:
         raw = tomllib.loads(blocks[0])
     except tomllib.TOMLDecodeError as e:
         return looks, [f"the `## Looks` block is not valid toml: {e}"]
+    if not raw.get("look"):
+        return looks, ["the `## Looks` block has no [[look]] table; a design with no looks omits the section"]
     for key in raw:
         if key != "look":
             problems.append(f"`## Looks`: unknown key `{key}` (only [[look]] tables)")

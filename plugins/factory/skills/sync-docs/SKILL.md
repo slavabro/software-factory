@@ -13,7 +13,7 @@ Update what agents read to work in this repo (CLAUDE.md files, skills, architect
 task's change. The task key is the first word of `$ARGUMENTS` (the `#` is optional); the rest of the prompt is context.
 
 This is the one stage allowed to edit the project's skills folders and its CLAUDE.md files: it keeps them true to the
-code. It never edits `.factory.toml` or the SDLC folder `.factory/`: the sandbox enforces exactly that. It runs no check of its own: the flow runs
+code. It never edits `.factory.toml` or the SDLC folder `.factory/`: the sandbox enforces exactly that. The flow runs
 `skillcheck` right after this step and reports what it finds.
 
 The project's guidance, if given below or in `<sdlc dir>/guidance/sync-docs.md`, names the docs the project keeps
@@ -97,7 +97,7 @@ does not, do nothing about specs and do not mention them in your output.
 
 For each target: read the current file; make the smallest precise edit; match its style and indentation; add one row to
 a table rather than rewriting it; add no timestamps and no "updated by" marks, so it reads as if it was always so.
-Do not run the project's gate or `skillcheck`: the flow does.
+Do not run the project's gate: the flow does. Run `factory skillcheck . --strict` before you finish, and fix what it reports.
 
 ## When nobody can answer
 
