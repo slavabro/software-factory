@@ -1,6 +1,6 @@
 # Design: approve and walk away (milestone "Now · Approve and walk away", D-56 to D-62)
 
-Status: designed 2026-12-19, nothing built. The principal's ask: "I approve the task (not its design); I always have the
+Status: designed 2026-12-19, simplified the same day (four tasks, not fourteen: the principal found it too much), nothing built. The principal's ask: "I approve the task (not its design); I always have the
 list of all tasks prioritised; an agent constantly takes from the approved list and runs it through the right flow; a
 support agent goes over the flows, CI included, and gives L1 or L2 support or escalates to me; all of it for any
 project". Builds on [backlog.md](backlog.md) (the tracker and the board), [../factory-sdlc.md](../factory-sdlc.md)
@@ -25,7 +25,7 @@ never depend on a model's judgment: facts, guards and readers.
 The backlog stays the one prioritised list. Approving a task moves it into **Approved · To do**; the top of that
 stage is what runs next. The placement rule of [backlog.md](backlog.md) §2 gains one line: a run in flight puts the
 card on its step's stage; **otherwise an approved, open task is Approved · To do**; otherwise by status. Statuses stay
-four (open, in_progress, done, dropped): approval is a fact (who, when), not a status. No new page: the Backlog gets a
+four (open, in_progress, done, dropped): approval is a stage the card is moved to, not a new model field. No new page: the Backlog gets a
 status strip (dispatch on or off, "running 2 of 3", next up).
 
 ## 2. The flows
@@ -66,8 +66,7 @@ triage) are skills and step instructions, so changing the policy is editing a sk
 
 | Part | Why it is not a prompt |
 |---|---|
-| The approval fact, set only by a person (a script token or an agent is refused) | a safety rule must not depend on judgment |
-| The queue reader: the eligible set (approved, open, unblocked, no live run, not parked) and the order (rank, priority, plan order, key); rank is kept in the tracker (GitHub: a marker on the issue, like the move marker) | one definition of "eligible" for every face and the dispatcher |
+| The queue read: the tasks in the Approved stage, in the board's order, minus any with a live run or an open blocker | one definition for the board and the dispatcher |
 | The start guard: the claim, a slot ledger in the run log, the spend switch, the kind has a flow | the pick is a proposal; the guard has the last word |
 | The hand-over primitive: a step names the flow that follows, from an allowed set; the engine starts it and records why | an engine capability a flow cannot build itself |
 | The signals feed: stock first, debounce, once each, kept before sending (the `watch.py` rules) | agents must not poll |
@@ -79,7 +78,7 @@ triage) are skills and step instructions, so changing the policy is editing a sk
 
 | ID | Decision | Recommendation |
 |---|---|---|
-| D-56 | Approval: a status or a fact | A fact (who, when) shown as the stage Approved · To do; statuses stay four |
+| D-56 | Approval: a status or a fact | Just a stage of the backlog, moved like any other (the principal, 2026-12-19: "let's not over engineer"); no new field; the design says how the tracker keeps it |
 | D-57 | Who picks and routes | Agent steps of the dispatch flow with default skills (take the top, its bound flow); guards in code check every pick |
 | D-58 | The design approval under dispatch | A setting by kind and size: skipped up to a size (default S and M), asked above it or on a blocking review finding; the merge keeps D-7 |
 | D-59 | Concurrency | `max_parallel` per project and per machine, default 1, from a minimal slot ledger (a slice of #154); the parallel task graph stays #148 |
@@ -87,14 +86,17 @@ triage) are skills and step instructions, so changing the policy is editing a sk
 | D-61 | Support levels, written once for every project | L1 a known cause, an allowlisted runbook, no model. L2 a read-only diagnosis; the fix is a task through the same queue and gates. L3 a decision to the principal. A case moves up only after the lower level is tried and recorded |
 | D-62 | Idle cost | Every agent flow starts with a script `look` that ends the run when there is nothing to do |
 
-## 5. Build order (each phase is the base of the next)
+## 5. The tasks (four, in order)
 
-1. **Approve and order:** approval as a fact; the queue reader and rank; the Approved · To do stage.
-2. **Decide the way:** the hand-over primitive, `route-task`, the `bug` flow; the autonomy setting.
-3. **Dispatch:** the dispatch flow, capacity, the strip and the kill switch.
-4. **Notice** (in parallel with 1 to 3): run signals; the CI provider reads failures.
-5. **Support:** case log and skeleton; L1; L2; L3 and the notification port; open cases shown.
-6. **Prove it:** scenarios on stand-in agents in CI, then live on this repo and on a second project.
+1. **Approved stage** (#407): the stage of the backlog between all open tasks and the flow stages. Dragging a card
+   there is the whole of approving it; the order is the board's own; no new model field, no rank machinery (the
+   run already records who started it). Whether an agent may also move a card there is the design's to settle.
+2. **Dispatch flow** (#415): a flow that reads the Approved stage and starts the flow each task needs, within a
+   capacity (runs at once) the principal sets; choosing the flow and how much a dispatched task asks you are its
+   steps and settings. Reuses the start path, the claim and the flow-calling step; builds only what is missing.
+3. **Support flow** (#417): watches runs and CI through the events and logs that exist; mends known causes (L1),
+   diagnoses and files the fix as a task (L2), asks the principal (L3). Builds only what is missing.
+4. **Prove it** (#420): approve tasks of three kinds and break things, on stand-ins in CI, then live.
 
 ## 6. Done when
 
