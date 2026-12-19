@@ -1675,3 +1675,7 @@ Found while building, each built with the recommended answer:
 - [ ] "Turn on…" for dispatch in a project with no task tracker had no page. Recommended: show the page the Backlog shows there (how to add a tracker), and the reason when its settings can't be read. Built so.
 - [ ] The Overview's counts and its "Coming up" list also named a dispatch that was never turned on. Recommended: leave it out there too. Built so; the Engine tile still counts every schedule.
 - [ ] The `triage-tasks` description took the skills over their 8000 character budget, which the gate warns about. Recommended: a shorter description with the same trigger. Built so.
+
+Found while completing:
+
+- [ ] `tests/test_merge.py` (`test_gate_exits_1_for_a_person_and_2_for_nothing_to_do_yet`) writes "merge conflict with main" into the `FACTORY_RESULT` it inherits, so the gate step of a run on this repo reports a conflict that is not there. It predates this task. Recommended: fix it as its own quick change (the test class clears `FACTORY_RESULT`).
