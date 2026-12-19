@@ -359,6 +359,31 @@ so the check skips them; every other line of `.factory.toml` is checked. Each sy
 factory's runtime package) keeps its own owner.
 A desktop notification from a flow step is `factory notify TITLE MESSAGE`, never an OS's own tool.
 
+<a id="dispatch"></a>
+## What starts by itself (`[dispatch]`)
+
+The factory's `dispatch` flow takes the top approved tasks and starts each in the flow that fits. It is every
+project's, and off until you turn it on from the Backlog. `[dispatch]` says what it may do then; every key has a
+default, so a project without the section is complete.
+
+```toml
+[dispatch]
+max_parallel = 1             # task runs working at once in this project; one that waits for a person holds no place
+max_failures = 2             # failed runs in a row after which a task is left alone (a person starts it by hand)
+kinds = []                   # the task kinds it takes ([[kinds]] ids); empty: every kind
+flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval
+auto_approve = "standard"    # the highest level that may skip the design approval: "simple", "standard", "" (always ask)
+ask_kinds = []               # kinds that always ask for the design approval, whatever their level
+```
+
+The levels (`simple`, `standard`, `complex`) and the red flags that make any task complex are the criteria of the
+`factory:triage-tasks` skill; a project adds its own in `<sdlc dir>/guidance/triage-tasks.md`. A design approval is
+skipped only when the level allows it **and** the design review kept `auto-ok.md`; the merge approval is never skipped. Save it
+through a pull request with the `settings.change` action, kind `dispatch` (numbers as they are, lists space-separated).
+
+A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default 1). A start takes a
+place only when both have one free.
+
 ## Merged branches (`[branches]`)
 
 `factory branches tidy` deletes branches fully merged into the default branch, in this clone and on the remote, and

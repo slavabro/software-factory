@@ -1,0 +1,23 @@
+{
+  "name": "Dispatch approved tasks",
+  "description": "Takes the top approved tasks while there is capacity, judges each one and starts it in the flow that fits. Resume its schedule to turn dispatch on; pause it to turn it off.",
+  "department": "cos",
+  "runs_in": ["engine"],
+  "coalesce": true,
+  "triggers": [
+    {"manual": true},
+    {"event": "task.approved"},
+    {"event": "task.done"},
+    {"event": "run.ended"},
+    {"event": "run.waiting"},
+    {"schedule": "*/30 * * * *"}
+  ],
+  "steps": [
+    {"id": "look", "block": "factory:dispatch-look", "stage": "Dispatch", "description": "Read the approved queue",
+     "makes": ["queue.json"], "exits": {"idle": "end"}},
+    {"id": "triage", "block": "factory:triage-tasks", "description": "Judge the top tasks and choose their flows",
+     "inputs": {"queue": {"from": "look", "file": "queue.json"}}, "makes": ["triage.json"]},
+    {"id": "start", "block": "factory:dispatch-start", "description": "Check the triage and start",
+     "inputs": {"triage": {"from": "triage", "file": "triage.json"}}, "on_fail": {"back_to": "triage", "retries": 1}}
+  ]
+}

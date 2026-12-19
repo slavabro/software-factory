@@ -211,6 +211,17 @@ class Efficiency:
 
 
 @dataclass
+class Dispatch:
+    """`[dispatch]`: what the dispatch flow may start (docs/factory-toml.md#dispatch)."""
+    max_parallel: int = 1  # task runs working at once in this project (one waiting for a person holds no slot)
+    max_failures: int = 2  # failed runs in a row after which a task is left alone
+    kinds: list[str] = field(default_factory=list)  # the task kinds it takes; empty: every kind
+    flows: list[str] = field(default_factory=lambda: ["quick-change"])  # besides the kind's own, for a simple task
+    auto_approve: str = "standard"  # the highest triage level that may skip the design approval; "": always ask
+    ask_kinds: list[str] = field(default_factory=list)  # kinds that always ask, whatever their level
+
+
+@dataclass
 class Config:
     root: Path
     project: str = ""  # the repository's id, the same on every machine (sfactory/identity.py)
@@ -259,6 +270,7 @@ class Config:
     report_with: str = ""  # shell command run with {file} = the run's digest; empty = path printed to the log
     upgrade: Upgrade = field(default_factory=Upgrade)
     merge: Merge = field(default_factory=Merge)
+    dispatch: Dispatch = field(default_factory=Dispatch)  # [dispatch]
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
@@ -289,6 +301,7 @@ SECTIONS = {
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "merge": {f.name for f in fields(Merge)},
+    "dispatch": {f.name for f in fields(Dispatch)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
@@ -314,7 +327,8 @@ def _check(raw: dict, path: Path) -> None:
             if key not in SECTIONS[section]:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
     for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
-                              ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices())):
+                              ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices()),
+                              ("dispatch", Dispatch())):
         for key, value in raw.get(section, {}).items():
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
@@ -743,6 +757,15 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
             raise ConfigError(f"{path}: merge.{key} must be a list of {'logins' if key == 'review_exempt' else 'path globs'}")
     if cfg.merge.review_block and cfg.merge.review_check:
         raise ConfigError(f"{path}: merge.review_block and merge.review_check are two ways to judge the body: set one")
+    for key, value in raw.get("dispatch", {}).items():
+        setattr(cfg.dispatch, key, value)
+    if cfg.dispatch.max_parallel < 1 or cfg.dispatch.max_failures < 1:
+        raise ConfigError(f"{path}: dispatch.max_parallel and dispatch.max_failures are at least 1")
+    if cfg.dispatch.auto_approve not in ("", "simple", "standard"):
+        raise ConfigError(f"{path}: dispatch.auto_approve is simple, standard or \"\"")
+    for key in ("kinds", "flows", "ask_kinds"):
+        if not all(isinstance(v, str) and v.strip() for v in getattr(cfg.dispatch, key)):
+            raise ConfigError(f"{path}: dispatch.{key} must be a list of names")
     for key, value in raw.get("specs", {}).items():
         setattr(cfg.specs, key, value)
     for key, value in raw.get("sdlc", {}).items():

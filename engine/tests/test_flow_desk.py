@@ -328,6 +328,27 @@ class FlowRenderTest(unittest.TestCase):
         v.plan[0]["makes"] = ["design.md"]
         self.assertIn("makes 📄 design.md", pages.flow_page(settings, v, None, form="tok"))
 
+    def test_a_decision_nobody_made_never_reads_as_a_persons_and_the_page_says_why_the_run_started(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = v.spend["runs"][0]
+        plan = ops.EntryPlan(tuple(v.plan), (("Build", ("design", "approve", "build")),))
+        self.assertNotIn("Why it started", pages.run_page(settings, v, run, [], plan))
+        run["started_because"] = "dispatch judged it simple: one <file>"
+        step = {**run["steps"][0], "step": "approve", "seq": 9, "model": "", "result": "approved",
+                "outputs": {"seq": 9, "step": "approve", "attempt": 1, "base": "", "after": "", "head": "", "commit_sha": "",
+                            "summary": "", "links": [], "note": "", "files": [], "kept": []}}
+        for auto, word, other in ((True, "<span>Approved automatically</span>", "<span>Approved</span>"),
+                                  (False, "<span>Approved</span>", "Approved automatically")):
+            with self.subTest(auto=auto):
+                run["steps"] = [{**step, "auto": auto}]
+                for page in (pages.run_page(settings, v, run, [], plan), pages.output_part(v, v.plan[1], settings)):
+                    self.assertIn(word, page)
+                    self.assertNotIn(other, page)
+                self.assertEqual("Approved automatically" in pages.run_picture(plan, run["steps"]), auto)
+        self.assertIn('<p class="note">Why it started: dispatch judged it simple: one &lt;file&gt;</p>',
+                      pages.run_page(settings, v, run, [], plan))
+
     def test_every_input_form_reads_in_words_and_the_flow_page_shows_it(self):
         from sfactory import sdlc
         samples = {"text": "plain", "from": {"from": "design", "file": "design.md"}, "template": {"template": "t"},

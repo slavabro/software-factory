@@ -415,6 +415,8 @@ class CliTests(unittest.TestCase):
                     result.unlink(missing_ok=True)
                     self.assertEqual(self.run_cli(FakeForge(red), "gate", "7", *wait)[0], 1)
                     self.assertFalse(result.exists())  # red CI is the code's: no word, so on_fail takes it
+            self.assertEqual(self.run_cli(FakeForge(pr()), "gate", "7")[0], 0)
+            self.assertFalse(result.exists())  # a pass writes no word either: it goes to the next step
 
     def test_merge_refuses_a_head_the_decision_was_not_for(self):
         forge = FakeForge(pr())

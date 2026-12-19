@@ -510,7 +510,7 @@ class SdlcParts(unittest.TestCase):
                              set(project.catalog.actions))
         self.assertEqual({project.catalog.actions[a]["flow"] for a in ("task.approve", "task.unapprove")}, {"task-apply"})
         self.assertIn("task.approved", project.catalog.events)
-        self.assertLessEqual({"feature-delivery", "quality-fix", "design-to-main", "task-apply", "move-tasks", "incident",
+        self.assertLessEqual({"dispatch", "feature-delivery", "quality-fix", "design-to-main", "task-apply", "move-tasks", "incident",
                               "flow-apply", "settings-change"}, project.factory_flows)
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 

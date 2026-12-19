@@ -237,21 +237,27 @@ def workflow_key(plan_: Plan) -> str:
 
 
 async def act(client: Client, settings: EngineSettings, project_id: str, action: str, subject: str = "",
-              flow: str = "", given: dict[str, str] | None = None, who: Who = "cli", person: bool = True) -> Acted:
+              flow: str = "", given: dict[str, str] | None = None, who: Who = "cli", person: bool = True,
+              extra: Mapping[str, str] | None = None, key: str = "",
+              capped: bool = False, depth: int = 0) -> Acted:
     """Start the flow bound to the action (or `flow`) on the subject, with the action, the target, the subject and
-    what it was given as the run's data; logged."""
+    what it was given as the run's data; logged. `extra`: run data that is no input of the action (a hand-over's).
+    `key`: a workflow key that starts once ever (Temporal refuses it again), for a start that may be tried twice.
+    `capped`: refused when it would take a slot and none is free (runlog.Slots).
+    `depth`: how many flows started each other before this one (the catalog's `chain_depth` bounds it)."""
     checked = await asyncio.to_thread(plan, settings, project_id, action, subject, flow, given)
     if not checked.ok:
         raise ops.OpError(checked.refused)
     ref = _project(settings, project_id)
     target = factory_targets.BY_KEY[checked.target]
-    data = {"action": action, "target": target.key, **({target.data: subject} if subject else {}),
+    data = {**(extra or {}), "action": action, "target": target.key, **({target.data: subject} if subject else {}),
             **{k: v for k, v in checked.given.items() if v}}
     try:
         workflow_id = await flow_acts.start_flow(
             client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
-                              subject=subject, who=who, person=person, trigger="manual", data=data),
-            workflow_key(checked))
+                              subject=subject, who=who, person=person, trigger="manual", data=data,
+                              capped=capped, depth=depth),
+            key or workflow_key(checked), once=bool(key))
     except RPCError as e:
         if e.status == RPCStatusCode.ALREADY_EXISTS:
             raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None

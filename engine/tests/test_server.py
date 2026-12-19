@@ -53,9 +53,11 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_schedules_follow_the_config_and_keep_their_pause(self):
         report = await schedules.reconcile(self.client, self.settings)
-        self.assertEqual(report, [f"created {SID} (0 2 * * *, paused until a first run by hand)",
-                                  *[line for line in report if any(s in line for s in schedules.MACHINE_SCHEDULES)]])
-        self.assertEqual(len(report), 2)  # the flow's schedule and the sweep
+        self.assertIn(f"created {SID} (0 2 * * *, paused until a first run by hand)", report)
+        dispatch = [line for line in report if "/flow-dispatch-" in line]  # every project's, off until turned on
+        self.assertEqual((len(dispatch), "paused until a first run by hand" in dispatch[0]), (1, True))
+        sweep = [line for line in report if any(s in line for s in schedules.MACHINE_SCHEDULES)]
+        self.assertEqual(len(report), len(dispatch) + len(sweep) + 1)
         self.assertEqual(await self.state(), (True, schedules.NEW_FLOW_NOTE))
         await self.client.get_schedule_handle(SID).unpause(note="first run was good")
         await schedules.reconcile(self.client, self.settings)  # an update keeps a person's pause and note

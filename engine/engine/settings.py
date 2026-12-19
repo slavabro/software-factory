@@ -6,6 +6,7 @@ repos = ["~/Dev/my-app", "~/Dev/software-factory"]   # repos whose flows the eng
 server_port = 7243        # host port of the engine's own Temporal server (container port stays 7233)
 ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)
+max_parallel = 1          # task runs working at once on this machine, over every project ([dispatch] max_parallel: per project)
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
 listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
@@ -60,7 +61,7 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts", "feeds", "control_plane_url",
+    "network_encrypts", "feeds", "control_plane_url", "max_parallel",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -94,6 +95,7 @@ class EngineSettings:
     server_port: int = 7243
     ui_port: int = 8243
     unattended: bool = True
+    max_parallel: int = 1  # task runs working at once on this machine, over every project
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"
@@ -191,4 +193,6 @@ def load(path: Path | None = None) -> EngineSettings:
             raise ValueError(f"{path}: listen = {raw['listen']!r}: give an IPv4 host:port, e.g. 127.0.0.1:8245")
     if "public_url" in raw:
         raw["public_url"] = public_url(str(raw["public_url"]), path)
+    if "max_parallel" in raw and (type(raw["max_parallel"]) is not int or raw["max_parallel"] < 1):
+        raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
     return EngineSettings(**raw)

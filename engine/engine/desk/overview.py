@@ -233,6 +233,11 @@ class Problem:
     act: str = ""
 
 
+def off_by_choice(schedule: ops.ScheduleView) -> bool:
+    """A flow that runs one at a time and was never turned on (dispatch): off is its normal state, so nothing to show."""
+    return schedule.coalesce and schedule.paused and schedule.note == schedules.NEW_FLOW_NOTE
+
+
 def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem]:
     """What is broken now, worst first; read from current state, so it empties when things are fixed."""
     out: list[Problem] = []
@@ -277,8 +282,12 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
                 if not fs.schedule.paused:
                     continue
                 new = fs.schedule.note == schedules.NEW_FLOW_NOTE
+                if off_by_choice(fs.schedule):
+                    continue
                 act = actions(confirm_button("flow-run", {"project": repo.project, "process": fs.process,
                                                           "schedule": str(fs.index)}, "Run once now…"),
+                              confirm_button("resume", {"schedule": fs.schedule.schedule_id}, "Turn on…", quiet=True)
+                              if fs.schedule.coalesce else
                               post_form("resume", {"schedule": fs.schedule.schedule_id}, "Resume its schedule", form,
                                         css="secondary")) if form else ""
                 out.append(Problem("paused", "Waits for a first run by hand" if new else "Schedule paused",
@@ -707,10 +716,11 @@ def backlog_cell(r: Reads, project: str) -> str:
 
 def flows_cell(repo: ops.RepoView) -> str:
     n = len(repo.processes)
-    if not repo.flows:
+    flows = [f for f in repo.flows if not off_by_choice(f.schedule)]
+    if not flows:
         return f'{n} <span class="note">none on a schedule</span>' if n else "—"
-    paused = sum(1 for f in repo.flows if f.schedule.paused)
-    on = len(repo.flows) - paused
+    paused = sum(1 for f in flows if f.schedule.paused)
+    on = len(flows) - paused
     return f'{n} <span class="note">{on} on a schedule</span>' + (f" {mark('paused', f'{paused} paused')}"
                                                                    if paused else "")
 
@@ -1009,7 +1019,7 @@ def coming_html(r: Reads, settings: EngineSettings) -> str:
     flows = [(repo, fs) for repo in snap.repos for fs in repo.flows]
     upcoming = sorted(((repo, fs) for repo, fs in flows if not fs.schedule.paused and fs.schedule.next_run),
                       key=lambda x: x[1].schedule.next_run or datetime.max.replace(tzinfo=timezone.utc))
-    paused = [(repo, fs) for repo, fs in flows if fs.schedule.paused]
+    paused = [(repo, fs) for repo, fs in flows if fs.schedule.paused and not off_by_choice(fs.schedule)]
     items = "".join(f'<li>{when(fs.schedule.next_run, settings)} '
                     f'{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}</li>'
                     for repo, fs in upcoming[:COMING_SHOWN])

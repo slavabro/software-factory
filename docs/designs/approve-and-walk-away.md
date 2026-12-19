@@ -1,6 +1,7 @@
 # Design: approve and walk away (milestone "Now · Approve and walk away", D-56 to D-62)
 
-Status: designed 2026-12-19, simplified the same day (four tasks, not fourteen: the principal found it too much). Built: the Approved stage (#407). The principal's ask: "I approve the task (not its design); I always have the
+Status: designed 2026-12-19, simplified the same day (four tasks, not fourteen: the principal found it too much). Built: the Approved stage (#407) and the
+dispatch flow (#415; where it differs from the sketch below: §2, "What was built"). The principal's ask: "I approve the task (not its design); I always have the
 list of all tasks prioritised; an agent constantly takes from the approved list and runs it through the right flow; a
 support agent goes over the flows, CI included, and gives L1 or L2 support or escalates to me; all of it for any
 project". Builds on [backlog.md](backlog.md) (the tracker and the board), [../factory-sdlc.md](../factory-sdlc.md)
@@ -56,6 +57,14 @@ field. No new page: the Backlog gets a status strip (dispatch on or off, "runnin
 
 Every agent flow begins with a script `look` that ends the run when there is nothing to do (D-62), so ticks without
 work cost nothing. A project replaces any of these flows by binding its own, as it does for `task.start`.
+
+**What was built for DISPATCH (#415, [design](415-the-dispatch-flow-take-the-top-approved-task-and-run-it-with/design.md)).** Three steps, not
+five: `look` (script) → `triage` (one agent step, skill `triage-tasks`, that picks and routes: one model call over a short list) →
+`start` (script: the guard, then the hand-over). Events wake it (an approval, a task done, a run that ended or waits), with a check every
+30 minutes behind them; it runs one at a time. The agent judges each task simple, standard or complex by written criteria and red flags; a
+size is only a hint. The design approval is skipped by level (`[dispatch] auto_approve`), and only when the design review agrees.
+A task that failed `max_failures` times in a row is held, with the reason on the Backlog; telling you is the support flow's (#417).
+The switch is the flow's schedule: the Backlog's strip turns it on and off.
 
 **Configure and see it.** Each step is on the Flows page with its skill and model. The numbers (runs at once per
 project and per machine, interval, kinds the dispatcher may take, failures before a task is parked, support's

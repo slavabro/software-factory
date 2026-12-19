@@ -397,6 +397,8 @@ def prepare_worktree(
     """Fresh worktree off the default branch, its config, then its setup. With `reuse` (an engine retry of the same
     run) a complete worktree on `branch` is kept, and anything else at that path is removed and recreated; without
     it an existing path fails, as `factory run` always has. Returns (0, the worktree's config) or (code, None)."""
+    if reuse and worktree.is_dir() and not any(worktree.iterdir()):
+        worktree.rmdir()  # the folder the run's light steps ran in
     if reuse and worktree.is_dir() and _usable_worktree(worktree, branch):
         log.write(f"reusing worktree {worktree}\n")
     else:

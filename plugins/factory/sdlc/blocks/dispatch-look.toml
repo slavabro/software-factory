@@ -1,0 +1,8 @@
+kind = "script"
+name = "Read the approved queue"
+does = "Writes the approved tasks that can start, why each other one is held, and the free slots. Reports `idle` when nothing can start, or nothing changed since the last triage."
+run = ["factory dispatch look"]
+runs_in = ["engine"]
+checkout = false
+outcomes = ["idle"]
+reads = ["dispatch.max_parallel", "dispatch.max_failures", "dispatch.kinds", "dispatch.flows", "dispatch.auto_approve", "dispatch.ask_kinds"]

@@ -1,0 +1,203 @@
+"""What the dispatch flow may start: the approved tasks in the board's order, why each other one is held, the free
+slots, and the guard on the agent's triage. A read model: it starts nothing (the engine's hand-over does)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass
+from itertools import takewhile
+from typing import Any
+
+from . import board as board_mod
+from . import flow, outputs, runlog, sdlc, starts, targets
+from .config import Dispatch
+
+FLOW = "dispatch"  # this flow's id
+RETRYABLE = ("failed", "interrupted")
+ASK_CHARS = 1500  # of a task's body, for the choosing agent
+WHY_CHARS = 200
+SEES = ("ready", "free", "prs")  # the parts of queue.json a choice rests on
+PREAPPROVED = "design_preapproved"  # the run data the delivery flows' design approval reads
+LEVELS = ("simple", "standard", "complex")
+FLAGS = ("data", "interface", "security", "money", "irreversible", "unclear")  # any one makes a task complex
+
+
+class DispatchError(ValueError):
+    """A triage that is not the agreed shape."""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    key: str
+    title: str
+    kind: str
+    size: str
+    priority: str
+    ask: str
+    flows: tuple[str, ...]  # the kind's own first, then the main flow, then the ones for a simple task
+    simple_only: tuple[str, ...]  # of `flows`: only for a simple task that may skip the design approval
+    asks: tuple[str, ...]  # of `flows`: those that show a person the design; a complex task needs one
+    may_skip: bool  # the project lets some level of this kind skip the design approval
+    last: str = ""  # "<flow> <result>" of its last delivery run; "": none
+
+
+@dataclass(frozen=True)
+class Held:
+    key: str
+    why: str
+
+
+@dataclass(frozen=True)
+class Queue:
+    ready: tuple[Candidate, ...]
+    held: tuple[Held, ...]
+    free: int
+    running: int  # this project's runs holding a slot
+    max_parallel: int
+    auto_approve: str = ""  # the highest level that may skip the design approval; "": none
+    ask_kinds: tuple[str, ...] = ()  # the kinds that always ask, for the page that turns dispatch on
+    extra_flows: tuple[str, ...] = ()  # the flows offered to a simple task
+    prs: tuple[int, ...] | None = None  # the open pull requests; None: not read
+
+
+def same(queue: Mapping[str, Any], before: Mapping[str, Any]) -> bool:
+    """Both as queue.json holds them: an agent asked again would see nothing new."""
+    return all(queue.get(k) == before.get(k) for k in SEES)
+
+
+def delivery_ends(card: board_mod.Card, delivery: Collection[str]) -> list[Any]:
+    """The task's ended delivery runs, newest first."""
+    return [m for m in card.runs if m.ended and m.flow in delivery and m.result != "skipped"]
+
+
+def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch) -> str:
+    """Why an approved task is not started now; "" when it may be."""
+    if card.blocked:
+        return "blocked by " + ", ".join(targets.TASK.display(key) for key, _, _ in card.blocked)
+    if card.unmapped:
+        return card.unmapped[0]
+    if card.run is not None:
+        return "a run is going"
+    if cfg.kinds and card.task.kind not in cfg.kinds:
+        return "its kind is not dispatched"
+    ends = delivery_ends(card, delivery)
+    if not ends:
+        return ""
+    if ends[0].result not in RETRYABLE:
+        return f"its last run ended {ends[0].result}: start it by hand"
+    failed = len(list(takewhile(lambda m: m.result in RETRYABLE, ends)))
+    return f"{failed} runs in a row failed" if failed >= cfg.max_failures else ""
+
+
+def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: str, kinds: Iterable[str],
+          cfg: Dispatch, can: Callable[[str, str], bool], asks: Callable[[str], bool], free: int, running: int) -> Queue:
+    """`cards`: the approved ones in the board's order. `flow_of(kind)`: the kind's bound flow; `main`: the one
+    `task.start` runs by default. `can(flow, key)`: the flow may start on the task in the engine. `asks(flow)`: it shows
+    a person the design."""
+    delivery = {flow_of(k) for k in (*kinds, "")} | {main} | set(cfg.flows)
+    ready, held = [], []
+    for card in cards:
+        task = card.task
+        why = held_because(card, delivery, cfg)
+        bound = flow_of(task.kind)
+        if not why and not can(bound, task.key):
+            why = f"its flow `{bound}` cannot start here"
+        if why:
+            held.append(Held(task.key, why))
+            continue
+        may = bool(cfg.auto_approve) and task.kind not in cfg.ask_kinds
+        ends = delivery_ends(card, delivery)
+        full = (bound, main) if main != bound and can(main, task.key) else (bound,)
+        extra = tuple(f for f in cfg.flows if may and not ends and f not in full and can(f, task.key))
+        flows = (*full, *extra)
+        last = f"{ends[0].flow} {ends[0].result}" if ends else ""
+        ready.append(Candidate(task.key, task.title, task.kind, task.size, task.priority, task.body[:ASK_CHARS],
+                               flows, extra, tuple(f for f in flows if asks(f)), may, last))
+    return Queue(tuple(ready), tuple(held), free, running, cfg.max_parallel, cfg.auto_approve, tuple(cfg.ask_kinds),
+                 tuple(cfg.flows))
+
+
+def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Collection[str],
+               machine_max: int) -> Queue:
+    """The queue of a project as merged, from its board and the run log. board.BoardError with no task settings."""
+    built, settings, bindings = board_mod.load(project, board_mod.Filters(days=3650))
+    default = str(project.catalog.actions["task.start"]["flow"])
+    cards = [c for lane in built.lanes for c in lane.cards.get(board_mod.APPROVED, [])]
+    name, cfg = project.cfg.project, project.cfg.dispatch
+    slots = runlog.Slots(cfg.max_parallel, machine_max, frozenset(waiting))
+    return queue(cards, lambda kind: bindings.flow("task.start", kind, default), default, settings.kind_ids, cfg,
+                 lambda pid, key: pid in project.processes
+                 and not starts.check(project, pid, "engine", "task", key),
+                 lambda pid: any(e["kind"] == "human" and e["review"].get("set") == "design"
+                                 for e in flow.plan(project, pid)),
+                 slots.free(open_runs, name), slots.used(open_runs, name))
+
+
+def kept(run: runlog.Run, name: str) -> Any:
+    """The run's latest kept JSON file of that name; None when there is none."""
+    for row in reversed(runlog.outputs(run.id)):
+        if path := outputs.kept_file(run.id, row["seq"], name):
+            return json.loads(path.read_text())
+    return None
+
+
+def passed_over(project: str, at: dt.datetime) -> dict[str, str]:
+    """Task -> why the last triage of the past day left it where it is: skipped by the agent, refused by the guard, or
+    chosen and not started."""
+    for run in reversed(runlog.runs(project, FLOW, at - dt.timedelta(days=1))):
+        if run.ended and (triage := kept(run, "triage.json")) is not None:
+            if run.result != "ok":
+                return {}
+            since = runlog.parse_ts(run.started)
+            begun = {r.subject for r in runlog.runs(project, None, since) if r.target == "task"}  # started after all
+            return {**{key: "it could not start: see dispatch's last run"
+                       for s in triage["starts"] if (key := s["task"].lstrip("#")) not in begun},
+                    **{str(s["task"]).lstrip("#"): f"passed over: {s['why']}" for s in triage.get("skipped", [])
+                       if isinstance(s, Mapping) and s.get("task") and s.get("why")},
+                    **(kept(run, "refused.json") or {})}
+    return {}
+
+
+def _shaped(item: Any) -> bool:
+    return (isinstance(item, Mapping) and all(isinstance(item.get(k), str) for k in ("task", "flow", "level", "why"))
+            and item["level"] in LEVELS and isinstance(item.get("flags"), list)
+            and all(f in FLAGS for f in item["flags"]))
+
+
+def check(triage: Any, now: Queue) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """The agent's triage against the queue as it is now: (the hand-overs that hold, task -> why it is refused).
+    The judgement is the agent's; here are only the ceilings: a red flag makes a task complex, only a level within
+    `auto_approve` skips the design approval, only a simple task that skips it may take a `simple_only` flow, and a
+    complex one takes a flow that shows a person its design."""
+    if not (isinstance(triage, Mapping) and isinstance(triage.get("starts"), list)
+            and all(_shaped(s) for s in triage["starts"])):
+        raise DispatchError('triage.json is {"starts": [{"task", "flow", "level": ' + "|".join(LEVELS)
+                            + ', "flags": [' + "|".join(FLAGS) + '], "why"}], "skipped": [{"task", "why"}]}')
+    ready = {c.key: c for c in now.ready}
+    out: list[dict[str, Any]] = []
+    refused: dict[str, str] = {}
+    for item in triage["starts"]:
+        key, pid = item["task"].lstrip("#"), item["flow"]
+        level = "complex" if item["flags"] else item["level"]
+        found = ready.pop(key, None)  # popped: a task named twice is started once
+        if found is None:
+            refused.setdefault(key, "not ready to start")
+            continue
+        skips = found.may_skip and bool(now.auto_approve) and LEVELS.index(level) <= LEVELS.index(now.auto_approve)
+        if pid not in found.flows:
+            refused[key] = f"flow `{pid}` is not one of {', '.join(found.flows)}"
+        elif pid in found.simple_only and not (level == "simple" and skips):
+            refused[key] = f"flow `{pid}` is only for a simple task with no red flag"
+        elif level == "complex" and pid not in found.asks:
+            refused[key] = (f"complex, and flow `{pid}` shows nobody the design: use "
+                            f"{' or '.join(found.asks) or 'Start, by hand'}")
+        elif len(out) >= now.free:
+            refused[key] = "no free slot"
+        else:
+            flags = f" ({', '.join(item['flags'])})" if item["flags"] else ""
+            out.append({"action": "task.start", "subject": key, "flow": pid, "level": level,
+                        "data": {PREAPPROVED: "yes"} if skips else {},
+                        "note": f"dispatch judged it {level}{flags}: {item['why'][:WHY_CHARS]}"})
+    return out, refused

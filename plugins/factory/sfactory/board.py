@@ -34,6 +34,7 @@ DONE_DAYS = 14
 FAILED = ("failed", "budget", "interrupted", "rejected", "timeout")
 SORTS = ("key", "title", "column", "bucket", "kind", "department", "priority", "size", "updated")
 NO_BUCKET = "No bucket"
+APPROVED = "approved"  # the column of the tasks approved and waiting to be taken
 
 
 @dataclass(frozen=True)
@@ -303,7 +304,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                        stage=info.stages[stage_i][0] if info and info.stages else "", waits=waits,
                        result=run.result or "", started=run.started, ended=run.ended or "")
 
-    columns = [Column("open", "Open"), Column("approved", "Approved · To do"),
+    columns = [Column("open", "Open"), Column(APPROVED, "Approved · To do"),
                Column("progress", "In progress, no flow")]
     columns += [Column(stage_column(name), name, stage=True)
                 for name in merged_stages([name for name, _ in flows[pid].stages] for pid in started_in)]
@@ -316,7 +317,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
         if run is not None and run.flow in started_in:
             info = flows[run.flow]
             return stage_column(info.stages[info.stage_of(run.step)][0])
-        return {"open": "open", "approved": "approved", "in_progress": "progress", "done": "done",
+        return {"open": "open", "approved": APPROVED, "in_progress": "progress", "done": "done",
                 "dropped": "dropped"}[task.status]
 
     order = bucket_order(settings, buckets, tasks)
@@ -417,7 +418,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                           folded=(lane_id or "-") in filters.fold))
 
     open_cards = [c for c in all_cards if not c.task.is_closed]
-    counts = {"open": len(open_cards), "approved": sum(1 for c in all_cards if c.column == "approved"),
+    counts = {"open": len(open_cards), "approved": sum(1 for c in all_cards if c.column == APPROVED),
               "in_flow": sum(1 for c in all_cards if c.run),
               "by_hand": sum(1 for c in all_cards if c.column == "progress"),
               "blocked": sum(1 for c in open_cards if c.blocked), "waits": sum(1 for c in all_cards if c.waits),

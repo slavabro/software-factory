@@ -56,6 +56,32 @@ class Sorting(unittest.TestCase):
                 config.load(root)
 
 
+class ReadStarts(unittest.TestCase):
+    """What a step hands over, read from its result file: only the agreed shape."""
+
+    def read(self, starts):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "step-1"
+            outputs.result_path(out).write_text(json.dumps({"summary": "s", "starts": starts}))
+            return outputs.read_starts(out)
+
+    def test_each_malformed_one_is_left_out_beside_a_good_one(self):
+        good = {"action": "task.start", "subject": "7", "flow": "feature-delivery", "data": {"a": 1}, "note": "why"}
+        read = {"action": "task.start", "subject": "7", "flow": "feature-delivery", "note": "why", "given": {},
+                "data": {"a": "1"}}
+        for bad in ("task.start", {}, {"action": ""}, {"action": 3}, {"subject": "7"}, {"action": "a", "subject": 7},
+                    {"action": "a", "flow": None}, {"action": "a", "given": []}, {"action": "a", "data": "x"},
+                    {"action": "a", "note": ["x"]}):
+            self.assertEqual(self.read([bad, good]), [read], bad)
+
+    def test_no_list_is_nothing_and_a_long_one_is_capped(self):
+        self.assertEqual(self.read({"action": "task.start"}), [])
+        self.assertEqual(self.read(None), [])
+        self.assertEqual(len(self.read([{"action": "task.create"}] * (outputs.MAX_STARTS + 1))), outputs.MAX_STARTS)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(outputs.read_starts(Path(tmp) / "none-1"), [])  # no result file
+
+
 class StepsLeave(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

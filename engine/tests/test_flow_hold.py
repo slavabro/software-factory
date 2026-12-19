@@ -1,6 +1,7 @@
 """The spend switch holds a flow run's agent steps, not the run (engine/workflows/flow.py, `flow_hold`): with it off a
 run waits at its agent step, says so in its state, and goes on when the `spend_on` signal comes or, missing it, when
-its recheck reads the switch on. A time-skipping server and stand-in activities: only the workflow's own logic."""
+its recheck reads the switch on. The worktree is made before the first step that needs it, once, and a run whose
+worktree can't be made ends failed. A time-skipping server and stand-in activities: only the workflow's own logic."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import unittest
 import uuid
 
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
 
 from factory_runtime.testing import time_skipping_env
@@ -20,7 +22,7 @@ PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
 
 
 class World:
-    """One agent step, then done; the spend switch as `on`."""
+    """One agent step, then done (or the steps of `plan`, in order); the spend switch as `on`."""
 
     def __init__(self, on: bool, client: object = None) -> None:
         self.on = on
@@ -32,6 +34,10 @@ class World:
         self.behind = 0  # starts the engine's age refuses before it can read the repo
         self.starts = 0
         self.ends: list[FlowStepInput] = []  # how each agent step ended, as flow_end was told
+        self.plan: list[FlowNext] = []  # what flow_next answers, in order; asks for the worktree as each one says
+        self.prepare: StepResult | None = StepResult(ok=True)  # what making the worktree answers; None: it fails
+        self.calls: list[str] = []  # the worktree's and the run's end's activities, in order
+        self.problem = ""  # why the run failed, as flow_fail was told
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
@@ -39,11 +45,13 @@ class World:
             self.starts += 1
             if self.starts <= self.behind:
                 return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build")
-            return FlowStart(ok=True, run_id="run-1", paths=PATHS, checkout=False)
+            return FlowStart(ok=True, run_id="run-1", paths=PATHS)
 
         @activity.defn(name="flow_next")
         async def nxt(inp: FlowStepInput) -> FlowNext:
             self.nexts += 1
+            if self.plan:
+                return self.plan[self.nexts - 1]
             if self.agents:
                 return FlowNext(state="done", result="ok", paths=PATHS)
             return FlowNext(state="step", step="plan", kind="agent", how="subagent", prompt="/write-plan T-1",
@@ -83,11 +91,30 @@ class World:
         def step_ok(name: str):  # noqa: ANN202
             @activity.defn(name=name)
             async def done(inp: StepInput) -> StepResult:
+                self.calls.append(name)
                 return StepResult(ok=True)
             return done
 
-        return [start, nxt, hold, agent, ok("flow_begin"), check, end, ok("flow_close"),
-                step_ok("deliver_report"), step_ok("remove_worktree")]
+        @activity.defn(name="prepare_worktree")
+        async def prepare(inp: StepInput) -> StepResult:
+            self.calls.append("prepare_worktree")
+            if self.prepare is None:
+                raise ApplicationError("the setup exited 1")
+            return self.prepare
+
+        @activity.defn(name="flow_fail")
+        async def fail(inp: FlowStepInput) -> FlowStepResult:
+            self.calls.append("flow_fail")
+            self.problem = inp.problem
+            return FlowStepResult(ok=True)
+
+        @activity.defn(name="flow_close")
+        async def close(inp: FlowStepInput) -> FlowStepResult:
+            self.calls.append("flow_close")
+            return FlowStepResult(ok=True)
+
+        return [start, nxt, hold, agent, ok("flow_begin"), check, end, close, prepare, fail,
+                ok("flow_wait"), ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree")]
 
 
 class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
@@ -95,14 +122,14 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         self.env = await time_skipping_env()
         self.addAsyncCleanup(self.env.shutdown)
 
-    async def start(self, world: World):  # noqa: ANN201
+    async def start(self, world: World, **given: str):  # noqa: ANN201
         queue = f"flow-{uuid.uuid4().hex[:6]}"
         worker = Worker(self.env.client, task_queue=queue, workflows=[FlowWorkflow], activities=world.activities())
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         ref = FlowRef(repo="/repo", project_id="acme/app", process="demo")
         return await self.env.client.start_workflow(
-            FlowWorkflow.run, FlowInput(ref=ref, target="task", subject="T-1", who="desk"),
+            FlowWorkflow.run, FlowInput(ref=ref, target="task", subject="T-1", who="desk", **given),
             id=f"flow/acme/app/demo/task-T-1-{uuid.uuid4().hex[:4]}", task_queue=queue)
 
     async def held(self, handle, world: World) -> None:  # noqa: ANN001
@@ -152,6 +179,41 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         world = World(on=True)
         got = await (await self.start(world)).result()
         self.assertEqual((got.state, world.holds, world.agents), ("ok", 1, ["/write-plan T-1"]))
+
+    def steps(self, *steps: tuple[str, str, bool]) -> list[FlowNext]:
+        """Each (step, how, needs the worktree now), then the run's end."""
+        return [*(FlowNext(state="step", step=s, kind="human" if how == "ask" else "agent", how=how, prompt=f"/{s}",
+                           paths=PATHS, checkout=checkout) for s, how, checkout in steps),
+                FlowNext(state="done", result="ok", paths=PATHS)]
+
+    async def test_the_worktree_is_made_once_before_the_step_that_needs_it_also_over_an_answer(self):
+        world = World(on=True)
+        world.plan = self.steps(("plan", "subagent", True), ("approve", "ask", False), ("build", "subagent", False))
+        first = await (await self.start(world)).result()
+        self.assertEqual((first.state, world.calls), ("waiting", ["prepare_worktree"]))
+        again = await (await self.start(world, run_id="run-1", trigger="answer", answer_step="approve",
+                                        answer="approved")).result()
+        self.assertEqual((again.state, world.agents), ("ok", ["/plan", "/build"]))
+        self.assertEqual(world.calls, ["prepare_worktree", "deliver_report", "remove_worktree", "flow_close"])
+
+    async def test_a_run_whose_steps_never_need_the_worktree_has_none_made(self):
+        world = World(on=True)
+        world.plan = self.steps()
+        self.assertEqual((await (await self.start(world)).result()).state, "ok")
+        self.assertNotIn("prepare_worktree", world.calls)
+
+    async def test_a_worktree_that_cannot_be_made_ends_the_run_failed_and_goes(self):
+        for prepared, tries, why in ((StepResult(ok=False, message="origin/main is gone"), 1, "origin/main is gone"),
+                                     (None, 3, "the setup exited 1")):
+            with self.subTest(why=why):
+                world = World(on=True)
+                world.prepare = prepared
+                world.plan = self.steps(("plan", "subagent", True))
+                got = await (await self.start(world)).result()
+                self.assertEqual((got.state, got.run_id, world.agents), ("failed", "run-1", []))
+                self.assertIn(why, got.summary)
+                self.assertIn(why, world.problem)
+                self.assertEqual(world.calls, ["prepare_worktree"] * tries + ["flow_fail", "remove_worktree", "flow_close"])
 
 
 if __name__ == "__main__":

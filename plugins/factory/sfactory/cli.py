@@ -309,6 +309,10 @@ def main(argv: list[str] | None = None) -> int:
     lead = 2 if argv[:1] == ["--repo"] else 0
     if argv[lead:lead + 1] == ["task"]:  # its own parser: options after `task` belong to it
         return task(argv[lead + 1:], Path(argv[1]) if lead else None)
+    if argv[lead:lead + 1] == ["dispatch"]:
+        from . import dispatch_steps
+
+        return dispatch_steps.main(argv[lead + 1:])
     if argv[lead:lead + 1] == ["flows"]:
         import os
 

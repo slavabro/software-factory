@@ -60,6 +60,8 @@ class FlowInput(BaseModel):
     event: str = ""  # the event that started it, with `data`
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0  # flows started by events from flows: stops at the catalog's chain_depth
+    coalesce: bool = False  # one run of the flow at a time: a start while it is open makes it run once more
+    capped: bool = False  # held to max_parallel when it takes a slot (a hand-over's start)
     # trigger "resume": a run the engine failed between steps goes on (runlog.resumable)
     answer_step: str = ""  # with trigger "answer": the human step answered, and how
     answer: str = ""
@@ -72,7 +74,6 @@ class FlowStart(BaseModel):
     behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
     run_id: str = ""
     paths: RunPaths | None = None
-    checkout: bool = True  # False: a light flow (no step needs the code), run with no worktree
 
 
 class FlowNext(BaseModel):
@@ -87,6 +88,7 @@ class FlowNext(BaseModel):
     edits_rules: bool = False  # an agent step whose block may edit the repo's skills folders
     budget_minutes: int = 30
     paths: RunPaths | None = None
+    checkout: bool = False  # this step needs the run's worktree and it is not there yet
 
 
 class FlowStepInput(BaseModel):

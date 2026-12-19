@@ -1629,19 +1629,19 @@ The generic parts and their contract tests come first (1 to 13), then dispatch, 
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sdlc/flows/dispatch.json` is every project's; while its schedule is paused, as it is when created, no event and no tick starts anything (tests 8, 19).
-- [ ] With dispatch on, approving a task starts it with no wait for the schedule, and a run ending or waiting wakes dispatch (tests 15, 20).
-- [ ] Never two dispatch runs at once in a project, whoever starts them; wake-ups during one make exactly one more (test 19).
-- [ ] With nothing to start, or the same queue as at the last triage within the hour, a dispatch run ends `ok` after `look`: no agent step, no `prepare_worktree` (tests 5, 6, 8).
-- [ ] Tasks are offered in the board's order, and a blocked, stopped, rejected or twice-failed one is held with its reason (test 1).
-- [ ] No more than `dispatch.max_parallel` per project and `max_parallel` per machine are working after a hand-over, with two engine builds up too; a run waiting for a person holds no slot (tests 2, 9, 15).
-- [ ] A hand-over goes through `actions.act`, is recorded as `who="factory"`, `person=False`, says on its page why it started (level, flags and reason), and a retried step starts nothing twice (tests 9, 14).
-- [ ] A triage naming a task or flow the queue does not offer starts nothing for it; a red flag makes the task complex (tests 3, 4).
-- [ ] A dispatched task passes `feature-delivery`'s design approval automatically only when its level is within `dispatch.auto_approve` and the review kept `auto-ok.md`, and never after a person sent its design back; the merge approval still asks (tests 3, 7).
-- [ ] A scheduled run hands nothing over once its schedule is paused (test 9).
-- [ ] `[dispatch]` changes through `settings.change` kind `dispatch` (test 11).
-- [ ] The Backlog shows dispatch on or off, running of allowed, and next up, with the button to turn it on or off; turning it on says first what it allows from every page that can (tests 12, 13).
-- [ ] A design approval nobody gave reads "Approved automatically" on the run's page (test 14).
+- [x] `plugins/factory/sdlc/flows/dispatch.json` is every project's; while its schedule is paused, as it is when created, no event and no tick starts anything (tests 8, 19).
+- [x] With dispatch on, approving a task starts it with no wait for the schedule, and a run ending or waiting wakes dispatch (tests 15, 20).
+- [x] Never two dispatch runs at once in a project, whoever starts them; wake-ups during one make exactly one more (test 19).
+- [x] With nothing to start, or the same queue as at the last triage within the hour, a dispatch run ends `ok` after `look`: no agent step, no `prepare_worktree` (tests 5, 6, 8).
+- [x] Tasks are offered in the board's order, and a blocked, stopped, rejected or twice-failed one is held with its reason (test 1).
+- [x] No more than `dispatch.max_parallel` per project and `max_parallel` per machine are working after a hand-over, with two engine builds up too; a run waiting for a person holds no slot (tests 2, 9, 15).
+- [x] A hand-over goes through `actions.act`, is recorded as `who="factory"`, `person=False`, says on its page why it started (level, flags and reason), and a retried step starts nothing twice (tests 9, 14).
+- [x] A triage naming a task or flow the queue does not offer starts nothing for it; a red flag makes the task complex (tests 3, 4).
+- [x] A dispatched task passes `feature-delivery`'s design approval automatically only when its level is within `dispatch.auto_approve` and the review kept `auto-ok.md`, and never after a person sent its design back; the merge approval still asks (tests 3, 7).
+- [x] A scheduled run hands nothing over once its schedule is paused (test 9).
+- [x] `[dispatch]` changes through `settings.change` kind `dispatch` (test 11).
+- [x] The Backlog shows dispatch on or off, running of allowed, and next up, with the button to turn it on or off; turning it on says first what it allows from every page that can (tests 12, 13).
+- [x] A design approval nobody gave reads "Approved automatically" on the run's page (test 14).
 - [ ] The strip reads in both themes and causes no sideways scroll at phone width (look:backlog-dispatch).
 
 ## Open Questions
@@ -1666,3 +1666,12 @@ Open, each with the recommendation this design takes:
 - [ ] A `quality-fix` run always asks for its plan's approval, because it has no design review. Recommended: accept.
 - [ ] A form for the dispatch numbers on the Desk? Recommended: not now; `settings.change` covers them.
 - [ ] This repo has no `[look] serve`, so the look is recorded as not taken. Recommended: accept it here.
+
+Found while building, each built with the recommended answer:
+
+- [ ] `outputs.read_starts` as written stops on `"starts": null`. Recommended: read anything that is not a list as nothing, which is what its contract says. Built so.
+- [ ] `dispatch_steps.read` in a run's worktree names a project with no forge (`local/<folder>`) after the worktree's folder, so `start` found no task ready. Recommended: take the project's name from the run. Built so.
+- [ ] A schedule's tick in a repo already fetched ahead of the engine build could not read `coalesce` from the repo and failed, where the error table says the run ends `skipped`. Recommended: `start_flow` believes the tick's own `coalesce`. Built so.
+- [ ] "Turn on…" for dispatch in a project with no task tracker had no page. Recommended: show the page the Backlog shows there (how to add a tracker), and the reason when its settings can't be read. Built so.
+- [ ] The Overview's counts and its "Coming up" list also named a dispatch that was never turned on. Recommended: leave it out there too. Built so; the Engine tile still counts every schedule.
+- [ ] The `triage-tasks` description took the skills over their 8000 character budget, which the gate warns about. Recommended: a shorter description with the same trigger. Built so.
