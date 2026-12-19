@@ -136,5 +136,32 @@ def write(records: list[dict[str, Any]], out: Path, commit: str) -> str:
     return said
 
 
+NOT_TAKEN = "Not taken: no [look] serve"
+
+
+def write_not_taken(cited: list[tuple[Look, list[str]]], out: Path, commit: str) -> str:
+    """`looks.json` and `looks.md` for declared looks this project cannot take; returns the verdict line."""
+    unverified = len({item for _, items in cited for item in items})
+    said = f"{NOT_TAKEN} (looks declared: {len(cited)}; criteria unverified: {unverified})"
+    facts = {"commit": commit, "looks": [], "not_taken": "no [look] serve",
+             "unverified": [{"id": look.id, "page": look.page, "criteria": items} for look, items in cited]}
+    (out / "looks.json").write_text(json.dumps(facts, indent=2) + "\n")
+    lines = ["# Looks", "", f"{said}.", "",
+             "No page was looked at, so nothing below is verified (docs/factory-toml.md#look).", ""]
+    for look, items in cited:
+        what = f"- look:{look.id} ({look.page}): not taken"
+        lines += [f"{what}; unverified: {item}" for item in items] or [f"{what}; no criterion cites it"]
+    (out / "looks.md").write_text("\n".join(lines) + "\n")
+    return said
+
+
+def write_planned(looks: list[Look], out: Path) -> str:
+    """`looks.md` before anything is built, in a project that can be looked at; returns the verdict line."""
+    said = f"Looks declared: {len(looks)}; taken after the build"
+    lines = ["# Looks", "", f"{said}.", ""] + [f"- look:{look.id} ({look.page}): planned" for look in looks]
+    (out / "looks.md").write_text("\n".join(lines) + "\n")
+    return said
+
+
 def commit(cfg: config_mod.Config) -> str:
     return outputs.head(cfg.root)

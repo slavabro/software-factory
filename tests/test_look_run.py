@@ -1,6 +1,6 @@
 """sfactory/look/run.py and cli.py: the project's app served on a spare port, every look taken through a `Driver`
 (`MemoryDriver` here), the evidence written (`looks.json`, `looks.md`, the images), and the step's outcomes and exit
-codes: 0 every look ok or none declared, 1 a look failed or the block is wrong, 75 not looked."""
+codes: 0 every look ok, none declared or none can be taken, 1 a look failed or the block is wrong, 75 not looked."""
 
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ class EvidenceTest(Base):
 
 
 class CliTest(Base):
-    BLOCK = ('# d\n\n- [ ] reads (look:home)\n\n## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n'
+    BLOCK = ('# d\n\n## Acceptance Criteria\n\n- [ ] reads (look:home)\n\n## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n'
              'widths = [390]\nschemes = ["light", "dark"]\n```\n')
 
     def design(self, text: str) -> str:
@@ -179,12 +179,43 @@ class CliTest(Base):
         self.assertFalse(list((self.out / "looks").iterdir()))
         self.assertIn("failed: home", self.result["summary"])
 
-    def test_no_serve_is_not_looked_naming_look(self):
-        code, _, err = self.main([self.design(self.BLOCK)], look='ready = "/"', driver=memory.MemoryDriver({}))
-        self.assertEqual(code, 75)
-        self.assertIn("[look]", err)
-        self.assertFalse((self.out / "looks.md").exists())
-        self.assertTrue(self.result["summary"].startswith("Not looked: "))
+    def unopened(self, cfg: config.Config) -> memory.MemoryDriver:
+        self.fail("a driver was opened")
+
+    def test_no_serve_is_not_taken_and_lists_the_unverified_criteria(self):
+        with mock.patch.object(run.chrome, "open", self.unopened):
+            code, said, err = self.main([self.design(self.BLOCK)], look='ready = "/"')
+        self.assertEqual((code, err), (0, ""))
+        verdict = "Not taken: no [look] serve (looks declared: 1; criteria unverified: 1)"
+        self.assertIn(verdict, said)
+        self.assertEqual(self.result, {"summary": verdict})
+        md = (self.out / "looks.md").read_text()
+        self.assertEqual(md.splitlines()[2], f"{verdict}.")
+        self.assertIn("- look:home (/): not taken; unverified: reads (look:home)", md)
+        facts = json.loads((self.out / "looks.json").read_text())
+        self.assertEqual((facts["looks"], facts["not_taken"]), ([], "no [look] serve"))
+        self.assertEqual(facts["unverified"], [{"id": "home", "page": "/", "criteria": ["reads (look:home)"]}])
+
+    def test_a_criterion_citing_two_looks_is_counted_once_and_an_uncited_look_is_said(self):
+        looks = [spec.Look(i, f"/{i}", (390,), ("dark",), "", 0) for i in "abc"]
+        said = run.write_not_taken([(looks[0], ["both"]), (looks[1], ["both"]), (looks[2], [])], self.out, "")
+        self.assertEqual(said, "Not taken: no [look] serve (looks declared: 3; criteria unverified: 1)")
+        self.assertIn("- look:c (/c): not taken; no criterion cites it", (self.out / "looks.md").read_text())
+
+    def test_plan_says_what_will_be_looked_at_and_takes_nothing(self):
+        with mock.patch.object(run.chrome, "open", self.unopened), mock.patch.object(run, "serving", self.unopened):
+            code, said, _ = self.main(["--plan", self.design(self.BLOCK)], browser=None)
+            self.assertEqual(code, 0)
+            self.assertIn("Looks declared: 1; taken after the build", said)
+            self.assertIn("- look:home (/): planned", (self.out / "looks.md").read_text())
+            code, said, _ = self.main(["--plan", self.design(self.BLOCK)], look='ready = "/"')
+            self.assertEqual(code, 0)
+            self.assertIn("Not taken: no [look] serve", said)
+            self.assertIn("unverified: reads (look:home)", (self.out / "looks.md").read_text())
+            code, said, _ = self.main(["--plan", self.design("# d\n")])
+            self.assertEqual(code, 0)
+            self.assertIn("No looks declared", said)
+            self.assertIn("No looks declared", (self.out / "looks.md").read_text())
 
     def test_no_browser_is_not_looked_naming_machine_setup(self):
         code, _, err = self.main([self.design(self.BLOCK)], browser=None)
@@ -203,15 +234,19 @@ class CliTest(Base):
         self.assertEqual(code, 1)
         self.assertIn("`look:nope` is cited", err)
 
-    def test_check_with_looks_needs_serve_and_a_browser(self):
-        self.assertEqual(self.main(["--check", self.design(self.BLOCK)])[0], 0)
-        code, _, err = self.main(["--check", self.design(self.BLOCK)], look='ready = "/"')
-        self.assertEqual(code, 1)
-        self.assertIn("no `serve` command", err)
-        code, _, err = self.main(["--check", self.design(self.BLOCK)], browser=None)
-        self.assertEqual(code, 1)
-        self.assertIn("no Chrome-family browser", err)
+    def test_check_judges_the_declaration_not_the_project_or_the_machine(self):
+        code, said, err = self.main(["--check", self.design(self.BLOCK)], look='ready = "/"', browser=None)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("1 look declared", said)
         self.assertEqual(self.main(["--check", self.design("# d\n")], look='ready = "/"', browser=None)[0], 0)
+
+    def test_a_malformed_block_is_exit_1_with_the_checkers_message_in_check_and_plan(self):
+        for flag in ("--check", "--plan"):
+            with self.subTest(flag):
+                code, _, err = self.main([flag, self.design("# d\n\n## Looks\n\nNone.\n")], look='ready = "/"')
+                self.assertEqual(code, 1)
+                self.assertIn("exactly one ```toml block", err)
+                self.assertFalse((self.out / "looks.md").exists())
 
     def test_browser_prints_the_one_this_machine_drives(self):
         code, said, _ = self.main(["--browser"])

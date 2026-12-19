@@ -389,7 +389,7 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_it_has_one_design_step_and_no_review_report_or_approval_of_it(self):
-        for gone in ("review", "report", "approve", "look", "look-again"):
+        for gone in ("review", "look-plan", "report", "approve", "look", "look-again"):
             self.assertNotIn(gone, self.ids)
         self.assertEqual(self.ids[:3], ["start", "design", "build"])
         design = next(s for s in self.flow["steps"] if s["id"] == "design")
@@ -1028,7 +1028,7 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "report", "approve", "build", "docs", "verify", "look", "complete", "gate",
+    IDS = ["start", "design", "review", "look-plan", "report", "approve", "build", "docs", "verify", "look", "complete", "gate",
            "look-again", "open-pr", "name-in-pr", "sync", "recheck", "report-merge", "approve-merge", "release",
            "merge-gate", "merge", "watch"]
 

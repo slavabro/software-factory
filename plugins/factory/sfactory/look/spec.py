@@ -13,6 +13,9 @@ from .settings import LookSettings
 ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 CITE = re.compile(r"\blook:([a-z0-9][a-z0-9-]*)")
 HEADING = re.compile(r"^## Looks\s*$", re.M)
+CRITERIA = re.compile(r"^## Acceptance Criteria\s*$", re.M)
+ITEM = re.compile(r"- \[[ xX]\] +")
+NOT_A_WRAP = re.compile(r"[-*+] |\d+\. |#|```")
 BLOCK = re.compile(r"```toml\n(.*?)```", re.S)
 KEYS = {"id", "page", "widths", "schemes", "wait", "settle_ms"}
 
@@ -27,14 +30,36 @@ class Look:
     settle_ms: int
 
 
-def section(text: str) -> str:
-    """The body of the `## Looks` section, "" when the design has none."""
-    found = HEADING.search(text)
+def section(text: str, heading: re.Pattern[str] = HEADING) -> str:
+    """The body of a `##` section (`## Looks` unless another heading is given), "" when the design has none."""
+    found = heading.search(text)
     if not found:
         return ""
     rest = text[found.end():]
     after = re.search(r"^## ", rest, re.M)
     return rest[:after.start()] if after else rest
+
+
+def criteria(text: str) -> list[str]:
+    """The checkbox items under `## Acceptance Criteria`, each as one line: a wrapped line is joined to its item."""
+    items: list[str] = []
+    inside = False
+    for line in section(text, CRITERIA).splitlines():
+        stripped = line.strip()
+        if found := ITEM.match(stripped):
+            items.append(stripped[found.end():])
+            inside = True
+        elif inside and stripped and not NOT_A_WRAP.match(stripped):
+            items[-1] += " " + stripped
+        else:
+            inside = False
+    return items
+
+
+def cited_by(text: str, looks: list[Look]) -> list[tuple[Look, list[str]]]:
+    """Each declared look with the acceptance criteria that cite it."""
+    items = criteria(text)
+    return [(look, [item for item in items if look.id in CITE.findall(item)]) for look in looks]
 
 
 def read(text: str, defaults: LookSettings) -> tuple[list[Look], list[str]]:

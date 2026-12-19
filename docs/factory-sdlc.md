@@ -549,14 +549,18 @@ each page, width and scheme, and keeps in its folder:
 
 Exit 0 when every look is taken or the design declares none ("No looks declared"); 1 when a look failed (the page did
 not load, answered no response or 400 and above, its `wait` selector never appeared, or the browser did not apply the
-scheme), and `on_fail` sends the run back to Build; 75 when it could not look at all (no `[look] serve`, the app never
-answered, no browser, the browser failed), the catalog's transient code, with no `looks.md`. Sideways overflow and
+scheme), and `on_fail` sends the run back to Build; 75 when it could not look at all (the app never answered, no
+browser, the browser failed), the catalog's transient code, with no `looks.md`. Declared looks with an empty `[look]
+serve` are exit 0: `looks.md` opens with "Not taken: no [look] serve" and lists each look with the criteria left
+unverified, which Complete leaves unticked without failing; no image is taken, and only `looks.json` names the commit. Sideways overflow and
 console errors are facts shown, not failures; a scheme line proves the setting took, not that the page reads in it,
 which is judged from the image. Feature delivery runs it as `look` after `verify` (Complete reads its `looks.md`) and
 as `look-again` after the review gate, whose `looks.md` the merge report states and the merge approval shows, taken at
 the head the approval binds (except after a merge-gate conflict: the sync path does not look again, so that approval
-shows the looks from before the merge, at the commit `looks.md` names). The design step's `after` runs `factory look --check`: the block, its citations, and a
-`serve` and a browser on this machine when looks are declared. `factory machine setup` installs a browser (the
+shows the looks from before the merge, at the commit `looks.md` names). The design step's `after` runs `factory look --check`, which
+judges the block and its citations only, nothing about the project or the machine. After the design review `look-plan`
+(`factory look --plan`) takes nothing and writes a `looks.md` saying which looks are planned, or that none can be taken
+and what stays unverified; the design report states it and the design approval shows it. `factory machine setup` installs a browser (the
 `chrome` tool; `factory look --browser` prints the one this machine drives).
 
 ## Delivery

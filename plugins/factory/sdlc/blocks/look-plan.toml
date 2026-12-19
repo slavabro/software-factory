@@ -1,0 +1,6 @@
+kind = "script"
+name = "Say what will be looked at"
+does = "Before the design is approved, writes to looks.md the looks the design declares, or, when `[look] serve` is empty, that none can be taken and which criteria stay unverified. Takes nothing and starts nothing."
+run = ["factory look --plan \"$(factory task design-path \"$FACTORY_SUBJECT\")\""]
+runs_in = ["session", "engine"]
+reads = ["look.serve"]
