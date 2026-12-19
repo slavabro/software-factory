@@ -1,71 +1,68 @@
-# Review: #417: The support flow
+# Review: #417: The support department
 
 **Design:** [design.md](design.md) · [mockup.html](mockup.html)
 
 ## What This Does
 
-When a run fails, a schedule pauses, CI goes red or production turns unhealthy, the factory notices, groups it into one case per cause and deals with it, coming to you only when it can't.
+When something in a running system goes wrong, support notices, keeps one case per cause, fixes what needs no new change, files a ticket that waits when code must change, and asks you for the rest.
 
-- Every failure signal lands in one case log. The same cause is one case, and it closes by itself when the signal clears.
-- A known cause (the world failed, not the work) is mended without a model: resume, re-run CI, resume schedules, release a stuck hold. The case then waits for the mended run to end before judging it.
-- An unknown cause is triaged and diagnosed by agents that are denied pushing, opening PRs and filing tasks; the fix becomes a task that waits for your approval.
-- What neither fixes reaches your Inbox with a recommendation and a desktop notification. Unanswered, it is asked again once a day.
-- Off until a project turns it on. A new kind of trouble, or a different flow for one kind, is a settings line.
+## Your questions
+
+- **The same support agent for FamilyOffice's feeds and prices?** The same code and rules, but one instance next to each system. The factory's instance covers runs, CI and pull requests of every repo it serves. Feeds and prices are handled by FamilyOffice's own instance, once it adopts the module; that is a follow-up task, and until then its current support desk keeps doing it.
+- **What can it do with no pull request?** Resume or restart a run, run CI again, resume a paused schedule, release a stale hold, bring a branch up to date, and any command a project declares (restart or bring up a service, re-fetch data). Each can be automatic, ask-first or off.
+- **Conflicts and main moved ahead?** Support merges main into the pull request's branch, an agent resolves conflicts, the project's checks run, it pushes, and the stopped run goes on. Nothing is pushed if the checks fail, and an approval given for the old version does not carry over.
+- **Only code changes wait?** Yes. The ticket is filed open, never approved. What happens to it is the task flows' business.
+- **Will it scale to more events and projects?** A new kind of trouble or a new action is a few lines in the project's settings.
+- **Another computer?** The module knows nothing about hosts. It runs inside whatever runs the system.
 
 ## Data Changes
 
 - `support.v1.db`
-  A new store of cases, the signals behind them, when each cause last cleared, and each attempt. A future format change starts it empty.
+  A new store of cases, the signals behind them and each attempt. A future format change starts it empty.
 - `production-events`
-  Becomes version 2, because it also remembers the newest succeeded rollout. The first turn after the upgrade only takes stock.
+  Becomes version 2: it also remembers the newest succeeded rollout.
 
 ## New Files
 
-- `plugins/factory/sfactory/support/`
-  Signal kinds, case rules, case log (with an in-memory twin), runbooks, evidence, steps and CLI.
-- `plugins/factory/sfactory/notify.py`
-  Telling you something waits; Telegram can plug in later.
-- `plugins/factory/sdlc/flows/support.json`
-  The support flow, plus a small one to close a case by hand and nine step blocks.
-- `plugins/factory/skills/support-triage/` and `support-diagnose/`
-  How to triage and how to diagnose.
-- `engine/engine/support.py`
-  Records signals, wakes due cases and runs the runbooks, with its workflow and activities.
+- `runtime/factory_runtime/support/`
+  The shared support module: rules, the four connections a system supplies, case storage, running a project's command, test doubles.
+- `engine/engine/support/`
+  The factory's own wiring: what it watches, what it may do, the flow steps and commands.
+- `plugins/factory/sdlc/flows/`
+  Three flows: support, bring a branch up to date, close a case.
+- `plugins/factory/skills/`
+  How to triage, diagnose and resolve a conflict.
 
 ## Modified Files
 
 - `engine/engine/activities/flows.py`
-  Every event is offered to the case log; runs now announce how they ended; a failed GitHub event send is retried instead of lost.
+  Every event is offered to support; runs announce how they ended; a failed event send is retried.
 - `engine/engine/workflows/flow.py`
-  A run whose worktree could not be prepared now ends failed, with why. Today it stays open for ever and its task refuses a new run.
-- `plugins/factory/sfactory/flow.py`
-  A step that succeeds can choose where the run goes next.
-- `plugins/factory/sfactory/runner.py`
-  An agent step can be marked read-only.
-- `plugins/factory/sfactory/events.py` and `engine/engine/watch.py`
-  CI results on every branch; production recovery is announced. The cool-down still holds back flows, but no longer hides a change from support.
-- `plugins/factory/sfactory/tasks/steps.py`
-  A fix task is made once, even when the step is cut off and run again.
+  A run whose workspace could not be prepared now ends failed instead of staying open for ever.
+- `plugins/factory/sfactory/`
+  Flows can branch on a successful step, start from a pull request's branch and mark an agent read-only; CI results on every branch and conflicting pull requests are now seen.
 - `engine/engine/desk/inbox_pages.py`
-  Lists the open cases.
+  Lists open cases and what support may do on its own.
 
-Totals: 30 new, 40 modified
+About 90 files.
 
 ## Key Decisions
 
-- Why not start the support flow straight from each failure event? Signals would be lost whenever the flow can't start (spend off, over budget), and a storm would start many runs at once. The log keeps them and they are taken one at a time.
-- Why does a known cause skip the agent? It costs nothing and can only do one of four allowed things. Triage may also pick one of the four (re-run a flaky CI run), and code checks the pick.
-- Why do Approve, Ask for changes and Reject mean "try again", "try again with your note" and "leave it" on a support question? They are the Inbox's own three buttons; the panel says what each does here.
+- Why a shared module and not the factory reaching into FamilyOffice? You already decided the factory never operates a product's production (D-15). Sharing code gives one support department without that.
+- How do separate instances talk? Only through the project's ticket list.
+- Where is the line for a ticket? Finishing work already in progress is support's; changing what the product does is a ticket.
+- What can't it do? Merge, approve, force a push, touch a person's branch, or restart the engine it runs in (the computer's service manager does that).
 
 ## Open Questions
 
-- Split it? Recommended: no, build it whole; it is really size L, so if the build can't finish, split into case log, then L1, then diagnosis and Inbox.
-- Auto-approve some fix kinds? Recommended: add after the [Approved stage](https://github.com/slavabro/software-factory/issues/407) lands.
-- The Inbox screenshots can't be taken in this repo yet, because it has no setting for how to serve the Desk with sample data, so that criterion will stay unticked. Recommended: accept, and make that setting its own task.
-- With the spend switch off, should known causes still be mended? Recommended: no, cases wait.
-- CI failures on any branch now count as `ci.failed`, not only the default branch. Recommended: accept.
-- Open-case count on the Backlog strip? Recommended: with the [dispatch flow](https://github.com/slavabro/software-factory/issues/415), which builds the strip.
-- A "dispatch stalled" signal? Recommended: the same dispatch task adds it.
+- Split it? Recommended: yes, in four parts: shared module; factory flow and actions; branch updating; diagnosis, tickets and screens.
+- When does FamilyOffice adopt it? Recommended: as its own task right after, under [support for products](../../tasks/F-24-support.md).
+- In FamilyOffice a code fix now opens a draft pull request at once. Under this it waits as a ticket. Recommended: the ticket.
+- Resolve conflicts without asking you? Recommended: yes; the checks and your merge approval still apply.
+- The screenshots of the Inbox can't be taken here yet. Recommended: accept, and add that setting as its own task.
+- With spending switched off, should the free actions still run? Recommended: no, one switch stops everything.
+- CI failures on any branch now count. Recommended: accept.
+- A case count on the backlog page, and a "dispatch stalled" signal? Recommended: with the [dispatch flow](https://github.com/slavabro/software-factory/issues/415).
 
 ## Approval
 
