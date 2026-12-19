@@ -1,6 +1,6 @@
 # #398: Flows page follow-ups, and a compact list page as design-system components
 
-**Design:** reviewed
+**Design:** awaiting review
 
 ## Description
 
@@ -9,6 +9,7 @@ links and pills, and a table that repeats its header per group. The review of it
 findings unfixed. This change builds one compact list page in the design system (a one-line finding, one toolbar line,
 one dense table with folding groups), driven by a registry of filters, groupings and sorts, puts the Flows page on it
 and fixes the findings.
+The Group menu also offers "One list": no groups, every flow sorted together.
 
 ## Files to Create/Modify
 
@@ -53,6 +54,7 @@ and fixes the findings.
 | "by hand" on every row | A value every row of a group shares is said once in the group's line ("all by hand"); a column that says one thing in every group is left out |
 | "None" beside "—" | "—" means no figure, everywhere; a zero is "0", and 0 tokens of a flow with no agent is "no agent", explained on hover and in the method |
 | A header row per department | One table, one header row; each group a band that folds |
+| The person, at approval: see all in one list without the grouping, sort all and see all together | Group → "One list" (`group=none`): no bands, the sort runs over every flow, and a Department column says what the bands said |
 | Sort offered twice | The table sorts by its headings; the Sort menu shows for cards, and for a phone's table (which has no headings) |
 
 ### What was learned, and what is taken
@@ -95,6 +97,9 @@ The toolbar sits outside the live regions, so an open menu or typed search is ne
 | Folding groups | A visually hidden checkbox in each group's band, its rows or cards hidden by `:has` | One mechanism for both views; one table and one header row; keyboard (space) and no script |
 | Folded groups and search | A search opens folded groups while it runs | A match is never hidden |
 | Why a row matched | Words a row is found by but does not show (every project's name, called flows) are in `data-search`; the row then says "matches …" | Finding 2 without a second line per row |
+| One list | A grouping without a band function (`listview.ONE_LIST`), a choice of the Group menu (over a separate on/off switch); any list adds it as one registry entry | Same address, menu and state as every grouping |
+| One list: what the bands said | A Department column (table) or words on each card; no value is folded out of a row | Nothing a band said is lost: what starts a flow and who has it are columns already |
+| One list: cards | Offered there too; the default stays grouped by department | One Group choice means the same in both views |
 | Columns | Projects, Starts, Runs, Tokens, Cost, Tokens/run, Cost/run, and Billed only when anything is billed | One line holds what compares flows; "Calls" stays on the flow's page |
 | Filter semantics | One value per filter, as the addresses have today | Keeps every link |
 | Counts | Each value counted under the other filters; a value with none is hidden unless chosen | A count says what a click gives |
@@ -143,7 +148,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Generic, NamedTuple, TypeVar
+from typing import Any, Generic, NamedTuple, TypeVar
 from urllib.parse import urlencode
 
 T = TypeVar("T")
@@ -177,10 +182,13 @@ class Band(NamedTuple):
 
 @dataclass(frozen=True)
 class Grouping(Generic[T]):
-    """One way to group the list."""
+    """One way to group the list. Without `of`, not grouped: every item in one list (`ONE_LIST`)."""
     key: str
     label: str
-    of: Callable[[T], Band]
+    of: Callable[[T], Band] | None = None
+
+
+ONE_LIST: Grouping[Any] = Grouping("none", "One list")  # a list offers it by naming it among its groupings
 
 
 @dataclass(frozen=True)
@@ -259,8 +267,9 @@ class State(Generic[T]):
     def active(self) -> list[tuple[Facet[T], str]]:
         return [(f, self.chosen[f.key]) for f in self.spec.facets if self.chosen.get(f.key)]
 
-    def arranged(self, items: Sequence[T]) -> list[tuple[Band, list[T]]]:
-        """The shown items in their groups, each group in the sort in use."""
+    def arranged(self, items: Sequence[T]) -> list[tuple[Band | None, list[T]]]:
+        """The shown items in their groups, each group in the sort in use. Not grouped: one list, its band None (and
+        nothing at all when no item shows)."""
         value = next(s.value for s in self.spec.sorts if s.key == self.sort)
         grouping = next(g for g in self.spec.groupings if g.key == self.group)
 
@@ -268,8 +277,11 @@ class State(Generic[T]):
             v = value(x) if value else 0.0
             return v is None, -(v or 0.0), self.spec.name(x).lower()
 
+        shown = sorted(self.shown(items), key=order)
+        if grouping.of is None:
+            return [(None, shown)] if shown else []
         bands: dict[Band, list[T]] = {}
-        for x in sorted(self.shown(items), key=order):
+        for x in shown:
             bands.setdefault(grouping.of(x), []).append(x)
         return sorted(bands.items(), key=lambda kv: (kv[0].order, kv[0].title.lower()))
 ```
@@ -477,13 +489,15 @@ def _nomatch(noun: str) -> str:
     return f'<p class="empty" data-nomatch hidden>No {e(noun)} matches the search.</p>'
 
 
-def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band, Sequence[T]]],
+def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | None, Sequence[T]]],
                cols: Sequence[ListCol[T]], noun: str, find: Callable[[T], Sequence[str]] = lambda x: ()) -> str:
     """The list as one table: one header row, each group a band that folds (a checkbox: no script), one line a row.
+    A list that is not grouped (its band None) has no band line, and every column says its value on each row.
     The first column names the row. `find`: words a row is also found by that it does not show; a search that finds
     it by one says which."""
-    folded = {i: [len({c.cell(x) for x in found}) == 1 for _, found in bands]
-              for i, c in enumerate(cols) if c.fold and i}
+    one = any(band is None for band, _ in bands)
+    folded = {} if one else {i: [len({c.cell(x) for x in found}) == 1 for _, found in bands]
+                             for i, c in enumerate(cols) if c.fold and i}
     kept = [i for i in range(len(cols)) if not (i in folded and all(folded[i]))]
     head = "".join(
         _head(Col(cols[i].label, num=cols[i].num, hint=cols[i].hint,
@@ -493,12 +507,7 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band, Se
         for i in kept)
     out = ""
     for at, (band, found) in enumerate(bands):
-        said = [fmt.plural(len(found), noun)]
-        said += [("all " if len(found) > 1 else "") + cols[i].cell(found[0])
-                 for i, same in folded.items() if same[at]]
-        anchor = e(_anchor(state, band))
-        out += (f'<tbody id="{anchor}" data-group><tr class="band"><th colspan="{len(kept)}" scope="rowgroup">'
-                f"{_band(anchor, band.title, said)}</th></tr>")
+        rows = ""
         for x in found:
             cells = ""
             for i in kept:
@@ -512,18 +521,29 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band, Se
                     cells += f'<td{" class=num" if col.num else ""}{label}>{value}</td>'
             more = "\n".join(find(x))
             search = f' data-search="{e(more)}"' if more else ""
-            out += f"<tr data-row{search}>{cells}</tr>"
-        out += "</tbody>"
+            rows += f"<tr data-row{search}>{cells}</tr>"
+        if band is None:
+            out += f"<tbody>{rows}</tbody>"
+            continue
+        said = [fmt.plural(len(found), noun)]
+        said += [("all " if len(found) > 1 else "") + cols[i].cell(found[0])
+                 for i, same in folded.items() if same[at]]
+        anchor = e(_anchor(state, band))
+        out += (f'<tbody id="{anchor}" data-group><tr class="band"><th colspan="{len(kept)}" scope="rowgroup">'
+                f"{_band(anchor, band.title, said)}</th></tr>{rows}</tbody>")
     return f'<div class="scroll" data-list><table class="t list"><thead><tr>{head}</tr></thead>{out}</table></div>' \
         + _nomatch(noun)
 
 
-def list_cards(state: listview.State[T], bands: Sequence[tuple[listview.Band, Sequence[T]]],
+def list_cards(state: listview.State[T], bands: Sequence[tuple[listview.Band | None, Sequence[T]]],
                cards: Callable[[Sequence[T]], str], noun: str) -> str:
     """The list as cards (`cards` draws one group's, each item marked `data-row`), under the same folding bands as the
-    table's."""
+    table's; a list that is not grouped is the cards alone."""
     out = ""
     for band, found in bands:
+        if band is None:
+            out += cards(found)
+            continue
         anchor = e(_anchor(state, band))
         out += (f'<div id="{anchor}" class="band-cards" data-group><div class="band">'
                 f"{_band(anchor, band.title, [fmt.plural(len(found), noun)])}</div>{cards(found)}</div>")
@@ -841,7 +861,8 @@ def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures 
                 ui_list.Facet("project", "Project", projects, lambda x: tuple(u.project for u in x.uses) or ("none",))),
         groupings=(ui_list.Grouping("department", "Department", department_band(names)),
                    ui_list.Grouping("starts", "What starts it", starts_band),
-                   ui_list.Grouping("from", "Who has it", from_band)),
+                   ui_list.Grouping("from", "Who has it", from_band),
+                   ui_list.ONE_LIST),
         sorts=(ui_list.Sort("name", "Name"),
                *(ui_list.Sort(key, label, lambda x, key=key: sort_value(fig(x), key)) for key, label in FIGURE_SORTS)))
 ```
@@ -906,13 +927,22 @@ def projects_cell(entry: flowlib.Entry, total: int) -> str:
     return out + (' <span class="note">· changed</span>' if changed else "")
 
 
-def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window: int, total: int,
-                    billed: bool) -> list[ui.ListCol[flowlib.Entry]]:
-    """The table's columns (billed only when any flow on the page has billed spend)."""
+def department_words(entry: flowlib.Entry, names: Mapping[str, str]) -> str:
+    """A flow's department, for a list whose bands do not say it."""
+    return e(names.get(entry.department, NONE))
+
+
+def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window: int, total: int, billed: bool,
+                    departments: Mapping[str, str] | None = None) -> list[ui.ListCol[flowlib.Entry]]:
+    """The table's columns (billed only when any flow on the page has billed spend; Department only when
+    `departments` is given: a list that is not grouped, so no band says it)."""
     def number(label: str, key: str, sort: str = "", hint: str = "") -> ui.ListCol[flowlib.Entry]:
         return ui.ListCol(label, lambda x: figure(x, fig(x), key, window), num=True, sort=sort, hint=hint)
 
+    department = [] if departments is None else [
+        ui.ListCol[flowlib.Entry]("Department", lambda x: department_words(x, departments))]
     return [ui.ListCol("Flow", lambda x: name_cell(x, fig(x)), sort="name"),
+            *department,
             ui.ListCol("Projects", lambda x: projects_cell(x, total)),
             ui.ListCol("Starts", lambda x: e(starts_words(x)), fold=True),
             number("Runs", "runs", "runs", f"Runs in the last {window} days"),
@@ -939,6 +969,8 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
 
     state = ui_list.State.read(flows_list(view, fig), args)
     cards = state.view == "cards"
+    names = dict(view.departments)
+    ungrouped = names if state.group == ui_list.ONE_LIST.key else None  # no band says a flow's department
     everywhere = sum(x.everywhere for x in view.entries)
     own = sum(bool(x.home) for x in view.entries)
     unused = sum(not x.uses for x in view.entries)
@@ -967,7 +999,8 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
         composed = [f'{word} {e(", ".join(names_))}' for word, names_ in
                     (("Calls", [by_key.get(c, c[1]) for c in x.calls]), ("Called by", x.called_by)) if names_]
         return ui.FlowCard(entry_url(x), x.name, x.id, x.shape,
-                           [f"{from_words(x)} · {projects_words(x, len(view.projects))}",
+                           [" · ".join([*([] if ungrouped is None else [department_words(x, ungrouped)]),
+                                        from_words(x), projects_words(x, len(view.projects))]),
                             f"Starts {e(starts_words(x))} · {steps_words(x)}", *composed,
                             e(figures_words(fig(x), window, failed))],
                            tuple(project_label(u.project) for u in x.uses))
@@ -983,8 +1016,8 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
         live += str(ui.list_cards(state, bands, lambda found: ui.flow_cards([card(x) for x in found]), "flow"))
     else:
         billed = any((f := fig(x)) is not None and f.billed for x in state.shown(view.entries))
-        live += str(ui.list_table(state, bands, figures_columns(fig, window, len(view.projects), billed), "flow",
-                                  hidden))
+        live += str(ui.list_table(state, bands, figures_columns(fig, window, len(view.projects), billed, ungrouped),
+                                  "flow", hidden))
     if view.entries:
         body += live_region("flows-list", every, live)
     if form and view.projects:
@@ -1141,6 +1174,7 @@ def keys_of(target: str) -> tuple[str, ...]:
 | 5 | `test_bands_and_order` | same | unit | `arranged`: bands by order then title; largest first; no value last, by name; no `value` sorts by name |
 | 6 | `test_a_sorted_heading_says_its_direction` | `tests/test_design_system.py` | unit | "↑" ascending, "↓" descending, `title` from `hint` |
 | 7 | `test_the_table_has_one_header_and_folding_bands` | `tests/test_listview.py` | unit | One `<thead>`; one `tbody[data-group]` and checkbox per group; a shared `fold` value said in the band and `sr` in cells; a column uniform in every group is absent; `find` words in `data-search`; a hidden no-match line; values escaped |
+| 7a | `test_one_list_has_no_bands` | `tests/test_listview.py` | unit | A grouping without `of`: `arranged` is one `(None, items)` sorted across what would be groups, and empty when nothing shows; `list_table` has one `tbody`, no band, checkbox or `data-group`, and a `fold` column is there with each row's value even when all agree; `list_cards` has no band |
 | 8 | `test_the_toolbar_is_one_line_and_needs_no_script` | same | unit | Order search, Filter, Group, view, Sort; every choice an `<a href>`; `headings_sort` marks Sort `narrow`; tags only when filtering, "Clear all" only with two, "1 of 4 flows"; `summary` puts the method in a closed `details` |
 | 9 | `test_a_page_draws_no_list_of_its_own` | `tests/test_design_system.py` | unit | Every module in `PAGES`: no `class="(toolbar\|menu\|active-filters\|list-summary)`, no `<tbody`, `<div` or `<input` tag with `data-group`, `data-band` or `data-row`, no `ui.chips(` or `class="bfilters`, except `ui.chips(` in `inbox_pages.py` and `bfilters` in `backlog_pages.py`; `flows_pages.py` has no `<table`, `<details`, `type="search"`. Seen failing on a hand-written band; the live-refresh script in `pages.py`, which reads `input[data-band]`, passes |
 | 10 | `test_the_list_is_compact_and_fits_a_phone` | same | unit | `STYLESHEET` matches every `*_CSS` constant (`(?:STYLE\|CSS\|[A-Z]+_CSS)`), so the two existing stylesheet tests parse and guard `TOOLBAR_CSS` and `FLOW_CSS` too; controls are `min-height:var(--control)`; under `(pointer:coarse),(max-width:640px)` `--control` is `var(--tap)`; search box is `var(--size-input)` at ≤640px; a heading link is `--control` tall; the tags' click area is too; no menu panel is placed from its button at ≤900px; a phone row wraps and hides `td.said`; `tr[hidden]` stays hidden. `tokens` of 310000, 100000, 200e6 read "310K", "100K", "200M" |
@@ -1157,9 +1191,10 @@ def keys_of(target: str) -> tuple[str, ...]:
 | 20 | `test_each_grouping_holds_every_flow_once` (changed) | same | unit | A flow with no trigger sits in "By hand" |
 | 21 | `test_the_desk_warms_the_figures` | same (`FlowsFiguresServedTest`) | integration | Seeded as test 11, `ops.ci_snapshot` patched too (the warm-up reads CI through the machine's `gh`). `Desk(lambda: settings, background=False).warm()` (`no_github`): `readings.of("flows.figures").peek("all").value` holds `upgrade` with 1 run, 2,000,000 tokens, $8.00 |
 | 22 | `test_the_sort_orders_each_group_in_both_views` (extended) | same | unit | An uncounted and an unread flow sort last, by name, under `sort=cost` |
+| 22a | `test_one_list_sorts_every_flow_together` | `engine/tests/test_flows_desk.py` | unit | `view=table&group=none&sort=cost`: flows of different departments in one cost order, no `data-group`, a Department column ("No department" where none); the cards say the department; no `group` in the address still groups by department, without that column |
 | 23 | `test_zero_and_nothing_read_apart` | same | unit | 29 runs, 0 tokens, script-only flow: "29", "no agent" in both token columns, "$0"; with an agent step: "0"; no runs: "0" then "—"; no "None" anywhere; all flows "by hand": no Starts column and each band says it |
 | 23a | `test_a_cell_names_its_projects_shortly` | `engine/tests/test_flows_desk.py` | unit | Hand-built entries over 5 projects: no use "—", one its name, two "a, b", three "3 of 5", five "All 5", one changed adds "· changed"; figures missing 2 projects tag "a, b not counted", missing 3 "3 projects not counted", the tag's `title` naming all |
-| 24 | `test_the_search_finds_what_the_components_draw` | `tests/test_page_scripts.py` | unit | `ui.JS` under node over a small document built from the HTML of `ui.toolbar` with `list_table`, then with `list_cards` (Python's `html.parser` to JSON; the stub answers only the selectors the script uses and throws on any other). In both: `[data-row]` is one element per item and no band; a word only in `data-search` keeps the row and writes "matches …"; an empty group hides; no-match line; "1 matches the search"; `data-searching` set and cleared. The stylesheet hides folded rows and folded cards only without `data-searching` |
+| 24 | `test_the_search_finds_what_the_components_draw` | `tests/test_page_scripts.py` | unit | `ui.JS` under node over a small document built from the HTML of `ui.toolbar` with `list_table`, then with `list_cards` (Python's `html.parser` to JSON; the stub answers only the selectors the script uses and throws on any other). With `ONE_LIST` too: search and no-match line work with no group to hide. In both: `[data-row]` is one element per item and no band; a word only in `data-search` keeps the row and writes "matches …"; an empty group hides; no-match line; "1 matches the search"; `data-searching` set and cleared. The stylesheet hides folded rows and folded cards only without `data-searching` |
 | 24a | `test_esc_and_a_click_outside_close_a_menu` | same | unit | Esc with a menu open closes it and focuses its button; with none open it still closes the panel; a click outside closes the menu, one inside does not |
 | 24b | `test_the_live_refresh_keeps_what_the_reader_did` | same | unit | The live-regions block, cut from the text of `engine/engine/desk/pages.py` (no import: this CI job has no engine dependencies; a missing block fails), with stubbed `fetch` and `setTimeout`: closed disclosure and unchecked band stay so; next wait is the new `data-every`; a focused region is left alone and no `If-None-Match` follows, but one focused on a fold is replaced and the fold focused again; `factory:updated` fires; a failure doubles the wait |
 | 25 | `DeskLinksTest` | `engine/tests/test_desk_links.py` | end-to-end | The addresses opened include one with a department and a project, and every `view`, `group` and `sort` choice linked |
@@ -1168,12 +1203,25 @@ Existing fixtures to reuse: `Fixture`, `figures_of`, `card_names`, `row_names`, 
 `tests/isolation.py`. `ops.flows_figures` calls pass `now=` except where data is seeded against the real clock. Each new
 test is seen failing once first. The scripts run under node (`need_node`: skipped where missing, a failure in CI).
 
-**How the visual criteria are verified** (no `[look] serve`, so no `## Looks`): served-page and stylesheet tests (7-10,
-16, 23) and the principal's review of [mockup.html](mockup.html) before the build.
+Served-page and stylesheet tests (7-10, 16, 22a, 23) check the structure; the looks below are what a person would
+see. This project has no `[look] serve` yet, so the run records them as not taken and lists the criteria left
+unverified, and the principal's review of [mockup.html](mockup.html) stands in.
+
+## Looks
+
+```toml
+[[look]]
+id = "flows-list"
+page = "/flows"
+
+[[look]]
+id = "flows-one-list"
+page = "/flows?view=table&group=none&sort=cost"
+```
 
 ## Implementation Checklist
 
-1. Write `tests/test_listview.py` (tests 1-5, 7, 8) and see it fail.
+1. Write `tests/test_listview.py` (tests 1-5, 7, 7a, 8) and see it fail.
 2. Create `plugins/factory/sfactory/ui/listview.py`.
 3. In `tests/test_design_system.py` widen `STYLESHEET` to every `*_CSS` constant, write tests 6, 9, 10 and see them fail.
 4. Move `need_node` to `tests/isolation.py` and use it from `tests/test_reports.py`.
@@ -1185,20 +1233,21 @@ test is seen failing once first. The scripts run under node (`need_node`: skippe
 10. Write test 12 in `tests/test_flow.py` and test 17 in `engine/tests/test_flows_desk.py`, see them fail, then change `plugins/factory/sfactory/flow.py` and `engine/engine/ops.py`.
 11. Write test 11 in `engine/tests/test_flows_desk.py`, see it fail, then change `engine/engine/cli.py` and `engine/engine/api.py`.
 12. Write test 24b in `tests/test_page_scripts.py`, see it fail, then replace the block in `engine/engine/desk/pages.py` and delete its `.sr` rule.
-13. Write or change tests 14-16 and 18-23a in `engine/tests/test_flows_desk.py` (see 21 fail with the warm-up call removed).
+13. Write or change tests 14-16 and 18-23a (with 22a) in `engine/tests/test_flows_desk.py` (see 21 fail with the warm-up call removed).
 14. Rebuild the list in `engine/engine/desk/flows_pages.py`.
 15. Add test 25's assertion to `engine/tests/test_desk_links.py`, see it fail, then change the crawl keys.
-16. Write in `docs/designs/design-system.md` a section "A list page" (finding line, toolbar, table, registry, the 7-value fold, control sizes, "—" and zero, phone and no-script rules, the research's "Taken" with links, the follow-ups), add the parts and `ui/listview.py` to "The parts", and say under "A page is three layers" that a list states its finding with `summary`.
+16. Write in `docs/designs/design-system.md` a section "A list page" (finding line, toolbar, table, registry, the 7-value fold, "One list", control sizes, "—" and zero, phone and no-script rules, the research's "Taken" with links, the follow-ups), add the parts and `ui/listview.py` to "The parts", and say under "A page is three layers" that a list states its finding with `summary`.
 17. Update the Flows page paragraph in `docs/designs/desk.md`, and §5 of `docs/designs/platform.md`: an age is shown by `ui.reading`, `ui.as_of` or, in a finding line, `ui.read_note`; a live region may hold view-only state (disclosures, folded groups), which the script keeps, and focus on a fold does not hold a refresh back; it asks sooner during a first read; `factory:updated` follows each refresh. Say the same of view-only state in `ui.live`'s docstring.
 18. File the five follow-ups as tasks (`new_task` in `factory config`) and link them from that section; when the run cannot reach the tracker, give their titles in its report.
 19. Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 
-- [ ] Above the table there is one finding line and one toolbar line (search, Filter, Group, Cards/Table, Sort), plus a tag line only while filtering (test 8, mockup).
+- [ ] Above the table there is one finding line and one toolbar line (search, Filter, Group, Cards/Table, Sort), plus a tag line only while filtering (test 8, look:flows-list).
 - [ ] The method of counting is in a closed disclosure, not on the page (test 19).
 - [ ] A new `Facet` or `Grouping` in `flows_list` needs no other markup (test 4); 80 departments render in the same menu.
-- [ ] The table has one header row, one-line rows and folding group bands (test 7, mockup).
+- [ ] The table has one header row, one-line rows and folding group bands (test 7, look:flows-list).
+- [ ] Group → "One list" shows every flow in one table with no group lines, a heading sorts all of them together, and each row says its department (tests 7a, 22a, look:flows-one-list).
 - [ ] No cell says "None"; no data is "—"; a script-only flow with runs says "no agent" (test 23).
 - [ ] A search shows its matches in a folded group, in the cards and in the table (test 24).
 - [ ] A value shared by a whole group is said once (test 7, 23).
@@ -1213,12 +1262,13 @@ test is seen failing once first. The scripts run under node (`need_node`: skippe
 
 ## Open Questions
 
-- [ ] These criteria cannot be looked at: this project has no [look] serve. Recommended: add one (docs/factory-toml.md#look in software-factory, its own task as the issue says); a later design or review can then look at these pages.
 - [ ] Controls are 32px tall under a mouse, while the data-presentation skill says tap targets are at least 44px. Recommended: accept (44px stays under a finger and at phone width), because 44px controls are what reads as big; the skill's line can then say "under a finger" in its own change.
 - [ ] Should the table become the default view? Recommended: not in this task, because the earlier Flows design chose cards; it is one line (`VIEWS` order) if wanted.
 - [ ] Should a filter take several values at once? Recommended: not now; no link needs it, and `State.chosen` can become a set without changing a page.
 - [ ] Are named saved views wanted? Recommended: not now; the address already is the view.
 - [ ] Should typed search survive a click on a menu choice? Recommended: no; it is a quick local narrowing.
 - [ ] Should this be split (list components; findings)? Recommended: no; the components decide how findings 2, 3 and 5-8 are fixed.
+- [ ] In one list, should Projects, Starts, Tokens/run and Billed sort too? Recommended: not in this task; the ask is to sort all flows together, the headings that sort today (Flow, Runs, Tokens, Cost, Cost/run) do that, and another is one `Sort` entry.
+- [x] One list without grouping (asked at approval, with the go-ahead): a choice of the Group menu, `group=none`.
 - [x] Sort in the toolbar and in the headings: one per presentation (headings for the desk table, the menu for cards and phones).
 - [x] The task store could not be opened in this run (sandbox); the ask was read from GitHub issue 398 (no comments) and the person's words in this run.

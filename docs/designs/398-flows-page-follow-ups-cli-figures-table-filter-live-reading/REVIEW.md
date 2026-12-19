@@ -10,6 +10,7 @@ last Flows page change.
 - One summary line, one toolbar line (search, Filter, Group, Cards/Table, Sort), then the data. The five rows of links and pills are gone.
 - The summary reads "16 flows · 4 attached to no project", and more quietly "Spend at list rates over 30 days, read 1 min ago". How it is counted is behind "ⓘ How this is counted".
 - One table with one header row, one line a flow. Each group is a band you can fold, the same in cards and table.
+- New, as you asked: Group → "One list" drops the grouping. Every flow is in one table, a heading sorts all of them together, and a Department column says where each belongs. Cards offer it too; the page still opens grouped by department.
 - "—" always means there is no figure; a zero is "0"; a flow with no agent says "no agent".
 - "by hand" is said once for a group, not on every row.
 - In the table the headings are the only sort control. A phone has no headings, so it gets a Sort menu.
@@ -54,7 +55,8 @@ Totals: 3 new, 21 modified
 
 ## Open Questions
 
-- The factory cannot screenshot its own Desk, so nobody has seen this mockup rendered yet: your look at it is the check. Recommended: add that ability in its own task.
+- The factory cannot screenshot its own Desk (no `[look] serve`), so nobody has seen this mockup rendered by a step: your look at it is the check. Recommended: add that ability in its own task.
+- In one list, should Projects, Starts, Tokens/run and Billed sort too? Recommended: not now; Flow, Runs, Tokens, Cost and Cost/run already sort every flow together.
 - 32px under a mouse differs from the data-presentation skill's "at least 44px". Recommended: accept, and reword the skill separately.
 - Make the table the default view? Recommended: not in this task.
 - Several values per filter, or saved views? Recommended: not now.
