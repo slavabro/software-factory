@@ -2,7 +2,8 @@
 reads its run from the environment the runner gives every step (sfactory/flow.py `_env`): FACTORY_RUN, FACTORY_PROJECT,
 FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was given as FACTORY_DATA_<NAME>.
 
-    apply        the run's action (FACTORY_DATA_ACTION) on the tracker: task.create, task.update or task.drop
+    apply        the run's action (FACTORY_DATA_ACTION) on the tracker: task.create, task.update, task.drop,
+                 task.approve or task.unapprove
     start        the run's task in progress
     name-in-pr   the tracker's closing reference for the task added to the run's open PR
     intake-context, intake-check, intake-create
@@ -26,7 +27,7 @@ from .. import config as config_mod
 from .. import runlog, targets
 from ..engine import checkout_of
 from . import intake
-from .model import CHANGEABLE, Change, Draft, Task
+from .model import CHANGEABLE, MOVES, Change, Draft, Task, move_problems
 from .port import Tracker, TrackerError, open_tracker
 from .settings import SettingsError, TaskSettings, load
 from .store import TaskStore
@@ -101,6 +102,15 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
     if action == "task.create":
         task = tracker.create(draft_from(given))
         runlog.set_subject(run.id, "task", task.key)
+    elif action in MOVES:
+        key = run.on("task")
+        if not key:
+            raise StepError(f"{action} needs the run's task")
+        task = tracker.get(key)
+        if problems := move_problems(task.key, task.status, action):
+            raise StepError("; ".join(problems))
+        if task.status != MOVES[action][1]:  # a rerun of this step finds the move made
+            task = tracker.update(key, Change({"status": MOVES[action][1]}))
     elif action in ("task.update", "task.drop"):
         key = run.on("task") or given.get("task", "")
         if not key:
@@ -110,8 +120,8 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
             return f"{key}: nothing to change"
         task = tracker.update(key, change)
     else:
-        raise StepError(f"apply runs task.create, task.update or task.drop, not `{action or 'nothing'}` "
-                        "(FACTORY_DATA_ACTION)")
+        raise StepError("apply runs task.create, task.update, task.drop, task.approve or task.unapprove, not "
+                        f"`{action or 'nothing'}` (FACTORY_DATA_ACTION)")
     record(run, tracker, task, env)
     return f"{task.key} {task.title}: {task.status.replace('_', ' ')}"
 

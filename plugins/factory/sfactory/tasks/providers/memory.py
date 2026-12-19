@@ -12,7 +12,7 @@ from ..model import Change, Draft, Task, applied, change_problems, draft_problem
 from ..port import Adapter, Bucket, NotFound, Option, Refused, register
 from ..settings import TaskSettings
 
-MAP_KEYS = frozenset({"in_progress", "kind", "priority", "size", "bucket"})
+MAP_KEYS = frozenset({"in_progress", "approved", "kind", "priority", "size", "bucket"})
 
 
 class Board:

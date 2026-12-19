@@ -71,15 +71,15 @@ class Moved:
 
     @property
     def event(self) -> str:
-        """The event a flow can follow: task.created, task.started, task.done, task.dropped, task.reopened, or
-        task.changed (the same status, other fields)."""
+        """The event a flow can follow: task.created, task.approved, task.started, task.done, task.dropped,
+        task.reopened, or task.changed (the same status or an approval taken back, other fields)."""
         now_ = self.task.status
         if not self.before:
             return "task.created"
-        if self.before == now_:
+        if self.before == now_ or (self.before, now_) == ("approved", "open"):
             return "task.changed"
-        return {"in_progress": "task.started", "done": "task.done", "dropped": "task.dropped"}.get(
-            now_, "task.reopened")
+        return {"approved": "task.approved", "in_progress": "task.started", "done": "task.done",
+                "dropped": "task.dropped"}.get(now_, "task.reopened")
 
 
 class TaskStore:

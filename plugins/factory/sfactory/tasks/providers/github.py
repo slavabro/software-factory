@@ -3,6 +3,7 @@
     key, title, body, url      the issue's number, title, body, URL
     open / done / dropped      open / closed as completed / closed as not planned
     in_progress                an open issue with the label the map names (`in_progress = "label:status:in-progress"`)
+    approved                   an open issue with the label the map names (`approved = "label:status:approved"`)
     kind, priority, size       labels with the prefix the map names (`kind = "label:kind:"` → kind:feature)
     bucket                     the milestone (`bucket = "milestone"`); none is the inbox
     parent, blocked_by         sub-issues; blocked-by dependencies
@@ -28,10 +29,10 @@ from ..model import Change, Draft, Task, change_problems, draft_problems
 from ..port import Adapter, Bucket, NotFound, Option, Refused, TrackerError, register
 from ..settings import TaskSettings
 
-MAP_KEYS = {"in_progress": ("label:",), "kind": ("label:",), "priority": ("label:",), "size": ("label:",),
-            "bucket": ("milestone",)}
-DEFAULT_MAP = {"in_progress": "label:status:in-progress", "kind": "label:kind:", "priority": "label:priority:",
-               "size": "label:size:", "bucket": "milestone"}
+MAP_KEYS = {"in_progress": ("label:",), "approved": ("label:",), "kind": ("label:",), "priority": ("label:",),
+            "size": ("label:",), "bucket": ("milestone",)}
+DEFAULT_MAP = {"in_progress": "label:status:in-progress", "approved": "label:status:approved", "kind": "label:kind:",
+               "priority": "label:priority:", "size": "label:size:", "bucket": "milestone"}
 MARKER = re.compile(r"\n*<!-- factory:moved-from (?P<old>[^ ]+) -->\s*$")
 PAGE = 100
 FIELDS = """number databaseId title body state stateReason url createdAt updatedAt closedAt
@@ -51,7 +52,9 @@ LIST = """query($owner: String!, $name: String!, $after: String, $since: DateTim
 ONE = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { %s } }
 }""" % FIELDS
-LABEL_COLOURS = {"kind": "1d76db", "priority": "b60205", "size": "c5def5", "in_progress": "fbca04"}
+LABEL_COLOURS = {"kind": "1d76db", "priority": "b60205", "size": "c5def5", "in_progress": "fbca04",
+                 "approved": "5319e7"}
+STAGE_LABELS = ("in_progress", "approved")  # the statuses a label keeps, the one that wins first
 
 # (method, path, body) → the response's JSON; raises TrackerError (NotFound for a 404)
 Rest = Callable[[str, str, Mapping[str, Any] | None], Any]
@@ -147,12 +150,10 @@ class GitHubTracker:
             return ""
 
         kind, priority, size = by_prefix("kind"), by_prefix("priority"), by_prefix("size")
-        progress = self._label("in_progress")
-        in_progress = progress in labels
-        if in_progress:
-            used.add(progress)
+        staged = [s for s in STAGE_LABELS if self._label(s) in labels]
+        used.update(self._label(s) for s in staged)
         if node["state"] == "OPEN":
-            status = "in_progress" if in_progress else "open"
+            status = staged[0] if staged else "open"
         else:
             status = "dropped" if node.get("stateReason") in ("NOT_PLANNED", "DUPLICATE") else "done"
         body = node.get("body") or ""
@@ -246,10 +247,10 @@ class GitHubTracker:
                 if values[field]:
                     labels.append(prefix + values[field])
         if "status" in values:
-            progress = self._label("in_progress")
-            labels = [n for n in labels if n != progress]
-            if values["status"] == "in_progress":
-                labels.append(progress)
+            stages = {self._label(s) for s in STAGE_LABELS}
+            labels = [n for n in labels if n not in stages]
+            if values["status"] in STAGE_LABELS:
+                labels.append(self._label(values["status"]))
         return labels
 
     def _state(self, status: str) -> dict[str, Any]:
@@ -313,10 +314,11 @@ class GitHubTracker:
         return self.get(key)
 
     def setup(self) -> list[str]:
-        """The labels the mapping needs (each kind, priority and size, and in progress) and the plan's milestones."""
+        """The labels the mapping needs (each kind, priority and size, in progress and approved) and the plan's milestones."""
         made = []
         have = {n["name"] for n in self.rest("GET", f"repos/{self.repo}/labels?per_page=100", None) or []}
         wanted = [(self._label("in_progress"), "in_progress", "work has started")]
+        wanted += [(self._label("approved"), "approved", "approved: to do")]
         wanted += [(self._label("kind") + k.id, "kind", f"{k.label} ({k.department})") for k in self.settings.kinds]
         wanted += [(self._label("priority") + p, "priority", f"priority {p}") for p in ("P0", "P1", "P2", "P3")]
         wanted += [(self._label("size") + s, "size", f"size {s}") for s in ("S", "M", "L", "XL")]
@@ -338,6 +340,6 @@ class GitHubTracker:
 
 @register(Adapter("github", "GitHub Issues", (
     Option("repo", "Repository", "owner/name; empty: this repo's origin"),), DEFAULT_MAP,
-    "in_progress, kind, priority, size: label:<prefix>; bucket: milestone"))
+    "in_progress, approved, kind, priority, size: label:<prefix>; bucket: milestone"))
 def make(settings: TaskSettings, root: Path, project: str = "") -> GitHubTracker:
     return GitHubTracker(settings, root, project=project)
