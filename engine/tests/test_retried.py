@@ -25,10 +25,10 @@ TWICE = {
     "flow_exec": "names its attempt: flow.execute; its events carry ids",
     "flow_wait": "keeps the decision again; the step opens once",
     "flow_answer": "flow.answer(again=True) on a second try",
-    "flow_close": "pausing a paused schedule changes nothing",
-    "flow_fail": "an ended run is left as it is",
+    "flow_close": "pausing a paused schedule changes nothing; its events carry the run's id and end",
+    "flow_fail": "an ended run is left as it is; its event carries the run's id and end",
     "emit_event": "the event's id starts each listener once",
-    "poll_events": "an event is marked seen before it starts anything",
+    "poll_events": "an event carries its id, which starts each listener once and records one signal",
 }
 
 

@@ -1,0 +1,6 @@
+kind = "script"
+name = "Merge the default branch"
+does = "Merges the default branch into a factory branch; says when they conflict, and leaves nothing half merged."
+run = ["factory engine support step merge"]
+runs_in = ["engine"]
+outcomes = ["conflict"]

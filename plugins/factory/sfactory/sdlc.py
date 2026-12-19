@@ -62,7 +62,7 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires", "side"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
-                        "defaults", "checkout", "production", "edits_rules", "outcomes"})
+                        "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "outcomes"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", causes.TRANSIENT, causes.ENGINE, causes.RESUMED)
@@ -86,7 +86,8 @@ PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
                    "resume": "resumes releases into the run's environment",
                    "request": "asks the deploy record to roll a release out through the run's environment"}
 PRODUCTION = "production"  # the resource a production block touches: no other block may name it
-PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from", "parallel"})
+PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from", "parallel",
+                          "starts_at"})
 PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "runs_in", "triggers", "limits"})
 # A factory block or flow that was renamed keeps its old id here for a release, so a project's flow that names it still runs and
 # `check` says what to change: {"factory:old-id": "factory:new-id"}. Step ids and block ids of the shipped flows are a contract.
@@ -155,8 +156,10 @@ class Block:
     checkout: bool = True  # its step needs the repo's code checked out (False: a light step, e.g. a task block)
     production: str = ""  # a factory production block: what it does through the deploy record (PRODUCTION_ACTS)
     edits_rules: bool = False  # an agent block that may edit the repo's own rules (skills folders); every other agent may not
-    outcomes: list[str] = field(default_factory=list)  # script: the words its command may report when it fails (its
-    # step's `exits` route them; flow.cause records one as the failed row's cause)
+    read_only: bool = False  # an agent block that only looks and reports: its session gets runner.READ_ONLY_TOOLS
+    merges_main: bool = False  # an agent block whose step first has the default branch merged in, conflicts left open for it
+    outcomes: list[str] = field(default_factory=list)  # script: the words its command may report (its step's `exits`
+    # route them; flow._execute records one as the row's cause, passed or failed)
 
 
 @dataclass
@@ -321,6 +324,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
             problems.append(f"`{key}` is required (text)")
     if "edits_rules" in raw and (not isinstance(raw["edits_rules"], bool) or kind != "agent"):
         problems.append("`edits_rules` is true or false, and only an agent block has it")
+    problems += [f"`{key}` is true or false, and only an agent block has it" for key in ("read_only", "merges_main")
+                 if key in raw and (not isinstance(raw[key], bool) or kind != "agent")]
     for key in ("runs_in", "needs", "reads", "run", "takes"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
@@ -355,6 +360,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         takes=list(raw.get("takes", [])), defaults=dict(defaults), checkout=raw.get("checkout", True) is not False,
         production=str(raw.get("production", "")) if ref.startswith("factory:") else "",
         edits_rules=raw.get("edits_rules", False) is True,
+        read_only=kind == "agent" and raw.get("read_only", False) is True,
+        merges_main=kind == "agent" and raw.get("merges_main", False) is True,
         outcomes=list(raw.get("outcomes", [])) if kind == "script" and not _outcomes_problems(raw) else [],
     )
     return block, [f"{path}: {p}" for p in problems]
@@ -1273,6 +1280,8 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     problems += _trigger_problems(process.get("triggers"), known_events, project.cfg)
     if not isinstance(process.get("parallel", False), bool):
         problems.append("`parallel` is true or false: whether a run may start while another of this flow is open")
+    if "starts_at" in process and not (isinstance(process["starts_at"], str) and INPUT.fullmatch(process["starts_at"])):
+        problems.append("`starts_at` names the run data that holds the branch its worktree starts at, e.g. \"branch\"")
     limits = process.get("limits", {})
     if not isinstance(limits, dict):
         problems.append("`limits` must be an object")
@@ -1863,7 +1872,7 @@ def card(project: Project, ref: str) -> dict[str, Any]:
         "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
         "skill": block.skill, "replaces": project.replaced.get(ref, ""), "guidance": guidance_path(project, block),
-        "edits_rules": block.edits_rules, "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
+        "edits_rules": block.edits_rules, "read_only": block.read_only, "merges_main": block.merges_main, "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
         "runs_in": block.runs_in, "needs": block.needs, "reads": block.reads, "touches": block.touches, "takes": block.takes,
         "defaults": {**project.catalog.defaults.get(block.kind, {}), **block.defaults}, "used_by": used,
     }

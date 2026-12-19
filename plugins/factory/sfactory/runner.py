@@ -102,6 +102,16 @@ FLOW_DENIED = (
     # rewrites either would let a step change what judges it without touching a file
     "Bash(factory pr release*)", "Bash(gh pr edit*remove-label*)", "Bash(git update-ref*)", "Bash(git commit-tree*)",
     "Bash(git symbolic-ref*)", "Bash(git update-index*)",
+    # what support does is the factory's: an agent proposes, and a script step acts
+    "Bash(factory engine support*)", "Bash(factory support close*)",
+)
+
+# All an agent step whose block is `read_only` may use, in place of `[agent] allowed_tools`: it looks, and writes its
+# answer. An allow list, because it reads logs anyone may have written: a deny list misses what it does not name.
+READ_ONLY_TOOLS = (
+    "Read", "Glob", "Grep", "Write", "Skill",
+    "Bash(git log*)", "Bash(git show*)", "Bash(git diff*)", "Bash(git blame*)",
+    "Bash(gh run view*)", "Bash(gh pr view*)", "Bash(gh pr diff*)", "Bash(gh issue view*)",
 )
 
 
@@ -396,7 +406,8 @@ def prepare_worktree(
 ) -> tuple[int, Config | None]:
     """Fresh worktree off the default branch, its config, then its setup. With `reuse` (an engine retry of the same
     run) a complete worktree on `branch` is kept, and anything else at that path is removed and recreated; without
-    it an existing path fails, as `factory run` always has. Returns (0, the worktree's config) or (code, None)."""
+    it an existing path fails, as `factory run` always has. `ref`: what it starts at instead of the default branch; the
+    branch an `origin/…` one names is fetched too. Returns (0, the worktree's config) or (code, None)."""
     if reuse and worktree.is_dir() and _usable_worktree(worktree, branch):
         log.write(f"reusing worktree {worktree}\n")
     else:
@@ -406,7 +417,11 @@ def prepare_worktree(
             shutil.rmtree(worktree, ignore_errors=True)
             _sh(["git", "worktree", "prune"], cfg.root, env, log)
             _sh(["git", "branch", "-D", branch], cfg.root, env, log)
-        if _sh(["git", "fetch", "--quiet", "origin", cfg.default_branch], cfg.root, env, log) or _sh(
+        wanted = [cfg.default_branch]
+        if ref.startswith("origin/"):
+            named = ref.removeprefix("origin/")
+            wanted.append(f"+refs/heads/{named}:refs/remotes/origin/{named}")
+        if _sh(["git", "fetch", "--quiet", "origin", *wanted], cfg.root, env, log) or _sh(
             ["git", "worktree", "add", "--quiet", "-b", branch, str(worktree), ref or f"origin/{cfg.default_branch}"],
             cfg.root, env, log,
         ):
@@ -443,12 +458,14 @@ def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> 
 
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
                      dirs: tuple[str, ...] = (), edits_rules: bool = False,
-                     resume: bool = False) -> tuple[list[str], dict] | None:
+                     resume: bool = False, read_only: bool = False) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH.
-    `resume`: the prompt continues the session the worktree's last prompt began (`agent_argv`)."""
+    `resume`: the prompt continues the session the worktree's last prompt began (`agent_argv`). `read_only`: the
+    step's block only looks and reports."""
     run_env = runenv.with_tools(wcfg, worktree, dict(env))
     settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules)
-    argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings, resume=resume)
+    argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings, resume=resume,
+                      tools=list(READ_ONLY_TOOLS) if read_only else None)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 
 

@@ -45,6 +45,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine.factory import config, deploy_records, events, flow, identity, install, starts, targets
 from engine.models import FlowInput, FlowRef
 from engine.settings import TASK_QUEUE, EngineSettings
+from engine.support import catalog
 
 PREFIX = "schedule/"
 CATCHUP = timedelta(days=1)
@@ -192,11 +193,12 @@ def desired(settings: EngineSettings) -> Wanted:
             if repo.problem.kind != "not opted in":  # a repo that opted out has no schedules
                 out.unreadable[str(root)] = (repo.project or root.name, repo.problem)  # never touches the others'
             continue
-        out.github |= bool(flow.events_listened(repo.processes) & set(events.GITHUB_EVENTS))
+        wanted = catalog.wanted(repo.processes, repo.cfg.support)
+        out.github |= bool(wanted & set(events.GITHUB_EVENTS))
         out.ci |= bool(repo.cfg.ci.declared)
         record = deploy_records.RECORDS.get(repo.cfg.deploy.record)
         out.delivery |= repo.cfg.deploy.declared and record is not None and "request" in record.can
-        out.delivery |= repo.cfg.deploy.declared and bool(flow.events_listened(repo.processes) & set(events.PRODUCTION_EVENTS))  # production's events
+        out.delivery |= repo.cfg.deploy.declared and bool(wanted & set(events.PRODUCTION_EVENTS))  # production's events
         for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in starts.allowed(repo.cfg, repo.processes[pid]):  # its runs_in, else the project's
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)

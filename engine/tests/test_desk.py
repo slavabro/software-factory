@@ -10,6 +10,7 @@ import http.client
 import http.server
 import io
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -21,13 +22,18 @@ import unittest
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
+from typing import Any
 from unittest import mock
 from urllib.parse import urlencode
 
 from temporalio.client import Client
 from temporalio.service import RPCError
 
+from factory_runtime.support.core import model
+from factory_runtime.support.core.operations import Operation
+from factory_runtime.support.core.signals import stamp
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import ops, schedules, settings as settings_mod
@@ -38,9 +44,11 @@ from engine.desk.server import Desk, make_server
 from engine.readings import Kept, Reader, Readings
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
+from engine.support import service
 from engine.worker import make_worker
 from tests import STATE
-from tests.repo_fixture import QA_SCHEDULE, git, make_repo
+from tests import test_support as support_tests
+from tests.repo_fixture import PROJECT, QA_SCHEDULE, git, make_repo
 
 SCRIPT = "<script>alert(1)</script>"
 SID = QA_SCHEDULE
@@ -285,6 +293,101 @@ class GitHubReadTest(unittest.TestCase):
             self.assertEqual([p.number for p in repos.read_prs(self.root)], [1])
 
 
+def support_case(id: int, **kw: Any) -> model.Case:
+    at = "2026-11-18T13:31:00+00:00"
+    return model.Case(**{"id": id, "project": "owner/demo", "key": f"k{id}", "kind": "run", "summary": f"Cause {id}",
+                         "opened": at, "updated": at, **kw})
+
+
+def support_line(case: model.Case, **kw: Any) -> service.Line:
+    return service.Line(**{"case": case, "tried": "nothing yet", "asking": "", "busy": False, "spend": True,
+                           "task_title": "", **kw})
+
+
+class CasesTest(unittest.TestCase):
+    """The Inbox's open support cases, rendered from what service.board says."""
+    settings = EngineSettings(time_zone="UTC")
+
+    def page(self, *boards: service.Board, form: str = "tok", **chosen: str) -> str:
+        return inbox_pages.inbox_page(self.settings, [], [], form, chosen=chosen, support=boards)
+
+    def board(self, *lines: service.Line, project: str = "owner/demo", **kw: Any) -> service.Board:
+        return service.Board(**{"project": project, "enabled": True, "problems": (), "lines": lines, **kw})
+
+    def test_each_state_is_said_in_words_with_its_times_worked_out(self):
+        since = "2026-11-18T13:31:00+00:00"
+        waiting = {"state": model.WAITING, "since": since}
+        for case, line, said in (
+                ({"state": model.HANDLING}, {}, "being handled"), ({}, {}, "next in line"),
+                ({}, {"busy": True}, "waits: an open run is on it"), ({}, {"spend": False}, "waits: the spend switch is off"),
+                # a question asked at 13:31 and left: the same time the next day; a 30-minute check begun at 13:31: 14:01
+                ({**waiting, "waiting_on": model.PERSON}, {}, "your answer did not come; asked again after Thu 19 Nov 13:31"),
+                ({**waiting, "waiting_on": model.VERIFY, "until": stamp(datetime.fromisoformat(since) + timedelta(minutes=30))},
+                 {}, "checking it holds until Wed 18 Nov 14:01")):
+            with self.subTest(said):
+                page = self.page(self.board(support_line(support_case(1, **case), **line)))
+                cell = re.search(r'<td data-label="State">(.*?)</td>', page)
+                self.assertEqual(re.sub("<[^>]+>", "", cell[1]), said)
+
+    def test_a_case_names_its_cause_what_was_tried_and_how_often_with_a_label_for_the_phone(self):
+        run = support_case(1, data={"run": "qa-9", "flow": "qa"}, count=3)
+        ci = support_case(2, kind="ci", data={"url": "https://example.com/r/5"})
+        odd = support_case(3, kind="pr", summary=SCRIPT, data={"url": "javascript:alert(1)"})
+        page = self.page(self.board(support_line(run, tried="automatic action"), support_line(ci), support_line(odd)))
+        self.assertIn('<a href="/run?project=owner%2Fdemo&amp;process=qa&amp;id=qa-9">Cause 1</a>', page)
+        self.assertIn('<a href="https://example.com/r/5">Cause 2 ↗</a>', page)
+        self.assertNotIn(SCRIPT, page)
+        self.assertNotIn("javascript:alert", page)
+        seen = [re.sub("<[^>]+>", "", x) for x in re.findall(r'<td data-label="Seen">(.*?)</td>', page)]
+        self.assertEqual(seen[:2], ["3 times, since Wed 18 Nov 13:31", "1 time, since Wed 18 Nov 13:31"])
+        for label in ("Cause", "Tried", "State", "Seen"):
+            self.assertEqual(page.count(f'<td data-label="{label}">'), 3, label)
+        self.assertIn('<td data-label="Tried">automatic action</td>', page)
+        self.assertEqual(page.count('<td data-label="Cause"><div class="summary">'), 3)  # a long branch name wraps
+
+    def test_the_question_and_the_task_are_links(self):
+        asks = support_case(1, state=model.WAITING, waiting_on=model.PERSON, run="support-1", since=NOW.isoformat())
+        fix = support_case(2, state=model.WAITING, waiting_on=model.FIX, task="12", since=NOW.isoformat())
+        page = self.page(self.board(support_line(asks, asking="ask"), support_line(fix, task_title="Mend <it>")))
+        self.assertIn('<a href="/decide?run=support-1&amp;step=ask">waits for you</a>', page)
+        self.assertIn('waits for the fix, task 12: <a href="/backlog?project=owner%2Fdemo&amp;task=12">Mend &lt;it&gt;</a>',
+                      page)
+
+    def test_what_support_may_do_is_listed_by_project_and_the_filter_narrows_both(self):
+        mends = tuple((Operation(i, f"does {i}", ("run", "ci", "pr", "feed")), mode) for i, mode in
+                      (("a", "auto"), ("b", "ask"), ("c", "off")))
+        mine = self.board(support_line(support_case(1)), operations=mends)
+        other = self.board(support_line(support_case(2, project="owner/other")), project="owner/other")
+        page = self.page(mine, other)
+        self.assertIn("What support does on its own", page)
+        for id, how in (("a", "automatic"), ("b", "asks you first"), ("c", "off")):
+            self.assertIn(f'<td data-label="Operation">Does {id}</td>'
+                          f'<td data-label="For">runs, CI, pull requests, feed</td>'
+                          f'<td data-label="How">{how}</td>', page)
+        self.assertIn("Cause 2", page)
+        narrowed = self.page(mine, other, project="owner/other")
+        self.assertNotIn("Cause 1", narrowed)
+        self.assertNotIn("Does a", narrowed)
+        self.assertIn("Cause 2", narrowed)
+
+    def test_what_keeps_support_from_working_is_said_and_no_support_says_nothing(self):
+        page = self.page(self.board(problems=("no operation 'dance'",)))
+        self.assertIn("Support is not working for demo: no operation &#x27;dance&#x27;", page)
+        self.assertIn("No open support cases.", page)
+        for boards in ((), (self.board(enabled=False),)):
+            self.assertNotIn("upport", re.sub("<style.*?</style>", "", self.page(*boards)))
+
+    def test_closing_needs_a_reason_and_the_desks_form(self):
+        line = support_line(support_case(7))
+        page = self.page(self.board(line), project="owner/demo")
+        form = re.search(r'<form method="post" action="/act/act">(.*?)</form>', page)[1]
+        for name, value in (("act", "support.close"), ("in.case", "7"), ("project", "owner/demo"),
+                            ("back", "/inbox?project=owner%2Fdemo")):
+            self.assertIn(f'name="{name}" value="{value}"', form)
+        self.assertRegex(form, r'<textarea id="close-7" name="in.reason" rows="2" required>')
+        self.assertNotIn("Close…", self.page(self.board(line), form=""))
+
+
 class Isolated:
     """The desk's token, engine.toml and builds in a temp dir, never this machine's own install; and its Desk never
     reaches this machine's own engine: a test that needs Temporal names its test server's address."""
@@ -372,6 +475,38 @@ class Served:
         status, _, body = self.get(headers["location"])
         assert status == 200, (status, body)
         return body
+
+
+class CasesOnTheInbox(support_tests.Department, Served):
+    """A support question and a case's Close, on the Desk over the real engine."""
+
+    async def test_a_question_is_read_with_its_advice_and_the_case_closed_from_its_row(self):
+        token = mock.patch.object(install, "DESK_TOKEN", self.base / "desk.token")
+        token.start()
+        self.addCleanup(token.stop)
+        async with self.worker:
+            await self.current()
+            run = await self.asked()
+            self.serve(self)
+            await asyncio.to_thread(self.sign_in)
+            _, _, page = await asyncio.to_thread(self.get, f"/inbox?open={run.id}.ask")
+            row = re.search(r'<a class="queue-row".*?</a>', page, re.S)[0]
+            panel = page[page.index('id="decision"'):]
+            self.assertIn('<span class="q-title">The bill bounced</span>', row)
+            self.assertIn("the account is closed", row)
+            for words in ("The bill bounced", "What should support do about it?", "Open the account", "Not known yet",
+                          "since when"):
+                self.assertIn(words, panel)
+            case = page[page.index("<h2>Open support cases</h2>"):]
+            self.assertIn(f'<a href="/decide?run={run.id}&amp;step=ask">waits for you</a>', case)
+            self.assertIn('<td data-label="Tried">asked you</td>', case)
+            fields = {"project": PROJECT, "act": "support.close", "in.case": "1", "back": "/inbox", "confirmed": "yes"}
+            status, _, body = await asyncio.to_thread(partial(self.post, "act", **fields))
+            self.assertEqual(status, 409)  # no reason given
+            self.assertEqual(self.case().state, model.WAITING)
+            page = await asyncio.to_thread(partial(self.follow, "act", **fields, **{"in.reason": "paid by hand"}))
+            self.assertIn("paid by hand", (await self.closed()).closed_why)
+            self.assertIn("No open support cases.", page)
 
 
 class SafetyTest(unittest.TestCase, Isolated, Served):

@@ -6,19 +6,25 @@ what to read; the rest of the brief and the files the run kept are folded. Answe
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import quote, urlencode
 from datetime import datetime, timezone
 
+from factory_runtime.support.core import model
+
 from engine.factory import ui
 from engine.settings import EngineSettings
+from engine.support import service
 
-from .pages import (INBOX, OUTCOME_LABELS, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, note_field, project_label,
-                    report_url, run_url_of, since_words, subject_html, trust_words)
+from .pages import (INBOX, Col, OUTCOME_LABELS, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, note_field, project_label,
+                    report_url, run_url_of, since_words, subject_html, table, trust_words, when)
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))
 SEARCH_FROM = 8  # a list this long gets a box to search it
 ANSWERS = ("approved", "changes", "rejected")
+KIND_WORDS = {"run": "runs", "ci": "CI", "pr": "pull requests"}  # a support case's kind; any other reads as it is
 
 
 def key_of(item: dict[str, Any]) -> str:
@@ -216,10 +222,70 @@ def narrowed(items: list[dict[str, Any]], chosen: dict[str, str]) -> list[dict[s
     return [i for i in items if all(not chosen.get(f) or i[f] == chosen[f] for f, _ in FILTERS)]
 
 
+def _cause(line: service.Line) -> str:
+    """What is wrong, linked to what failed: its run, or the page its signal named."""
+    case, data = line.case, line.case.data
+    says, url = case.summary, data.get("url", "")
+    if case.kind == "run" and data.get("run") and data.get("flow"):
+        says = link(run_url_of(case.project, data["flow"], data["run"]), says)
+    elif case.kind in service.ON_A_BRANCH and url.startswith(("https://", "http://")):
+        says = link(url, says, external=True)
+    else:
+        says = e(says)
+    return f'<div class="summary">{says}</div><div class="note">{e(project_label(case.project))}</div>'
+
+
+def _state(line: service.Line, settings: EngineSettings) -> str:
+    """The case's state in support's own words, its times in the page's; the question and the task are links."""
+    case = line.case
+    said = re.sub("\0(.+?)\0", lambda m: when(datetime.fromisoformat(m[1]), settings),
+                  e(line.state(lambda at: f"\0{at}\0")))
+    if line.asking:
+        return f'<a href="{e(decide_url(case.run, line.asking))}">{said}</a>'
+    if case.waiting_on == model.FIX and line.task_title:
+        return f'{said}: {subject_html(case.project, "task", case.task, line.task_title)}'
+    return said
+
+
+def _close(line: service.Line, chosen: dict[str, str], form: str) -> str:
+    """Close… with its reason: the catalog's action on the project, which starts the flow bound to it."""
+    case, at = line.case, f"close-{line.case.id}"
+    fields = {"project": case.project, "act": "support.close", "in.case": str(case.id), "back": inbox_url(chosen),
+              "form": form, "confirmed": "yes"}
+    return str(ui.reveal("Close…", (
+        f'<form method="post" action="/act/act">{hidden(fields)}<label for="{at}">Why it needs nothing more</label>'
+        f'<textarea id="{at}" name="in.reason" rows="2" required></textarea>'
+        f'<button type="submit">Close case</button></form>')))
+
+
+def support_html(boards: Sequence[service.Board], settings: EngineSettings, chosen: dict[str, str], form: str) -> str:
+    """The open support cases of the projects shown, and what support may do there; nothing where none has support."""
+    shown = [b for b in boards if (b.enabled or b.lines) and chosen.get("project", b.project) == b.project]
+    if not shown:
+        return ""
+    said = "".join(f'<p class="alert">Support is not working for {e(project_label(b.project))}: {e(p)}</p>'
+                   for b in shown for p in b.problems)
+    rows = [[_cause(x), e(x.tried), _state(x, settings),
+             f'{x.case.count} time{"" if x.case.count == 1 else "s"}, since '
+             f'{when(datetime.fromisoformat(x.case.opened), settings)}', _close(x, chosen, form) if form else ""]
+            for b in shown for x in b.lines]
+    cases = table([Col("Cause"), Col("Tried"), Col("State"), Col("Seen"), Col("")], rows,
+                  empty_text="No open support cases.")
+    may = "".join(f"<h3>{e(project_label(b.project))}</h3>" + table(
+        [Col("Operation"), Col("For"), Col("How")],
+        [[e(o.says[:1].upper() + o.says[1:]), e(", ".join(KIND_WORDS.get(k, k) for k in o.kinds)),
+          e(service.MODE_WORDS[mode])] for o, mode in b.operations])
+        for b in shown if b.enabled and b.operations)
+    return (f'<section class="part"><h2>Open support cases</h2>{said}{cases}'
+            + (ui.reveal("What support does on its own", may) if may else "") + "</section>")
+
+
 def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: list[dict[str, Any]], form: str = "",
                notice_html: str = "", chosen: dict[str, str] | None = None, open_: str = "",
-               detail: dict[str, Any] | None = None, titles: dict[tuple[str, str], str] | None = None) -> str:
-    """The finding, the queue (narrowed as asked), the open decision's panel, then what was answered lately."""
+               detail: dict[str, Any] | None = None, titles: dict[tuple[str, str], str] | None = None,
+               support: Sequence[service.Board] = ()) -> str:
+    """The finding, the queue (narrowed as asked), the open support cases, the open decision's panel, then what was
+    answered lately."""
     chosen, titles = chosen or {}, titles or {}
     shown = narrowed(items, chosen)
     if items and not shown:  # what the filter showed is answered: the whole queue again
@@ -230,7 +296,8 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: 
     explain = info("A flow run that reaches a “You decide” step saves its place and waits here. Answer from its row, or "
                    "open it to read first; answered from its panel, the next one opens. Keys: j and k move, Esc closes.")
     body = (notice_html + lede(f"{finding} {explain}") + filters_html(items, chosen)
-            + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_, form=form))
+            + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_, form=form)
+            + support_html(support, settings, chosen, form))
     body += details("Answered lately", answered_html(answered, settings), str(len(answered)))
     found = next((i for i in shown if key_of(i) == open_), None)
     if found is not None:

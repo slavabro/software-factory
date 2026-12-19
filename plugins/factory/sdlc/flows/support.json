@@ -1,0 +1,22 @@
+{
+  "name": "Support",
+  "description": "Takes a case from the log and does the operation that fixes it, or asks you. No model runs.",
+  "department": "upkeep",
+  "runs_in": ["engine"],
+  "parallel": true,
+  "triggers": [{"event": "support.due"}],
+  "steps": [
+    {"id": "open", "block": "factory:support-open", "stage": "Mend", "makes": ["case.md"],
+     "exits": {"nothing": "end", "ask": "escalate"}},
+    {"id": "mend", "block": "factory:support-mend", "exits": {"ok": "end"}},
+    {"id": "escalate", "block": "factory:support-escalate", "stage": "Ask", "side": true,
+     "makes": ["ask.md", "finding.txt", "words.txt", "decisions.json", "unknown.json"],
+     "exits": {"nothing": "end"}},
+    {"id": "ask", "block": "factory:approve", "description": "What to do about it", "side": true,
+     "asks": "always", "shows": "the case, what was tried, and a recommendation",
+     "review": {"set": "draft", "files": [{"from": "escalate", "file": "ask.md"}]},
+     "exits": {"approved": "answer", "changes": "answer", "rejected": "answer", "timeout": "end"}},
+    {"id": "answer", "block": "factory:support-answer", "side": true,
+     "inputs": {"decision": {"decision": "ask"}}, "exits": {"ok": "end"}}
+  ]
+}

@@ -23,6 +23,8 @@ class StepInput(BaseModel):
     model: str = ""  # a flow step's model (the agent command's [agent] model_args); "" = the agent's default
     process: str = ""  # the flow the worktree is for: an environment it changes gets its own build (`private_for`)
     edits_rules: bool = False  # the step's block may edit the repo's own rules (skills folders); every other step may not
+    read_only: bool = False  # the step's block only looks and reports: its session gets runner.READ_ONLY_TOOLS
+    start_ref: str = ""  # what the worktree starts at (the flow's `starts_at`); "" = the default branch
     budget_minutes: int = 0  # the flow's budget for the step: the activity stops the agent there (0: no deadline of its own)
     resume: bool = False  # the prompt continues the step's session: a failed check sent back
 
@@ -30,6 +32,7 @@ class StepInput(BaseModel):
 class StepResult(BaseModel):
     ok: bool
     message: str = ""
+    permanent: bool = False  # not ok, and trying again cannot help (the repo is not opted in, its config is invalid)
 
 
 Trigger = Literal["manual", "schedule", "event", "answer", "resume"]
@@ -73,6 +76,7 @@ class FlowStart(BaseModel):
     run_id: str = ""
     paths: RunPaths | None = None
     checkout: bool = True  # False: a light flow (no step needs the code), run with no worktree
+    start_ref: str = ""  # what its worktree starts at (the flow's `starts_at`); "" = the default branch
 
 
 class FlowNext(BaseModel):
@@ -85,6 +89,7 @@ class FlowNext(BaseModel):
     model: str = ""
     attempt: int = 0  # which try of the step this is (a step sent back runs again): names what a retry must not redo
     edits_rules: bool = False  # an agent step whose block may edit the repo's skills folders
+    read_only: bool = False  # an agent step whose block only looks and reports
     budget_minutes: int = 30
     paths: RunPaths | None = None
 
@@ -102,11 +107,14 @@ class FlowStepInput(BaseModel):
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
+    permanent: bool = False  # with flow_fail: trying again cannot help (`StepResult.permanent`, a non-retryable error)
 
 
 class FlowStepResult(BaseModel):
     ok: bool
     message: str = ""
+    prepare: RunPaths | None = None  # with flow_resume: no step has finished, so its worktree is prepared (again) first
+    start_ref: str = ""  # with `prepare`: what that worktree starts at
 
 
 class FlowCheck(BaseModel):
@@ -125,6 +133,19 @@ class FlowHold(BaseModel):
     says: str = ""
 
 
+class SignalInput(BaseModel):
+    repo: str
+    project: str
+    event: str
+    data: dict[str, str] = {}
+    id: str
+    at: str  # when it happened (ISO, UTC); fixed here, so a retry writes the same
+
+
+class SweepInput(BaseModel):
+    repo: str
+
+
 class FlowResult(BaseModel):
     state: str  # ok, failed, stopped, a human outcome that ended it, waiting, skipped, budget
     run_id: str = ""
@@ -139,6 +160,8 @@ class EmitInput(BaseModel):
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0
     id: str = ""  # a stable id: sent again under it, it starts each listening flow at most once ("" every time)
+    at: str = ""  # when it happened, by its source (ISO, UTC; "" = now)
+    listeners: bool = True  # False: the support case log only, no flow starts
 
 
 MACHINE = "machine"  # the subject of a feed that is the machine's own, not a project's

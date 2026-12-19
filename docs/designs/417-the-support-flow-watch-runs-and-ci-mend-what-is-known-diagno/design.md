@@ -1891,45 +1891,45 @@ schemes = ["light", "dark"]
 
 ## Implementation Checklist
 
-1. Record `engine/tests/histories/flow-417.json` from a run of the test flow on main's `FlowWorkflow`, before any change.
-2. Create `M/__init__.py`, `M/core/__init__.py`, `M/core/policy.py`, `M/core/signals.py`, `M/core/operations.py`.
-3. Create `M/core/model.py`, `M/core/evidence.py`.
-4. Create `M/ports.py`, `M/events.py`, `M/core/support.py`, `M/testing/fakes.py`, `M/testing/__init__.py`, `M/testing/cases.py`.
-5. Create `M/bindings/__init__.py`, `M/bindings/sqlite/__init__.py`, `M/bindings/sqlite/store.py`, `M/bindings/command/__init__.py`, `M/bindings/command/operator.py`.
-6. Create `runtime/tests/test_support_module.py`.
-7. Create `SF/supportsettings.py` with `tests/test_support.py`; modify `SF/config.py` and `SF/stores.py`, with `tests/test_stores.py`.
-8. Modify `SF/runlog.py` and `SF/flow.py` (routing), with `tests/test_script_outcomes.py`.
-9. Modify `SF/sdlc.py`, `SF/flow.py`, `SF/runner.py` (`read_only`, `merges_main`, `starts_at`, denials, `ref` fetch), with `tests/test_support.py`.
-10. Create `engine/tests/test_support.py` with the failing worktree-preparation test (row 10), then modify `engine/engine/models.py`, `engine/engine/steps.py`, `engine/engine/workflows/flow.py`, `engine/engine/activities/agent.py` and, in `engine/engine/activities/flows.py`, `flow_start`, `flow_next`, `flow_resume` and `flow_fail`.
-11. Modify `SF/ci/providers.py`, `SF/ci/github.py`, with `tests/test_ci.py`; modify `SF/events.py`, with `tests/test_flow.py`.
-12. Modify `tests/isolation.py` and `engine/tests/__init__.py` with `tests/test_isolation.py` and `engine/tests/test_isolation.py`, then `SF/engine.py` (`FACTORY_ENGINE_PYTHON`) and `SF/tasks/steps.py` (`create_once`).
-13. Modify `engine/engine/factory.py`; create `ES/__init__.py`, `ES/catalog.py`, `ES/adapters.py`, `ES/service.py`, with rows 3, 11, 12, 18 in `engine/tests/test_support.py`.
-14. Create `ES/steps.py`, `ES/cli.py`; modify `engine/engine/cli.py`.
-15. Create the twelve `SDLC/blocks/support-*.toml`, the four flows and the three skills; modify `SDLC/catalog.toml`.
-16. Create `engine/engine/workflows/support.py`, `engine/engine/activities/support.py`; modify both `__init__.py`, with the `SupportSignal` part of row 10 in `engine/tests/test_support.py`.
-17. Add the failing `poll_events` test to `engine/tests/test_support.py` (row 10), then modify `engine/engine/activities/flows.py` (`emit`, `ended`, `_close`, `poll_events`) and `engine/engine/ops.py`, with `engine/tests/test_retried.py` and rows 8, 9 and 10.
-18. Modify `engine/engine/feedkinds.py`, `engine/engine/schedules.py`, `engine/engine/watch.py`, with `engine/tests/test_production_flows.py`.
-19. Modify `SF/settingskinds.py` with `tests/test_settings_kinds.py`; modify `engine/engine/api.py` with `engine/tests/test_api.py` and row 15.
-20. Modify `engine/engine/desk/inbox_pages.py`, `engine/engine/desk/server.py`, `engine/tests/test_desk.py`.
-21. Finish `engine/tests/test_support.py` (rows 13 and 16); modify `tests/test_layering.py`.
-22. Modify `docs/factory-sdlc.md`, `docs/factory-toml.md`, `docs/designs/approve-and-walk-away.md`, `docs/designs/modules.md`, `docs/tasks/F-24-support.md`, `docs/BACKLOG.md`.
-23. Run `factory verify` and fix what it reports.
+1. [x] Record `engine/tests/histories/flow-417.json` from a run of the test flow on main's `FlowWorkflow`, before any change.
+2. [x] Create `M/__init__.py`, `M/core/__init__.py`, `M/core/policy.py`, `M/core/signals.py`, `M/core/operations.py`.
+3. [x] Create `M/core/model.py`, `M/core/evidence.py`.
+4. [x] Create `M/ports.py`, `M/events.py`, `M/core/support.py`, `M/testing/fakes.py`, `M/testing/__init__.py`, `M/testing/cases.py`.
+5. [x] Create `M/bindings/__init__.py`, `M/bindings/sqlite/__init__.py`, `M/bindings/sqlite/store.py`, `M/bindings/command/__init__.py`, `M/bindings/command/operator.py`.
+6. [x] Create `runtime/tests/test_support_module.py`.
+7. [x] Create `SF/supportsettings.py` with `tests/test_support.py`; modify `SF/config.py` and `SF/stores.py`, with `tests/test_stores.py`.
+8. [x] Modify `SF/runlog.py` and `SF/flow.py` (routing), with `tests/test_script_outcomes.py`.
+9. [x] Modify `SF/sdlc.py`, `SF/flow.py`, `SF/runner.py` (`read_only`, `merges_main`, `starts_at`, denials, `ref` fetch), with `tests/test_support.py`.
+10. [x] Create `engine/tests/test_support.py` with the failing worktree-preparation test (row 10), then modify `engine/engine/models.py`, `engine/engine/steps.py`, `engine/engine/workflows/flow.py`, `engine/engine/activities/agent.py` and, in `engine/engine/activities/flows.py`, `flow_start`, `flow_next`, `flow_resume` and `flow_fail`.
+11. [x] Modify `SF/ci/providers.py`, `SF/ci/github.py`, with `tests/test_ci.py`; modify `SF/events.py`, with `tests/test_flow.py`.
+12. [x] Modify `tests/isolation.py` and `engine/tests/__init__.py` with `tests/test_isolation.py` and `engine/tests/test_isolation.py`, then `SF/engine.py` (`FACTORY_ENGINE_PYTHON`) and `SF/tasks/steps.py` (`create_once`).
+13. [x] Modify `engine/engine/factory.py`; create `ES/__init__.py`, `ES/catalog.py`, `ES/adapters.py`, `ES/service.py`, with rows 3, 11, 12, 18 in `engine/tests/test_support.py`.
+14. [x] Create `ES/steps.py`, `ES/cli.py`; modify `engine/engine/cli.py`.
+15. [x] Create the twelve `SDLC/blocks/support-*.toml`, the four flows and the three skills; modify `SDLC/catalog.toml`.
+16. [x] Create `engine/engine/workflows/support.py`, `engine/engine/activities/support.py`; modify both `__init__.py`, with the `SupportSignal` part of row 10 in `engine/tests/test_support.py`.
+17. [x] Add the failing `poll_events` test to `engine/tests/test_support.py` (row 10), then modify `engine/engine/activities/flows.py` (`emit`, `ended`, `_close`, `poll_events`) and `engine/engine/ops.py`, with `engine/tests/test_retried.py` and rows 8, 9 and 10.
+18. [x] Modify `engine/engine/feedkinds.py`, `engine/engine/schedules.py`, `engine/engine/watch.py`, with `engine/tests/test_production_flows.py`.
+19. [x] Modify `SF/settingskinds.py` with `tests/test_settings_kinds.py`; modify `engine/engine/api.py` with `engine/tests/test_api.py` and row 15.
+20. [x] Modify `engine/engine/desk/inbox_pages.py`, `engine/engine/desk/server.py`, `engine/tests/test_desk.py`.
+21. [x] Finish `engine/tests/test_support.py` (rows 13 and 16); modify `tests/test_layering.py`.
+22. [x] Modify `docs/factory-sdlc.md`, `docs/factory-toml.md`, `docs/designs/approve-and-walk-away.md`, `docs/designs/modules.md`, `docs/tasks/F-24-support.md`, `docs/BACKLOG.md`.
+23. [x] Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 
-- [ ] `factory_runtime.support` passes the module contract and its conformance cases on every implementation, the engine's adapters included (tests 2, 17, 18).
-- [ ] With `[support]` absent, no signal is recorded and no support run starts (test 10).
-- [ ] A world failure is mended by an operation with no agent session; a work failure ends in one open task, never approved; what neither fixes opens one human step and one notification (test 8).
-- [ ] A factory pull request behind or conflicting with the default branch is brought up to date, gated and pushed with no new pull request; nothing is pushed when the gate fails (test 9).
-- [ ] A project's `[[support.signal]]` and `[[support.operation]]` work with no factory change, from the event to the command (tests 3, 8).
-- [ ] `factory engine support operations` lists what support may do with each mode; `off` never runs and `ask` waits for a yes (tests 11, 15).
-- [ ] A failure on a branch an open run owns is taken up when that run ends without fixing it (test 12).
-- [ ] A mend needs no checkout and no model (test 8).
-- [ ] No case gets more than `attempts` operation tries and one diagnosis per round without a person's answer (test 1).
-- [ ] `factory engine support close` ends a case through a flow run, and `support` is a settings kind (tests 15, 4).
-- [ ] The Inbox lists open cases and the operations in words, each cell labelled for the phone, and says when a project's support is not working (test 14).
+- [x] `factory_runtime.support` passes the module contract and its conformance cases on every implementation, the engine's adapters included (tests 2, 17, 18).
+- [x] With `[support]` absent, no signal is recorded and no support run starts (test 10).
+- [x] A world failure is mended by an operation with no agent session; a work failure ends in one open task, never approved; what neither fixes opens one human step and one notification (test 8).
+- [x] A factory pull request behind or conflicting with the default branch is brought up to date, gated and pushed with no new pull request; nothing is pushed when the gate fails (test 9).
+- [x] A project's `[[support.signal]]` and `[[support.operation]]` work with no factory change, from the event to the command (tests 3, 8).
+- [x] `factory engine support operations` lists what support may do with each mode; `off` never runs and `ask` waits for a yes (tests 11, 15).
+- [x] A failure on a branch an open run owns is taken up when that run ends without fixing it (test 12).
+- [x] A mend needs no checkout and no model (test 8).
+- [x] No case gets more than `attempts` operation tries and one diagnosis per round without a person's answer (test 1).
+- [x] `factory engine support close` ends a case through a flow run, and `support` is a settings kind (tests 15, 4).
+- [x] The Inbox lists open cases and the operations in words, each cell labelled for the phone, and says when a project's support is not working (test 14).
 - [ ] It has no sideways scroll at phone width and reads in both themes (look:inbox-cases).
-- [ ] `factory verify` passes.
+- [x] `factory verify` passes.
 
 ## Open Questions
 
@@ -1944,6 +1944,13 @@ schemes = ["light", "dark"]
   from a comparison with the default branch.
 - [ ] Turn support on for the factory once it lands? No step here sets `[support]`. Recommended: yes, right after.
 - [x] CI failures on other branches: their own event names, so a project's flow for a red main is untouched.
+- [ ] From the build: a script step takes its environment from `flow.step_env`, not `steps.run_env`, so `FACTORY_ENGINE_PYTHON` is set in both. Recommended: keep both.
+- [ ] From the build: `FlowStepResult` also carries `start_ref` beside `prepare`, so a resumed `starts_at` run starts at its branch. Recommended: keep.
+- [ ] From the build: `ops.resume_preview` still refuses a failed run whose worktree is gone. `resume-run` then starts that flow again where it may be started by hand; an event-only flow goes up the ladder. Recommended: accept.
+- [ ] From the build: the flow files differ from this design where `factory sdlc check` refuses it: a stage is named on its first step only, and `resolve` in `support-sync` is not a side step (the route is the same). Recommended: accept.
+- [ ] From the build: `steps.main` is async and takes the client and the settings, which its steps need; the three skills' descriptions are short, to stay inside the 8000 characters all skills share. Recommended: accept.
+- [ ] From the build: `escalate` writes its files also when there is nothing to ask, since a step that passes must leave what it `makes`. Recommended: accept.
+- [ ] From the build: `tests/test_starts.py` is changed though not listed: it took every shipped flow to have a manual trigger, and `support` and `support-diagnose` start on an event only. It now starts each flow by its own trigger. Recommended: accept.
 - [ ] Open-case count on the Backlog strip, and a `dispatch.stalled` signal? Recommended: both with #415.
 - [x] Should a filed fix auto-approve? No (the principal): it waits; the task flows decide what takes it on.
 - [x] FamilyOffice's support desk: taken from it are one open case per cause, idempotent signal ids, close only on a passing signal, per-case attempt caps, a closed list of actions with code executing what an agent proposes; its provider classification is left out: a kind is data.

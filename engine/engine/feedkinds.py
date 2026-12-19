@@ -5,19 +5,23 @@ events concern it. A new one is one `register(Kind(...))`.
   them (docs/designs/backlog.md §6). One per project that keeps its tasks in a tracker.
 - **delivery**: what ships next into every product's environments, and the production events seen meanwhile
   (engine/delivery.py, engine/watch.py). One for the machine; the product's merge, CI and deployment events push it.
+- **support**: a project's support cases (engine/support): each read is one sweep. One per project with support on, or
+  with a support question still open.
 """
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 from engine import backlog, delivery, ops, schedules, watch
 from engine.activities.flows import merged, repo_refs
-from engine.factory import deploy_releases, enginedeploy, enginesource, install, tasks_port, tasks_settings, tasks_store
+from engine.factory import config, deploy_releases, enginedeploy, enginesource, install, tasks_port, tasks_settings, tasks_store
 from engine.feeds import Context, Kind, Subject, register
 from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FlowRef
 from engine.settings import EngineSettings
+from engine.support import service as support_service
 
 MAX_EVENTS = 50  # events one read fires; more is a bulk change (a move job), which flows don't follow one by one
 
@@ -168,3 +172,21 @@ def _delivery_hook(settings: EngineSettings, event: str, payload: dict[str, Any]
 register(Kind("delivery", "what ships next into each product's environments, and production's changes",
               pull=60, reconcile=3600, subjects=_delivery_subjects, read=_delivery_read,
               hooks={"github": _delivery_hook}))
+
+
+# ---- support -------------------------------------------------------------------------------------------------------
+
+async def _support_subjects(settings: EngineSettings) -> list[Subject]:
+    def found() -> list[Subject]:
+        return [Subject(project_id, str(root)) for root, project_id in repo_refs(settings)
+                if config.load_committed(root).support.enabled or support_service.questions(project_id)]
+    return await asyncio.to_thread(found)
+
+
+async def _support_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:
+    said = await support_service.sweep(ctx.client, ctx.settings, Path(ref.repo), support_service.now())
+    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3])), []
+
+
+register(Kind("support", "a project's support cases", pull=60, reconcile=3600, subjects=_support_subjects,
+              read=_support_read))

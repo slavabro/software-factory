@@ -1,0 +1,5 @@
+kind = "script"
+name = "Push the branch"
+does = "Pushes the merged and checked branch to origin, never forced, and goes on with the run that stopped on it."
+run = ["factory engine support step push"]
+runs_in = ["engine"]

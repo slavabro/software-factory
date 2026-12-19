@@ -1866,7 +1866,7 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
     def extra(project: Any, run: factory_runlog.Run, item: dict[str, Any]) -> None:
         item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
-        item["title"] = _subject_title(run.project, run.target, run.subject)
+        item["title"] = _subject_title(run.project, run.target, run.subject) or str(run.data.get("title", ""))
 
     found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra)
     return found
@@ -1961,7 +1961,7 @@ def answered(settings: EngineSettings, days: int = ANSWERED_DAYS) -> list[dict[s
             continue
         project, process, run_id = parts
         run = factory_runlog.get(run_id)
-        title = _subject_title(project, run.target, run.subject) if run else ""
+        title = (_subject_title(project, run.target, run.subject) or str(run.data.get("title", ""))) if run else ""
         out.append({"time": c.time, "who": c.who, "project": project, "process": process, "run": run_id,
                     "step": step, "outcome": str(c.after), "title": title,
                     "subject": run.subject if run else ""})

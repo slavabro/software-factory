@@ -1,0 +1,18 @@
+{
+  "name": "Bring a branch up to date",
+  "description": "Merges the default branch into a factory pull request's branch, resolves conflicts, runs the project's gate and pushes.",
+  "department": "upkeep",
+  "runs_in": ["engine"],
+  "parallel": true,
+  "starts_at": "branch",
+  "triggers": [{"manual": true}],
+  "limits": {"budget_usd": 5},
+  "steps": [
+    {"id": "merge", "block": "factory:support-merge", "stage": "Merge",
+     "exits": {"conflict": "resolve", "ok": "verify"}},
+    {"id": "resolve", "block": "factory:support-resolve", "description": "Resolve the conflicts"},
+    {"id": "verify", "block": "factory:verify", "description": "The project's gate on the merged tree",
+     "on_fail": {"back_to": "resolve", "retries": 1}},
+    {"id": "push", "block": "factory:support-push", "stage": "Push"}
+  ]
+}

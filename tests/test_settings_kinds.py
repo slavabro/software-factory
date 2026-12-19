@@ -48,6 +48,8 @@ CASES = {
     "template": ("release-notes", {}, {"body": "anything"}),
     "verify": ("", {"commands": "make test\nmake lint"}, {"command": "make test"}),
     "executors": ("", {"runs_in": "engine session"}, {"runs_in": "engine ci"}),
+    "support": ("", {"enabled": "yes", "attempts": "3", "operations": "resume-run=ask rerun-ci=off"},
+                {"max_sessions": "2"}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """
@@ -180,6 +182,24 @@ class EveryKindKeepsOneContract(Fixture):
                 settingskinds.KINDS["executors"].change(self.cfg, "", fields)
         with self.assertRaisesRegex(settingskinds.KindError, "already says that"):
             settingskinds.KINDS["executors"].change(self.cfg, "", {"runs_in": "session"})(tree)
+
+    def test_a_support_change_writes_what_support_reads_and_refuses_bad_values_in_words(self):
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        change = settingskinds.KINDS["support"].change
+        paths, title, body = change(self.cfg, "", {"enabled": "yes", "operations": "resume-run=ask"})(tree)
+        self.assertEqual((paths, title), ([".factory.toml"], "support: 2 settings"))
+        self.assertIn('support.enabled = true\nsupport.operations.resume-run = "ask"', body)
+        now = config.load(tree).support
+        self.assertEqual((now.enabled, dict(now.modes)), (True, {"resume-run": "ask"}))
+        self.assertEqual(change(self.cfg, "", {"enabled": "no"})(tree)[1], "support: support.enabled = false")
+        self.assertFalse(config.load(tree).support.enabled)
+        for fields, said in (({"enabled": "true"}, "yes or no"), ({"attempts": "two"}, "whole number above 0"),
+                             ({"attempts": "0"}, "whole number above 0"), ({"attempts": ""}, "whole number above 0"),
+                             ({"operations": "resume-run=maybe"}, "id=mode"), ({"operations": "ask"}, "id=mode"),
+                             ({"flows": "x"}, "takes only"), ({}, "nothing to change")):
+            with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
+                change(self.cfg, "", fields)(tree)
 
     def test_a_tasks_change_reads_the_default_branch_not_the_checkout(self):
         (self.repo / ".factory/tasks.toml").write_text(TASKS.replace("engineering", "local-only"))  # never pushed

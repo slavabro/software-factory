@@ -23,7 +23,7 @@ with continuous delivery under a per-environment policy; CI is seen and steered 
 merge gate is one owner of may-this-land; the decisions module and the Desk inbox; practices (best-practice skills)
 for builders and reviewers; costs and the spend switch; upgrades.
 
-**Not yet true to the vision:** the principal still types the first step: nothing keeps an approved, ranked list or takes its top task into a flow, and nothing watches runs and CI to mend or escalate them ("Now · Approve and walk away"). Nothing turns an idea into questions, a split
+**Not yet true to the vision:** the principal still types the first step: nothing keeps an approved, ranked list or takes its top task into a flow, and what watches runs and CI to mend or escalate them (support, #417) is off until a project turns it on ("Now · Approve and walk away"). Nothing turns an idea into questions, a split
 and ready tasks (#108), nothing runs a task graph in parallel (#148), the inbox has no Telegram or chat window (#107),
 a release is not a tag built once (#110), the factory does not yet run its own changes through its shipped flow (#101),
 and AI access is spelled in eight places instead of one (#144). Everything after M1 (plan gate, QA, feature gate,
@@ -35,7 +35,7 @@ Foundation first (CLAUDE.md rule 1). The principal's order: approve and walk awa
 
 | Bucket (milestone) | What it gives the principal | Issues |
 |---|---|---|
-| **Now · Approve and walk away** | You approve a task (not its design) and walk away: the Backlog is one ranked list with an Approved · To do stage, a dispatch flow takes the top approved task into the flow that fits within the capacity you set, and a support flow watches runs and CI (L1 runbook, L2 diagnose and file the fix, L3 ask you). Design: [designs/approve-and-walk-away.md](designs/approve-and-walk-away.md) | 4 tasks: the Approved stage (#407), the dispatch flow (#415), the support flow (#417), prove it (#420) |
+| **Now · Approve and walk away** | You approve a task (not its design) and walk away: the Backlog is one ranked list with an Approved · To do stage, a dispatch flow takes the top approved task into the flow that fits within the capacity you set, and a support flow watches runs and CI (L1 a known operation, L2 diagnose and file the fix, L3 ask you). Design: [designs/approve-and-walk-away.md](designs/approve-and-walk-away.md) | 4 tasks: the Approved stage (#407), the dispatch flow (#415), the support flow (#417), prove it (#420) |
 | **Now · One place for AI** | Every model call by the factory and its products goes through one registry, one port and one spend gate, lifted from the product that built it first | #144 (P0), then #224 finishing the move to the tracker |
 | **M1 · Idea to production** | An idea said in any window ends as a change in FamilyOffice's production; the principal answers the 3 to 5 decisions that are theirs. Design: [designs/end-to-end.md](designs/end-to-end.md) | #102 (the milestone), #108 intake and shaping, #148 orchestrator, #107 inbox windows, #110 release by tag, #101 the factory on itself |
 | **L1 · Engine and runtime** | The night crew reports when it stops; modules follow one contract; agents reach only what their job needs | #106, #143, #149 |
@@ -138,5 +138,5 @@ Each is also an issue (closed when decided; the open ones are folded into the ta
 | D-58 | **The design approval under dispatch** | **Decided 2026-12-19:** a setting by kind and size, skipped up to a size (default S and M), asked above it or on a blocking review finding; the merge keeps D-7 |
 | D-59 | **Concurrency is configurable** ("how many can run simultaneously") | **Decided 2026-12-19:** `max_parallel` per project and per machine (default 1) from a slot ledger; the parallel graph stays #148 |
 | D-60 | **Dispatch is off until a project turns it on, and stops itself** | **Decided 2026-12-19:** the spend switch and budgets apply; a task failing N times (default 2) is parked and escalated; a kill switch on the Desk and CLI |
-| D-61 | **Support levels, written once** | **Decided 2026-12-19:** L1 a known cause and an allowlisted runbook, no model; L2 a read-only diagnosis and the fix filed as a task through the same queue and gates; L3 a decision to the principal; a case moves up only after the lower level is tried and recorded |
+| D-61 | **Support levels, written once** | **Decided 2026-12-19:** L1 a known cause and an operation from a closed list (a script, a command or a flow, each `auto`, `ask` or `off`), no model; L2 a read-only diagnosis and the fix filed as a task through the same queue and gates; L3 a decision to the principal; a case moves up only after the lower level is tried and recorded |
 | D-62 | **Idle cost** | **Decided 2026-12-19:** every agent flow starts with a script step that ends the run when there is nothing to do |

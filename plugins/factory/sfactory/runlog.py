@@ -158,6 +158,10 @@ class Run:
         """How many times the step failed with this cause (the world's `transient`, or a word its block reports)."""
         return sum(s.step == step and s.result == "failed" and s.cause == cause for s in self.steps)
 
+    def routed(self, step: str, word: str) -> int:
+        """How many times the step passed reporting this word."""
+        return sum(s.step == step and s.result == "ok" and s.cause == word for s in self.steps)
+
     def transients(self, step: str) -> int:
         """How many times the step failed because of the world, not its work (a cancelled runner, a network)."""
         return self.caused(step, TRANSIENT)

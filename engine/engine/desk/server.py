@@ -64,6 +64,7 @@ from engine.factory import flow as factory_flow
 from engine.factory import install, outputs, runlog, ui
 from engine.models import FlowRef, FlowResult
 from engine.settings import EngineSettings
+from engine.support import service as support_service
 
 T = TypeVar("T")
 
@@ -411,6 +412,9 @@ class Desk:
         if args.get("done") == "answer":
             still = any(i["run"] == args.get("run") and i["step"] == args.get("step") for i in items)
             notice = pages.answer_notice(args, recorded=not still)
+        elif args.get("done") == "act":  # a support case closed from its row
+            notice = (pages.notice("done", "Done", f"{args.get('what', '')}.") if args.get("finished") else
+                      pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs now."))
         chosen = {f: args[f] for f, _ in inbox_pages.FILTERS if args.get(f)}
         open_ = args.get("open", "")
         detail: dict[str, Any] = {}
@@ -426,7 +430,12 @@ class Desk:
             if isinstance(read.value, overview.Tasks):
                 titles |= {(name, k): t for k, t in read.value.titles.items()}
         return inbox_pages.inbox_page(settings, items, ops.answered(settings), form, notice, chosen, open_, detail,
-                                      titles)
+                                      titles, self.support(settings, items))
+
+    def support(self, settings: EngineSettings, waiting: list[dict[str, Any]]) -> list[support_service.Board]:
+        """Every project's support; one that cannot be read says so on the page (service.board)."""
+        asks = frozenset(i["run"] for i in waiting)
+        return [support_service.board(settings, root, asks) for root in settings.repo_paths()]
 
     def waiting(self) -> list[dict[str, Any]]:
         try:

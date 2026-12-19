@@ -1,0 +1,357 @@
+"""Support for the projects this engine serves: the one place `Support` is built (`compose`), where a signal enters
+(`signal`), what a sweep knows (`facts`) and the sweep itself. The rules are the module's."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import hashlib
+import os
+import re
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.common import WorkflowIDReusePolicy
+from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError, RPCStatusCode
+
+from factory_runtime.support.bindings.sqlite.store import SqliteCaseLog
+from factory_runtime.support.core import evidence, model
+from factory_runtime.support.core.operations import Operation, mode
+from factory_runtime.support.core.policy import ASK, AUTO, OFF
+from factory_runtime.support.core.signals import read, stamp
+from factory_runtime.support.core.support import Facts, Support, Wake
+
+from engine import ops
+from engine import settings as settings_mod
+from engine.activities import flows as flow_acts
+from engine.factory import ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
+from engine.models import EmitInput, FlowInput, FlowRef, SignalInput
+from engine.settings import TASK_QUEUE, EngineSettings
+from engine.support import catalog
+from engine.support.adapters import PIPELINE, RUN, DesktopNotifier, EngineOperator, TrackerTickets, heads, owner
+
+DUE = "support.due"
+ON_A_BRANCH = ("ci", "pr")  # the kinds whose case is about a branch
+HELD_TOO_LONG = dt.timedelta(minutes=35)  # a held run reads the spend switch again every 30
+
+
+def now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def case_log(settings: EngineSettings) -> SqliteCaseLog:
+    return SqliteCaseLog(stores.path(settings.state, "support"))
+
+
+def compose(client: Client, settings: EngineSettings, root: Path, cfg: Any) -> Support:
+    """The department for one project. Called on the event loop; its methods are then called off it (adapters.py)."""
+    return Support(case_log(settings), EngineOperator(client, settings, cfg, root),
+                   TrackerTickets(cfg.project, root, os.environ), DesktopNotifier(), catalog.operations(cfg.support),
+                   catalog.policy(cfg.support))
+
+
+# ---- what is known about a case ------------------------------------------------------------------------------------
+
+def _run_says(settings: EngineSettings, run_id: str, lines: int) -> str:
+    run = runlog.get(run_id)
+    if run is None:
+        return f"(run {run_id} is not on record)"
+    log = Path(flow_acts.flow_paths(settings, FlowRef(repo="", project_id=run.project, process=run.process), run_id).log)
+    try:
+        tail = log.read_text(errors="replace").splitlines()[-lines:]
+    except OSError:
+        tail = ["(it left no engine log)"]
+    return "\n".join([f"run {run_id}: {runlog.why(run) or run.result or 'open'}", *tail])
+
+
+def _log_text(settings: EngineSettings, root: Path, cfg: Any, case: model.Case, attempts: list[model.Attempt]) -> str:
+    """What failed, in its own words, then the newest run an operation started for it. A log that cannot be read is
+    said, never raised."""
+    parts, lines, about = [], cfg.support.log_lines, case.data.get("run", "")
+    if case.kind == "ci" and about:
+        try:
+            parts.append(ci_providers.for_project(root, cfg.ci).failed_log(about, lines))
+        except Exception as e:  # noqa: BLE001 — whatever the provider's command does
+            parts.append(f"(the CI log could not be read: {str(e)[:200]})")
+    elif case.kind == "run" and about:
+        parts.append(_run_says(settings, about, lines))
+    names = [w for a in reversed(attempts) if a.level == model.L1 for w in re.findall(r"[\w-]*-[\w-]*\d[\w-]*", a.says)]
+    started = next((w for w in names if w != about and runlog.get(w) is not None), "")
+    if started:
+        parts.append(_run_says(settings, started, lines))
+    return "\n\n".join(parts)
+
+
+def case_page(settings: EngineSettings, support: Support, root: Path, cfg: Any, case: model.Case) -> str:
+    """The case, what was tried and the log, as the one page an agent and a person read."""
+    attempts = support.log.attempts(case.id)
+    fit = [o for o in support.operations if model.may(case, o, support.policy)]
+    return evidence.page(case, attempts, support.log.cases(case.project), fit,
+                         _log_text(settings, root, cfg, case, attempts))
+
+
+# ---- what a face shows ---------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Line:
+    """One case for a face, in the words every face uses."""
+    case: model.Case
+    tried: str
+    asking: str  # the human step its question waits at, "" when none does
+    busy: bool
+    spend: bool
+    task_title: str  # the title of the ticket filed for it, "" when not known
+
+    def state(self, when: Callable[[str], str]) -> str:
+        """`when`: the face's own time words."""
+        return model.state_words(self.case, bool(self.asking), self.spend, self.busy, when)
+
+
+@dataclass(frozen=True)
+class Board:
+    """One project's support, for a face."""
+    project: str
+    enabled: bool
+    problems: tuple[str, ...]  # why it is not working
+    lines: tuple[Line, ...] = ()
+    operations: tuple[tuple[Operation, str], ...] = ()  # each with its mode
+
+
+def _busy(settings: EngineSettings, case: model.Case) -> bool:
+    """Whether an open run owns the case's branch; not known is taken as busy, so nothing starts on owned work."""
+    try:
+        return owner(settings, case.data["branch"]) is not None
+    except Exception:  # noqa: BLE001 — whatever the run log refuses
+        return True
+
+
+def board(settings: EngineSettings, root: Path, waiting: frozenset[str], closed: bool = False) -> Board:
+    """The project's open cases (with `closed`, all) and what support may do there; a config or a log that cannot be
+    read is a problem in words. `waiting`: the runs that wait for a person (`ops.waiting_ids`)."""
+    project = str(identity.of(root))
+    try:
+        cfg = config.load_committed(root)
+        project, enabled, wrong = cfg.project, cfg.support.enabled, catalog.problems(cfg.support)
+        rules = catalog.policy(cfg.support)
+        may = tuple((o, mode(o, rules)) for o in catalog.operations(cfg.support))
+    except Exception as e:  # noqa: BLE001 — another project's trouble never takes the page
+        return Board(project, True, (str(e)[:300],))
+    problems = tuple(wrong) if enabled else ()
+    try:
+        log, lines, spend = case_log(settings), [], settings_mod.load().unattended
+        for case in log.cases(project, closed):
+            run = runlog.get(case.run) if case.run in waiting else None
+            task = tasks_store.TaskStore().get(project, case.task) if case.task else None
+            lines.append(Line(case, model.handled(case, log.attempts(case.id)),
+                              run.open_step.step if run is not None and run.open_step else "",
+                              case.kind in ON_A_BRANCH and bool(case.data.get("branch")) and _busy(settings, case),
+                              spend, task.title if task else ""))
+    except Exception as e:  # noqa: BLE001 — said on the page
+        return Board(project, enabled, (*problems, f"its case log could not be read: {str(e)[:200]}"), (), may)
+    return Board(project, enabled, problems, tuple(lines), may)
+
+
+MODE_WORDS = {AUTO: "automatic", ASK: "asks you first", OFF: "off"}
+
+
+# ---- a signal comes in ---------------------------------------------------------------------------------------------
+
+def _takes(root: Path, inp: EmitInput, at: dt.datetime) -> str | None:
+    """The project whose case log takes the event, or None. A config this build cannot read takes it: the signal's
+    workflow runs on the current build, and decides there."""
+    if inp.data.get("flow") in catalog.OWN_FLOWS or not root.is_dir():
+        return None
+    try:
+        cfg = config.load_committed(root)
+    except Exception:  # noqa: BLE001 — whatever the reader refuses
+        return str(identity.of(root))
+    support = cfg.support
+    if not support.enabled or catalog.problems(support) or inp.data.get("flow") in support.flows.values():
+        return None
+    return cfg.project if read(catalog.kinds(support), inp.event, inp.data, inp.id, at) else None
+
+
+async def signal(client: Client, settings: EngineSettings, inp: EmitInput) -> None:
+    """Start writing the event into the case log of every project it is a signal for, once per event id."""
+    from engine.workflows.support import SupportSignal
+
+    at = dt.datetime.fromisoformat(inp.at) if inp.at else now()
+    id = inp.id or uuid.uuid4().hex
+    for root in settings.repo_paths():
+        if inp.repo and Path(inp.repo).resolve() != root:
+            continue
+        project = await asyncio.to_thread(_takes, root, inp, at)
+        if project is None:
+            continue
+        given = SignalInput(repo=str(root), project=project, event=inp.event, data=inp.data, id=id, at=stamp(at))
+        key = hashlib.sha256(id.encode()).hexdigest()[:16]
+        try:
+            await client.start_workflow(
+                SupportSignal.run, given, id=f"support-signal/{identity.slug(project)}/{key}", task_queue=TASK_QUEUE,
+                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY)
+        except WorkflowAlreadyStartedError:
+            pass  # the same signal, sent again
+
+
+# ---- what a sweep knows --------------------------------------------------------------------------------------------
+
+async def _alive(client: Client, run: Any) -> bool | None:
+    """Whether a workflow still runs the run; None when Temporal can't be asked."""
+    if not run.workflow:
+        return False
+    try:
+        described = await client.get_workflow_handle(run.workflow).describe()
+    except RPCError as e:
+        return False if e.status == RPCStatusCode.NOT_FOUND else None
+    return described.status == WorkflowExecutionStatus.RUNNING
+
+
+async def _support_run_over(client: Client, run_id: str, waiting: frozenset[str]) -> bool:
+    """The support run has ended, or is open in the run log with nothing running it. One that waits for a person has
+    no workflow, and is not over."""
+    run = runlog.get(run_id)
+    if run is None or run.ended:
+        return True
+    return run.id not in waiting and await _alive(client, run) is False
+
+
+def _after(value: str | None, since: str) -> bool:
+    return bool(value) and dt.datetime.fromisoformat(str(value)) > dt.datetime.fromisoformat(since)
+
+
+def _watched_ended(case: model.Case, project: str, pipelines: Callable[[], list[Any]]) -> bool:
+    """Whether what a verify wait watches has ended."""
+    if case.watch.startswith(RUN):
+        run = runlog.get(case.watch.removeprefix(RUN))
+        return run is None or bool(run.ended)
+    if case.watch.startswith(PIPELINE):
+        id = case.watch.removeprefix(PIPELINE)
+        return all(p.state.finished for p in pipelines() if p.id == id)  # none: no longer listed
+    if case.watch == model.NEXT and case.kind == "run":
+        return any(r.ended and r.subject == case.data.get("subject", "") and _after(r.started, case.since)
+                   for r in runlog.runs(project, case.data.get("flow", "")))
+    if case.watch == model.NEXT and case.kind == "ci":
+        since = dt.datetime.fromisoformat(case.since).timestamp()
+        return any(p.state.finished and p.workflow == case.data.get("workflow") and p.branch == case.data.get("branch")
+                   and (p.created or 0) > since for p in pipelines())
+    return False
+
+
+async def facts(client: Client, settings: EngineSettings, support: Support, repo: Path, now: dt.datetime) -> Facts:
+    """What the system knows of the project's open cases. What cannot be read leaves its cases out: nothing ends,
+    closes or starts on a guess."""
+    cfg = await asyncio.to_thread(config.load_committed, repo)
+    cases = await asyncio.to_thread(support.log.cases, cfg.project)
+    ended = set()
+    waiting = await asyncio.to_thread(ops.waiting_ids, settings) if cases else frozenset()
+    for case in cases:
+        if case.run and (case.state == model.HANDLING or case.state == model.WAITING and case.waiting_on == model.PERSON):
+            if await _support_run_over(client, case.run, waiting):
+                ended.add(case.id)
+
+    def rest() -> Facts:
+        provider = ci_providers.for_project(repo, cfg.ci)  # it keeps what it read: one read a sweep
+        for case in cases:
+            if case.state == model.WAITING and case.watch:
+                try:
+                    if _watched_ended(case, cfg.project, lambda: provider.pipelines(100)):
+                        ended.add(case.id)
+                except ci_providers.ProviderError:
+                    pass  # not known: it goes on waiting
+        on_branch = [c for c in cases if c.kind in ON_A_BRANCH and c.data.get("branch")]
+        there = heads(repo) if on_branch else None
+        gone = {c.id for c in on_branch if there is not None and c.data["branch"] not in there}
+        busy = {c.id for c in on_branch if _busy(settings, c)}
+        return Facts(frozenset(ended), frozenset(gone), frozenset(busy))
+
+    return await asyncio.to_thread(rest)
+
+
+# ---- the sweep -----------------------------------------------------------------------------------------------------
+
+def questions(project: str) -> list[Any]:
+    """The project's open support runs a person may be asked through."""
+    return [r for r in runlog.open_runs() if r.project == project and r.event == DUE and r.open_step is not None]
+
+
+async def _end_old_questions(client: Client, settings: EngineSettings, project: str, now: dt.datetime) -> list[str]:
+    """No question stays open for ever, also where support was turned off meanwhile."""
+    asking = questions(project)
+    if not asking:
+        return []
+    waiting, log, said = await asyncio.to_thread(ops.waiting_ids, settings), case_log(settings), []
+    for run in asking:
+        if run.id not in waiting:
+            continue
+        case = log.get(int(run.data.get("case", "0")))
+        if case is None or case.state == model.CLOSED or model.question_is_old(case, now):
+            await ops.answer_flow(client, settings, run.id, run.open_step.step, "timeout", who="support", person=False)
+            said.append(f"case {run.data.get('case')}: its question ended with no answer")
+    return said
+
+
+def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetime) -> list[EmitInput]:
+    """The project's open engine runs that stand still: a step no person is asked for that began too long ago, or one
+    held for a spend switch that is on."""
+    open_ = [r for r in runlog.open_runs() if r.project == project and r.executor == "engine"
+             and r.process not in catalog.OWN_FLOWS]
+    waiting, on = ops.waiting_ids(settings) if open_ else frozenset(), settings_mod.load().unattended
+    out = []
+    for run in open_:
+        step = run.open_step
+        data = {"run": run.id, "flow": run.process, "subject": run.subject}
+        if run.held == "spend" and on:
+            since = runlog.parse_ts(run.steps[-1].ended if run.steps and run.steps[-1].ended else run.started)
+            if since is not None and now - since >= HELD_TOO_LONG:
+                out.append(EmitInput(event="run.stuck", repo="", data={**data, "held": "spend"},
+                                     id=f"stuck:{run.id}:held:{len(run.steps)}", at=stamp(now)))
+        elif step is not None and run.id not in waiting:
+            began = runlog.parse_ts(step.begun)
+            if began is not None and now - began >= dt.timedelta(minutes=minutes):
+                out.append(EmitInput(event="run.stuck", repo="", data={**data, "step": step.step},
+                                     id=f"stuck:{run.id}:{step.step}:{step.attempt}", at=stamp(now)))
+    return out
+
+
+async def _start(client: Client, settings: EngineSettings, repo: Path, cfg: Any, support: Support, wake: Wake,
+                 now: dt.datetime) -> str:
+    flow = cfg.support.flow(wake.case.kind, triage=wake.step == model.TRIAGE)
+    ref = FlowRef(repo=str(repo), project_id=cfg.project, process=flow)
+
+    def listens() -> bool:
+        with flow_acts.merged(ref) as project:
+            return flow in project.processes and DUE in factory_flow.events_listened({flow: project.processes[flow]})
+    if not await asyncio.to_thread(listens):
+        why = f"there is no flow {flow} that starts on {DUE}"
+        await asyncio.to_thread(support.stop, wake.case.id, why, now)
+        return f"case {wake.case.id}: stopped, {why}"
+    data = {"case": str(wake.case.id), "step": wake.step, "title": wake.case.summary}
+    try:
+        await flow_acts.start_flow(client, FlowInput(ref=ref, trigger="event", event=DUE, data=data, who="factory"),
+                                   wake.key, once=True)
+    except WorkflowAlreadyStartedError:
+        pass
+    return f"case {wake.case.id}: {flow} started to {wake.step}"
+
+
+async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.datetime) -> list[str]:
+    """One look at a served project: end the questions nobody answered, notice the runs that stand still, let the
+    rules look at every case, and start the runs they name. What it did, in words."""
+    cfg = await asyncio.to_thread(config.load_committed, repo)
+    said = await _end_old_questions(client, settings, cfg.project, now)
+    if not cfg.support.enabled:
+        return said
+    if wrong := catalog.problems(cfg.support):
+        return [*said, *wrong]
+    for stuck in await asyncio.to_thread(_stuck, settings, cfg.project, cfg.support.stuck_minutes, now):
+        await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
+    support = compose(client, settings, repo, cfg)
+    known = await facts(client, settings, support, repo, now)
+    on = settings_mod.load().unattended
+    wakes = await asyncio.to_thread(support.sweep, cfg.project, known, now, on)
+    return said + [await _start(client, settings, repo, cfg, support, wake, now) for wake in wakes]

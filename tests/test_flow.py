@@ -909,16 +909,76 @@ class EventTests(Base):
         got = events.read(self.base, "main", {"pr.merged", "ci.failed"}, gh=gh)
         self.assertEqual([e.id for e in got], ["pr.merged:#4", "ci.failed:9"])
         self.assertEqual(got[0].data["branch"], "f/x")
-        fresh, seen = events.new(got, [])
+        wanted = {"pr.merged", "ci.failed"}
+        fresh, seen = events.new(got, [], wanted)
         self.assertEqual(fresh, [])  # history, not news
-        again, seen = events.new(got, seen)
+        again, seen = events.new(got, seen, wanted)
         self.assertEqual(again, [])
         later = got + [events.Event("pr.merged", "pr.merged:#5", {"pr": "5"})]
-        fresh, seen = events.new(later, seen)
+        fresh, seen = events.new(later, seen, wanted)
         self.assertEqual([e.id for e in fresh], ["pr.merged:#5"])
-        self.assertEqual(events.new(later, seen)[0], [])
+        self.assertEqual(events.new(later, seen, wanted)[0], [])
         calls = (self.base / "gh-state.json.calls").read_text().split()
         self.assertNotIn("issue", calls)  # only what some flow listens for is read
+
+    def run_of(self, id_, branch, conclusion="failure", **more):
+        return {"databaseId": id_, "status": "completed", "conclusion": conclusion, "workflowName": "CI",
+                "headSha": "abc", "headBranch": branch, "url": "r", "attempt": 1, "updatedAt": "2026-12-01T08:00:00Z", **more}
+
+    def test_a_ci_event_says_its_branch_its_run_when_and_whether_the_world_failed(self):
+        from sfactory import events
+        gh = self.gh({"run list": [self.run_of(9, "main"), self.run_of(10, "main", "timed_out", attempt=2),
+                                   self.run_of(11, "main", "success")]})
+        work, world, passed = events.read(self.base, "main", {"ci.failed", "ci.passed"}, gh=gh)
+        self.assertEqual((work.id, work.at), ("ci.failed:9", "2026-12-01T08:00:00Z"))
+        self.assertEqual(work.data, {"workflow": "CI", "commit": "abc", "url": "r", "branch": "main", "run": "9",
+                                     "cause": "work"})
+        self.assertEqual((world.id, world.data["cause"]), ("ci.failed:10/2", "world"))  # tried again: news again
+        self.assertEqual((passed.id, "cause" in passed.data), ("ci.passed:11", False))
+
+    def test_another_branchs_failure_is_its_own_event_and_only_for_the_factorys_branches(self):
+        from sfactory import events
+        gh = self.gh({"run list": [self.run_of(1, "main"), self.run_of(2, "factory/fix"), self.run_of(3, "mine"),
+                                   self.run_of(4, "factory/fix", "success")]})
+        got = events.read(self.base, "main", {"ci.branch_failed", "ci.branch_passed"}, gh=gh)
+        self.assertEqual([(e.id, e.data["branch"]) for e in got],
+                         [("ci.branch_failed:2", "factory/fix"), ("ci.branch_passed:4", "factory/fix")])
+
+    def test_how_a_factory_pull_request_stands_is_an_event_each_time_it_changes(self):
+        from sfactory import events
+        wanted = set(events.PR_STATES)
+
+        def pr(mergeable, state="CLEAN", base="b1", number=4, branch="factory/fix", head="h1"):
+            return {"number": number, "headRefName": branch, "headRefOid": head, "baseRefOid": base, "url": "u",
+                    "mergeable": mergeable, "mergeStateStatus": state}
+
+        def fired(seen, *prs):
+            fresh, seen = events.new(events.read(self.base, "main", wanted, gh=self.gh({"pr list": list(prs)})), seen,
+                                     wanted)
+            return [e.id for e in fresh], seen
+        self.assertEqual(fired([], pr("CONFLICTING"))[0], [])  # what stands when it is first read is history
+        _, seen = fired([])
+        got = []
+        for step in (pr("CONFLICTING"), pr("CONFLICTING"), pr("CONFLICTING", base="b2"), pr("UNKNOWN", "UNKNOWN", "b3"),
+                     pr("MERGEABLE", base="b3"), pr("CONFLICTING", base="b4"), pr("MERGEABLE", "BEHIND", "b5"),
+                     pr("MERGEABLE", "BEHIND", "b5", head="h2")):
+            ids, seen = fired(seen, step, pr("CONFLICTING", number=5, branch="a-persons"))
+            got += ids
+        self.assertEqual(got, ["pr.conflicted:#4:h1:b1", "pr.clean:#4:h1:b3", "pr.conflicted:#4:h1:b4",
+                               "pr.behind:#4:h1:b5", "pr.behind:#4:h2:b5"])
+        data = events.read(self.base, "main", wanted, gh=self.gh({"pr list": [pr("CONFLICTING")]}))[0]
+        self.assertEqual(data.data, {"pr": "4", "branch": "factory/fix", "head": "h1", "url": "u"})
+        self.assertTrue(data.at.endswith("+00:00"))
+
+    def test_a_newly_wanted_event_takes_stock_and_the_others_go_on(self):
+        from sfactory import events
+        merged = [events.Event("pr.merged", f"pr.merged:#{n}") for n in (1, 2)]
+        failed = [events.Event("ci.failed", f"ci.failed:{n}") for n in (7, 8)]
+        _, seen = events.new(merged[:1], [], {"pr.merged"})
+        fresh, seen = events.new(merged + failed[:1], seen, {"pr.merged", "ci.failed"})
+        self.assertEqual([e.id for e in fresh], ["pr.merged:#2"])  # the failure was there before it was wanted
+        fresh, seen = events.new(merged + failed, seen, {"pr.merged", "ci.failed"})
+        self.assertEqual([e.id for e in fresh], ["ci.failed:8"])
 
     def test_trust_a_streak_of_approvals_and_a_trusted_step_approves_itself(self):
         trusting = json.loads(json.dumps(FEATURE))

@@ -9,6 +9,12 @@ Nothing in the factory knows what the service is for.
 starting point. Only the integration-break slice is specified; the rest of F-24 (conversations, tickets, the support
 agent's jobs, the module extracted from FamilyOffice's support desk) stays as the backlog row says.
 
+**What exists (#417).** The support module, `factory_runtime.support`: one open case per cause, the operations tried, one
+diagnosis, then a person, with its ports and conformance cases. The factory's engine runs it for runs, CI, pull requests
+and production (docs/factory-sdlc.md, "Support"). What stays here: the detection this spec describes, as signals of that
+module raised inside the product, and a product's own composition of it (its catalog, adapters, driver and a binding for
+its database).
+
 ## Why: the case that started it (FamilyOffice, 2026-12-01)
 
 TASE moved its fund data to a new API (`maya.tase.co.il/api/v1/funds/mutual/{id}`); the old host answered every call

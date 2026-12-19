@@ -171,7 +171,8 @@ different owners.
 | `factory_runtime.temporal` (settings, client, converter, sandbox, worker definition, replay check) | the Temporal binding's base, shared by every module's Temporal binding |
 | `factory_runtime.process` | the process module: a core (step interpreter, conditions, templates; today they import `temporalio.workflow` for a few calls) and its Temporal binding, proven by the golden runs |
 | `factory_runtime.testing` | the test kit; the golden runs become the durable-execution conformance suite |
-| Agent jobs, decisions, support, notifications, triggers (in FamilyOffice) | modules written in this shape when their tasks move them (F-41, F-13, F-24) |
+| `factory_runtime.support` | built in this shape (#417): a framework-free core, its ports, a SQLite and a command binding with their conformance cases. The factory's engine is its first system; a product composes its own |
+| Agent jobs, decisions, notifications, triggers (in FamilyOffice), and its support desk | modules written in this shape when their tasks move them (F-41, F-13); the desk adopts `factory_runtime.support` (F-24) |
 | The engine's hand-written team workflow | the process module with factory step types, built from a worker definition (F-26) |
 
 ## Build order
@@ -183,7 +184,7 @@ different owners.
    the new imports in the same change.
 4. **The engine on the kit:** its composition root, its worker definition and the replay check (with F-26's step
    types).
-5. **Each later module with its task:** agent jobs (F-41), decisions (F-13), support (F-24), notifications, triggers.
+5. **Each later module with its task:** agent jobs (F-41), decisions (F-13), support (built: #417; a product's adoption is F-24), notifications, triggers.
 
 ## Tests that prove it
 
