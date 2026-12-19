@@ -7,6 +7,7 @@
 A new flow, Quick change, for small tasks, which you pick per task.
 
 - One short design step, then the build. No design review, report or approval of the design.
+- A merge conflict takes the main flow's short path (merge main, re-check, ask you again).
 - The gate, the review gate, your approval of the merge, the merge gate and the deploy watch stay.
 - Start it from the Desk's Run menu or `factory task run KEY --flow quick-change`. No kind runs it by default.
 - The agent that chooses between quick and full is left for a follow-up.
@@ -20,12 +21,12 @@ A new flow, Quick change, for small tasks, which you pick per task.
 
 ## Modified Files
 
-- `tests/test_delivery_flow.py`
-  Tests for the new flow.
+- `tests/test_delivery_flow.py`, `tests/test_sdlc.py`, `tests/test_reentry.py`
+  Tests for the new flow, the block card's list, and the re-entry phrase.
 - `docs/factory-sdlc.md`
   Lists the flow and says how to pick it.
 
-Totals: 3 new, 2 modified
+Totals: 3 new (and this design folder), 5 modified
 
 ## Open Questions
 

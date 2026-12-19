@@ -35,13 +35,9 @@
         {
           "name": "the design is there",
           "run": "factory task design-path --exists \"$FACTORY_SUBJECT\" > /dev/null"
-        },
-        {
-          "name": "the looks are declared and cited right",
-          "run": "factory look --check \"$(factory task design-path \"$FACTORY_SUBJECT\")\""
         }
       ],
-      "instructions": "A short design, not a full one: what changes and where, the checklist, how each criterion is proved. No mockup unless the task changes what a person sees. Nobody reviews it, so keep it to what the build needs."
+      "instructions": "A short design, not a full one: what changes and where, the checklist, how each criterion is proved. No mockup unless the task changes what a person sees. Nobody reviews it, so keep it to what the build needs. Declare no looks: this flow takes none."
     },
     {
       "id": "build",

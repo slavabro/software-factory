@@ -191,7 +191,7 @@ factory's.
 | quality, upkeep | `quality-fix` | a short plan for the design; no design review or deploy watch |
 | design | `design-to-main` | nothing is built: the design, or a written decision, is what the PR lands |
 
-`quick-change` is no department's default: it is a flow of its own for a small, local task (a colour, a touch-up, a copy
+`quick-change` is listed under Engineering on the Desk but is no kind's default: it is a flow of its own for a small, local task (a colour, a touch-up, a copy
 fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has one
 short design step (the main flow's design block) and then the build, with no design review, report or design approval; its
 build step is the `quick-change` skill (the design's checklist and tests; it fails with "needs the full flow" when the

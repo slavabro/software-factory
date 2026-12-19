@@ -410,6 +410,24 @@ class QuickChange(unittest.TestCase):
         self.assertTrue(by["sync"]["side"] and by["recheck"]["side"])
         self.assertNotIn("inputs", by["sync"])  # no design approval to hand it
 
+    def test_the_steps_it_shares_with_the_main_flow_are_the_main_flows_own(self):
+        """It is a copy of the main flow's merge path (the principal's call: a flow of its own, not a patch), so what keeps
+        the two in step is this: each shared step is the same, unless it names a step or a file this flow leaves out."""
+        by = {s["id"]: s for s in self.flow["steps"]}
+        main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
+        differ = {"start": "its stage", "build": "its block", "sync": "its block and input", "gate": "its looks input",
+                  "complete": "its looks input", "report-merge": "its looks", "approve-merge": "its looks"}
+        for sid in by:
+            if sid in ("design", "build") or sid in differ:
+                continue
+            with self.subTest(step=sid):
+                self.assertEqual({k: v for k, v in by[sid].items() if k != "stage"},
+                                 {k: v for k, v in main[sid].items() if k != "stage"})
+        for sid in ("gate", "complete", "report-merge", "approve-merge"):
+            with self.subTest(looks_only=sid):
+                keep = lambda step: {k: v for k, v in step.items() if k not in ("inputs", "instructions", "shows", "review")}
+                self.assertEqual(keep(by[sid]), keep(main[sid]))
+
     def test_its_build_is_the_quick_skill_and_needs_no_approval_of_the_design(self):
         build = next(s for s in self.flow["steps"] if s["id"] == "build")
         self.assertEqual(build["block"], "factory:quick-change")

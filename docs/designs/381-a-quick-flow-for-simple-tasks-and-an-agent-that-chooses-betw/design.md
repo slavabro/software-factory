@@ -17,21 +17,23 @@ and iterate. That layer's draft is kept in the follow-up task, not built here.
 | 1 | `plugins/factory/sdlc/flows/quick-change.json` | Create | The flow, written out whole (no `extends`): the main flow's steps with one short design step, and without design review, report, design approval and the looks |
 | 2 | `plugins/factory/sdlc/blocks/quick-change.toml` | Create | The agent block for its build step |
 | 3 | `plugins/factory/skills/quick-change/SKILL.md` | Create | Builds a small task from its short design and tests; fails with "needs the full flow" when not small |
-| 4 | `tests/test_delivery_flow.py` | Modify | `QuickChange`: whole library flow, passes `check`, steps and gates, build block, startable by hand and bound to no department |
-| 5 | `docs/factory-sdlc.md` | Modify | The shipped flows list and a paragraph on picking it |
+| 4 | `tests/test_delivery_flow.py` | Modify | `QuickChange`: whole library flow, passes `check`, steps and gates, build block, the steps shared with the main flow, startable by hand and bound to no department |
+| 5 | `tests/test_sdlc.py` | Modify | The `factory:verify` card lists `quick-change`; the assertion is by membership |
+| 6 | `tests/test_reentry.py` | Modify | The re-entry phrase the quick skill quotes is the prompt's |
+| 7 | `docs/factory-sdlc.md` | Modify | The shipped flows list and a paragraph on picking it |
 
 ## Technical Design
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Shape | a whole flow, not a patch of `feature-delivery` | The principal's call: a flow of its own, as made in the UI, with nothing to follow when the main flow changes |
+| Shape | a whole flow, not a patch of `feature-delivery` | The principal's call: a flow of its own, as made in the UI. The cost is a copy of the merge path, kept in step by a contract test (`QuickChange`), not by construction |
 | Stops kept | `verify`, `gate`, `approve-merge` (asks always, binds head), `merge-gate`, `merge`, `watch` | Only a merge the principal approves closes a task (D-45) |
 | Design | one `design` step (`factory:design-task`, sonnet, 20 min, told to keep it short) | The principal wants a design before the build, and nothing else around it |
 | Stops dropped | review, report, approve (of the design), look, look-again | The principal's call; the looks are a later step, so the merge report and approval no longer cite them |
 | How it starts | a manual trigger on a task, bound to no department | Run ▸ and `--flow` list every flow that takes the task; `by_department` is unchanged |
 | Build | block `factory:quick-change`, sonnet, 45 min, no `requires` and no design input | It follows the short design; there is no approval of it to require |
 
-The flow's steps, in order: start, design, build, docs, verify, complete, gate, open-pr, name-in-pr, report-merge, approve-merge,
+The flow's steps, in order: start, design, build, docs, verify, complete, gate, open-pr, name-in-pr, sync, recheck (the main flow's merge-conflict path), report-merge, approve-merge,
 release, merge-gate, merge, watch.
 
 ## Constraints & Verification
@@ -48,6 +50,8 @@ release, merge-gate, merge, watch.
 | 2 | steps and gates | `tests/test_delivery_flow.py` | unit | exact step list; the design steps are gone; `approve-merge` asks always and binds head like the main flow's |
 | 3 | design and build | `tests/test_delivery_flow.py` | unit | one `design` step on `factory:design-task`; build is `factory:quick-change`, no `requires`, no `inputs` |
 | 4 | by hand only | `tests/test_delivery_flow.py` | unit | takes a task for any kind; in no department's `by_department` |
+| 5 | shared steps | `tests/test_delivery_flow.py` | unit | each step it shares with the main flow is the main flow's own, apart from what names a looks file |
+| 6 | conflict path | `tests/test_delivery_flow.py` | unit | `merge-gate` and `recheck` route like the main flow's |
 
 ## Implementation Checklist
 
@@ -56,7 +60,8 @@ release, merge-gate, merge, watch.
 3. [x] Create `plugins/factory/skills/quick-change/SKILL.md`.
 4. [x] Add `QuickChange` to `tests/test_delivery_flow.py`.
 5. [x] Update `docs/factory-sdlc.md`.
-6. [ ] Run the project's gate and fix what it reports.
+6. [x] Add the shared-step and conflict-path tests, and the re-entry phrase.
+7. [ ] Run the project's gate and fix what it reports.
 
 ## Acceptance Criteria
 
