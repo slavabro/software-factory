@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .. import config as config_mod
 from .. import hostos
-from . import run, spec
+from . import ready, run, spec
 from .port import Driver, DriverError
 
 NOT_LOOKED = 75  # the catalog's default `transient_exits`: the world failed, not the change (docs/factory-sdlc.md)
@@ -27,9 +27,16 @@ def main(argv: list[str], cfg: config_mod.Config,
     ap.add_argument("design", nargs="?", help="the design file (`factory task design-path KEY`)")
     ap.add_argument("--check", action="store_true", help="read the `## Looks` block and the `look:ID` citations, and check "
                                                          "[look] serve and a browser are there when looks are declared")
+    ap.add_argument("--ready", action="store_true", help="check a project with a UI says how to serve it ([look] serve); "
+                                                         "needs no design; exit 1 when it does not")
     ap.add_argument("--browser", action="store_true", help="print the browser this machine would drive; exit 1 when none")
     ap.add_argument("--out", default=os.environ.get("FACTORY_OUT", ""), help="where the evidence goes (default $FACTORY_OUT)")
     a = ap.parse_args(argv)
+    if a.ready:
+        found = ready.problems(cfg)
+        for problem in found:
+            print(f"factory look: {problem}", file=sys.stderr)
+        return 1 if found else 0
     if a.browser:
         found = hostos.find_browser(cfg.look.browser)
         print(found or "no browser")
