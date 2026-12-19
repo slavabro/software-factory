@@ -1,0 +1,103 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mockup: Flows page</title>
+<style>
+/* token values copied from plugins/factory/sfactory/ui/tokens.py */
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);
+--track:hsl(0 0% 93%);--ink:hsl(213 32% 40%);--warn:hsl(34 58% 37%);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+--size-title:26px;--size-finding:19px;--size-body:15px;--size-note:13px;--space-xs:4px;--space-s:8px;--space-m:14px;
+--space-l:22px;--radius:10px;--radius-s:4px;--tap:44px;--page-width:1100px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);
+--border:hsl(0 0% 20%);--track:hsl(0 0% 18%);--ink:hsl(213 34% 70%);--warn:hsl(38 55% 62%)}}
+body{font:var(--size-body)/1.45 var(--sans);margin:0;color:var(--fg);background:var(--bg)}
+.banner{background:var(--track);padding:6px 12px;font-weight:700;border-bottom:2px dashed var(--muted)}
+main{max-width:var(--page-width);margin:0 auto;padding:var(--space-m)}
+h1{font-family:var(--serif);font-size:var(--size-title);font-weight:600;margin:20px 0 8px}
+h2{font-size:var(--size-body);margin:var(--space-l) 0 var(--space-s);border-bottom:1px solid var(--border)}
+.frame-title{font-size:var(--size-note);color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-top:40px}
+.lede{font-family:var(--serif);font-size:var(--size-finding);max-width:62ch;margin:4px 0 18px}
+.note{color:var(--muted);font-size:var(--size-note)}
+.state{border:1px solid var(--border);border-left:4px solid var(--warn);border-radius:var(--radius);padding:var(--space-s) var(--space-m);margin:var(--space-s) 0}
+nav.choice,nav.filters{display:flex;flex-wrap:wrap;gap:var(--space-s);align-items:center;margin:0 0 var(--space-s)}
+nav.choice a{display:inline-flex;align-items:center;min-height:var(--tap);padding:0 12px;border:1px solid var(--border);
+border-radius:var(--radius);text-decoration:none;color:var(--fg)}
+nav.choice a[aria-current]{font-weight:700;border-color:var(--ink);box-shadow:inset 0 -3px 0 var(--ink)}
+nav.filters a{display:inline-flex;align-items:center;min-height:36px;padding:0 10px;border:1px solid var(--border);border-radius:var(--radius);text-decoration:none;color:var(--fg)}
+nav.filters a[aria-current]{border-color:var(--ink);font-weight:600}
+input.filter{min-height:var(--tap);padding:0 10px;border:1px solid var(--border);border-radius:var(--radius);width:240px;background:var(--bg);color:var(--fg)}
+ul.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:var(--space-s);list-style:none;padding:0;margin:0}
+ul.cards li{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:var(--space-m);display:flex;flex-direction:column;gap:var(--space-xs)}
+ul.cards a{font-family:var(--serif);font-size:var(--size-finding);color:var(--fg);text-decoration:none}
+.wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+th a{color:var(--ink)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+td a{color:var(--ink)}
+.phone{width:390px;border:1px solid var(--muted);border-radius:var(--radius);padding:var(--space-s);background:var(--bg);box-sizing:border-box}
+.phone table,.phone tbody{display:block}
+.phone tr{display:block;border-bottom:1px solid var(--border);padding:var(--space-s) 0}
+.phone td{display:flex;justify-content:space-between;border:0;padding:2px 0}
+.phone td[data-l]::before{content:attr(data-l);color:var(--muted)}
+.phone td.title{font-family:var(--serif);font-size:var(--size-finding)}
+.phone thead{display:none}
+</style></head><body>
+<div class="banner">MOCKUP: not production code</div><main>
+
+<p class="frame-title">Desk, View: Table, Group by: Department, Sort by: Cost</p>
+<h1>Flows</h1>
+<p class="lede">14 flows: 5 every project has, 6 more in the library, 3 a project’s own; 2 attached to no project.
+<span class="note">Runs and spend over the last 30 days, read 4 min ago. Cost is at API list rates: plan usage, not a bill,
+except where billed is named. A turn two flows share counts in each. An average is the total ÷ runs.</span></p>
+<p class="state">Spend not counted for web: its main checkout could not be opened (origin/main is missing).</p>
+<nav class="choice" aria-label="View"><span class="note">View</span><a href="?">Cards</a><a href="?view=table" aria-current="true">Table</a></nav>
+<nav class="choice" aria-label="Group by"><span class="note">Group by</span><a href="?view=table&amp;sort=cost" aria-current="true">Department</a><a href="?view=table&amp;group=starts&amp;sort=cost">What starts it</a><a href="?view=table&amp;group=from&amp;sort=cost">Who has it</a></nav>
+<nav class="choice" aria-label="Sort by"><span class="note">Sort by</span><a href="?view=table">Name</a><a href="?view=table&amp;sort=runs">Runs</a><a href="?view=table&amp;sort=tokens">Tokens</a><a href="?view=table&amp;sort=cost" aria-current="true">Cost</a><a href="?view=table&amp;sort=avg">Average cost</a></nav>
+<nav class="filters" aria-label="Department"><span class="note">Department</span><a href="#" aria-current="true">All 14</a><a href="#">Build 6</a><a href="#">Quality 5</a><a href="#">Operations 3</a></nav>
+<input class="filter" placeholder="Filter flows" aria-label="Filter flows">
+
+<h2 id="dept-build">Build <span class="note">6 flows</span></h2>
+<div class="wrap"><table>
+<thead><tr><th><a href="?view=table">Flow</a></th><th class="n"><a href="?view=table&amp;sort=runs">Runs, 30 days</a></th><th class="n"><a href="?view=table&amp;sort=tokens">Tokens</a></th>
+<th class="n" aria-sort="descending"><a href="?view=table&amp;sort=cost">Cost at list rates ↓</a></th><th class="n">Avg tokens</th><th class="n"><a href="?view=table&amp;sort=avg">Avg cost</a></th><th class="n">Billed</th><th>Starts</th></tr></thead>
+<tr><td><a href="#">Feature delivery</a></td><td class="n">12</td><td class="n">41.2M</td><td class="n">$148</td><td class="n">3.43M</td><td class="n">$12.30</td><td class="n">$9</td><td>By hand</td></tr>
+<tr><td><a href="#">Quick change</a></td><td class="n">31</td><td class="n">9.8M</td><td class="n">$36</td><td class="n">316K</td><td class="n">$1.16</td><td class="n"></td><td>By hand</td></tr>
+<tr><td><a href="#">Review a pull request</a></td><td class="n">7 (web not counted)</td><td class="n">2.1M</td><td class="n">$8</td><td class="n">300K</td><td class="n">$1.14</td><td class="n"></td><td>On an event</td></tr>
+<tr><td><a href="#">Web release</a></td><td class="n">Not counted</td><td class="n"></td><td class="n"></td><td class="n"></td><td class="n"></td><td class="n"></td><td>By hand</td></tr>
+<tr><td><a href="#">Upgrade</a></td><td class="n">None</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n"></td><td>On a schedule</td></tr>
+</table></div>
+
+<p class="frame-title">Desk, View: Cards, Group by: What starts it</p>
+<h2 id="group-manual">By hand <span class="note">8 flows</span></h2>
+<ul class="cards">
+<li><a href="#">Feature delivery</a><span class="note">feature-delivery</span><span class="note">Library: every project · 2 projects</span><span>12 runs · $148 · $12.30 a run · $9 billed</span></li>
+<li><a href="#">Web release</a><span class="note">release</span><span class="note">web’s own</span><span>Not counted</span></li>
+</ul>
+<h2 id="group-schedule">On a schedule <span class="note">3 flows</span></h2>
+<ul class="cards">
+<li><a href="#">Upgrade</a><span class="note">upgrade</span><span class="note">Library · Not attached</span><span>No runs in 30 days</span></li>
+</ul>
+<h2 id="group-called">Only started by another flow <span class="note">1 flow</span></h2>
+<ul class="cards">
+<li><a href="#">Write the report</a><span class="note">report</span><span class="note">Library: every project · 2 projects</span><span>4 runs · $6 · $1.50 a run</span></li>
+</ul>
+
+<p class="frame-title">Before the first read (both views)</p>
+<p class="state">Spend is being read. The flows are all listed; their figures appear when the read finishes.</p>
+<div class="wrap"><table>
+<thead><tr><th>Flow</th><th class="n">Runs, 30 days</th><th class="n">Tokens</th><th class="n">Cost at list rates</th><th class="n">Avg tokens</th><th class="n">Avg cost</th><th>Starts</th></tr></thead>
+<tr><td><a href="#">Feature delivery</a></td><td class="n">Being read</td><td></td><td></td><td></td><td></td><td>By hand</td></tr>
+</table></div>
+<ul class="cards" style="margin-top:8px"><li><a href="#">Feature delivery</a><span class="note">feature-delivery</span><span>Spend is being read</span></li></ul>
+<p class="state">Spend could not be read: the usage store is locked by another process. The flows are still listed.</p>
+
+<p class="frame-title">Phone (390 px), View: Table</p>
+<div class="phone"><table><thead><tr><th>Flow</th></tr></thead><tbody>
+<tr><td class="title"><a href="#">Feature delivery</a></td><td data-l="Runs, 30 days">12</td><td data-l="Tokens">41.2M</td>
+<td data-l="Cost at list rates">$148</td><td data-l="Avg tokens">3.43M</td><td data-l="Avg cost">$12.30</td><td data-l="Billed">$9</td><td data-l="Starts">By hand</td></tr>
+<tr><td class="title"><a href="#">Upgrade</a></td><td data-l="Runs, 30 days">None</td><td data-l="Tokens">—</td>
+<td data-l="Cost at list rates">—</td><td data-l="Avg tokens">—</td><td data-l="Avg cost">—</td><td data-l="Starts">On a schedule</td></tr>
+</tbody></table>
+<p class="note">Each row stacks into labelled lines under the flow’s name; nothing scrolls the page sideways.</p></div>
+<p class="note">No colour carries a signal: every state is a word (“None”, “Not counted”, “Being read”); the chosen view is marked by weight and an underline.</p>
+</main></body></html>

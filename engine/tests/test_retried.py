@@ -20,6 +20,7 @@ TWICE = {
     "flow_next": "advance holds the run's lock and returns the open step again",
     "flow_hold": "writes the current state of the switch",
     "flow_begin": "names its attempt: flow.begin",
+    "flow_check": "runs the step's checks again on the open step, which it never closes; a closed one is refused",
     "flow_end": "names its attempt: flow.end",
     "flow_exec": "names its attempt: flow.execute; its events carry ids",
     "flow_wait": "keeps the decision again; the step opens once",

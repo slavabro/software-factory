@@ -202,6 +202,16 @@ class Processes(Project):
         self.proc("sample", process(limits={"concurrent": 1}))
         self.assertProblem("limits: unknown `concurrent`")
 
+    def test_check_retries_is_a_whole_number_from_0_to_5(self):
+        for good in (0, 2, 5):
+            with self.subTest(good=good):
+                self.proc("sample", process(limits={"check_retries": good}))
+                self.assertEqual(self.errors(), [])
+        for bad in (-1, 6, True, 1.5, "2"):
+            with self.subTest(bad=bad):
+                self.proc("sample", process(limits={"check_retries": bad}))
+                self.assertProblem("limits.check_retries: extra turns a failing check gives the agent, 0 to 5")
+
     def test_block_must_exist_and_run_where_the_process_runs(self):
         self.proc("sample", process(steps=[{"id": "verify", "block": "factory:nope"}]))
         self.assertProblem("block `factory:nope` not found")

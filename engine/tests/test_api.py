@@ -17,9 +17,10 @@ from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
 from engine.factory import install
-from engine.readings import Reader, Reading
+from engine.readings import Reader, Reading, Readings
 from tests import STATE
 from tests.test_desk import Isolated, Served
+from tests.test_flows_desk import Fixture
 
 
 class TableTest(unittest.TestCase):
@@ -257,6 +258,33 @@ class CliTableTest(unittest.TestCase):
         self.assertTrue(token.getvalue().startswith(tokens.PREFIX))
         self.assertEqual([t.name for t in tokens.listed(settings)], ["phone"])
 
+
+
+class FlowsReadTest(Fixture, unittest.TestCase):
+    def test_the_flows_read_carries_the_pages_figures_from_the_same_kept_reading(self):
+        """Test 17 (#380): a page then an API call read the usage store once; before any read, null, never zeros."""
+        from sfactory import cost
+        self.desk()
+        entry, values, _ = api.match("GET", "/flows")
+        with mock.patch.object(cost, "session_records", wraps=cost.session_records) as read:
+            self.page("/flows")
+            ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"),
+                          readings=self.desk.readings)
+            shown = api.encode(api.run(entry, ctx, values))
+        self.assertEqual(read.call_count, 1)
+        kept = self.desk.readings.of("flows.figures").peek("all")
+        upgrade = next(x for x in shown["entries"] if x["id"] == "upgrade" and not x["home"])
+        self.assertEqual(upgrade["figures"], api.encode(kept.value.by_flow[("", "upgrade")]))
+        self.assertEqual(upgrade["figures"]["missing"], [])
+        self.assertEqual(shown["figures_as_of"], kept.read_at)
+        self.assertEqual(shown["figures_since"], kept.value.since.isoformat())
+        self.assertEqual((shown["figures_error"], shown["figures_unread"]), ("", []))
+        unread = Readings()
+        with mock.patch.object(unread, "ask", return_value=Reading()):
+            never = api.encode(api.run(entry, api.Ctx(self.settings, "cli", lambda op: None, readings=unread), values))
+        self.assertTrue(never["entries"])
+        self.assertTrue(all(x["figures"] is None for x in never["entries"]))
+        self.assertIsNone(never["figures_as_of"])
 
 if __name__ == "__main__":
     unittest.main()

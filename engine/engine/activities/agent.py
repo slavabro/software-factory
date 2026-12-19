@@ -83,6 +83,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             wcfg, inp.prompt, worktree, run_env(cfg, inp.paths, worktree.name), inp.model,
             dirs=(str(outputs.root() / Path(inp.paths.log).stem),),  # where the step is told to save its files (the report's brief is one)
             edits_rules=inp.edits_rules,  # the project's rules are not writable; a block that keeps skills true may write those
+            resume=inp.resume,  # a failed check sent back: the same session, by the client's own `[agent] resume_args`
         )
         return result
 

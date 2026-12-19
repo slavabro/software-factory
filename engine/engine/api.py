@@ -14,6 +14,7 @@ import json
 import re
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from functools import partial
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypeVar
@@ -735,6 +736,19 @@ def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
     return ops.flow_view(ctx.settings, project, process)
 
 
+def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
+    """The catalogue, each flow with its runs and spend over the window from the Desk's kept reading (never a fresh
+    transcript scan): None while it has never been read, never zeros."""
+    view = ops.flows_view(ctx.settings)
+    figures = ctx.readings.ask("flows.figures", "all", partial(ops.flows_figures, ctx.settings, view))
+    read = figures.value
+    out = encode(view)
+    for entry, x in zip(out["entries"], view.entries):
+        entry["figures"] = encode(read.by_flow.get((x.home, x.id))) if read is not None else None
+    return out | {"figures_as_of": figures.read_at, "figures_since": encode(read.since) if read is not None else None,
+                  "figures_error": figures.error, "figures_unread": list(read.unread) if read is not None else []}
+
+
 def _pipeline(ctx: Ctx, p: dict[str, str]) -> Any:
     settings_, view = ops.ci_pipeline(ctx.settings, _project(ctx, p), _need(p, "id")[0])
     return {"settings": settings_, "pipeline": view}
@@ -776,7 +790,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings))),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
     Read("flows", "/flows", "every flow, by department, with the projects that have it",
-         lambda ctx, p: ops.flows_view(ctx.settings)),
+         _flows),
     Read("flow-base", "/flows/{id}", "one flow as every project starts from it (a project's own: home=): its steps "
          "and the projects that have it", _base_flow),
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",

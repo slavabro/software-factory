@@ -101,7 +101,8 @@ ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") 
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
 ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
 TRIGGER_KINDS = ("event", "schedule", "manual")
-LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd"})
+LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd", "check_retries"})
+CHECK_RETRIES_MAX = 5  # `limits.check_retries`: extra agent turns a failing `after` check may cause (flow.CHECK_RETRIES)
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 # A deterministic action an agent step runs before or after its agent: a shell command (`run`) or a repo script.
 HOOK_KEYS = frozenset({"name", "run", "script", "args", "blocking", "timeout_seconds"})
@@ -1278,7 +1279,12 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     else:
         problems += [f"limits: unknown `{k}`" for k in sorted(set(limits) - LIMIT_KEYS)]
         problems += [f"limits.{k}: must be a whole number of at least 1" for k, v in limits.items()
-                     if k in LIMIT_KEYS - {"budget_usd"} and (not isinstance(v, int) or isinstance(v, bool) or v < 1)]
+                     if k in LIMIT_KEYS - {"budget_usd", "check_retries"}
+                     and (not isinstance(v, int) or isinstance(v, bool) or v < 1)]
+        retries = limits.get("check_retries")
+        if "check_retries" in limits and (not isinstance(retries, int) or isinstance(retries, bool)
+                                          or not 0 <= retries <= CHECK_RETRIES_MAX):
+            problems.append(f"limits.check_retries: extra turns a failing check gives the agent, 0 to {CHECK_RETRIES_MAX}")
         usd = limits.get("budget_usd")
         if "budget_usd" in limits and (not isinstance(usd, (int, float)) or isinstance(usd, bool) or usd <= 0):
             problems.append("limits.budget_usd: dollars a run may spend, more than 0")

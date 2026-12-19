@@ -2247,7 +2247,7 @@ div.schedule{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-8px 
 div.schedule form.act{margin:0}
 div.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;color:var(--muted);font-size:var(--size-body);margin:-4px 0 18px}
 .hint{margin:0 0 6px}
-.output{display:grid;gap:6px}.output p{margin:0}.output details summary{cursor:pointer;font-size:var(--size-note)}
+.output{display:grid;gap:6px}.output p{margin:0}.output p.note{white-space:pre-wrap;overflow-wrap:anywhere}.output details summary{cursor:pointer;font-size:var(--size-note)}
 .artifact{display:inline-flex;gap:4px;align-items:baseline;border:1px solid var(--fg);border-radius:var(--radius);padding:3px 9px;
 font-size:var(--size-note);text-decoration:none;color:var(--fg);margin:0 6px 6px 0}
 tr.out-row td{border-top:0;padding-top:0}

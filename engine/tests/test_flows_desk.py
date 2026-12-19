@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from dataclasses import replace
@@ -32,7 +33,8 @@ from engine import actions, api, ops, schedules
 from engine.cli import COMMANDS, parser
 from engine.desk import flows_pages, pages, repos
 from engine.factory import flow as factory_flow
-from engine.factory import flowlib, flowsteps, install, runlog, sdlc
+from engine.factory import flowlib, flowsteps, install, runlog, sdlc, ui_fmt
+from engine.readings import Reading
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests.test_desk import Isolated, Served
@@ -369,6 +371,275 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         caller = next(x for x in ours if x.id == "caller")
         self.assertEqual(flows_pages.steps_words(replace(caller, shape=("script", "agent", "human", "flow"))),
                          "4 steps, 1 runs another flow")
+
+
+def figures_of(by_flow: dict[tuple[str, str], factory_flow.Figures], unread: tuple[str, ...] = ()
+               ) -> Reading[ops.FlowsFigures]:
+    """A reading of the Flows page's figures, read just now."""
+    return Reading(ops.FlowsFigures(datetime.now(timezone.utc) - timedelta(days=30), by_flow, unread), time.time())
+
+
+def card_names(page: str) -> list[str]:
+    return [html.unescape(n) for n in re.findall(r'<a class="flow-card-title" href="[^"]*">([^<]*)</a>', page)]
+
+
+def row_names(page: str) -> list[str]:
+    return [html.unescape(n) for n in re.findall(r'<tr><td><a href="[^"]*">([^<]*)</a></td>', page)]
+
+
+def section(page: str, anchor: str) -> str:
+    return page.split(f'id="{anchor}"')[1].split("</details>")[0]
+
+
+SEEN = factory_flow.Figures(runs=2, tokens=3000, plan=0.16, billed=0.04, counted=1)  # $0.20, $0.10 a run, 1,500 a run
+
+
+class FlowsFiguresPageTest(Fixture, unittest.TestCase):
+    """The Flows page's views, groupings, sort and figures (#380): `flows_page` given a built reading (unit), and the
+    served Desk with a usage store and run log seeded (integration)."""
+
+    def setUp(self) -> None:  # type: ignore[override]
+        super().setUp()
+        self.view = ops.flows_view(self.settings)
+
+    def page_of(self, args: dict[str, str], figures: Reading[ops.FlowsFigures] | None) -> str:
+        return flows_pages.flows_page(self.settings, self.view, {}, args, "", figures)
+
+    def test_the_default_is_cards_by_department_with_the_figures_and_the_window(self):
+        """Test 5."""
+        body = self.page_of({}, figures_of({(WEB, "mine"): SEEN}))
+        self.assertIn('class="flow-card"', body)
+        self.assertNotIn("<table", body)
+        for dept in {x.department for x in self.view.entries}:
+            self.assertIn(f'id="dept-{dept or "none"}"', body)
+        self.assertIn("2 runs · $0.20 · $0.10 a run · $0.04 billed", text(body))
+        self.assertIn("Runs and spend over the last 30 days. Cost is at API list rates", text(body))
+        self.assertIn('class="as-of', body)  # when the figures were read
+
+    def test_the_toggle_draws_a_table_or_the_cards(self):
+        """Test 6."""
+        read = figures_of({})
+        table = self.page_of({"view": "table"}, read)
+        self.assertIn('class="t flows-table"', table)
+        self.assertNotIn('class="flow-card"', table)
+        self.assertIn('<a href="/flows?view=table" aria-current="true">Table</a>', table)
+        self.assertIn('data-filter=".flows-table tbody tr"', table)
+        cards = self.page_of({"view": "cards"}, read)
+        self.assertIn('<a href="/flows" aria-current="true">Cards</a>', cards)
+        self.assertIn('data-filter=".flow-card"', cards)
+        self.assertEqual(self.page_of({"view": "sideways"}, read), cards)  # an unknown view is the cards
+
+    def test_both_views_list_the_same_flows_under_the_same_filters(self):
+        """Test 7."""
+        read = figures_of({})
+        for args in ({}, {"department": "engineering"}, {"project": WEB}, {"project": WEB, "department": "none"}):
+            cards = sorted(card_names(self.page_of(args, read)))
+            rows = sorted(row_names(self.page_of({**args, "view": "table"}, read)))
+            self.assertTrue(cards, args)
+            self.assertEqual(cards, rows, args)
+
+    def test_each_grouping_holds_every_flow_once(self):
+        """Test 8."""
+        untriggered = next(x for x in self.view.entries if x.id == "called")
+        self.view = replace(self.view, entries=tuple(replace(x, triggers=()) if x is untriggered else x
+                                                     for x in self.view.entries))
+        read = figures_of({})
+        every = len(self.view.entries)
+        starts = self.page_of({"group": "starts"}, read)
+        self.assertEqual(len(card_names(starts)), every)
+        self.assertIn(">Called<", section(starts, "group-called"))
+        self.assertIn("Only started by another flow", starts)
+        self.assertIn(">Mine<", section(starts, "group-manual"))
+        self.assertIn(">Upgrade<", section(starts, "group-schedule"))  # its first kind: schedule before by hand
+        self.assertLess(starts.index('id="group-schedule"'), starts.index('id="group-manual"'))
+        who = self.page_of({"group": "from", "view": "table"}, read)
+        self.assertEqual(len(row_names(who)), every)
+        self.assertEqual(sorted(row_names(section(who, "group-own-local/web"))), ["Called", "Caller", "Mine"])
+        self.assertIn(">Upgrade<", section(who, "group-some"))
+        self.assertIn("Every project", who)
+        self.assertIn("Library: no project", who)
+        self.assertEqual(self.page_of({"group": "kind"}, read), self.page_of({}, read))  # unknown: department
+
+    def test_the_figures_as_a_card_and_a_row_show_them(self):
+        """Test 9: $0.16 + $0.04 = $0.20 over 2 runs, $0.10 a run; 3,000 tokens, 1,500 a run."""
+        self.assertEqual(flows_pages.figures_words(SEEN, 30), "2 runs · $0.20 · $0.10 a run · $0.04 billed")
+        upgrade = next(x for x in self.view.entries if x.id == "upgrade")
+        row = flows_pages.figures_table([(upgrade, "by hand", SEEN)], 30, "name", True)
+        cells = re.findall(r'<td class="num" data-label="([^"]+)">([^<]*)</td>', row)
+        self.assertEqual(cells, [("Runs, 30 days", "2"), ("Tokens", ui_fmt.tokens(3000)),
+                                 ("Cost at list rates", "$0.20"), ("Avg tokens", ui_fmt.tokens(1500)),
+                                 ("Avg cost", "$0.10"), ("Billed", "$0.04")])
+        self.assertNotIn(">Billed<", flows_pages.figures_table([(upgrade, "by hand", SEEN)], 30, "name", False))
+
+    def test_a_flow_with_no_runs_says_so_never_a_zero(self):
+        """Test 10."""
+        none = factory_flow.Figures(counted=1)
+        self.assertEqual(flows_pages.figures_words(none, 30), "No runs in 30 days")
+        upgrade = next(x for x in self.view.entries if x.id == "upgrade")
+        row = flows_pages.figures_table([(upgrade, "by hand", none)], 30, "name", False)
+        self.assertEqual([c for _, c in re.findall(r'<td class="num" data-label="([^"]+)">([^<]*)</td>', row)],
+                         ["None", "—", "—", "—", "—"])
+        self.assertNotIn("$0", row)
+        self.assertNotIn("$0", self.page_of({}, figures_of({(WEB, "mine"): none})))
+
+    def test_before_the_first_read_and_when_it_fails_every_flow_is_listed_in_words(self):
+        """Test 11."""
+        every = len(self.view.entries)
+        for figures in (None, Reading()):
+            cards = self.page_of({}, figures)
+            self.assertEqual(len(card_names(cards)), every)
+            self.assertIn("Spend is being read.", text(cards))
+            self.assertEqual(text(cards).count("Spend is being read"), every + 1)  # once above, once a card
+            table = self.page_of({"view": "table"}, figures)
+            self.assertEqual(len(row_names(table)), every)
+            body = "".join(t.split("</tbody>")[0] for t in table.split("<tbody>")[1:])
+            self.assertEqual(body.count('data-label="Runs, 30 days">Being read</td>'), every)
+            for label in ("Tokens", "Cost at list rates", "Avg tokens", "Avg cost"):
+                self.assertEqual(body.count(f'data-label="{label}"></td>'), every)
+            self.assertNotIn("—", body)
+            self.assertNotIn("$0", body)
+        failed = self.page_of({}, Reading(error="the usage store is locked", tried_at=time.time()))
+        self.assertIn("Spend could not be read: the usage store is locked", text(failed))
+        self.assertEqual(len(card_names(failed)), every)
+
+    def test_the_sort_orders_each_group_in_both_views(self):
+        """Test 15: by cost, largest first; no runs and not counted last, by name."""
+        read = figures_of({(WEB, "caller"): factory_flow.Figures(1, 10, 3.0, 0.0, 1),
+                           (WEB, "mine"): factory_flow.Figures(4, 10, 1.0, 0.0, 1),
+                           (WEB, "called"): factory_flow.Figures(counted=1)})
+        own = "group-own-local/web"
+        cards = self.page_of({"group": "from", "sort": "cost"}, read)
+        self.assertEqual(card_names(section(cards, own)), ["Caller", "Mine", "Called"])
+        table = self.page_of({"group": "from", "sort": "cost", "view": "table"}, read)
+        self.assertEqual(row_names(section(table, own)), ["Caller", "Mine", "Called"])
+        self.assertIn('aria-sort="descending"><a href="/flows?view=table&amp;group=from&amp;sort=cost">'
+                      'Cost at list rates ↓</a>', table)
+        runs = self.page_of({"group": "from", "sort": "runs"}, read)
+        self.assertEqual(card_names(section(runs, own)), ["Mine", "Caller", "Called"])
+        by_name = self.page_of({"group": "from", "view": "table"}, read)
+        self.assertEqual(row_names(section(by_name, own)), ["Called", "Caller", "Mine"])  # the default
+        self.assertIn('aria-sort="ascending"', by_name)
+
+    def test_on_a_phone_every_figure_is_labelled_and_the_name_is_the_title(self):
+        """Test 14."""
+        rows = [(x, flows_pages.starts_words(x), SEEN) for x in self.view.entries]
+        table = flows_pages.figures_table(rows, 30, "name", True)
+        cells = re.findall(r"<td([^>]*)>", table.split("<tbody>")[1].split("</tbody>")[0])
+        self.assertEqual(len(cells), len(rows) * 8)
+        for i, attrs in enumerate(cells):
+            if i % 8 == 0:
+                self.assertNotIn("data-label", attrs)  # the flow's name: the row's title
+            else:
+                self.assertIn("data-label=", attrs)
+
+    def test_a_project_not_counted_is_named_and_its_flows_say_so(self):
+        """Test 16: an unopenable project in `unread`; a flow only it has is "Not counted"; a flow it shares names it;
+        a flow that can't be planned in one project is missing there."""
+        gone = "local/gone"
+        upgrade = next(x for x in self.view.entries if x.id == "upgrade")
+        lonely = replace(next(x for x in self.view.entries if x.id == "efficiency"), uses=(flowlib.Use(gone, flowlib.AS_IS),))
+        shared = replace(upgrade, uses=(*upgrade.uses, flowlib.Use(gone, flowlib.AS_IS)))
+        view = replace(self.view, roots={**self.view.roots, gone: str(self.base / "gone")},
+                       entries=tuple(lonely if x.id == "efficiency" else shared if x is upgrade else x
+                                     for x in self.view.entries))
+        got = ops.flows_figures(self.settings, view)
+        self.assertEqual(len(got.unread), 1)
+        self.assertTrue(got.unread[0].startswith("gone: "), got.unread)
+        self.assertTrue(got.by_flow[("", "efficiency")].uncounted)
+        self.assertEqual((got.by_flow[("", "upgrade")].counted, got.by_flow[("", "upgrade")].missing), (2, (gone,)))
+        real = factory_flow.project_spend
+
+        def unplannable(project, pid, *a, **kw):
+            if project.cfg.project == API and pid == "upgrade":
+                raise factory_flow.FlowError("upgrade: its block is gone")
+            return real(project, pid, *a, **kw)
+
+        with mock.patch.object(factory_flow, "project_spend", side_effect=unplannable):
+            planned = ops.flows_figures(self.settings, self.view)
+        self.assertEqual((planned.by_flow[("", "upgrade")].counted, planned.by_flow[("", "upgrade")].missing),
+                         (1, (API,)))
+        self.view = view
+        body = text(self.page_of({}, Reading(got, time.time())))
+        self.assertIn(f"Spend not counted for {got.unread[0]}", body)
+        self.assertIn("Not counted", body)
+        self.assertIn("No runs in 30 days (gone not counted)", body)
+        table = self.page_of({"view": "table"}, Reading(got, time.time()))
+        self.assertIn('data-label="Runs, 30 days">Not counted</td>', table)
+        self.assertIn("None (gone not counted)", text(table))
+
+
+def jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def typed(ts: str, cwd: Path, command: str, sid: str) -> dict[str, Any]:
+    """A person types a slash command: it sets the stage of the turns after it."""
+    return {"type": "user", "sessionId": sid, "cwd": str(cwd), "timestamp": ts, "message": {
+        "role": "user", "content": f"<command-name>/{command}</command-name><command-args></command-args>"}}
+
+
+def turn(mid: str, ts: str, cwd: Path, sid: str, inp: int) -> dict[str, Any]:
+    return {"type": "assistant", "sessionId": sid, "cwd": str(cwd), "gitBranch": "main", "timestamp": ts,
+            "isSidechain": False, "uuid": f"u-{mid}", "message": {
+                "id": mid, "model": "claude-opus-5-5", "role": "assistant", "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": inp, "output_tokens": 0, "cache_creation_input_tokens": 0,
+                          "cache_read_input_tokens": 0}}}
+
+
+class FlowsFiguresServedTest(Fixture, unittest.TestCase):
+    """The figures through the served Desk: the usage store and the run log seeded inside the window (real clock)."""
+
+    def setUp(self) -> None:  # type: ignore[override]
+        super().setUp()
+        from sfactory import costconfig, usage
+        self.transcripts = self.base / "transcripts"
+        for target, name, value in ((usage, "PROJECTS", self.transcripts), (usage, "DB", self.base / "usage.db"),
+                                    (costconfig, "USER_CONFIG", self.base / "user.toml")):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_flows_figures_are_its_flow_pages_totals_summed(self):
+        """Test 12: upgrade in web and api, one $4 turn each (1M input tokens of Opus at $4 a million), one run in web;
+        twin (web's own, the same upgrade skill) counts web's turn too."""
+        commit(self.web, {flow_file("twin"): own("Twin", {"id": "u", "block": "factory:upgrade"})})
+        day = (datetime.now(timezone.utc) - timedelta(days=2)).replace(microsecond=0)
+        at = lambda minute: (day + timedelta(minutes=minute)).isoformat().replace("+00:00", "Z")  # noqa: E731
+        for repo, sid in ((self.web, "w1"), (self.api, "a1")):
+            jsonl(self.transcripts / sid / f"{sid}.jsonl",
+                  [typed(at(0), repo, "factory:upgrade", sid), turn(f"t-{sid}", at(1), repo, sid, 1_000_000)])
+        run = runlog.start(WEB, str(self.web), "upgrade", session="w-run")
+        runlog.finish(run.id, "ok")
+        self.desk()
+        body = self.page("/flows")
+        got = self.desk.readings.of("flows.figures").peek("all").value  # type: ignore[attr-defined]
+        since = got.since
+        totals = []
+        for root in (self.web, self.api):
+            with factory_flow.at_ref(root, "origin/main") as project:
+                totals.append(factory_flow.project_spend(project, "upgrade", since)["total"])
+        upgrade = got.by_flow[("", "upgrade")]
+        self.assertEqual((upgrade.runs, upgrade.tokens, upgrade.counted), (1, sum(t["tokens"] for t in totals), 2))
+        self.assertAlmostEqual(upgrade.cost, sum(t["cost"]["plan"] + t["cost"]["billed"] for t in totals), places=6)
+        self.assertAlmostEqual(upgrade.cost, 8.0, places=6)
+        twin = got.by_flow[(WEB, "twin")]
+        self.assertEqual((twin.runs, twin.tokens), (0, 1_000_000))  # the shared turn counts in each
+        self.assertIn("1 run · $8.00 · $8.00 a run", text(body))
+        self.assertIn("A turn two flows share counts in each.", text(body))
+        self.assertNotIn("<tfoot>", self.page("/flows?view=table"))  # no sum over flows
+
+    def test_one_read_of_the_store_per_page(self):
+        """Test 13: 30 own flows over the two projects, one `session_records` call."""
+        commit(self.web, {flow_file(f"f{i:02}"): own(f"Flow {i:02}", {"id": "a", "block": "repo:make"})
+                          for i in range(27)})
+        from sfactory import cost
+        self.desk()
+        with mock.patch.object(cost, "session_records", wraps=cost.session_records) as read:
+            self.page("/flows")
+            self.page("/flows?view=table")
+        self.assertEqual(read.call_count, 1)
+        self.assertGreaterEqual(len([x for x in ops.flows_view(self.settings).entries if x.home]), 30)
 
 
 def drawer_of(page: str, step: str) -> str:

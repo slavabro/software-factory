@@ -24,6 +24,7 @@ class StepInput(BaseModel):
     process: str = ""  # the flow the worktree is for: an environment it changes gets its own build (`private_for`)
     edits_rules: bool = False  # the step's block may edit the repo's own rules (skills folders); every other step may not
     budget_minutes: int = 0  # the flow's budget for the step: the activity stops the agent there (0: no deadline of its own)
+    resume: bool = False  # the prompt continues the step's session: a failed check sent back
 
 
 class StepResult(BaseModel):
@@ -100,11 +101,21 @@ class FlowStepInput(BaseModel):
     person: bool = False
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
+    checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
 
 
 class FlowStepResult(BaseModel):
     ok: bool
     message: str = ""
+
+
+class FlowCheck(BaseModel):
+    """An agent step's `after` checks, run while its session can still be resumed (`flow_check`)."""
+    ok: bool
+    why: str = ""  # the failing check and what it printed
+    feedback: str = ""  # the prompt that sends it back to the agent
+    retries: int = 0  # the process's bound on extra turns
+    capped: bool = False  # the run's cost cap is reached: no more turns
 
 
 class FlowHold(BaseModel):

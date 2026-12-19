@@ -27,7 +27,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,8 @@ from .config import Config
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
 COMMAND_TIMEOUT = 3600  # a script step's own commands
 TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
+CHECK_RETRIES = 2  # extra agent turns a failing `after` check may cause (`limits.check_retries`)
+WHY_LINES = 25  # lines of a failed check's output kept: a checker's explanation is a paragraph, not a line
 
 
 class FlowError(ValueError):
@@ -809,13 +811,13 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
 
 
 def _why(results: list[dict[str, Any]]) -> str:
-    """Why the actions stopped, in a line: the blocking one that failed, its exit code and the last line it printed.
-    The run log keeps only the code and the time; this is what a person needs to see without opening a log."""
+    """Why the actions stopped: the blocking one that failed, its exit code and what it printed (the last WHY_LINES
+    lines, 1500 characters at most), so a person reads the reason without re-running the hook."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    said = cause_line(failed["tail"])
-    return f"`{failed['name']}` failed (exit {failed['code']})" + (f": {said}" if said else "")[:400]
+    said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
+    return f"`{failed['name']}` failed (exit {failed['code']})" + (f":\n{said}" if said else "")[:1500]
 
 
 CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|refused|denied|missing|not permitted", re.I)
@@ -876,25 +878,26 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
 
 
 def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "",
-        attempt: int = 0) -> dict[str, Any]:
+        attempt: int = 0, checked: bool = False) -> dict[str, Any]:
     """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed.
-    `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it)."""
+    `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it). `checked`: the
+    `after` actions already ran (`check`), so they do not run again: the step ends on `result`."""
     if result not in ("ok", "failed", "interrupted"):
         raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
     with _one(run_id, step, attempt):
         if row := _ended(_reload(run_id), step, attempt):
             return _recorded(_reload(run_id), row)
-        return _end(project, run_id, step, result, problem)
+        return _end(project, run_id, step, result, problem, checked)
 
 
-def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str) -> dict[str, Any]:
+def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str, checked: bool = False) -> dict[str, Any]:
     run = _reload(run_id)
     open_step = run.open_step
     if open_step is None or open_step.step != step:
         raise FlowError(f"step `{step}` is not the open step of run `{run_id}`")
     entry = {e["id"]: e for e in plan(project, run.process)}[step]
     results: list[dict[str, Any]] = []
-    if result == "ok":
+    if result == "ok" and not checked:
         given = input_values(project, run, entry, open_step.attempt)
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
@@ -904,6 +907,34 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         result = "failed"
     runlog.end(run_id, result)
     return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
+
+
+def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0) -> dict[str, Any]:
+    """An agent step said it is done: run its `after` actions, recorded as hooks, and leave the step open.
+    {ok, hooks, why, feedback, retries}: `why` names the failing check and its output, `feedback` is the prompt that
+    sends it back to the agent."""
+    with _one(run_id, step, attempt):
+        run = _reload(run_id)
+        open_step = run.open_step
+        if open_step is None or open_step.step != step:
+            raise FlowError(f"step `{step}` is not the open step of run `{run_id}`")
+        entry = {e["id"]: e for e in plan(project, run.process)}[step]
+        given = input_values(project, run, entry, open_step.attempt)
+        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
+        limits = project.processes[run.process].get("limits", {})
+        return {"ok": ok, "hooks": results, "why": "" if ok else _why(results),
+                "feedback": "" if ok else check_feedback(results),
+                "retries": int(limits.get("check_retries", CHECK_RETRIES))}
+
+
+def check_feedback(results: list[dict[str, Any]]) -> str:
+    """The next prompt to the agent when a check failed: which check, and what it printed."""
+    failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
+    if failed is None:
+        return ""
+    shown = "\n".join(failed["tail"][-WHY_LINES:])
+    return (f"The check `{failed['name']}` ran after you said you were done and failed (exit {failed['code']}). "
+            f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
 
 Act = Callable[[dict[str, Any], runlog.Run, dict[str, str]], tuple[bool, str]]  # (entry, run, inputs) → (ok, summary)
@@ -1092,8 +1123,8 @@ def spend(project: sdlc.Project, pid: str, records: Iterable[Any], runs: Iterabl
     """Tokens and cost per step of one process. A turn inside a recorded run belongs to the step open at its time,
     billed as the run says; any other turn belongs to the step whose skill is its stage, on the plan. Turns in the
     same sessions that match no step (a step the flow has since dropped included) are `outside` (never dropped).
-    Cost is split into plan (the subscription's equivalent at API list rates) and billed (charged per call); the two
-    are never added up as one bill."""
+    Cost is split into plan (the subscription's equivalent at API list rates) and billed (charged per call), and the
+    result keeps them apart: a face that shows their sum as the cost at list rates names the billed part beside it."""
     entries = plan(project, pid)
     by_skill: dict[str, str] = {}
     for e in entries:
@@ -1222,18 +1253,64 @@ class Usage:
     worked_out: dict[Any, dict[str, Any]] = field(default_factory=dict, compare=False, repr=False)
 
 
-def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
+@dataclass(frozen=True)
+class Figures:
+    """One flow's use over a window, as `spend` counts it: summed over the projects that have the flow."""
+    runs: int = 0
+    tokens: int = 0
+    plan: float = 0.0  # cost at API list rates (the subscription's equivalent)
+    billed: float = 0.0  # cost charged per call
+    counted: int = 0  # projects whose spend is in these figures
+    missing: tuple[str, ...] = ()  # projects that have the flow but could not be counted (unread, or the flow unplannable)
+
+    @property
+    def uncounted(self) -> bool:
+        """Counted nowhere: say "Not counted", never "No runs"."""
+        return bool(self.missing) and not self.counted
+
+    @property
+    def cost(self) -> float:
+        return self.plan + self.billed
+
+    @property
+    def avg_tokens(self) -> float | None:
+        return self.tokens / self.runs if self.runs else None
+
+    @property
+    def avg_cost(self) -> float | None:
+        return self.cost / self.runs if self.runs else None
+
+    def __add__(self, other: Figures) -> Figures:
+        return Figures(self.runs + other.runs, self.tokens + other.tokens, self.plan + other.plan,
+                       self.billed + other.billed, self.counted + other.counted, self.missing + other.missing)
+
+
+def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: Path | None = None) -> dict[str, Usage]:
+    """Each project's `Usage` from ONE read of the usage store: the costs page's settings (its prices and org) and one
+    `session_records` call that stages every project's turns by its own skills. `current` is a repo whose config must
+    load (as `cost.load`); None for the catalogue, where one project's bad config is a note, not the whole read failing."""
     from . import cost  # the costs page's settings: its prices and org, so the totals agree with it
 
-    settings = cost.load(project.cfg.root)
-    records = cost.session_records(settings, since, stage_skills={project.cfg.project: stage_skills(project)})
-    return Usage(since, tuple(r for r in records if r.project == project.cfg.project))
+    settings = cost.load(current)
+    records = cost.session_records(settings, since, stage_skills={n: stage_skills(p) for n, p in projects.items()})
+    by_project: dict[str, list[Any]] = {n: [] for n in projects}
+    for r in records:
+        if r.project in by_project:
+            by_project[r.project].append(r)
+    return {n: Usage(since, tuple(rs)) for n, rs in by_project.items()}
 
 
-def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usage | None = None) -> dict[str, Any]:
-    """`spend` over the usage store and the run log (`read`: what `usage` read already, for this process)."""
+def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
+    return usage_of({project.cfg.project: project}, since, project.cfg.root)[project.cfg.project]
+
+
+def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usage | None = None,
+                  runs: list[runlog.Run] | None = None) -> dict[str, Any]:
+    """`spend` over the usage store and the run log (`read`: what `usage` read already, for this process; `runs`: the
+    project's runs since `read.since`, any process, when the caller read them once for many flows)."""
     read = read or usage(project, pid, since)
-    runs = runlog.runs(project.cfg.project, pid, read.since)
+    runs = (runlog.runs(project.cfg.project, pid, read.since) if runs is None
+            else [r for r in runs if r.process == pid])
     models = list(project.catalog.models)
     key = (pid, str(project.processes[pid].get("name", pid)),
            tuple((e["id"], e["name"], e["kind"], e.get("skill")) for e in plan(project, pid)), tuple(models),
@@ -1249,6 +1326,18 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
     if len(read.worked_out) >= 32:
         read.worked_out.clear()
     read.worked_out[key] = out
+    return out
+
+
+def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
+    """Every flow of the project, as `project_spend` counts it, with the runs the run log holds in the window."""
+    runs = runlog.runs(project.cfg.project, None, read.since)  # one query for the project, not one per flow
+    out: dict[str, Figures] = {}
+    for pid in sorted(project.processes):
+        with contextlib.suppress(FlowError):  # a flow that can't be planned has no figure: the catalogue says why
+            total = project_spend(project, pid, read.since, read, runs)["total"]
+            out[pid] = Figures(sum(r.process == pid for r in runs), int(total["tokens"]),
+                               float(total["cost"]["plan"]), float(total["cost"]["billed"]), counted=1)
     return out
 
 
