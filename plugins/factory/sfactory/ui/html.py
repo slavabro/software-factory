@@ -544,6 +544,9 @@ def live(region: str, every: float, body: str) -> str:
 
 NODE_WORDS = {"agent": "Agent", "script": "Script", "human": "You decide", "production": "Touches production",
               "flow": "Runs a flow"}
+# the token that tints a kind's box and shape: a new kind takes a row here (and its pair in tokens.COLOURS)
+NODE_TINTS = {"agent": "tint-agent", "script": "tint-script", "human": "tint-human", "production": "tint-production",
+              "flow": "tint-flow"}
 # the key's and the card's small shapes, the same outlines as the flow page's boxes: pill, square, hexagon, octagon,
 # two stacked
 NODE_SHAPES = {
@@ -560,7 +563,7 @@ NODE_COUNTS = {"agent": ("agent step", "agent steps"), "script": ("script step",
 
 
 def node_shape(kind: str) -> str:
-    return (f'<svg class="shape" viewBox="0 0 16 16" aria-hidden="true">'
+    return (f'<svg class="shape kind-{e(kind)}" viewBox="0 0 16 16" aria-hidden="true">'
             f'{NODE_SHAPES.get(kind, NODE_SHAPES["script"])}</svg>')
 
 
@@ -984,7 +987,8 @@ border-radius:var(--radius);background:var(--card);position:relative;min-width:0
 .flowline{display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--space-xs);margin:var(--space-xs) 0}
 .fl-node{display:inline-flex;align-items:center}
 .fl-node+.fl-node::before{content:"";width:var(--space-s);border-top:1px solid var(--line)}
-svg.shape{width:16px;height:16px;flex:none;fill:none;stroke:var(--muted);stroke-width:1.3}
+svg.shape{width:16px;height:16px;flex:none;fill:var(--tint,none);stroke:var(--muted);stroke-width:1.3}
+svg.shape.kind-flow path{fill:none}
 ul.flow-key{list-style:none;padding:0;margin:0 0 var(--space-m);display:flex;flex-wrap:wrap;gap:var(--space-s) var(--space-m);
 font-size:var(--size-note);color:var(--muted)}
 ul.flow-key>li{display:inline-flex;align-items:center;gap:var(--space-xs)}
@@ -1002,7 +1006,7 @@ ol.fc>li.fc-head:not(:first-child){margin-top:var(--space-s)}
 margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s)}
 ol.fc>li.fc-end{min-height:58px;justify-content:center;font-size:var(--size-label);color:var(--muted)}
 .fc-node{display:flex;width:148px;min-height:58px;color:var(--fg);text-decoration:none;--edge:var(--line);
---fill:var(--card)}
+--fill:var(--tint,var(--card))}
 .fc-face{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;padding:6px 14px;
 border:1px solid var(--edge);border-radius:var(--radius-s);background:var(--fill);overflow-wrap:anywhere}
 .fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3}
@@ -1010,7 +1014,6 @@ border:1px solid var(--edge);border-radius:var(--radius-s);background:var(--fill
 .fc-kind,.fc-exit,.fc-state{font-size:var(--size-label);line-height:1.4}
 .fc-exit,.fc-state{max-width:148px}
 .fc-node.kind-agent .fc-face{border-radius:999px;padding:6px 18px}
-.fc-node.kind-human{--fill:var(--track)}
 .fc-node.kind-human .fc-face,.fc-node.kind-production .fc-face{position:relative;isolation:isolate;border:0;
 background:var(--edge);clip-path:var(--cut)}
 .fc-node.kind-human .fc-face::before,.fc-node.kind-production .fc-face::before{content:"";position:absolute;inset:1px;
@@ -1038,6 +1041,7 @@ gap:var(--space-xs);border-left:1px dashed var(--line)}
 ol.fc>li.fc-end{flex-basis:100%;min-height:0}.fc-node,ul.fc-par{width:100%}.fc-exit,.fc-state{max-width:100%}}
 """
 CSS += FLOW_CSS
+CSS += "".join(f".kind-{kind}{{--tint:var(--{token})}}\n" for kind, token in NODE_TINTS.items())
 
 
 # ---- a list page (its model: listview.py) --------------------------------------------------------------------------

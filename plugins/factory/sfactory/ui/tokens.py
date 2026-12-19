@@ -5,6 +5,9 @@ custom properties; no other module writes a colour or a font (a test greps for i
 Colours are red-green safe (CLAUDE.md rule 6): the two tones that carry meaning, attention and negative, are amber and
 crimson, which stay apart for a red-green colour-deficient reader, and each always comes with a shape and a word
 (sfactory/status.py). Ink (blue) is for links and what is in use; neutral ink for everything else.
+
+The `tint-*` fills say a flow step's kind (ui.html.NODE_TINTS), always beside its shape and word. They differ in
+lightness as well as hue, so they stay apart for that reader too.
 """
 
 from __future__ import annotations
@@ -24,6 +27,11 @@ COLOURS: dict[str, tuple[str, str]] = {
     "ink": ("hsl(213 32% 40%)", "hsl(213 34% 70%)"),  # links, in use, the gate
     "scrim": ("rgb(0 0 0 / .28)", "rgb(0 0 0 / .5)"),  # behind a panel that slides over the page
     "shadow": ("rgb(0 0 0 / .12)", "rgb(0 0 0 / .4)"),  # under what floats: a panel, a menu
+    "tint-agent": ("hsl(213 55% 86%)", "hsl(213 34% 19%)"),  # a step an agent runs (blue)
+    "tint-script": ("hsl(0 0% 95%)", "hsl(0 0% 19%)"),  # a script (grey)
+    "tint-human": ("hsl(45 65% 94%)", "hsl(38 45% 13%)"),  # you decide (amber)
+    "tint-production": ("hsl(350 35% 89%)", "hsl(350 35% 13%)"),  # touches production (crimson)
+    "tint-flow": ("hsl(280 45% 93%)", "hsl(265 25% 13%)"),  # runs a flow (violet)
 }
 FONTS = {
     "serif": '"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif',  # titles, findings, figures

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
+from sfactory import sdlc  # noqa: E402
 from sfactory.ui import flowgraph, fmt, html as ui, tokens  # noqa: E402
 
 PAGES = [ROOT / "engine" / "engine" / "desk" / "pages.py", ROOT / "engine" / "engine" / "desk" / "ci_pages.py",
@@ -77,6 +78,25 @@ def contrast(a: str, b: str) -> float:
 
     hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
     return (hi + 0.05) / (lo + 0.05)
+
+
+def seen(token: str, sight: tuple) -> tuple[float, float, float]:
+    """An `hsl(H S% L%)` token in CIE Lab as `sight` sees it (a matrix on linear RGB)."""
+    import colorsys
+
+    h, s, light = map(float, re.findall(r"[\d.]+", token)[:3])
+    rgb = colorsys.hls_to_rgb(h / 360, light / 100, s / 100)
+    lin = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+    r, g, b = (min(1.0, max(0.0, sum(a * v for a, v in zip(row, lin)))) for row in sight)
+    xyz = ((.4124 * r + .3576 * g + .1805 * b) / .95047, .2126 * r + .7152 * g + .0722 * b,
+           (.0193 * r + .1192 * g + .9505 * b) / 1.08883)
+    x, y, z = (t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116 for t in xyz)
+    return 116 * y - 16, 500 * (x - y), 200 * (y - z)
+
+
+SIGHTS = {"full": ((1, 0, 0), (0, 1, 0), (0, 0, 1)),  # Machado et al. 2009, severity 1
+          "protan": ((0.152286, 1.052583, -0.204868), (0.114503, 0.786281, 0.099216), (-0.003882, -0.048116, 1.051998)),
+          "deutan": ((0.367322, 0.860646, -0.227968), (0.280085, 0.672501, 0.047413), (-0.011820, 0.042940, 0.968881))}
 
 
 class ProseTest(unittest.TestCase):
@@ -333,6 +353,31 @@ class DesignSystemTest(unittest.TestCase):
         rules(ui.FLOW_CSS)
         phone = ui.FLOW_CSS.split("@media (max-width:600px)")[1]
         self.assertIn("ol.fc>li.fc-step{flex:0 0 50%}", phone)  # two steps a line on a phone
+
+    def test_every_kind_of_step_has_its_tint(self):
+        drawn = {*sdlc.KINDS, "production"}  # sdlc's face of a step; its `gate` is drawn as `human`
+        self.assertEqual(set(ui.NODE_WORDS), drawn)
+        self.assertEqual(set(ui.NODE_TINTS), drawn, "a new kind of step takes a row in ui.NODE_TINTS")
+        for kind, token in ui.NODE_TINTS.items():
+            self.assertIn(token, tokens.COLOURS)
+            self.assertIn(f".kind-{kind}{{--tint:var(--{token})}}", ui.CSS)
+            self.assertIn(f'class="shape kind-{kind}"', ui.flow_key())
+        self.assertIn("--fill:var(--tint,var(--card))", ui.FLOW_CSS)
+        self.assertEqual(COLOUR.findall(ui.FLOW_CSS), [])
+
+    def test_step_tints_read_and_stay_apart_without_red_green(self):
+        import itertools
+        import math
+
+        for theme in (0, 1):
+            tints = {kind: tokens.COLOURS[token][theme] for kind, token in ui.NODE_TINTS.items()}
+            for kind, tint in tints.items():
+                for text in ("fg", "muted"):  # what is written inside a box
+                    self.assertGreaterEqual(contrast(tokens.COLOURS[text][theme], tint), 4.5, (kind, text, theme))
+            for sight, matrix in SIGHTS.items():
+                for a, b in itertools.combinations(tints, 2):
+                    apart = math.dist(seen(tints[a], matrix), seen(tints[b], matrix))
+                    self.assertGreaterEqual(apart, 6, (a, b, sight, theme))
 
     def test_a_side_path_is_drawn_as_a_branch_of_its_route_and_says_where_it_goes_back_to(self):
         def one(sid, kind="script", **more):
