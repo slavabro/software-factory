@@ -14,7 +14,7 @@ You approve tasks and walk away: a flow takes them from the top of Approved · T
 - Tasks of size M or smaller skip your design approval, but only when the design review says nothing blocks. The run's
   page then reads "Approved automatically". You still approve every merge.
 
-**It needs #407 (the Approved stage) built first.** #407 is not built yet.
+**It needs #407 (the Approved stage) merged first.** #407 is built, in pull request #423, and not merged yet.
 
 ## Data Changes
 
@@ -60,7 +60,11 @@ Totals: 10 new, 36 modified
 
 ## Open Questions
 
-- #407 is not built. Recommended: build it first.
+- #407 is not merged, and its pull request has no `board.APPROVED`, which this design expects. Recommended: merge
+  it first; this build reads the column id `approved` and adds that constant.
+- The milestone says a twice-failed task is parked *and escalated*; this design only holds it. Recommended: escalation
+  comes with the support flow (#417).
+- The milestone says the interval is a setting; here it is a fixed ten minutes in the flow file. Recommended: accept.
 - Split into three tasks? It is 46 files now. Recommended: keep one; the general parts are built and tested first.
 - Waiting runs hold no slot? Recommended: yes, they hold none.
 - One agent step for picking and routing? Recommended: one.

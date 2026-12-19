@@ -1203,7 +1203,9 @@ The generic parts and their contract tests come first (1 to 11), then dispatch, 
 
 ## Open Questions
 
-- [ ] #407 (the Approved stage) is not built or designed. Recommended: build #407 first, then this, because the milestone orders them so and this design reads its column only.
+- [ ] #407 (the Approved stage) is built in pull request #423 and not merged. Its changes add the `approved` column but export no `board.APPROVED`, so the precondition and checklist item 1 as written would stop the build. Recommended: merge #423 first; this build then adds `APPROVED = "approved"` to `board.py` and uses it, and stops only if the column is missing.
+- [ ] D-60 says a task failing N times is parked and escalated; this design holds it with a reason and tells nobody (the Backlog strip names only the first held task). Recommended: accept here and make escalation part of the support flow (#417).
+- [ ] The milestone lists the interval among the settings; here it is the flow's `*/10` schedule, changed by a flow patch. Recommended: accept.
 - [ ] Should this task be split (46 files)? Recommended: keep one task; if split, three in order: (a) the engine parts (routed `ok` outcome, worktree on demand, hand-over, pre-approval), (b) the dispatch flow, settings and skill, (c) the Backlog strip. Nothing is usable until (b), and the run is unattended.
 - [ ] Does a run waiting for you hold a slot? Recommended: no, because at one slot a single unanswered approval would stop everything. The cost: answering several at once can run more than the limit for a while.
 - [ ] One agent step, or separate pick and route steps as the milestone drew? Recommended: one, because it is one model call and one checked file.
