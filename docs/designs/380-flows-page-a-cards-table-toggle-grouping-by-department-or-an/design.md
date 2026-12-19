@@ -403,15 +403,15 @@ Reuse `Fixture`, `make_project`, `flow_file` and the `Served` desk of `test_flow
 
 ## Acceptance Criteria
 
-- [ ] `/flows?view=table` shows a table and `/flows?view=cards` the cards, both in the address, both listing the same flows under the same `department` and `project` filters (tests 6, 7).
-- [ ] `/flows?group=department|starts|from` groups every flow once; `sort=` orders within each group in both views; each choice is a `ui.choice` link group on the page (tests 8, 15).
-- [ ] A card shows runs, cost and average cost per run (and billed when any); the table shows runs, tokens, cost, average tokens and average cost, and "Billed" when some flow has billed spend; the page names the 30 day window and that cost is at list rates (tests 9, 5).
-- [ ] A flow with no runs says "No runs in 30 days", never a zero cost; before the reading completes the page says "Spend is being read" in both views; a flow its projects could not count says "Not counted", never "No runs" (tests 10, 11, 16).
-- [ ] A flow's figures equal `project_spend(...)["total"]` summed over its projects, from the records the costs page counts; the page shows no sum over flows and says a turn two flows share counts in each (tests 4, 12).
-- [ ] The usage store is read once per page and once per `flows_figures` (tests 3, 13).
-- [ ] On a phone every figure in a table row is labelled and the flow's name is the row's title; no signal is carried by colour (test 14).
-- [ ] The `flows` API read carries the same figures from the Desk's kept reading, `null` before the first read (test 17).
-- [ ] `factory verify` passes.
+- [x] `/flows?view=table` shows a table and `/flows?view=cards` the cards, both in the address, both listing the same flows under the same `department` and `project` filters (tests 6, 7).
+- [x] `/flows?group=department|starts|from` groups every flow once; `sort=` orders within each group in both views; each choice is a `ui.choice` link group on the page (tests 8, 15).
+- [x] A card shows runs, cost and average cost per run (and billed when any); the table shows runs, tokens, cost, average tokens and average cost, and "Billed" when some flow has billed spend; the page names the 30 day window and that cost is at list rates (tests 9, 5).
+- [x] A flow with no runs says "No runs in 30 days", never a zero cost; before the reading completes the page says "Spend is being read" in both views; a flow its projects could not count says "Not counted", never "No runs" (tests 10, 11, 16).
+- [x] A flow's figures equal `project_spend(...)["total"]` summed over its projects, from the records the costs page counts; the page shows no sum over flows and says a turn two flows share counts in each (tests 4, 12).
+- [x] The usage store is read once per page and once per `flows_figures` (tests 3, 13).
+- [x] On a phone every figure in a table row is labelled and the flow's name is the row's title; no signal is carried by colour (test 14).
+- [x] The `flows` API read carries the same figures from the Desk's kept reading, `null` before the first read (test 17).
+- [x] `factory verify` passes.
 
 ## Open Questions
 
