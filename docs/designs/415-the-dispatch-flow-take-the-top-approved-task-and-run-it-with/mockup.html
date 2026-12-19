@@ -59,8 +59,9 @@ h2{font-size:13px;margin:0;color:var(--muted)}h3{font:19px var(--serif);margin:0
     <h3>390 px: the page “Turn dispatch on…” opens</h3>
     <p class="lede">Turn dispatch on?</p>
     <div class="card">
-      <p>The factory then starts approved tasks by itself, up to 1 run at once: this spends money.</p>
-      <p>A task judged simple or standard goes on to Build without asking you about its design, when the design review agrees. Every merge still asks you.</p>
+      <p>The factory then starts approved tasks by itself, up to 1 run at once: this spends money. An agent judges each one first.</p>
+      <ul style="padding-left:18px"><li><strong>Simple</strong>: may take quick-change; otherwise skips your design approval when the design review agrees.</li><li><strong>Standard</strong>: skips your design approval when the design review agrees.</li><li><strong>Complex</strong>: always asks you about its design.</li></ul>
+      <p>A kind whose own flow has no design approval is asked about its design only when it is complex. Every merge still asks you.</p>
       <p>First: #417 The support flow: watch runs and CI.</p>
       <button type="button" class="main">Turn on</button> <a href="#">Cancel</a>
     </div>
@@ -72,8 +73,12 @@ h2{font-size:13px;margin:0;color:var(--muted)}h3{font:19px var(--serif);margin:0
       <div class="stat"><div class="label">Dispatch</div><div class="value">Unknown</div><div class="note">the engine can’t be read now</div></div>
       <div class="stat"><div class="label">Dispatch</div><div class="value">Not set up</div><div class="note">the engine has not made its schedule yet</div></div>
       <div class="stat"><div class="label">Running</div><div class="value">0 of 1</div><div class="note">waiting: this machine is at its limit</div></div>
+      <div class="stat"><div class="label">Next up</div><div class="value">None</div><div class="note">#417 passed over: changes the same page as #412</div></div>
     </div>
+    <h3>After turning it on</h3>
+    <div class="card">✓ On <div class="note">Dispatch is on: it is looking at the approved tasks now, and again whenever you approve one or a place frees.</div></div>
     <h3>On a run’s page</h3>
+    <div class="card">Feature delivery on task 417 <div class="note">Why it started: dispatch judged it standard: a new column beside five like it</div></div>
     <div class="card">Approve the design <div class="note">✓ Approved automatically</div></div>
   </section>
 </div>
