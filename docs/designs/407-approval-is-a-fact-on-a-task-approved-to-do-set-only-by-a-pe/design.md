@@ -508,6 +508,8 @@ page = "/backlog?project=slavabro/software-factory&task=415"
 - [ ] At phone width the board, the list, the plan and the drawer add no sideways scroll of the page itself, and read in both themes (look:backlog-approved, look:backlog-approved-list, look:backlog-approved-plan, look:backlog-approved-drawer).
 - [x] `factory verify` passes.
 
+The unticked criterion is not verified: no `[look] serve`, so no page was looked at.
+
 ## Open Questions
 
 - [x] A field or a stage? A stage, the fifth status (the principal, on the first design). This replaces "statuses stay four" in the task's text and in the parent design.
