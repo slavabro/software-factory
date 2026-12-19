@@ -402,10 +402,11 @@ real data the project cannot afford to have read or changed. The browser comes f
 tool in `[machine.<role>] requires`); `factory look --browser` prints the one this machine would drive. The width,
 scheme and settle-time rules are the same for this section and a design's block (`sfactory/look/settings.py`).
 
-A project with a UI sets `serve`: with it empty no page can be looked at, so `design-task` declares no looks and lists
-the visual criteria under Open Questions. `factory look --ready` (a step of the Health check) says so in a line when the
-project has a UI (the `frontend` practice applies: a UI framework dependency, or `[[lens]] name = "frontend" enabled =
-true` for one its markers cannot see) and no `serve`; it reads settings only and starts nothing.
+A project with a UI sets `serve`: with it empty no page can be looked at, so the look steps record "not taken: no [look]
+serve" and list the criteria left unverified, which the approvals show. `factory look --ready` (a step of the Health
+check) says so in a line when the project has a UI (the `frontend` practice applies: a UI framework dependency, or
+`[[lens]] name = "frontend" enabled = true` for one its markers cannot see) and no `serve`; it reads settings only and
+starts nothing.
 
 ## Capability specs (`[specs]`)
 

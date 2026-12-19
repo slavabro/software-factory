@@ -37,6 +37,9 @@ legible). A scheme line proves only that the browser applied the setting: whethe
 from the image.
 A line marked FAILED, or an ID with no line, is not met: say which. Never mark one "not met: blocked by the box" and
 never start a browser: the step ran it.
+The one exception is a `looks.md` that opens with "Not taken: no [look] serve": the project cannot be looked at. Leave the
+criteria it lists unticked, name them as unverified in your report, and do not fail the step for them. Check whatever
+else those criteria say as usual.
 
 Nothing here marks the task done: the merge of the pull request does.
 

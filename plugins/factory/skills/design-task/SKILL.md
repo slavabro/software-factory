@@ -139,10 +139,7 @@ project's `[look]`, docs/factory-toml.md#look), and cite the id in the criterion
 sideways scroll at phone width and reads in both themes (look:backlog)`. Never write "checked by hand" or "a manual
 step of the build": no step can do it.
 Run `factory look --check DESIGN` before you finish: it validates the block and its message is the contract. A design
-with no looks (no page to look at, or the project has no `[look] serve`: `factory config` shows `look.serve` empty) has no
-`## Looks` section; put its visual criteria under `## Open Questions` as `- [ ] These criteria cannot be looked at: this
-project has no [look] serve. Recommended: add one (docs/factory-toml.md#look in software-factory); a later design or
-review can then look at these pages.`
+with no page to look at has no `## Looks` section.
 
 ## 7. REVIEW.md and the mockup
 

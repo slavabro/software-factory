@@ -45,7 +45,7 @@ without a clone: `claude plugin marketplace add slavabro/software-factory` then
   - uses: slavabro/software-factory@<commit sha>  # pin it; Dependabot (github-actions) bumps it
   ```
 
-- Config: `.skillcheck.toml` at the repo root — `[budgets]`, `[paths] allow/ignore`, `[scan] include` (extra docs such as a testing guide), `[flows] include` (flow files whose steps' `after` checks SC024 looks for in the step's skill; default `plugins/*/sdlc/flows/*.json`), `[[banned]]` patterns with the
+- Config: `.skillcheck.toml` at the repo root — `[budgets]`, `[paths] allow/ignore`, `[scan] include` (extra docs such as a testing guide), `[[banned]]` patterns with the
   true replacement, `[severity]` overrides, `fail_on`. `skillcheck --rules` lists rule IDs.
 
 ## Develop
