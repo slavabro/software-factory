@@ -1336,7 +1336,10 @@ def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None
         else:
             limits[change.key.split(".", 1)[1]] = change.value
     elif change.key in PROCESS_SETTINGS:
-        process[change.key] = change.value
+        if change.value is None:  # back to the default: `runs_in` gone is the project's [sdlc] runs_in
+            process.pop(change.key, None)
+        else:
+            process[change.key] = change.value
     else:
         raise FlowError(f"`{change.key}` is not a flow setting ({', '.join(PROCESS_SETTINGS)}, schedule.<n>)")
 

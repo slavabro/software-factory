@@ -470,6 +470,11 @@ class SettingTests(Base):
         # the flow's own settings: a cost cap, a time limit, where it runs; a schedule needs a schedule trigger
         flow.apply(project, "feature", [C("", "limits.budget_usd", 5.0), C("", "runs_in", ["session", "engine"])])
         self.assertEqual(project.processes["feature"]["limits"]["budget_usd"], 5.0)
+        # the Desk's "Project default": the flow's own runs_in goes, and it runs where [sdlc] runs_in says
+        from sfactory import starts
+        path, _ = flow.apply(project, "feature", [C("", "runs_in", None)])
+        self.assertNotIn("runs_in", json.loads(path.read_text()))
+        self.assertEqual(starts.allowed(project.cfg, project.processes["feature"]), list(project.cfg.sdlc.runs_in))
         with self.assertRaisesRegex(flow.FlowError, "trigger 0 of this flow is not a schedule"):
             flow.preview(project, "feature", [C("", "schedule.0", "0 6 * * 1")])
         with self.assertRaisesRegex(flow.FlowError, "not a flow setting"):
