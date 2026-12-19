@@ -327,11 +327,6 @@ and in `warm`: `self.readings.of("flows.figures").refresh("all", lambda: ops.flo
 Reuse `Fixture`, `make_project`, `flow_file` and the `Served` desk of `test_flows_desk.py`; seed usage the way
 `tests/test_flow.py` seeds records for `spend`.
 
-## Looks
-
-None declared: this project has no `[look] serve` (`factory config` shows `look.serve` empty), so no page can be looked
-at. The visual criteria are under Open Questions.
-
 ## Implementation Checklist
 
 1. Add `Figures`, `usage_of` and `flow_figures` to `plugins/factory/sfactory/flow.py`; make `usage` call `usage_of`; let `project_spend` take the project's runs.
