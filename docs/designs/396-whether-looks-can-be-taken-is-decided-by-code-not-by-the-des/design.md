@@ -292,13 +292,13 @@ for test 4), `memory.MemoryDriver`. `CliTest.main` adds `--out` unless `--check`
 
 ## Acceptance Criteria
 
-- [ ] `factory look --check` exits 0 for a well-formed block with `serve` empty, and 1 for a malformed one (tests 2, 3).
-- [ ] The look step with declared looks and no `serve` exits 0 and `looks.md` names the reason and each unverified criterion (test 4).
-- [ ] The design approval and the merge approval of `feature-delivery` show a `looks.md` (test 6, existing wiring test).
-- [ ] `complete-feature`'s SKILL.md says a not-taken criterion stays unticked and does not fail the step.
-- [ ] No `SC024`, `flows_include` or `check_step_checks` remains outside `docs/designs/`.
-- [ ] `design-task`'s SKILL.md no longer tells the agent to check `look.serve`.
-- [ ] `factory verify` passes.
+- [x] `factory look --check` exits 0 for a well-formed block with `serve` empty, and 1 for a malformed one (tests 2, 3).
+- [x] The look step with declared looks and no `serve` exits 0 and `looks.md` names the reason and each unverified criterion (test 4).
+- [x] The design approval and the merge approval of `feature-delivery` show a `looks.md` (test 6, existing wiring test).
+- [x] `complete-feature`'s SKILL.md says a not-taken criterion stays unticked and does not fail the step.
+- [x] No `SC024`, `flows_include` or `check_step_checks` remains outside `docs/designs/`.
+- [x] `design-task`'s SKILL.md no longer tells the agent to check `look.serve`.
+- [x] `factory verify` passes.
 
 ## Open Questions
 
