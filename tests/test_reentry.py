@@ -395,6 +395,7 @@ class SkillsAgree(Session):
         context = flow.begin(self.p, run_id, "design")["context"]
         skills = ROOT / "plugins" / "factory" / "skills"
         for skill, phrase in (("implement-feature", "This step runs again. What sent it back:"),
+                              ("quick-change", "This step runs again. What sent it back:"),
                               ("design-task", "This step runs again")):
             with self.subTest(skill=skill):
                 self.assertIn(f'"{phrase}', (skills / skill / "SKILL.md").read_text())

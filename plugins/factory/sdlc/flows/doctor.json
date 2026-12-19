@@ -11,6 +11,7 @@
     {"id": "flows", "block": "factory:check-flows", "description": "The flows are valid", "on_fail": "continue"},
     {"id": "boundary", "block": "factory:check-sandbox", "description": "The agent's safety box is what the config says", "on_fail": "continue"},
     {"id": "sandbox", "block": "factory:probe-sandbox", "description": "The client enforces it, when something changed", "when": "sandbox", "on_fail": "continue"},
+    {"id": "look", "block": "factory:check-look", "description": "A project with a UI can be looked at", "on_fail": "continue"},
     {"id": "report", "block": "factory:health-report", "description": "The health verdict"}
   ]
 }

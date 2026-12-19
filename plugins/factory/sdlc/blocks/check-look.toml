@@ -1,0 +1,6 @@
+kind = "script"
+name = "Check the app can be looked at"
+does = "A project with a UI must say how to serve it (`[look] serve` in .factory.toml), so a design's looks can be taken; one without a UI passes. Reads settings only, starts nothing (`factory look --ready`)."
+run = ["factory look --ready"]
+runs_in = ["session", "engine"]
+reads = ["look.serve"]

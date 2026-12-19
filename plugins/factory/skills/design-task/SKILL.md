@@ -138,6 +138,10 @@ as a path on the served app, optional `widths`, `schemes`, `wait` (a selector), 
 project's `[look]`, docs/factory-toml.md#look), and cite the id in the criterion: `- [ ] The backlog page has no
 sideways scroll at phone width and reads in both themes (look:backlog)`. Never write "checked by hand" or "a manual
 step of the build": no step can do it. `factory look --check DESIGN` validates the block.
+When the project has no `[look] serve` (`factory config` shows `look.serve` empty), no page can be looked at: declare no
+looks, and put the visual criteria under `## Open Questions` as `- [ ] These criteria cannot be looked at: this project
+has no [look] serve. Recommended: add one (docs/factory-toml.md#look in software-factory); a later design or review
+can then look at these pages.`
 
 ## 7. REVIEW.md and the mockup
 
