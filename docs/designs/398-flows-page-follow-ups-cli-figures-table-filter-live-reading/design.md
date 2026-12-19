@@ -1254,11 +1254,11 @@ page = "/flows?view=table&group=none&sort=cost"
 
 ## Acceptance Criteria
 
-- [ ] Above the table there is one finding line and one toolbar line (search, Filter, Group, Cards/Table, Sort), plus a tag line only while filtering (test 8, look:flows-list).
+- [ ] Above the table there is one finding line and one toolbar line (search, Filter, Group, Cards/Table, Sort), plus a tag line only while filtering (test 8, look:flows-list). Not verified: no `[look] serve`, so no look was taken.
 - [x] The method of counting is in a closed disclosure, not on the page (test 19).
 - [x] A new `Facet` or `Grouping` in `flows_list` needs no other markup (test 4); 80 departments render in the same menu.
-- [ ] The table has one header row, one-line rows and folding group bands (test 7, look:flows-grouped-table).
-- [ ] Group → "One list" shows every flow in one table with no group lines, a heading sorts all of them together, and each row says its department, as it does under every grouping but Department (tests 7a, 22a, look:flows-one-list).
+- [ ] The table has one header row, one-line rows and folding group bands (test 7, look:flows-grouped-table). Not verified: no `[look] serve`, so no look was taken.
+- [ ] Group → "One list" shows every flow in one table with no group lines, a heading sorts all of them together, and each row says its department, as it does under every grouping but Department (tests 7a, 22a, look:flows-one-list). Not verified: no `[look] serve`, so no look was taken.
 - [x] No cell says "None"; no data is "—"; a script-only flow with runs says "no agent" (test 23).
 - [x] A search shows its matches in a folded group, in the cards and in the table (test 24), and a department's name finds the same flows in every grouping (test 15).
 - [x] A value shared by a whole group is said once (test 7, 23).
