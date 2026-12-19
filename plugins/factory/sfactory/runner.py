@@ -117,8 +117,10 @@ def _allowed(cfg: Config, tools: list[str] | None, sandboxed: bool) -> list[str]
 
 
 def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | None = None,
-               deny: tuple[str, ...] = (), dirs: tuple[str, ...] = (), settings: Path | None = None) -> list[str]:
-    """The agent command with its placeholders filled; with a model, `[agent] model_args` appended. `tools`: the
+               deny: tuple[str, ...] = (), dirs: tuple[str, ...] = (), settings: Path | None = None,
+               resume: bool = False) -> list[str]:
+    """The agent command with its placeholders filled; with a model, `[agent] model_args` appended; with `resume`,
+    `[agent] resume_args` (the prompt continues the step's own session). `tools`: the
     tools it may use instead of `[agent] allowed_tools` (a narrow agent, as a decision's brief writer), `deny` more it
     may not. FLOW_DENIED is always denied. `dirs`: folders outside the worktree the step is told to use, each given to
     the agent with `[agent] dir_args`. In a tree pinned to factory code (pin.py), `[agent] plugin_args` loads that
@@ -135,6 +137,8 @@ def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | Non
         out.append(part.replace("{default_branch}", cfg.default_branch))
     if model:
         out += [a.replace("{model}", model) for a in cfg.agent_model_args]
+    if resume:  # the same session as the step's first prompt: the client's own "continue" (`[agent] resume_args`)
+        out += list(cfg.agent_resume_args)
     for folder in dirs:
         out += [a.replace("{dir}", folder) for a in cfg.agent_dir_args]
     if code := pin.code():
@@ -438,11 +442,13 @@ def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> 
 
 
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
-                     dirs: tuple[str, ...] = (), edits_rules: bool = False) -> tuple[list[str], dict] | None:
-    """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH."""
+                     dirs: tuple[str, ...] = (), edits_rules: bool = False,
+                     resume: bool = False) -> tuple[list[str], dict] | None:
+    """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH.
+    `resume`: the prompt continues the session the worktree's last prompt began (`agent_argv`)."""
     run_env = runenv.with_tools(wcfg, worktree, dict(env))
     settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules)
-    argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings)
+    argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings, resume=resume)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 
 

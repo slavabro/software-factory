@@ -245,6 +245,9 @@ class Config:
     # Appended to the agent command when a step names a model ({model} = the catalog alias, e.g. "sonnet"); [] when
     # the agent client takes no model.
     agent_model_args: list[str] = field(default_factory=lambda: ["--model", "{model}"])
+    # Appended when a prompt continues the step's own session (a failed `after` check sent back to the agent); [] when
+    # the agent client cannot resume: the prompt then goes as a fresh one, carrying what it needs.
+    agent_resume_args: list[str] = field(default_factory=lambda: ["--continue"])
     # Appended in a run pinned to the engine's build; {plugin} = that build's plugin. It replaces the installed copy.
     agent_plugin_args: list[str] = field(default_factory=lambda: ["--plugin-dir", "{plugin}"])
     # Appended once per folder outside the worktree the agent is told to use (the run's output folders); {dir} = it.
@@ -282,7 +285,7 @@ SECTIONS = {
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
-              "model_args", "dir_args", "plugin_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
+              "model_args", "resume_args", "dir_args", "plugin_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "merge": {f.name for f in fields(Merge)},
@@ -720,6 +723,7 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_disallowed_tools += [t for t in agent.get("extra_disallowed_tools", []) if t not in cfg.agent_disallowed_tools]
     cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_model_args = [str(a) for a in agent.get("model_args", cfg.agent_model_args)]
+    cfg.agent_resume_args = [str(a) for a in agent.get("resume_args", cfg.agent_resume_args)]
     cfg.agent_dir_args = [str(a) for a in agent.get("dir_args", cfg.agent_dir_args)]
     cfg.agent_plugin_args = [str(a) for a in agent.get("plugin_args", [] if "command" in agent else cfg.agent_plugin_args)]
     cfg.agent_isolation = str(agent.get("isolation", "allowlist" if "command" in agent else cfg.agent_isolation))
