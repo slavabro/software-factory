@@ -388,19 +388,23 @@ class QuickChange(unittest.TestCase):
         self.assertNotIn("extends", sdlc.shipped("quick-change"))
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
-    def test_it_has_one_design_step_and_no_review_report_or_approval_of_it(self):
-        for gone in ("review", "look-plan", "report", "approve", "look", "look-again"):
+    def test_it_has_no_design_review_report_or_approval_of_one(self):
+        for gone in ("design", "review", "look-plan", "report", "report-merge", "approve", "look", "look-again", "docs", "complete"):
             self.assertNotIn(gone, self.ids)
-        self.assertEqual(self.ids[:3], ["start", "design", "build"])
-        design = next(s for s in self.flow["steps"] if s["id"] == "design")
-        self.assertEqual(design["block"], "factory:design-task")
+        self.assertEqual(self.ids[:2], ["start", "build"])
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "design", "build", "docs", "verify", "complete", "gate", "open-pr", "name-in-pr",
-                                    "sync", "recheck", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"])
+        self.assertEqual(self.ids, ["start", "build", "verify", "gate", "open-pr", "name-in-pr", "sync", "recheck",
+                                    "approve-merge", "release", "merge-gate", "merge", "watch"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
         self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))
+
+    def test_it_has_two_agent_steps_and_the_review_is_not_on_the_dearest_model(self):
+        by = {s["id"]: s for s in self.flow["steps"]}
+        agents = [s["id"] for s in self.flow["steps"] if s["block"] in ("factory:quick-change", "factory:review-code")]
+        self.assertEqual(agents, ["build", "gate", "sync"])
+        self.assertEqual(by["gate"]["model"], "sonnet")
 
     def test_a_merge_conflict_takes_the_main_flows_short_path_and_asks_again(self):
         by = {s["id"]: s for s in self.flow["steps"]}
@@ -415,20 +419,20 @@ class QuickChange(unittest.TestCase):
         the two in step is this: each shared step is the same, unless it names a step or a file this flow leaves out."""
         by = {s["id"]: s for s in self.flow["steps"]}
         main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
-        differ = {"start": "its stage", "build": "its block", "sync": "its block and input", "gate": "its looks input",
-                  "complete": "its looks input", "report-merge": "its looks", "approve-merge": "its looks"}
+        differ = {"start": "its stage", "build": "its block", "sync": "its block and input", "gate": "its model and looks input",
+                  "approve-merge": "no report to show"}
         for sid in by:
-            if sid in ("design", "build") or sid in differ:
+            if sid in differ:
                 continue
             with self.subTest(step=sid):
                 self.assertEqual({k: v for k, v in by[sid].items() if k != "stage"},
                                  {k: v for k, v in main[sid].items() if k != "stage"})
-        for sid in ("gate", "complete", "report-merge", "approve-merge"):
+        keep = lambda step: {k: v for k, v in step.items() if k not in ("inputs", "instructions", "shows", "review", "model", "budget_minutes")}
+        for sid in ("gate", "approve-merge"):
             with self.subTest(looks_only=sid):
-                keep = lambda step: {k: v for k, v in step.items() if k not in ("inputs", "instructions", "shows", "review")}
                 self.assertEqual(keep(by[sid]), keep(main[sid]))
 
-    def test_its_build_is_the_quick_skill_and_needs_no_approval_of_the_design(self):
+    def test_its_build_is_the_quick_skill_and_needs_no_approval_of_a_design(self):
         build = next(s for s in self.flow["steps"] if s["id"] == "build")
         self.assertEqual(build["block"], "factory:quick-change")
         self.assertNotIn("requires", build)

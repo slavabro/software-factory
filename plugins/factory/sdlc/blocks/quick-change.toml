@@ -1,6 +1,6 @@
 kind = "agent"
 name = "Build the change"
-does = "Builds a small task from its short design: the change and its tests; stops when the task is not small."
+does = "Plans, builds, tests and documents a small task in one pass; stops when the task is not small."
 skill = "quick-change"
 runs_in = ["session", "engine"]
 
