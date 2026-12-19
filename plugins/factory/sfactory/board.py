@@ -2,8 +2,9 @@
 from the tasks' projection, the run log and the project's flows; it changes nothing (docs/designs/backlog.md,
 sections 1 and 2).
 
-Columns: Open; In progress, no flow (only while a task is in progress by hand); the stages of each flow a task can
-be started in (the kinds' bound `task.start` flows, and any flow a run on a task is in now);
+Columns: Open; Approved · To do (always shown, empty or not: it is where a card is dragged); In progress, no flow
+(only while a task is in progress by hand); the stages of each flow a task can be started in (the kinds' bound
+`task.start` flows, and any flow a run on a task is in now);
 Done and Dropped (the last `days` days, with the whole count); Unmapped (what the project's settings can't place).
 
 Where a card sits, one rule: a run on the task in flight puts it in the stage of the step it is on (waiting for you
@@ -172,7 +173,7 @@ class Board:
     lanes: list[Lane]
     cards: list[Card]  # every card the filters keep, in key order
     total: int  # tasks in the projection
-    counts: dict[str, int]  # open, in_flow, by_hand, blocked, waits
+    counts: dict[str, int]  # open, approved, in_flow, by_hand, blocked, waits
     filters: Filters
     options: dict[str, list[tuple[str, str]]]  # filter name -> (value, label)
     flows: dict[str, FlowInfo]
@@ -302,7 +303,8 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                        stage=info.stages[stage_i][0] if info and info.stages else "", waits=waits,
                        result=run.result or "", started=run.started, ended=run.ended or "")
 
-    columns = [Column("open", "Open"), Column("progress", "In progress, no flow")]
+    columns = [Column("open", "Open"), Column("approved", "Approved · To do"),
+               Column("progress", "In progress, no flow")]
     columns += [Column(stage_column(name), name, stage=True)
                 for name in merged_stages([name for name, _ in flows[pid].stages] for pid in started_in)]
     columns += [Column("done", "Done"), Column("dropped", "Dropped"), Column("unmapped", "Unmapped")]
@@ -314,7 +316,8 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
         if run is not None and run.flow in started_in:
             info = flows[run.flow]
             return stage_column(info.stages[info.stage_of(run.step)][0])
-        return {"open": "open", "in_progress": "progress", "done": "done", "dropped": "dropped"}[task.status]
+        return {"open": "open", "approved": "approved", "in_progress": "progress", "done": "done",
+                "dropped": "dropped"}[task.status]
 
     order = bucket_order(settings, buckets, tasks)
     due = {b.name: b.due for b in buckets}
@@ -325,7 +328,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
         live = next((m for m, r in zip(marks, its) if not r.ended), None)
         latest_ended = next((m for m in marks if m.ended), None)
         stopped = latest_ended if live is None and latest_ended and latest_ended.result in FAILED \
-            and task.status == "open" else None
+            and task.status in ("open", "approved") else None
         unmapped = []
         if task.kind and settings.kinds and task.kind not in kinds:
             unmapped.append(f"kind `{task.kind}` is not one of the project's kinds")
@@ -414,7 +417,8 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                           folded=(lane_id or "-") in filters.fold))
 
     open_cards = [c for c in all_cards if not c.task.is_closed]
-    counts = {"open": len(open_cards), "in_flow": sum(1 for c in all_cards if c.run),
+    counts = {"open": len(open_cards), "approved": sum(1 for c in all_cards if c.column == "approved"),
+              "in_flow": sum(1 for c in all_cards if c.run),
               "by_hand": sum(1 for c in all_cards if c.column == "progress"),
               "blocked": sum(1 for c in open_cards if c.blocked), "waits": sum(1 for c in all_cards if c.waits),
               "shown": len(shown)}

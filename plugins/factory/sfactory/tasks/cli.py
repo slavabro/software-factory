@@ -7,6 +7,8 @@
     factory task run KEY [--flow ID] [--preview] start the task: its kind's flow, or another that takes it
     factory task change KEY [--title T] [--kind K] [--bucket B] [--priority P] [--size S] [--preview]
     factory task drop KEY --reason TEXT [--preview]
+    factory task approve KEY [--preview]         move it to Approved · To do
+    factory task unapprove KEY [--preview]       move it back to Open
     factory task sync [--full]                   the engine's feed reads the tracker now
     factory task check                           the settings, the tracker's mapping, the bound flows
     factory task setup                           make what the mapping needs in the tracker (labels, milestones)
@@ -103,7 +105,8 @@ def render_list(b: board_mod.Board) -> str:
 
 def render_plan(b: board_mod.Board) -> str:
     cols = [c for c in b.columns]
-    out = [header(b), "", f"{'Bucket':<20}" + "".join(f"{c.name[:12]:>13}" for c in cols)]
+    width = {c.id: max(len(c.name) + 2, 8) for c in cols}
+    out = [header(b), "", f"{'Bucket':<20}" + "".join(f"{c.name:>{width[c.id]}}" for c in cols)]
     lane_cards: dict[str, list[board_mod.Card]] = {}
     for c in b.cards:
         lane_cards.setdefault(c.task.bucket or "", []).append(c)
@@ -112,7 +115,7 @@ def render_plan(b: board_mod.Board) -> str:
         if not cards:
             continue
         row = f"{(bucket or board_mod.NO_BUCKET)[:19]:<20}"
-        row += "".join(f"{sum(1 for c in cards if c.column == col.id) or '·':>13}" for col in cols)
+        row += "".join(f"{sum(1 for c in cards if c.column == col.id) or '·':>{width[col.id]}}" for col in cols)
         out.append(row)
     return "\n".join(out)
 
@@ -121,8 +124,8 @@ def header(b: board_mod.Board) -> str:
     n = b.counts
     feed = b.feed
     age = f"read {feed.read_at[:16].replace('T', ' ')} UTC" if feed and feed.read_at else "not read yet: factory task sync"
-    line = (f"{b.project} backlog · {n['open']} open · {n['in_flow']} in a flow · {n['by_hand']} in progress by hand · "
-            f"{n['blocked']} blocked · {b.source} · {age}")
+    line = (f"{b.project} backlog · {n['open']} open · {n['approved']} approved · {n['in_flow']} in a flow · "
+            f"{n['by_hand']} in progress by hand · {n['blocked']} blocked · {b.source} · {age}")
     if b.filters.active:
         line += "\nfiltered: " + ", ".join(f"{k}={v}" for k, v in b.filters.active) + f" ({n['shown']} shown)"
     return line + "".join(f"\n! {p}" for p in b.problems)
@@ -183,7 +186,11 @@ def parser() -> argparse.ArgumentParser:
     dr = sub.add_parser("drop", help="drop a task (runs task.drop's flow)")
     dr.add_argument("key")
     dr.add_argument("--reason", required=True)
-    for q in (nw, rn, ch, dr):
+    ap = sub.add_parser("approve", help="approve a task: Approved · To do (runs task.approve's flow)")
+    ap.add_argument("key")
+    un = sub.add_parser("unapprove", help="move an approved task back to Open")
+    un.add_argument("key")
+    for q in (nw, rn, ch, dr, ap, un):
         q.add_argument("--preview", action="store_true", help="say what would run; start nothing")
         q.add_argument("--json", action="store_true")
     sy = sub.add_parser("sync", help="the engine's feed reads the tracker now")
@@ -272,6 +279,8 @@ def main(argv: list[str], cfg: Config) -> int:
                     preview=a.preview, as_json=a.json)
     if a.cmd == "drop":
         return _act(cfg, "task.drop", a.key.lstrip("#"), {"reason": a.reason}, preview=a.preview, as_json=a.json)
+    if a.cmd in ("approve", "unapprove"):
+        return _act(cfg, f"task.{a.cmd}", a.key.lstrip("#"), {}, preview=a.preview, as_json=a.json)
     # board, show: the read model over the default branch's settings and flows
     from ..flow import FlowError, at_ref
 

@@ -30,6 +30,7 @@ production = "the run's environment, changed through its deploy record: only the
 "issue.opened" = "GitHub: an issue opened"
 "issue.labeled" = "GitHub: a label added to an issue"
 "task.created" = "a project's tracker: a task added"
+"task.approved" = "a project's tracker: a task approved, waiting to be taken"
 "task.started" = "a project's tracker: a task in progress"
 "task.done" = "a project's tracker: a task done"
 "task.dropped" = "a project's tracker: a task dropped"
@@ -229,6 +230,20 @@ on = "task"
 flow = "task-apply"
 needs = "update"
 inputs = [{ name = "reason", label = "Why", type = "long", required = true }]
+
+[actions."task.approve"]
+name = "Approve"
+does = "moves the task to Approved · To do"
+on = "task"
+flow = "task-apply"
+needs = "update"
+
+[actions."task.unapprove"]
+name = "Un-approve"
+does = "moves the task from Approved · To do back to Open"
+on = "task"
+flow = "task-apply"
+needs = "update"
 
 [actions."task.move"]
 name = "Move tasks in"

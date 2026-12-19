@@ -130,7 +130,8 @@ class FakeGitHub:
 # ---- Jira --------------------------------------------------------------------------------------------------------
 
 class FakeJira:
-    CATEGORIES = {"To Do": "new", "In Progress": "indeterminate", "Done": "done"}
+    # Approved comes first: a move to open that took any "new" status would land on it
+    CATEGORIES = {"Approved": "new", "To Do": "new", "In Progress": "indeterminate", "Done": "done"}
 
     def __init__(self, project: str = "FO") -> None:
         self.project = project
