@@ -162,14 +162,14 @@ Reuse the temp-repo and config helpers the neighbouring look and doctor tests al
 
 ## Acceptance Criteria
 
-- [ ] `plugins/factory/sfactory/look/ready.py` `problems` returns one line containing `[look] serve` and `docs/factory-toml.md#look` when the `frontend` practice applies and `serve` is empty, and none otherwise (tests 1-5).
-- [ ] `factory look --ready` exits 1 with that line on stderr, and 0 silently when ready; it needs no design file (test 6).
-- [ ] `plugins/factory/sdlc/flows/doctor.json` has a `look` step on `factory:check-look` with `on_fail: continue`, and the report names it when it fails (test 7).
-- [ ] `design-task` declares no looks when `[look] serve` is empty and lists the visual criteria under Open Questions (reading the skill).
-- [ ] A shipped practice is named `ready.UI_PRACTICE` (test 8).
-- [ ] No file added or changed names the factory's own repo, a path or a person in code (reading the diff).
-- [ ] `docs/factory-toml.md#look` and `docs/factory-sdlc.md` describe the check (reading the docs).
-- [ ] `factory verify` passes.
+- [x] `plugins/factory/sfactory/look/ready.py` `problems` returns one line containing `[look] serve` and `docs/factory-toml.md#look` when the `frontend` practice applies and `serve` is empty, and none otherwise (tests 1-5).
+- [x] `factory look --ready` exits 1 with that line on stderr, and 0 silently when ready; it needs no design file (test 6).
+- [x] `plugins/factory/sdlc/flows/doctor.json` has a `look` step on `factory:check-look` with `on_fail: continue`, and the report names it when it fails (test 7).
+- [x] `design-task` declares no looks when `[look] serve` is empty and lists the visual criteria under Open Questions (reading the skill).
+- [x] A shipped practice is named `ready.UI_PRACTICE` (test 8).
+- [x] No file added or changed names the factory's own repo, a path or a person in code (reading the diff).
+- [x] `docs/factory-toml.md#look` and `docs/factory-sdlc.md` describe the check (reading the docs).
+- [x] `factory verify` passes.
 
 ## Open Questions
 
