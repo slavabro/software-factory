@@ -94,7 +94,8 @@ to change”): the step that runs again is told those words. Every agent step th
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
 `flow.reentry_files` owns them). The design review (`factory:review-design`) uses them to re-check
 only what changed and carry the other lenses forward; the words “full review” in the note ask it for a full pass. A process with `"parallel": true` may start while another
-run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend; the
+run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend
+(`limits.check_retries`: how often a failing `after` check is sent back to the agent, below); the
 hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and
 waits at its next agent step ("waits for the spend switch", on the Runs page and in the run log's `held`); turned
 on, it goes on at once (or within 30 minutes, if the signal was missed). A run a schedule or an event asks for, with
@@ -355,7 +356,11 @@ model = "sonnet"
 **`before` and `after`** are deterministic actions an agent step runs around its agent, in the repo's root, in
 order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,
 `blocking` (default true: a failure fails the step; `after` runs only when the agent succeeded) and
-`timeout_seconds` (default 600). They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
+`timeout_seconds` (default 600). In the engine a failing `after` check goes back to the agent: its name, exit code and
+output become the next prompt of the same session (`[agent] resume_args`), up to `limits.check_retries` extra turns
+(0 to 5, default 2), never past the run's `limits.budget_usd` or the step's time budget; the last check's result is the
+step's. A step that still fails keeps the check's name, exit code and output (its last 25 lines) as its note, in the
+run's engine log and in the workflow's result. They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
 `$FACTORY_TARGET`, `$FACTORY_SUBJECT` (the run's task id, environment name, or empty) and `$FACTORY_ATTEMPT`. A
 script must exist in the repo and be executable. `factory sdlc check` also fails a script or command that reads a variable the factory used to give and no longer does (`sdlc.RETIRED_ENV`, e.g. `$FACTORY_TASK`, now `$FACTORY_SUBJECT`), so a rename shows in a project's CI, not on its first run.
 

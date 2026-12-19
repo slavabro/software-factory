@@ -221,6 +221,18 @@ class RunnerAndScheduleTests(Repo):
         self.assertIn("Bash(./x *)", cfg.agent_allowed_tools)
         self.assertIn("Read", cfg.agent_allowed_tools)
 
+    def test_a_resumed_prompt_appends_the_clients_resume_args(self):
+        write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "{prompt}"]\n')
+        cfg = config.load(self.root)
+        self.assertEqual(runner.agent_argv(cfg, "fix it", resume=True), ["my-agent", "fix it", "--continue"])  # the default
+        self.assertEqual(runner.agent_argv(cfg, "fix it"), ["my-agent", "fix it"])
+        write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "{prompt}"]\nresume_args = ["--resume", "last"]\n')
+        cfg = config.load(self.root)
+        self.assertEqual(runner.agent_argv(cfg, "fix it", "haiku", resume=True),
+                         ["my-agent", "fix it", "--model", "haiku", "--resume", "last"])
+        write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "{prompt}"]\nresume_args = []\n')
+        self.assertEqual(runner.agent_argv(config.load(self.root), "fix it", resume=True), ["my-agent", "fix it"])  # no resume
+
     def _origin(self, files: dict[str, str]):
         """A bare origin with one commit on main holding `files`, and self.root cloned from it."""
         origin = self.root / "origin.git"

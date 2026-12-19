@@ -37,7 +37,8 @@ from engine.worker import make_worker
 from tests.repo_fixture import git
 
 AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
-         "case \"$*\" in *build-note*) echo built > built ;; esac")
+         "case \"$*\" in *build-note*) echo built > built ;; esac; "
+         "case \"$*\" in *'The check `gate`'*) echo fixed > fixed ;; esac")  # a check sent back: the agent fixes it
 BLOCKS = {
     "plan.toml": 'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\nruns_in = ["engine", "session"]\n',
     "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "build-note"\nruns_in = ["engine", "session"]\n',
@@ -69,6 +70,20 @@ ON_MERGE = {
     "name": "On merge", "runs_in": ["engine"], "triggers": [{"event": "pr.merged"}],
     "steps": [{"id": "note", "block": "factory:verify"}],
 }
+GATE = "test -f fixed || { echo 'fixed is missing: write it'; exit 3; }"  # passes once the agent was sent it back
+
+
+def checked_flow(gate: str, **limits: int | float) -> dict:
+    """One agent step whose `after` check is `gate`: the flow a failing check is sent back to the agent in."""
+    return {"name": "Checked", "runs_in": ["engine"], "triggers": [{"manual": True}],
+            **({"limits": limits} if limits else {}),
+            "steps": [{"id": "plan", "block": "repo:plan", "after": [{"name": "gate", "run": gate}]}]}
+
+
+CHECKED = {"checked": checked_flow(GATE), "passing": checked_flow("true"),
+           "stubborn": checked_flow("echo 'line one of why'; echo 'the gate says no'; exit 3"),
+           "capped": checked_flow("echo 'the gate says no'; exit 3", budget_usd=1),
+           "brief": checked_flow("echo 'the gate says no'; exit 3", budget_minutes=1)}
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 print(json.dumps(json.load(open(os.environ["FAKE_GH_STATE"])).get(" ".join(sys.argv[1:3]), [])))
@@ -95,7 +110,9 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory/processes/after.json").write_text(json.dumps(AFTER, indent=2))
     (repo / ".factory/processes/on-merge.json").write_text(json.dumps(ON_MERGE, indent=2))
     (repo / ".factory/processes/loop.json").write_text(json.dumps(LOOP, indent=2))
-    (repo / ".gitignore").write_text("built\n")
+    for name, flow in CHECKED.items():
+        (repo / f".factory/processes/{name}.json").write_text(json.dumps(flow, indent=2))
+    (repo / ".gitignore").write_text("built\nfixed\n")
     git("add", "-A", cwd=repo)
     git("commit", "-q", "-m", "init", cwd=repo)
     git("remote", "add", "origin", str(origin), cwd=repo)
@@ -480,6 +497,62 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state.paused, n == 2, n)
         self.assertIn("paused after 3 failed runs in a row", state.note)
         self.assertEqual(runlog.failed_in_a_row("local/demo", "after"), 3)
+
+    async def checked_run(self, process: str) -> tuple[dict, runlog.Run]:
+        """A run of a one-step flow whose `after` check is sent back to the agent: its result and its run."""
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), process))
+        run = runlog.get(res["run_id"])
+        assert run is not None
+        return res, run
+
+    def gates(self, run_id: str) -> list[int]:
+        return [h["code"] for h in runlog.hooks(run_id) if h["phase"] == "after" and h["name"] == "gate"]
+
+    def engine_log(self, run_id: str) -> str:
+        ref = FlowRef(repo=str(self.repo), project_id="local/demo", process=runlog.get(run_id).process)
+        return Path(flow_acts.flow_paths(self.settings, ref, run_id).log).read_text()
+
+    async def test_a_failing_check_goes_back_to_the_agent_in_the_same_session_and_passes(self):
+        res, run = await self.checked_run("checked")
+        self.assertEqual(res["state"], "ok")
+        first, second = self.prompts()  # one extra turn
+        self.assertNotIn("--continue", first)
+        self.assertIn("--continue", second)  # the same session: the client's resume_args
+        self.assertTrue(second.startswith("The check `gate` ran after you said you were done and failed (exit 3)"))
+        self.assertIn("fixed is missing: write it", second)  # what it printed
+        self.assertEqual([(s.step, s.result) for s in run.steps], [("plan", "ok")])  # one step attempt
+        self.assertEqual(self.gates(run.id), [3, 0])  # each check ran once per turn, not again at the end
+
+    async def test_a_check_that_passes_at_once_costs_one_session(self):
+        res, run = await self.checked_run("passing")
+        self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("ok", 1, [0]))
+
+    async def test_a_check_that_never_passes_fails_after_its_retries_saying_which_check_and_why(self):
+        res, run = await self.checked_run("stubborn")
+        self.assertEqual(res["state"], "failed")
+        self.assertEqual((len(self.prompts()), self.gates(run.id)), (3, [3, 3, 3]))  # 2 extra turns: the default
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("plan", "failed", "")])  # cause: the work
+        why = "`gate` failed (exit 3):\nline one of why\nthe gate says no\n(2 sends back did not satisfy it)"
+        self.assertEqual([o["note"] for o in runlog.outputs(run.id)], [why])  # the step's note
+        self.assertIn(why, self.engine_log(run.id))  # the engine log
+        self.assertIn(why, res["summary"])  # the workflow's result
+        self.assertEqual(runlog.why(run), f"step `plan` failed: {why}")  # what the Desk and the run log show
+
+    async def test_no_extra_turn_once_the_runs_cost_cap_is_reached(self):
+        def cost(run: runlog.Run) -> float:  # spent the cap once the step's check has run
+            return 5.0 if any(h["phase"] == "after" for h in runlog.hooks(run.id)) else 0.0
+
+        with mock.patch.object(factory_flow, "run_cost", cost):
+            res, run = await self.checked_run("capped")
+        self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("failed", 1, [3]))
+        self.assertIn("the gate says no\n(the run's cost cap is reached)", res["summary"])
+
+    async def test_no_extra_turn_once_the_steps_time_budget_is_spent(self):
+        res, run = await self.checked_run("brief")  # a 1-minute step: under a minute is left after its first turn
+        self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("failed", 1, [3]))
+        self.assertIn("the gate says no\n(the step's time budget is spent)", res["summary"])
 
 
 SOLO = {"name": "Solo", "runs_in": ["session"], "triggers": [{"manual": True}],

@@ -265,8 +265,45 @@ class RunTests(Base):
             self.assertEqual(began["hooks"][0]["tail"], ["no"])
             self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
         # why it failed is kept with the step, in a line a person reads: the check, its exit code, what it printed
-        self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["`gate` failed (exit 3): no"])
-        self.assertIn("note: `gate` failed (exit 3): no", flow.outputs_text(runlog.get(run.id)))
+        self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["`gate` failed (exit 3):\nno"])
+        self.assertIn("note: `gate` failed (exit 3):\nno", flow.outputs_text(runlog.get(run.id)))
+
+    def test_check_runs_the_after_actions_leaving_the_step_open_and_end_does_not_run_them_again(self):
+        strict = json.loads(json.dumps(FEATURE))
+        strict["steps"][0]["after"] = [{"name": "gate", "run": "test -f fixed || { echo 'fixed is missing'; exit 3; }"}]
+        strict["limits"] = {"check_retries": 1}
+        repo = make_project(self.base / "strict", {"feature": strict})
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            first = flow.check(p, run.id, "design", attempt=1)
+            self.assertEqual((first["ok"], first["retries"]), (False, 1))
+            self.assertEqual(first["why"], "`gate` failed (exit 3):\nfixed is missing")
+            self.assertIn("The check `gate` ran after you said you were done and failed (exit 3)", first["feedback"])
+            self.assertIn("fixed is missing", first["feedback"])
+            self.assertEqual(runlog.get(run.id).open_step.step, "design")  # still open: the agent may fix it
+            (repo / "fixed").write_text("yes\n")
+            second = flow.check(p, run.id, "design", attempt=1)
+            self.assertEqual((second["ok"], second["why"], second["feedback"]), (True, "", ""))
+            ended = flow.end(p, run.id, "design", "ok", attempt=1, checked=True)
+            self.assertEqual((ended["ok"], ended["hooks"]), (True, []))  # checked: not run a third time
+        self.assertEqual([(h["phase"], h["name"], h["code"]) for h in runlog.hooks(run.id)],
+                         [("before", "task is ready", 0), ("after", "gate", 3), ("after", "gate", 0)])
+        runlog.finish(run.id, "ok")
+        with self.merged() as p:  # no `limits.check_retries`: the default
+            other = runlog.start(SHOP, str(self.repo), "feature")
+            flow.begin(p, other.id, "design")
+            self.assertEqual(flow.check(p, other.id, "design", attempt=1)["retries"], flow.CHECK_RETRIES)
+
+    def test_a_failed_checks_reason_keeps_its_output_bounded(self):
+        tail = [f"line {n}" for n in range(1, 41)]
+        why = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": tail}])
+        self.assertTrue(why.startswith("`gate` failed (exit 2):\nline 16\n"), why)  # the last 25 lines
+        self.assertTrue(why.endswith("line 40"))
+        long = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": ["x" * 200] * 30}])
+        self.assertEqual(len(long), len("`gate` failed (exit 2)") + 1500)  # its output at most 1500 characters
+        self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": []}]), "`gate` failed (exit 2)")
+        self.assertEqual(flow._why([{"name": "soft", "code": 2, "blocking": False, "tail": ["x"]}]), "")
 
     def test_a_reason_the_caller_knows_is_kept_as_the_failed_steps_note(self):
         run = runlog.start(SHOP, str(self.repo), "feature")
