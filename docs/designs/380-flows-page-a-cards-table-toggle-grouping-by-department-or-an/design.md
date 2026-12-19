@@ -390,16 +390,16 @@ Reuse `Fixture`, `make_project`, `flow_file` and the `Served` desk of `test_flow
 
 ## Implementation Checklist
 
-1. Add `Figures`, `usage_of` and `flow_figures` to `plugins/factory/sfactory/flow.py`; make `usage` call `usage_of` with its root as `current`; let `project_spend` take the project's runs; reword `spend`'s docstring on showing plan + billed.
-2. Add tests 1-4 to `tests/test_flow.py` and make them pass.
-3. Add `FlowsFigures` and `flows_figures` (with `now` for tests, and `missing` for every project not counted) to `engine/engine/ops.py`.
-4. Add `choice` and its CSS to `plugins/factory/sfactory/ui/html.py`.
-5. Rewrite `engine/engine/desk/flows_pages.py`'s `flows_page` with `view`, `group`, `sort`, `GROUPS`, `SORTS`, `STARTS`, `group_of`, `figures_words` and `figures_table`, the window line, the state notes and the filter box over both views.
-6. Ask the `flows.figures` reading with `Readings.ask` in `engine/engine/desk/server.py` (the `/flows` branch and `warm`).
-7. Add `_flows` to `engine/engine/api.py`: the `flows` read with the figures from the same kept reading.
-8. Add tests 5-16 to `engine/tests/test_flows_desk.py` and test 17 to `engine/tests/test_api.py`.
-9. Update the Flows page paragraph in `docs/designs/desk.md`.
-10. Run the project's gate (`factory verify`) and fix what it reports.
+1. [x] Add `Figures`, `usage_of` and `flow_figures` to `plugins/factory/sfactory/flow.py`; make `usage` call `usage_of` with its root as `current`; let `project_spend` take the project's runs; reword `spend`'s docstring on showing plan + billed.
+2. [x] Add tests 1-4 to `tests/test_flow.py` and make them pass.
+3. [x] Add `FlowsFigures` and `flows_figures` (with `now` for tests, and `missing` for every project not counted) to `engine/engine/ops.py`.
+4. [x] Add `choice` and its CSS to `plugins/factory/sfactory/ui/html.py`.
+5. [x] Rewrite `engine/engine/desk/flows_pages.py`'s `flows_page` with `view`, `group`, `sort`, `GROUPS`, `SORTS`, `STARTS`, `group_of`, `figures_words` and `figures_table`, the window line, the state notes and the filter box over both views.
+6. [x] Ask the `flows.figures` reading with `Readings.ask` in `engine/engine/desk/server.py` (the `/flows` branch and `warm`).
+7. [x] Add `_flows` to `engine/engine/api.py`: the `flows` read with the figures from the same kept reading.
+8. [x] Add tests 5-16 to `engine/tests/test_flows_desk.py` and test 17 to `engine/tests/test_api.py`.
+9. [x] Update the Flows page paragraph in `docs/designs/desk.md`.
+10. [x] Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -420,3 +420,8 @@ Reuse `Fixture`, `make_project`, `flow_file` and the `Served` desk of `test_flow
 - [ ] These criteria cannot be looked at: this project has no [look] serve (no sideways scroll at phone width, readable in both themes). Recommended: add one (docs/factory-toml.md#look in software-factory); a later design or review can then look at these pages.
 - [ ] The task store was not readable in this unattended run (sandbox); the ask was read from the GitHub issue (#380). Recommended: confirm the issue body is the current ask.
 - [ ] A catalogue-wide split of spend (each turn to exactly one flow, with what no flow claims named) is left out: `spend` gives a shared turn to every flow that has its skill. Recommended: leave it out of this task and file it as its own if a sum over flows is wanted, because it is a new attribution rule that belongs in `flow.py` and changes what the flow page shows.
+- [ ] Build: `Readings.ask` needs the kind declared, and the design's file list did not name `engine/engine/readings.py`. Recommended (done): one `Reader("flows.figures", "the session transcripts and the run log", fresh=120, stale=900)` beside `costs`, the same freshness as the costs page's reading.
+- [ ] Build: linked, sorted table headings (`aria-sort`, "↓") need `ui.table` to draw a heading as a link, which it could not. Recommended (done): `ui.Col` gains `href` and `sort` (drawn by one `_head` helper in `ui/html.py`), and `figures_table` takes `sort_url` so a heading keeps the page's view, grouping and filters.
+- [ ] Build: `FIGURES_DAYS = FLOW_WINDOW_DAYS` sits beside `FLOW_WINDOW_DAYS` (defined later in `ops.py` than `flows_view`), and `group_of` orders departments by the org's order (the design's sketch returned 0 for every department). Recommended: keep both; neither changes the contract.
+- [ ] Build: `warm` asks `flows.figures` with the catalogue read inside the fetch, so the Desk's start does not wait on reading every repo. Recommended: keep it; the page's own ask passes the catalogue it already has.
+- [ ] Build: the Desk's link crawl (`engine/tests/test_desk_links.py`) reads every distinct address, and view × grouping × sort × the filter chips gave `/flows` some 540 of them, past its 400-page limit. Recommended (done): the crawl reads each `/flows` presentation (view, group, sort) once and the filters in full under the default one; raising the limit instead would add minutes to every gate run.

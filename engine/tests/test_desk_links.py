@@ -13,7 +13,7 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from unittest import mock
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
@@ -27,6 +27,15 @@ from tests.repo_fixture import PROJECT, git, make_repo
 from tests.test_desk import Isolated, Served
 
 LIMIT = 400  # pages a crawl reads at most: every kind of page, many times over
+SHOWN = {"/flows": ("view", "group", "sort")}  # a list's presentation: each read once, not once per filter (#380)
+
+
+def presentation(target: str) -> str:
+    """The key under which a link that only changes how a list is shown counts as read: its path and presentation;
+    "" for any other link (each read on its own)."""
+    url = urlsplit(target)
+    shown = sorted((k, v) for k, v in parse_qsl(url.query) if k in SHOWN.get(url.path, ()))
+    return f"{url.path}?{urlencode(shown)}" if shown else ""
 
 
 class Links(HTMLParser):
@@ -92,6 +101,7 @@ class Crawl:
         self.origin = origin  # host:port of the Desk: a link anywhere else isn't the Desk's to answer
         self.pages: dict[str, Links] = {}  # where a link landed → what that page holds
         self.landed: dict[str, str] = {}  # a link → where it landed (after redirects)
+        self.shown: set[str] = set()  # each list presentation read (presentation)
         self.problems: list[str] = []
         self.fragments: list[tuple[str, str, str, str]] = []  # (link, #fragment, the page it is on, what it says)
         self.queue: deque[tuple[str, str, str]] = deque([(start, "(start)", "")])
@@ -109,8 +119,10 @@ class Crawl:
     def run(self) -> "Crawl":
         while self.queue and len(self.landed) < LIMIT:
             target, came_from, says = self.queue.popleft()
-            if target in self.landed:
+            if target in self.landed or (shown := presentation(target)) in self.shown:
                 continue
+            if shown:
+                self.shown.add(shown)
             status, landed, body = self.follow(target)
             self.landed[target] = landed
             where = f"{target} (from {came_from}: {says!r})"

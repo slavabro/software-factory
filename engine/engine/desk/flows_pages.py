@@ -3,23 +3,102 @@ Read only; attaching and detaching are catalog actions, so their buttons open th
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from urllib.parse import urlencode
 
 from engine import ops
-from engine.desk.pages import (base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
-                               mark, part, plural, project_label)
+from engine.desk.pages import (as_of, base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede,
+                               link, mark, part, plural, project_label)
 from engine.desk.repos import RepoGitHub
-from engine.factory import flowlib, ui
+from engine.factory import flow, flowlib, sdlc, ui, ui_fmt
+from engine.readings import Reading
 from engine.settings import EngineSettings
 
 HOW = {flowlib.AS_IS: "Follows the library", flowlib.CHANGED: "Changed here", flowlib.COPY: "Its own copy",
        flowlib.OWN: "Its own flow"}
 NONE = "No department"
+VIEWS = ("cards", "table")
+GROUPS = {"department": "Department", "starts": "What starts it", "from": "Who has it"}
+SORTS = {"name": "Name", "runs": "Runs", "tokens": "Tokens", "cost": "Cost", "avg": "Average cost"}
+STARTS = {"event": "On an event", "schedule": "On a schedule", "manual": "By hand"}  # a heading per sdlc.TRIGGER_KINDS
+WINDOW = ("Runs and spend over the last {days} days. Cost is at API list rates: plan usage, not a bill, except where "
+          "billed is named. A turn two flows share counts in each. An average is the total ÷ runs.")
 
 
 def flows_url(**query: str) -> str:
-    kept = {k: v for k, v in query.items() if v}
+    kept = {k: v for k, v in query.items() if v and v not in ("cards", "department", "name")}  # defaults stay out
     return "/flows" + ("?" + urlencode(kept) if kept else "")
+
+
+def group_of(entry: flowlib.Entry, how: str, names: dict[str, str], total: int) -> tuple[int, str, str]:
+    """(order, id, title) of the group a flow sits in under `how`."""
+    if how == "starts":  # the kinds are sdlc.TRIGGER_KINDS'; only their headings are the page's
+        kinds = {k for t in entry.triggers for k in sdlc.TRIGGER_KINDS if k in t}
+        first = next((i for i, k in enumerate(sdlc.TRIGGER_KINDS) if k in kinds), None)
+        if first is None:
+            return len(sdlc.TRIGGER_KINDS), "called", "Only started by another flow"
+        kind = sdlc.TRIGGER_KINDS[first]
+        return first, kind, STARTS[kind]
+    if how == "from":
+        if entry.home:
+            return 4, f"own-{entry.home}", f"{project_label(entry.home)}’s own"
+        if entry.everywhere:
+            return 0, "all", "Every project"
+        return (1, "some", "Library: some projects") if entry.uses else (2, "none", "Library: no project")
+    order = list(names)  # the org's departments in its order, "No department" last
+    found = order.index(entry.department) if entry.department in names else len(order)
+    return found, entry.department if entry.department in names else "none", names.get(entry.department, NONE)
+
+
+def figures_words(f: flow.Figures | None, window: int) -> str:
+    """The card's line: what decides, in words; plain text, the caller escapes."""
+    if f is None:
+        return "Spend is being read"
+    if f.uncounted:
+        return "Not counted"
+    part_ = f" ({', '.join(map(project_label, f.missing))} not counted)" if f.missing else ""
+    if not f.runs:
+        return f"No runs in {window} days{part_}"
+    billed = f" · {ui_fmt.usd(f.billed)} billed" if f.billed else ""  # as the flow page names it
+    return f"{plural(f.runs, 'run')} · {ui_fmt.usd(f.cost)} · {ui_fmt.usd(f.avg_cost)} a run{billed}{part_}"
+
+
+def sort_value(f: flow.Figures | None, sort: str) -> float | None:
+    """What a figure sort orders by, largest first; None for a flow that sorts last (no runs, not counted, not read)."""
+    if f is None or f.uncounted or not f.runs:
+        return None
+    return {"runs": f.runs, "tokens": f.tokens, "cost": f.cost, "avg": f.avg_cost}.get(sort)
+
+
+SORTED_BY = {"Flow": "name", "Runs": "runs", "Tokens": "tokens", "Cost": "cost", "Avg cost": "avg"}
+
+
+def figures_table(rows: list[tuple[flowlib.Entry, str, flow.Figures | None]], window: int, sort: str,
+                  billed: bool, sort_url: Callable[[str], str] = lambda k: flows_url(view="table", sort=k)) -> str:
+    """The flows of one group as rows to compare: the title, then runs, tokens, cost, the two averages, billed (when
+    any flow on the page has billed spend) and what starts it. Every figure column keeps its phone label; the title is
+    the row's title on a phone. Headings link to their sort (`sort_url`); the sorted one says so."""
+    def col(label: str, key: str, num: bool = True, phone: bool = True) -> ui.Col:
+        return ui.Col(label, num=num, phone=phone, href=sort_url(key),
+                      sort=("ascending" if key == "name" else "descending") if key == sort else "")
+
+    head = [col("Flow", "name", num=False, phone=False), col(f"Runs, {window} days", "runs"), col("Tokens", "tokens"),
+            col("Cost at list rates", "cost"), ui.Col("Avg tokens", num=True), col("Avg cost", "avg"),
+            *([ui.Col("Billed", num=True)] if billed else []), ui.Col("Starts")]
+    body = []
+    for x, starts, f in rows:
+        if f is None or f.uncounted:  # words, and empty figure cells: never "—", which means "no runs"
+            cells = ["Being read" if f is None else "Not counted", "", "", "", ""]
+        elif not f.runs:
+            cells = ["None", "—", "—", "—", "—"]
+        else:
+            cells = [f"{f.runs:,}", ui_fmt.tokens(f.tokens), ui_fmt.usd(f.cost), ui_fmt.tokens(f.avg_tokens),
+                     ui_fmt.usd(f.avg_cost)]
+        if f is not None and f.missing and not f.uncounted:
+            cells[0] += f" ({e(', '.join(map(project_label, f.missing)))} not counted)"
+        extra = [ui_fmt.usd(f.billed) if f and f.billed else ""] if billed else []
+        body.append([link(entry_url(x), x.name), *cells, *extra, e(starts)])
+    return str(ui.table(head, body, cls="flows-table"))
 
 
 def entry_url(entry: flowlib.Entry) -> str:
@@ -95,9 +174,20 @@ def notices(args: dict[str, str], changes: str) -> str:
 
 
 def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, RepoGitHub],
-               args: dict[str, str], form: str) -> str:
+               args: dict[str, str], form: str, figures: Reading[ops.FlowsFigures] | None = None) -> str:
     project, dept = args.get("project", ""), args.get("department", "")
+    how = args.get("view", "") if args.get("view", "") in VIEWS else "cards"
+    grouping = args.get("group", "") if args.get("group", "") in GROUPS else "department"
+    sort = args.get("sort", "") if args.get("sort", "") in SORTS else "name"
+    window = ops.FIGURES_DAYS
     names = dict(view.departments)
+    read = figures.value if figures is not None else None
+    by_flow = read.by_flow if read is not None else {}
+
+    def url(**change: str) -> str:
+        now = {"view": how, "group": grouping, "sort": sort, "department": dept, "project": project}
+        return flows_url(**(now | change))
+
     in_project = [x for x in view.entries if not project or any(u.project == project for u in x.uses)]
     shown = [x for x in in_project if not dept or (x.department or "none") == dept]
     order = [*(d for d, _ in view.departments), ""]
@@ -108,36 +198,60 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     finding = (f"{plural(len(view.entries), 'flow')}: {everywhere} every project has, "
                f"{len(view.entries) - everywhere - own} more in the library, {own} a project’s own; "
                f"{unused} attached to no project.")
-    body = notices(args, open_changes(view, github)) + lede(e(finding))
+    body = notices(args, open_changes(view, github)) + lede(e(finding) + " " + e(WINDOW.format(days=window)))
+    if figures is not None and figures.read_at is not None:
+        body += as_of(figures)
     if view.unreadable:
         body += f'<p class="note">{mark("unknown")} Not listed: {e("; ".join(view.unreadable))}</p>'
+    body += str(ui.choice("View", [(w.capitalize(), url(view=w), how == w) for w in VIEWS]))
+    body += str(ui.choice("Group by", [(word, url(group=k), grouping == k) for k, word in GROUPS.items()]))
+    body += str(ui.choice("Sort by", [(word, url(sort=k), sort == k) for k, word in SORTS.items()]))
     body += str(ui.chips("Department", [
-        ("All", flows_url(project=project), len(in_project), not dept),
-        *((names.get(d, NONE), flows_url(project=project, department=d or "none"), counts[d], dept == (d or "none"))
+        ("All", url(department=""), len(in_project), not dept),
+        *((names.get(d, NONE), url(department=d or "none"), counts[d], dept == (d or "none"))
           for d in order if counts[d])]))
     body += str(ui.chips("Project", [
-        ("All", flows_url(department=dept), len(view.entries), not project),
-        *((project_label(p), flows_url(project=p, department=dept),
-           sum(1 for x in view.entries if any(u.project == p for u in x.uses)), project == p)
-          for p in view.projects)]))
-    body += ('<input type="search" class="filter" data-filter=".flow-card" placeholder="Filter by name, project or called flow" '
-             'aria-label="Filter flows" hidden>')
-    body += ui.flow_key()
+        ("All", url(project=""), len(view.entries), not project),
+        *((project_label(p), url(project=p), sum(1 for x in view.entries if any(u.project == p for u in x.uses)),
+           project == p) for p in view.projects)]))
+    rows = ".flow-card" if how == "cards" else ".flows-table tbody tr"
+    body += (f'<input type="search" class="filter" data-filter="{rows}" placeholder="Filter by name, project or '
+             'called flow" aria-label="Filter flows" hidden>')
+    if how == "cards":
+        body += ui.flow_key()
+    if figures is None or (read is None and not figures.error):
+        body += '<p class="note" role="status">Spend is being read.</p>'
+    elif read is None:
+        body += f'<p class="note" role="status">{mark("unknown")} Spend could not be read: {e(figures.error)}</p>'
+    if read is not None and read.unread:
+        body += f'<p class="note">{mark("unknown")} Spend not counted for {e("; ".join(read.unread))}</p>'
     by_key = {(x.home, x.id): x.name for x in view.entries}
+
+    def fig(x: flowlib.Entry) -> flow.Figures | None:
+        return by_flow.get((x.home, x.id)) if read is not None else None
 
     def card(x: flowlib.Entry) -> ui.FlowCard:
         composed = [f'{word} {e(", ".join(names_))}' for word, names_ in
                     (("Calls", [by_key.get(c, c[1]) for c in x.calls]), ("Called by", x.called_by)) if names_]
         return ui.FlowCard(entry_url(x), x.name, x.id, x.shape,
                            [f"{from_words(x)} · {projects_words(x, len(view.projects))}",
-                            f"Starts {e(starts_words(x))} · {steps_words(x)}", *composed])
+                            f"Starts {e(starts_words(x))} · {steps_words(x)}", *composed,
+                            e(figures_words(fig(x), window))])
 
-    for d in order:
-        found = [x for x in sorted(shown, key=lambda x: (x.name.lower(), x.home)) if x.department == d]
-        if found:
-            body += f'<div id="dept-{e(d or "none")}">' + ui.details(
-                names.get(d, NONE), ui.flow_cards([card(x) for x in found]), plural(len(found), "flow"),
-                open_=True) + "</div>"
+    def ordered(x: flowlib.Entry) -> tuple[bool, float, str, str]:
+        value = sort_value(fig(x), sort)
+        return value is None if sort != "name" else False, -(value or 0), x.name.lower(), x.home
+
+    billed = any((f := fig(x)) is not None and f.billed for x in shown)
+    groups: dict[tuple[int, str, str], list[flowlib.Entry]] = {}
+    for x in sorted(shown, key=ordered):
+        groups.setdefault(group_of(x, grouping, names, len(view.projects)), []).append(x)
+    for (_, gid, title), found in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][2].lower())):
+        inner = (ui.flow_cards([card(x) for x in found]) if how == "cards" else
+                 figures_table([(x, starts_words(x), fig(x)) for x in found], window, sort, billed,
+                               lambda k: url(sort=k)))
+        anchor = f"dept-{gid}" if grouping == "department" else f"group-{gid}"
+        body += f'<div id="{e(anchor)}">' + ui.details(title, inner, plural(len(found), "flow"), open_=True) + "</div>"
     if not shown:
         body += empty("No flow matches.", link("/flows", "Show all"))
     if form and view.projects:
