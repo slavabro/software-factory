@@ -120,14 +120,17 @@ now…** on the Desk). The factory's templates `upgrade`, `efficiency` and `skil
 `issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule `events/poll`;
 `sfactory/events.py`): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
 numbers, branches, titles and links read. Each starts every flow listening for it in that repo, with its data
-(`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`).
+(`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`). `ci.branch_failed`,
+`ci.branch_passed`, `pr.conflicted`, `pr.behind` and `pr.clean` are about `factory/…` branches only, and are read the
+same way, for a flow that listens or for [support](#support).
 
 **Events from production.** While some flow listens for `production.down`, `production.degraded`, `rollout.failed`
 or `release.paused`, the engine's delivery control (every minute, `engine/watch.py`) reads that project's
 production as the Production page does and sends each change: an instance's health getting worse into down or
 degraded (not while it stays there, and not when it gets better), a rollout its deploy record says failed and that
 wasn't seen failed before (by the record's id, else its release and start), an instance's releases becoming paused
-(by a person, a flow or its deployer). The rule that keeps a change one event, never a storm:
+(by a person, a flow or its deployer). It also sends `production.recovered` (healthy again) and `rollout.succeeded`
+(the first after a failed one), and reads a project whose [support](#support) is on. The rule that keeps a change one event, never a storm:
 - each kind of reading (health, pause, rollouts) takes stock on its first good read for an instance, and is compared
   only after: a record unreadable at first sends none of its history once it can be read; a read that failed
   changes nothing;
@@ -636,7 +639,8 @@ injection**:
   answer a decision and to change production, and a run or an event the CLI starts is no person's.
 - Every agent the factory runs is denied `factory engine flow answer`, `factory sdlc run answer`,
   `factory engine do answer`, `factory engine do production-*`, `factory engine do flow-*`, `env`, `printenv`,
-  `export`, `unset` and anything naming `FACTORY_FLOW_RUN` (`runner.FLOW_DENIED`), whatever a project's `[agent]`
+  `export`, `unset`, `factory engine support`, `factory support close` and anything naming `FACTORY_FLOW_RUN`
+  (`runner.FLOW_DENIED`, which also guards held pull requests and git plumbing), whatever a project's `[agent]`
   allows: a deny wins over an allow such as `Bash(factory *)`. The brief writer gets no Bash at all: it only reads
   and replies.
 

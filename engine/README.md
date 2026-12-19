@@ -32,12 +32,13 @@ obeys. For development, a virtualenv with
 | `engine/activities/` | the flow steps (`flows.py`), and prepare, agent session, report and clean (`repo.py`, `agent.py`) |
 | `engine/process.py` | process groups, pidfile with start time, the worktree lock, keep-awake, sleep detection |
 | `engine/awake.py` | the worker holds the machine awake while any work (not upkeep) executes |
+| `engine/support/` | [support](../docs/factory-sdlc.md#support) composed from `factory_runtime.support`: the signal kinds and operations (`catalog.py`), adapters, sweep, the flows' script steps and `factory engine support`; `workflows/support.py` takes each signal in |
 | `engine/steps.py` | prepare in a child process, so a cancel can stop the repo's setup |
 | `engine/infra/` | the Docker Compose project: Temporal server, Postgres, UI, one-shot setup |
 | `engine/schedules.py` | Temporal Schedules reconciled from each repo's flows (`schedule:` triggers) |
 | `engine/worker.py` | the worker (task queue `factory`, Worker Versioning, Build ID from the code) |
 | `engine/ops.py` | the reads (`snapshot`) and actions the CLI and the desk share; changes go to `state/actions.jsonl`; the desk's deploy (`start_deploy`, logs in `state/deploys/`) |
-| `engine/cli.py` | `flow run\|answer\|untrust`, `inbox`, `emit`, `pause`, `resume`, `reconcile`, `status`, `spend`, `repo`, `build-id`, `set-current`, `drained`: parsing and output only |
+| `engine/cli.py` | `flow run\|answer\|untrust`, `inbox`, `emit`, `pause`, `resume`, `reconcile`, `status`, `spend`, `support`, `repo`, `build-id`, `set-current`, `drained`: parsing and output only |
 | `engine/desk/` | the Factory Desk ([design](../docs/designs/desk.md)), `python -m engine.desk`: `server.py` (Host, token, Origin and form-token checks, CSP, the Temporal loop, the changes), `pages.py` (HTML in the shared status words, forms and confirm pages), `flows_pages.py` (the Flows page and one flow given to projects), `repos.py` (factory pin, CI and factory PRs, `gh` cached) |
 | `engine/settings.py` | `~/.config/software-factory/engine.toml` |
 
