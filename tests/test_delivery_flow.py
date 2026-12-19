@@ -397,10 +397,18 @@ class QuickChange(unittest.TestCase):
 
     def test_it_keeps_every_gate_to_the_merge(self):
         self.assertEqual(self.ids, ["start", "design", "build", "docs", "verify", "complete", "gate", "open-pr", "name-in-pr",
-                                    "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"])
+                                    "sync", "recheck", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
         self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))
+
+    def test_a_merge_conflict_takes_the_main_flows_short_path_and_asks_again(self):
+        by = {s["id"]: s for s in self.flow["steps"]}
+        main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
+        self.assertEqual(by["merge-gate"]["exits"], main["merge-gate"]["exits"])
+        self.assertEqual((by["recheck"]["exits"], by["recheck"]["on_fail"]), (main["recheck"]["exits"], main["recheck"]["on_fail"]))
+        self.assertTrue(by["sync"]["side"] and by["recheck"]["side"])
+        self.assertNotIn("inputs", by["sync"])  # no design approval to hand it
 
     def test_its_build_is_the_quick_skill_and_needs_no_approval_of_the_design(self):
         build = next(s for s in self.flow["steps"] if s["id"] == "build")

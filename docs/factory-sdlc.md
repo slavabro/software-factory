@@ -195,7 +195,7 @@ factory's.
 fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has one
 short design step (the main flow's design block) and then the build, with no design review, report or design approval; its
 build step is the `quick-change` skill (the design's checklist and tests; it fails with "needs the full flow" when the
-task is not small), and the gate, the review gate, your approval of the merge, the merge gate and the deploy watch stay. A
+task is not small), and the gate, the review gate, your approval of the merge, the merge gate (with the main flow's conflict path) and the deploy watch stay. A
 project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
 
 One flow, and only a merge you approve closes a task: an approval moves it to the next step, and Drop is the explicit
