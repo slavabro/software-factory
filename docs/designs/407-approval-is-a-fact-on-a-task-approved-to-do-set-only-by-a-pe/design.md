@@ -1,6 +1,6 @@
 # #407: Approval is a stage of a task: Approved · To do
 
-**Design:** awaiting review
+**Design:** reviewed
 
 Parent design: [approve-and-walk-away.md](../approve-and-walk-away.md) (D-56, phase 1).
 
@@ -25,21 +25,21 @@ This task builds no queue reader, rank or dispatcher.
 |---|------|--------|-------------|
 | 1 | `plugins/factory/sfactory/tasks/model.py` | Modify | Status `approved`, its word, `MOVES`, `move_problems` |
 | 2 | `plugins/factory/sfactory/tasks/providers/github.py` | Modify | The stage is the label `status:approved`; map key, setup |
-| 3 | `plugins/factory/sfactory/tasks/providers/jira.py` | Modify | The stage is a Jira status, `[tracker.map] approved = "status:Approved"` |
+| 3 | `plugins/factory/sfactory/tasks/providers/jira.py` | Modify | The stage is the Jira status the project names in `[tracker.map] approved`; none by default |
 | 4 | `plugins/factory/sfactory/tasks/providers/memory.py` | Modify | `approved` in `MAP_KEYS` |
 | 5 | `plugins/factory/sfactory/tasks/providers/commands.py` | Modify | Docstring: `status` may be `approved` |
 | 6 | `plugins/factory/sfactory/tasks/store.py` | Modify | `Moved` announces `task.approved` |
 | 7 | `plugins/factory/sfactory/tasks/steps.py` | Modify | `apply` runs `task.approve` and `task.unapprove` |
-| 8 | `plugins/factory/sfactory/targets.py` | Modify | A target may refuse an action for its subject's state |
+| 8 | `plugins/factory/sfactory/targets.py` | Modify | A target may refuse an action for its subject's state or an unnamed stage |
 | 9 | `engine/engine/actions.py` | Modify | `plan` asks the target, so a preview says the refusal |
 | 10 | `plugins/factory/sdlc/catalog.toml` | Modify | Event `task.approved`; actions `task.approve`, `task.unapprove` |
 | 11 | `plugins/factory/sdlc/flows/task-apply.json` | Modify | Description names approve among the changes |
-| 12 | `plugins/factory/sfactory/board.py` | Modify | Column `approved`; an approved task keeps its Stopped mark |
-| 13 | `plugins/factory/sfactory/tasks/cli.py` | Modify | `factory task approve|unapprove`; the plan view prints column names whole |
-| 14 | `engine/engine/desk/backlog_pages.py` | Modify | Drag to and from the stage, drawer link, status mark, lane summary |
+| 12 | `plugins/factory/sfactory/board.py` | Modify | Column and count `approved`; an approved task keeps its Stopped mark |
+| 13 | `plugins/factory/sfactory/tasks/cli.py` | Modify | `factory task approve` and `unapprove`; the header counts approved; the plan view prints column names whole |
+| 14 | `engine/engine/desk/backlog_pages.py` | Modify | Drag to and from the stage, drawer link, status mark, the count in the finding, lane summary |
 | 15 | `tests/tracker_standins.py` | Modify | `FakeJira` has the status `Approved` |
 | 16 | `tests/test_tracker_port.py` | Modify | Contract cases for the stage |
-| 17 | `tests/test_backlog.py` | Modify | Moves, events, step, board, catalog |
+| 17 | `tests/test_backlog.py` | Modify | Moves, events, step, board, catalog, the refusal of an unnamed stage |
 | 18 | `engine/tests/test_backlog_engine.py` | Modify | Each face end to end, events, what the Desk shows |
 | 19 | `docs/designs/backlog.md` | Modify | Five statuses, placement, mappings, events, actions |
 | 20 | `docs/designs/approve-and-walk-away.md` | Modify | D-56 and §1 as built |
@@ -72,13 +72,14 @@ This task builds no queue reader, rank or dispatcher.
 | Where that rule lives | `model.MOVES`; asked by `plan` (the preview) and by the step (against the tracker) | One owner; the projection `plan` reads may be behind the tracker |
 | Leaving the stage | Start moves it to `in_progress`; closing closes it; nothing else clears it | No extra state to keep in step |
 | GitHub | Open issue with `status:approved`; `status:in-progress` wins if both are there | The same way `in_progress` is kept today |
-| Jira | The status named by `[tracker.map] approved` (default `Approved`) | Jira's own workflow stage; a project without it maps another name |
+| Jira | The status the project names: `[tracker.map] approved = "status:<name>"`. No default | Jira's own workflow stage. A default name would turn issues a team already calls "Approved" (after a review, say) into approved work on the next read |
 | Commands | No code: `status` passes through | The project's `update` command already moves status |
-| Event | `task.approved` when a task enters the stage; approved → open is `task.changed` | `task.reopened` would be false for an un-approval |
+| Event | `task.approved` when a known task enters the stage; a task first read already approved is `task.created`; approved → open is `task.changed` | A move announces one event. Dispatch (#415) therefore reads the stage and never relies on the event alone |
 
 **No migration.** No stored task has the status yet. An existing GitHub repo gets the label from `factory task setup`
-(GitHub also creates a missing label when it is put on an issue). A Jira project needs the status in its workflow
-before approval works there; until then the run fails saying so.
+(GitHub also creates a missing label when it is put on an issue). A Jira project reads and behaves as before until
+it names its status in `[tracker.map] approved`; until then approving is refused before anything runs, and Tasks
+settings shows the empty row to fill.
 
 ### Code
 
@@ -146,25 +147,31 @@ STAGE_LABELS = ("in_progress", "approved")  # the statuses a label keeps, the on
 ```python
 # plugins/factory/sfactory/tasks/providers/jira.py
 # The module docstring: `[tracker.map]` gains
-#     approved = "status:Approved"       # the workflow status that is Approved · To do
+#     approved = "status:Approved"       # the workflow status that is Approved · To do; none unless you name it
 # and the status paragraph says: that status (not in the Done category) reads as approved.
+# "" in the defaults: a field the project must name itself, so Tasks settings shows it as an empty row (the form
+# already leaves a blank out of the file). A default name would approve issues nobody approved.
 DEFAULT_MAP = {"kind": "issuetype", "priority": "label:priority:", "size": "label:size:", "bucket": "fixVersion",
-               "approved": "status:Approved", "dropped": "resolution:Won't Do"}
+               "approved": "", "dropped": "resolution:Won't Do"}
 VOCABULARY = {"kind": ("issuetype", "label:"), "priority": ("priority", "label:"), "size": ("label:",),
               "bucket": ("fixVersion",), "approved": ("status:",), "dropped": ("resolution:",)}
 
 # new JiraTracker method, after `_label`:
     def _approved(self) -> str:
-        """The name of the workflow status that is approved, folded for comparing."""
+        """The name of the workflow status that is approved, folded for comparing; "" when the project names none."""
         return self.map["approved"].removeprefix("status:").casefold()
 
 # JiraTracker._task: after the `resolution`/`dropped` lines that settle `status`:
-        if status in ("open", "in_progress") and (f.get("status") or {}).get("name", "").casefold() == self._approved():
+        approved = self._approved()
+        name = (f.get("status") or {}).get("name", "").casefold()
+        if approved and name == approved and status in ("open", "in_progress"):
             status = "approved"
 
 # JiraTracker._move, the whole method:
     def _move(self, key: str, status: str) -> None:
         approved = self._approved()
+        if status == "approved" and not approved:
+            raise Refused(f"{key}: name the workflow status that means approved in [tracker.map] approved")
         transitions = self._call("GET", f"/rest/api/3/issue/{key}/transitions").get("transitions", [])
         if status == "approved":
             chosen = next((t for t in transitions if t["to"]["name"].casefold() == approved), None)
@@ -173,13 +180,14 @@ VOCABULARY = {"kind": ("issuetype", "label:"), "priority": ("priority", "label:"
             chosen = next((t for t in transitions if t["to"]["statusCategory"]["key"] == category
                            and t["to"]["name"].casefold() != approved), None)
         if chosen is None:
-            hint = " (name your workflow's status in [tracker.map] approved)" if status == "approved" else ""
+            hint = " (check the status named in [tracker.map] approved)" if status == "approved" else ""
             raise Refused(f"{key}: no transition into {status} from where it is{hint}")
         body: dict[str, Any] = {"transition": {"id": chosen["id"]}}
         if status in ("done", "dropped"):
             resolution = "Done" if status == "done" else self.map["dropped"].removeprefix("resolution:")
             body["fields"] = {"resolution": {"name": resolution}}
         self._call("POST", f"/rest/api/3/issue/{key}/transitions", body)
+# The registered Adapter's last text gains: "; approved: status:<name> (none by default)"
 ```
 
 ```python
@@ -243,13 +251,29 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
 ```python
 # plugins/factory/sfactory/targets.py
 # class Target gains a last field, after the existing ones:
-    refuses: Callable[[str, Subject], str] | None = None  # why an action can't act on the subject as it is, or ""
+    refuses: Callable[[Config, str, Subject], str] | None = None  # why an action can't act on the subject as it is
 
 # new function, after `_task`:
-def _task_refuses(action: str, found: Subject) -> str:
-    from .tasks.model import move_problems
+def _task_refuses(cfg: Config, action: str, found: Subject) -> str:
+    """Why the task can't make the action's move: it is in another stage, or the project hasn't named where its
+    tracker keeps the stage (the adapter's map holds "" for it). "" when it can."""
+    from .tasks import port, settings
+    from .tasks.model import MOVES, STATUS_WORDS, move_problems
 
-    return "; ".join(move_problems(found.id, found.fields["status"], action))
+    if problems := move_problems(_task_key(found.id), found.fields["status"], action):
+        return "; ".join(problems)
+    if action not in MOVES:
+        return ""
+    try:
+        ts = settings.load(cfg)
+        adapter = port.describe(ts.tracker_kind) if ts else None
+    except (settings.SettingsError, port.TrackerError):
+        return ""  # opening the tracker, next in the plan, says why
+    to = MOVES[action][1]
+    if ts and adapter and {**adapter.map, **ts.map}.get(to) == "":
+        return f"this project hasn't named its {adapter.name} status for {STATUS_WORDS[to]}: set it in Tasks settings"
+    return ""
+
 
 # TASK gains the argument `refuses=_task_refuses`.
 ```
@@ -262,7 +286,7 @@ def _task_refuses(action: str, found: Subject) -> str:
             except factory_targets.TargetError as e:
                 refused = str(e)
             else:
-                refused = target.refuses(action, found) if target.refuses else ""
+                refused = target.refuses(cfg, action, found) if target.refuses else ""
 ```
 
 ```toml
@@ -300,6 +324,9 @@ needs = "update"
                 "dropped": "dropped"}[task.status]
 # `stopped`: the status test becomes
 #             and task.status in ("open", "approved") else None
+# counts gains, after "open" (the cards in the column, as by_hand counts its own):
+              "approved": sum(1 for c in all_cards if c.column == "approved"),
+# and the comment on Board.counts names it.
 # The `approved` column is always shown, empty or not: it is where a card is dragged.
 ```
 
@@ -317,6 +344,10 @@ needs = "update"
 # main(), after the `drop` branch:
     if a.cmd in ("approve", "unapprove"):
         return _act(cfg, f"task.{a.cmd}", a.key.lstrip("#"), {}, preview=a.preview, as_json=a.json)
+
+# header(), the line's start:
+    line = (f"{b.project} backlog · {n['open']} open · {n['approved']} approved · {n['in_flow']} in a flow · "
+            f"{n['by_hand']} in progress by hand · "
 
 # render_plan, the whole function:
 def render_plan(b: board_mod.Board) -> str:
@@ -348,6 +379,10 @@ STATUS_MARK = {"open": ("active", "Open"), "approved": ("queued", "Approved"),
         elif t.status == "approved" and not c.unmapped:
             attrs["data-unapprove"] = act_url(project_id, "task.unapprove", t.key)
 
+# finding(): after `parts = [f"{n['open']} open"]` ("39 open: 1 approved, 1 in a flow."):
+    if n["approved"]:
+        parts.append(f"{n['approved']} approved")
+
 # lane_summary: the return line becomes (a column's name may hold " · "):
     return ", ".join(parts)
 
@@ -355,13 +390,13 @@ STATUS_MARK = {"open": ("active", "Open"), "approved": ("queued", "Approved"),
             drop = {"open": "unapprove", "approved": "approve", "dropped": "drop"}.get(col.id, "")
 # board_html: the drag note's two strings become:
             '<p class="note drag-note" hidden data-drag-note>Drag a card to Approved · To do to approve it (back to '
-            'Open to un-approve), to the first stage to start it, or to Dropped to drop it. Only a run moves a card '
+            'Open to un-approve), to its flow&rsquo;s first stage to start it, or to Dropped to drop it. Only a run moves a card '
             'between stages.</p>'
 
 # drawer_html: the `quiet` block that adds Change… and Drop… becomes:
     quiet = []
     if "update" in view.can and not t.is_closed and c.run is None:
-        if t.status == "open" and not c.unmapped:
+        if t.status == "open":
             quiet.append(link(act_url(project_id, "task.approve", t.key), "Approve…"))
         elif t.status == "approved":
             quiet.append(link(act_url(project_id, "task.unapprove", t.key), "Un-approve…"))
@@ -389,10 +424,13 @@ The comment above the drag code also names approval. A drop opens the action's c
   `approved`, label `status:approved`, map key `approved`.
 - Do not add a field, a port method, a capability, a flow, a guard rule or a person-only check. No queue reader, rank
   or dispatcher.
-- Errors: a move from another stage → the preview and the act refuse "412 is in progress, not open" (API 409); if the
-  tracker moved since the last read, the step fails with the same words. A run already open on the task → refused as
-  for every task action. A Jira workflow without the status → the run fails naming `[tracker.map] approved`. A
-  commands tracker whose command refuses the status → its own last line.
+- Errors:
+  - A move from another stage → the preview and the act refuse "#412 is in progress, not open" (API 409). If the tracker
+    moved since the last read, the step fails saying the same, with the tracker's bare key.
+  - A run already open on the task → refused, as for every task action.
+  - A Jira project that names no status → the preview and the act refuse, pointing to Tasks settings; nothing starts.
+    One naming a status its workflow can't move to → the run fails naming `[tracker.map] approved`.
+  - A commands tracker whose command refuses the status → its own last line.
 - Do not edit `.factory/`. Standard library only under `plugins/factory`.
 - Meaning never rests on colour: the column and the word say "Approved".
 - Gate: `factory verify` passes.
@@ -405,14 +443,16 @@ Reuse `Contract` and its provider classes, `FakeGitHub`, `FakeJira`, `Steps.env`
 |---|------|------|--------------|-------------|
 | 1 | the stage moves like any other | `tests/test_tracker_port.py` | contract | On every provider: open → approved → open, approved → in_progress, approved → dropped; each reads back, `closed` stays empty while approved, `changes(cursor)` lists the move, a title edit keeps the stage (extend the all-statuses test) |
 | 2 | GitHub label | same | unit | The label is added and removed and other labels kept; a label added by hand reads as approved and is not in `extra["labels"]`; with both stage labels it reads in progress; `setup` makes it |
-| 3 | Jira status | same | unit | Approving takes the transition into `Approved`; `open` never lands on it (the stand-in lists `Approved` first); a mapped name the workflow lacks is `Refused` naming the map key; a bad `approved` mapping is named by `check()` |
+| 3 | Jira status | same | unit | Approving takes the transition into `Approved`; `open` never lands on it (the stand-in lists `Approved` first); a mapped name the workflow lacks is `Refused` naming the map key; with no mapping, an issue in a status called `Approved` reads by its category and approving is `Refused` naming the key; a bad `approved` mapping is named by `check()`; with `Approved` in the category `indeterminate`, listed before `In Progress`, it reads as approved and starting lands on `In Progress`. The `Jira` contract class maps `approved = "status:Approved"` |
 | 4 | moves and events | `tests/test_backlog.py` | unit | `move_problems` for each action against each status; `Moved.event`: into approved → `task.approved`, approved → open → `task.changed`, new → `task.created` |
-| 5 | the step | same | integration | `apply` with `task.approve` moves tracker and projection and its result holds `task.approved`; run twice it succeeds; on a task the tracker has as done it fails and changes nothing; un-approve reverses |
-| 6 | board | same | unit | An approved task → `approved`; a live delivery run wins; the column shows when empty; an approved task with a failed run is marked Stopped; the plan view prints "Approved · To do" whole. Update the expected column lists |
+| 5 | the step | same | integration | `apply` with `task.approve` moves tracker and projection and its result holds `task.approved`; run twice, the second writes nothing (the task's `updated` is unchanged) and its `events` are empty; on a task the tracker has as done it fails and changes nothing; un-approve reverses |
+| 6 | board | same | unit | An approved task → `approved`; a live delivery run wins; the column shows when empty; an approved task with a failed run is marked Stopped; `counts["approved"]` is the column's cards, and the CLI header prints it; the plan view prints "Approved · To do" whole. Update the expected column lists |
 | 7 | catalog | same | unit | Both actions are in the catalog with flow `task-apply` (turn the exact list of actions into a membership check) |
-| 8 | each face | `engine/tests/test_backlog_engine.py` | end-to-end | `factory task approve` then `unapprove`, and `POST …/act` with each action (also with a script's token: it is allowed): each ends in an `ok` `task-apply` run and the card moves; approving an in-progress task is refused by the preview, nothing started |
+| 8 | each face | `engine/tests/test_backlog_engine.py` | end-to-end | `factory task approve` then `unapprove`, and `POST …/act` with each action (also with a script's token: it is allowed): each ends in an `ok` `task-apply` run and the card moves, and the run log holds who (`cli`, `token:<name>`), the task as its subject, and when it started and ended. On the Desk: open the confirm page behind the card's `data-approve`, post its form, and the task is `approved`; the same with `data-unapprove`. Approving an in-progress task is refused by the preview, nothing started |
 | 9 | a flow follows approval | same | end-to-end | A project flow triggered by `task.approved` gets one run after an approval by action, and one after the status is set in the stand-in tracker and the feed is poked (polled with a deadline) |
-| 10 | what the Desk shows | same, a plain `TestCase` on a built board | unit | An open card has `data-approve`, an approved one `data-unapprove`; the column has `data-accept="approve"`; the drawer says `Approve…` or `Un-approve…`; a folded lane reads "1 open, 1 approved · to do" |
+| 10 | what the Desk shows | same, a plain `TestCase` on a built board | unit | An open card has `data-approve`, an approved one `data-unapprove`; an unmapped open card has neither but its drawer still offers `Approve…`; the Approved column has `data-accept="approve"` and Open has `data-accept="unapprove"`; the list's row for an approved task says "Approved · To do" and the plan shows 1 in that column for its bucket; the drawer says `Approve…` or `Un-approve…`; a folded lane reads "1 open, 1 approved · to do"; the finding reads "2 open: 1 approved." and leaves approved out at zero; Tasks settings for Jira has an empty `map.approved` box |
+| 11 | an unnamed stage is refused first | `tests/test_backlog.py` | unit | `TASK.refuses` on a Jira project with no `approved` names Tasks settings for `task.approve`, says nothing once the map names a status, and nothing on GitHub or for `task.drop` |
+| 12 | a command that refuses | `tests/test_tracker_port.py` | unit | In `Commands`: an `update` command that exits 1 on `approved` raises `Refused` with its last line |
 
 ## Looks
 
@@ -438,19 +478,19 @@ page = "/backlog?project=slavabro/software-factory&task=415"
 
 1. [ ] Write test 4's `move_problems` cases in `tests/test_backlog.py`, see them fail, then add the status, `MOVES` and `move_problems` in `plugins/factory/sfactory/tasks/model.py`.
 2. [ ] Add the `Approved` status to `FakeJira` in `tests/tracker_standins.py` (listed first in `CATEGORIES`, category `new`).
-3. [ ] Write tests 1 to 3 in `tests/test_tracker_port.py` and see them fail.
+3. [ ] Write tests 1 to 3 and 12 in `tests/test_tracker_port.py` and see tests 1 to 3 fail (12 pins what the commands adapter already does).
 4. [ ] Add the label stage in `plugins/factory/sfactory/tasks/providers/github.py`.
 5. [ ] Add the status mapping in `plugins/factory/sfactory/tasks/providers/jira.py`.
 6. [ ] Add the map key in `plugins/factory/sfactory/tasks/providers/memory.py` and the docstring line in `plugins/factory/sfactory/tasks/providers/commands.py`.
-7. [ ] Write test 4's event cases in `tests/test_backlog.py`, see them fail, then announce `task.approved` in `plugins/factory/sfactory/tasks/store.py`.
+7. [ ] Write test 4's event cases in `tests/test_backlog.py` and test 9 in `engine/tests/test_backlog_engine.py`, see them fail (test 9 passes after item 9), then announce `task.approved` in `plugins/factory/sfactory/tasks/store.py`.
 8. [ ] Write test 7 in `tests/test_backlog.py`, see it fail, then add the event and actions in `plugins/factory/sdlc/catalog.toml` and the description in `plugins/factory/sdlc/flows/task-apply.json`.
 9. [ ] Write test 5 in `tests/test_backlog.py`, see it fail, then add the moves in `plugins/factory/sfactory/tasks/steps.py`.
-10. [ ] Write test 6 in `tests/test_backlog.py`, see it fail, then add the column and the Stopped rule in `plugins/factory/sfactory/board.py`.
-11. [ ] Write tests 8 and 9 in `engine/tests/test_backlog_engine.py` and see them fail.
-12. [ ] Add `refuses` in `plugins/factory/sfactory/targets.py` and ask it in `engine/engine/actions.py`.
-13. [ ] Add `approve`, `unapprove` and the plan view's widths in `plugins/factory/sfactory/tasks/cli.py`.
+10. [ ] Write test 6 in `tests/test_backlog.py`, see it fail, then add the column, its count and the Stopped rule in `plugins/factory/sfactory/board.py`, and the column to its docstring's "Columns" paragraph.
+11. [ ] Write test 8 in `engine/tests/test_backlog_engine.py` and see it fail.
+12. [ ] Write test 11 in `tests/test_backlog.py`, see it fail, then add `refuses` in `plugins/factory/sfactory/targets.py` and ask it in `engine/engine/actions.py`.
+13. [ ] Add `approve`, `unapprove`, the header's count and the plan view's widths in `plugins/factory/sfactory/tasks/cli.py`.
 14. [ ] Write test 10 in `engine/tests/test_backlog_engine.py`, see it fail, then change `engine/engine/desk/backlog_pages.py`.
-15. [ ] Update `docs/designs/backlog.md`: five statuses (model table and layer list), the placement rule, the GitHub mapping table, the `[tracker.map]` example, `task.approved` among the events, the two actions.
+15. [ ] Update `docs/designs/backlog.md`: five statuses (model table and layer list), the "Columns" bullet and the placement rule in §1, the GitHub mapping table and the `[tracker.map]` example, Jira's `approved` key (none by default), `task.approved` among the events with its one exception (a task first read already approved), the two actions and what Apply runs in the task blocks paragraph (§9).
 16. [ ] Update `docs/designs/approve-and-walk-away.md` (§1: a fifth status, not "statuses stay four"; D-56; §5 task 1: agents may move a card there).
 17. [ ] Update the D-56 row in `docs/BACKLOG.md` the same way.
 18. [ ] Run `factory verify` and fix what it reports.
@@ -458,12 +498,13 @@ page = "/backlog?project=slavabro/software-factory&task=415"
 ## Acceptance Criteria
 
 - [ ] `approved` is in `STATUSES` of `tasks/model.py`; `Task` has no new field, `Tracker` no new method and `CAPABILITIES` no new entry.
-- [ ] `factory task approve KEY` and `unapprove KEY`, `POST …/act` with `act=task.approve|task.unapprove`, and the Desk each move the task through a `task-apply` run, which records who and when (tests 8, 10).
+- [ ] `factory task approve KEY` and `unapprove KEY`, `POST …/act` with `act=task.approve|task.unapprove`, and the Desk each move the task through a `task-apply` run, which records who and when (test 8).
 - [ ] An agent or script token is not refused (test 8).
 - [ ] A move from any other stage is refused in words, by the preview and by the step (tests 4, 5, 8).
-- [ ] The contract tests pass on the memory, GitHub, Jira and commands providers (tests 1 to 3).
-- [ ] `task.approved` starts a flow that follows it, whether the task was approved by action or in the tracker (test 9).
-- [ ] An approved task sits in Approved · To do on the board, the list and the plan, and can be dragged there and back (tests 6, 10).
+- [ ] The contract tests pass on the memory, GitHub, Jira and commands providers (tests 1 to 3, 12).
+- [ ] `task.approved` starts a flow that follows it when a known task is approved, by action or in the tracker (test 9).
+- [ ] A Jira project that names no approved status reads exactly as it did before, and its preview refuses approval pointing to Tasks settings (tests 3, 11).
+- [ ] An approved task sits in Approved · To do on the board, the list and the plan; its card and the columns carry the matching drag targets there and back, and the pages they open make the move (tests 6, 8, 10).
 - [ ] At phone width the board, the list, the plan and the drawer add no sideways scroll of the page itself, and read in both themes (look:backlog-approved, look:backlog-approved-list, look:backlog-approved-plan, look:backlog-approved-drawer).
 - [ ] `factory verify` passes.
 
@@ -474,6 +515,6 @@ page = "/backlog?project=slavabro/software-factory&task=415"
 - [ ] With agents allowed, an agent can approve work it filed itself, and once the dispatch flow (#415) exists that work runs without your yes. Is that what you want? Recommended: yes for now, as your note says; the run records who, and #415 or the support flow (#417) can add a rule if you want one.
 - [ ] "Who and when" shows on the run's own page; the task's list of runs names the flow, "Apply a task change", not "Approve". Is that enough? Recommended: yes; no change for it here.
 - [ ] Should a task moved in the tracker itself (label, Jira status) count as approved? Recommended: yes, the tracker is the record and you can approve from your phone.
-- [ ] A Jira workflow needs a status for this stage. Recommended: default name `Approved`, remapped per project in `[tracker.map]`.
+- [ ] A Jira project must name its status for this stage before approval works there. Recommended: yes, with no default name, because a team's existing "Approved" status may mean something else and its issues would become approved work.
 - [ ] Found while designing, not part of this task: a run started with `factory sdlc run start` inside a flow step is recorded as a person's (`sfactory/sdlc.py`, `person=True`), which production steps trust. Recommended: file it as its own bug.
 - [ ] This repo's `.factory.toml` has no `[look] serve`, so the looks above are not taken and their criterion stays unticked. Recommended: accept it here; the mockup shows both widths.
