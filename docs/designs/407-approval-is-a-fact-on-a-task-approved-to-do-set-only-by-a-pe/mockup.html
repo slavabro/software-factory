@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mockup: Approved · To do</title>
+<style>
+:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);--track:hsl(0 0% 93%);--warn:hsl(34 58% 37%);--ink:hsl(213 32% 40%);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--radius:10px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--track:hsl(0 0% 18%);--warn:hsl(38 55% 62%);--ink:hsl(213 34% 70%)}}
+*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:15px/1.45 var(--sans)}
+.banner{border:2px dashed var(--fg);padding:6px 10px;margin-bottom:16px;font-weight:600}
+h2{font:600 19px var(--serif);margin:24px 0 8px}.note{color:var(--muted);font-size:13px}
+.kanban{overflow:auto;border:1px solid var(--border);border-radius:var(--radius);background:var(--card)}
+.grid{display:grid;grid-template-columns:repeat(5,minmax(var(--colw,200px),1fr))}
+.head{padding:8px 12px;border-right:1px solid var(--border);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;font-weight:600}
+.col{display:flex;flex-direction:column;gap:8px;padding:8px;border-right:1px solid var(--border);min-height:120px}
+.col.drop{background:var(--track);outline:2px dashed var(--fg);outline-offset:-4px;border-radius:var(--radius)}
+.t{display:grid;gap:5px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px}
+.t .top{display:flex;justify-content:space-between;color:var(--muted);font-size:12px}.t .m{color:var(--muted);font-size:12px}
+.phone{width:390px;max-width:100%;border:1px solid var(--border);border-radius:24px;padding:12px}.phone .kanban{--colw:300px}
+a.q{color:var(--ink);font-size:13px;margin-right:14px}.b{display:inline-block;border:1px solid var(--fg);border-radius:var(--radius);padding:7px 14px;margin-right:12px;font-weight:600}
+.drawer{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:16px;max-width:460px}
+dl{display:grid;grid-template-columns:110px 1fr;gap:4px;margin:8px 0}dt{color:var(--muted)}dd{margin:0}
+</style></head><body>
+<div class="banner">MOCKUP: not production code</div>
+<h2>Board, desk width (a card being dragged onto Approved · To do)</h2>
+<div class="kanban"><div class="grid">
+<div class="head">Open <span class="note">38</span></div><div class="head">Approved · To do <span class="note">2</span></div><div class="head">Design <span class="note">1</span></div><div class="head">Build <span class="note">0</span></div><div class="head">Done <span class="note">6</span></div>
+<div class="col"><article class="t"><span class="top"><span>#412</span><span>P1</span></span><span>Rank a task inside its bucket</span><span class="m">Feature · Engineering · M</span></article></div>
+<div class="col drop"><article class="t"><span class="top"><span>#408</span><span>P0</span></span><span>The queue reader and the order of the approved list</span><span class="m">Feature · Engineering · M</span><span class="m">⊘ Blocked by #407</span></article>
+<article class="t"><span class="top"><span>#409</span><span>P1</span></span><span>A bug flow for the dispatcher to choose</span><span class="m">Feature · Engineering · S</span></article></div>
+<div class="col"><article class="t"><span class="top"><span>#407</span><span>P0</span></span><span>Approval is a fact on a task</span><span class="m">▶ Feature delivery: design</span></article></div>
+<div class="col"></div><div class="col"></div></div></div>
+<p class="note">Drag a card to Approved · To do to approve it (back to Open to un-approve), to the first stage to start it, or to Dropped to drop it. A drop opens the confirm page; nothing changes from the drop alone.</p>
+<h2>Task details (before and after approving)</h2>
+<div class="drawer"><div class="note">#412 · Open</div><p>On the board: <strong>Open</strong></p><span class="b">Start · Feature delivery</span><a class="q" href="#">Approve…</a><a class="q" href="#">Change…</a><a class="q" href="#">Drop…</a></div>
+<p></p>
+<div class="drawer"><div class="note">#412 · Open</div><p>On the board: <strong>Approved · To do</strong></p><span class="b">Start · Feature delivery</span><a class="q" href="#">Un-approve…</a><a class="q" href="#">Change…</a><a class="q" href="#">Drop…</a>
+<dl><dt>Status</dt><dd>Open</dd><dt>Approved</dt><dd>yes</dd><dt>Priority</dt><dd>P1</dd></dl>
+<strong>Runs</strong><dl><dt>Flow</dt><dd>Approve or un-approve a task · Done · today 10:14 · <a class="q" href="#">Open</a> (the run says who)</dd></dl></div>
+<h2>Phone, 390 px (the board scrolls inside itself; approve from the task's details)</h2>
+<div class="phone"><div class="kanban"><div class="grid">
+<div class="head">Open <span class="note">38</span></div><div class="head">Approved · To do <span class="note">2</span></div><div class="head">Design <span class="note">1</span></div><div class="head">Build <span class="note">0</span></div><div class="head">Done <span class="note">6</span></div>
+<div class="col"><article class="t"><span class="top"><span>#412</span><span>P1</span></span><span>Rank a task inside its bucket</span></article></div>
+<div class="col"><article class="t"><span class="top"><span>#408</span><span>P0</span></span><span>The queue reader and the order of the approved list</span></article></div>
+<div class="col"></div><div class="col"></div><div class="col"></div></div></div></div>
+</body></html>
