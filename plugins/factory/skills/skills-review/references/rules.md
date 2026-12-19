@@ -50,6 +50,7 @@
 | SC016 | error | No `/Users/<name>/` or `/home/<name>/` in shared (project) files |
 | SC020 | warning | A long line (≥ 140 chars) appearing in two files is a copy that will drift — keep one owner |
 | SC021 | per pattern | Repo-specific `[[banned]]` patterns in `.skillcheck.toml`, each with the true replacement |
+| SC024 | warning | Every command in an agent step's `after` hooks (flow files matched by `[flows] include`, default `plugins/*/sdlc/flows/*.json`) is named in that step's skill or its references, so the agent knows it may run the check first. Source: task 392 (task 380 failed a design check its skill did not name) |
 
 Suppress one line with `<!-- skillcheck: ignore SC021 -->` on it or the line above.
 

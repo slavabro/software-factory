@@ -86,6 +86,12 @@ class DoctorTest(unittest.TestCase):
 
     FLOW = '{"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": true, "on": "project"}], "steps": [{"id": "s", "block": "factory:verify"%s}]}'
 
+    def test_the_self_test_starts_its_flow_where_the_flow_may_run_and_records_it(self):
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n')
+        code, lines = self.diagnose(cfg)
+        self.assertEqual(code, 0, "\n".join(lines))
+        self.assertEqual([(r.process, r.executor) for r in runlog.recent()], [(doctor.PROCESS, "session")])
+
     def test_a_valid_flow_passes_the_flows_check(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n',
                         {".factory/processes/p.json": self.FLOW % ""})

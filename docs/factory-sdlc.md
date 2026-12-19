@@ -66,7 +66,23 @@ in the same order behind the same people. **runs**: anything else in the SDLC fo
 code. **outside**: a file outside the folder. A product's CI runs `factory sdlc check` and gates a light path on
 `factory sdlc diff origin/<default> --require settings`.
 
-**In the engine** (`runs_in` has `engine`), a flow runs unattended as `FlowWorkflow` (engine/workflows/flow.py): the same
+**Where a run executes.** A flow is defined once and two executors carry it: the engine (unattended, below) and a
+session (`factory sdlc run`, which `/factory:run` drives in a conversation). Where a flow may run is said at two
+levels: its own `runs_in`, else the project's `[sdlc] runs_in` in `.factory.toml` (default `["engine"]`; the Desk saves
+it through the `settings.change` kind `executors`). When both may, the starter names which, and nothing guesses:
+`factory sdlc run start` is a session; the Desk, `factory task run`, a schedule, an event and `factory engine flow run`
+are the engine. Every starter asks one check (`sfactory/starts.py`: `allowed`, `check`, `begin`), so a start in an
+executor the flow lacks is refused, and the refusal names the command that starts it where it may run; `factory sdlc
+check` reports a flow no executor can run and an unknown name in `[sdlc] runs_in`. The check is made at the start only:
+a run already open finishes where it began, whatever the setting says later. **A wait is one record.** When a run
+reaches a human step that asks, its executor opens that step at once and keeps its brief (`flow.wait_for_person`: the
+engine's `flow_wait`; a session's `run start`, `next` and `answer`, without the written views, which `factory brief
+RUN` writes on request). The open human step is the wait: `factory inbox`, the Desk's Inbox and Waiting for you and
+`factory engine status` all read it through one reader (`brief.waiting`), so a session run that waits is listed after
+its conversation has ended, and is answered with its printed command (`factory sdlc run answer RUN STEP OUTCOME --repo
+ROOT`) from any shell. A wait has no deadline in either executor; the inbox shows how long it has waited.
+
+**In the engine** (`runs_in` has `engine`, or the project's default does), a flow runs unattended as `FlowWorkflow` (engine/workflows/flow.py): the same
 plan, state machine, actions and run log, in a fresh worktree of the default branch, each agent step its own session
 on its model (`[agent] model_args`). It starts by hand (`factory engine flow run --repo R --process P`, with
 `--task T` or `--environment E` for a run on one, `--data NAME=VALUE` for what it is given), through a catalog action (below), on a
@@ -84,7 +100,8 @@ waits at its next agent step ("waits for the spend switch", on the Runs page and
 on, it goes on at once (or within 30 minutes, if the signal was missed). A run a schedule or an event asks for, with
 agent steps, doesn't start: the run log records it `skipped`, saying the switch was off. A decision's brief is built
 without its agent pass while the switch is off, and says so. **Every start** passes one check
-(`targets.check`): the subject exists in the project and the flow takes it; **Run once now…** runs a flow as its
+(`starts.check`, above): the flow may run in the engine, the subject exists in the project and the flow takes it, and
+the project has what its blocks need; **Run once now…** runs a flow as its
 schedule would, on what that schedule names. One open run per subject (`runlog.busy`, checked as the run is
 recorded): any flow's on a task, the same flow's on an environment or the project; an event's runs are never kept
 back. An open run stops where it is with `factory engine flow stop RUN` (the run page's Stop…). The run log keeps
@@ -155,6 +172,7 @@ dir = ".factory"                 # the project's folder: processes/, blocks/
 skills_dirs = [".claude/skills"] # where a repo agent's `skill` lives (<dir>/<skill>/SKILL.md)
 extra_models = []                # model aliases beyond the catalog's
 extra_events = []                # event names this repo's sources deliver, beyond the catalog's
+runs_in = ["engine"]             # where a flow with no `runs_in` of its own may run (Where a run executes, above)
 ```
 
 ### A project makes a shipped flow its own (docs/designs/delivery-flow.md)
@@ -496,7 +514,7 @@ changed since. With `--pr` (and on the Desk) the copy is a PR opened by the engi
 check and preview the change, then start the catalog's `settings.change` action (inputs `kind`, `name`, `values`: the
 fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
 settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
-opens no second PR. The kinds (`tasks`, `ci`, `deploy-policy`, `verify`, `template`) live in `sfactory/settingskinds.py`:
+opens no second PR. The kinds (`tasks`, `ci`, `deploy-policy`, `verify`, `template`, `executors`) live in `sfactory/settingskinds.py`:
 each takes fields, never a path, and touches only its own files. A setting the Flows page writes (`flow.configure`,
 or `flow.attach` with a setting) is written by its kind too (`config.WRITABLE_FACTS` names it).
 
@@ -663,7 +681,7 @@ The catalog owns both lists (`[views]`, `[review_sets]`); a project picks from t
   again costs nothing;
 - a view that doesn't apply says so.
 
-The engine writes the brief when a run starts waiting, while its worktree is there. Where it shows:
+Either executor keeps the brief when a run starts waiting, while its worktree is there (Where a run executes, above). Where it shows:
 - `factory brief RUN` prints it;
 - `factory inbox` lists every decision that waits, from sessions and the engine, each with its answer command;
 - the Desk's decision page (`/decide`, linked from the overview) shows the same brief;

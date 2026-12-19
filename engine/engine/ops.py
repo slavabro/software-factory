@@ -73,6 +73,7 @@ from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
 from engine.factory import targets as factory_targets
 from engine.factory import sources as factory_sources
+from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
 from engine.factory import install
 from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef
@@ -874,8 +875,8 @@ class FlowView:
     models: tuple[str, ...]
     stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (stage name, its step ids), in order
     triggers: tuple[dict[str, Any], ...] = ()  # what starts it: {"manual": …}, {"schedule": cron}, {"event": name}
-    engine: bool = False  # it may run in the engine (runs_in)
-    session: bool = True  # it may run in a developer's session (runs_in): only there does a step share a conversation
+    engine: bool = False  # it may run in the engine (starts.allowed: its runs_in, else the project's)
+    session: bool = True  # it may run in a developer's session (starts.allowed): only there does a step share a conversation
     limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd, budget_minutes
     tools: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())  # what its agents may and may not use ([agent])
     time_zone: str = "UTC"  # what its schedules mean
@@ -893,6 +894,8 @@ class FlowView:
     used_by: tuple[tuple[str, str], ...] = ()  # the base scope: (project, how it has the flow), readable projects only
     call_homes: dict[str, str] = field(default_factory=dict)  # the base scope: each called flow's home ("" library)
     editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
+    runs_in_own: bool = True  # the flow names its own runs_in; False: it runs where [sdlc] runs_in says
+    default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -979,8 +982,10 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             calls = _call_names(project, plan)
             department = names.get(factory_flowlib.department(process, proc, known), "")
             triggers = tuple(t for t in project.processes[process].get("triggers", []) if isinstance(t, dict))
-            runs_in = project.processes[process].get("runs_in", [])
+            runs_in = factory_starts.allowed(project.cfg, project.processes[process])
             engine_ok, session_ok = "engine" in runs_in, "session" in runs_in
+            runs_in_own = "runs_in" in project.processes[process]  # else starts.allowed gave the project's
+            default_runs_in = tuple(project.cfg.sdlc.runs_in)
             limits = dict(project.processes[process].get("limits", {}))
             tools = (tuple(project.cfg.agent_allowed_tools), tuple(project.cfg.agent_disallowed_tools))
             templates = tuple((t.name, t.source, t.purpose) for t in factory_templates.available(project.dir).values())
@@ -1001,7 +1006,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
     return FlowView("" if base else project_id, str(root), process, name, ref, plan, spend, models, stages, triggers,
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
-                    calls, department, editable=not base)
+                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -1093,7 +1098,8 @@ def flow_fields(view: FlowView) -> list[Field]:
         out.append(Field("limits.budget_minutes", "Time budget per agent step", "number",
                          "Unless a step sets its own.", "min"))
     out.append(Field("runs_in", "Runs in", "choice", options=(
-        ("both", "The engine or your session"), ("engine", "The engine only"), ("session", "Your session only"))))
+        ("default", f"Project default ({' and '.join(view.default_runs_in)})"), ("both", "The engine or your session"),
+        ("engine", "The engine only"), ("session", "Your session only"))))
     return out
 
 
@@ -1105,6 +1111,8 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
         if f.key.startswith("limits."):
             value = view.limits.get(f.key.split(".")[1])
             return ("" if value is None else f"{value:g}" if isinstance(value, float) else str(value)), ""
+        if not view.runs_in_own:
+            return "default", "default"  # it runs where the project says: shown as inherited
         return ("both" if view.engine and view.session else "engine" if view.engine else "session"), ""
     if f.key == "on_fail.retries":
         return str((entry.get("on_fail") or {}).get("retries", 1)), ""
@@ -1205,8 +1213,8 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
             else:
                 out.append(Change(step, "on_fail", raw))
         elif f.key == "runs_in":
-            out.append(Change("", "runs_in", {"both": ["engine", "session"], "engine": ["engine"],
-                                              "session": ["session"]}[raw]))
+            out.append(Change("", "runs_in", {"default": None, "both": ["engine", "session"], "engine": ["engine"],
+                                              "session": ["session"]}[raw]))  # None removes it: the project's default
         elif f.key.startswith("schedule.") and value is None:
             raise OpError("give the schedule as five cron fields, or pause it instead")
         else:
@@ -1514,7 +1522,7 @@ def step_choices(settings: EngineSettings, project_id: str, process: str) -> lis
     scripts, a person's decision. Only blocks that run where the flow runs."""
     root, cfg = _sdlc_repo(settings, project_id)
     with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
-        runs_in = set(project.processes.get(process, {}).get("runs_in", []))
+        runs_in = set(factory_starts.allowed(project.cfg, project.processes.get(process, {})))
         blocks = [b for b in project.blocks.values() if runs_in <= set(b.runs_in) and b.kind != "flow"]
         flows = _callable(project, process)
     def group(b: Any) -> str:
@@ -1786,10 +1794,8 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
                     and "schedule" in triggers[schedule]):
                 raise OpError(f"{process} has no schedule {schedule}")
             target, subject = factory_targets.scheduled_on(triggers[schedule])
-        try:
-            factory_targets.check(project.cfg, project.processes[process], process, target, subject)
-        except factory_targets.TargetError as e:
-            raise OpError(str(e)) from None
+        if said := factory_starts.check(project, process, "engine", target, subject):
+            raise OpError(said)
     workflow_id = await flow_acts.start_flow(
         client, FlowInput(ref=ref, target=target, subject=subject, who=who, person=person, trigger="manual",
                           data=given), f"manual-{uuid.uuid4().hex[:8]}")
@@ -1829,32 +1835,41 @@ def inbox_detail(run_id: str, step: str) -> dict[str, Any]:
             "files": kept.get("files", [])}
 
 
-def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
-    """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer."""
-    items: list[dict[str, Any]] = []
+def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
+    """The engine's view of a run's project: its hosted checkout as merged; None for a repo it does not host (the
+    reader then opens the run's own checkout)."""
     roots = {name: root for root, name in flow_acts.repo_refs(settings)}
-    for run in factory_runlog.open_runs():
+
+    def resolve(run: factory_runlog.Run) -> Any:
         root = roots.get(run.project)
-        if root is None or run.open_step is None:
-            continue
-        try:
-            with flow_acts.merged(FlowRef(repo=str(root), project_id=run.project, process=run.process), run.id) as project:
-                item = factory_flow.waiting(project, run)
-                if item:
-                    item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
-                    item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
-                    item["title"] = _subject_title(run.project, run.target, run.subject)
-        except Exception:  # noqa: BLE001 — one unreadable run never hides the others
-            continue
-        if item:
-            items.append(item)
-    return items
+        if root is None:
+            return None
+        return flow_acts.merged(FlowRef(repo=str(root), project_id=run.project, process=run.process), run.id)
+    return resolve
+
+
+def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+    """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer. The same
+    reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is."""
+    def extra(project: Any, run: factory_runlog.Run, item: dict[str, Any]) -> None:
+        item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
+        item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
+        item["title"] = _subject_title(run.project, run.target, run.subject)
+
+    found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra)
+    return found
+
+
+def waiting_ids(settings: EngineSettings) -> frozenset[str]:
+    """The runs that wait for a person, by the same reader as the inbox, without what a face shows: a kept brief
+    answers without opening a checkout. What `run_line` and `open_flow_runs` mark "Waits for you" from."""
+    return frozenset(i["run"] for i in factory_brief.waiting(resolve=_resolver(settings)))
 
 
 @dataclass(frozen=True)
 class FlowRunNow:
     """A flow run open on a project, in a page's words: its flow and its step by name, and whether it waits for a
-    person (its open step is a human step)."""
+    person (the inbox's reader, brief.waiting, lists it)."""
 
     id: str
     process: str
@@ -1874,10 +1889,11 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
     that can't be read leaves its ids as the names; the run is never hidden."""
     runs = [r for r in factory_runlog.open_runs() if r.project == project]
     root = next((root for root, name in flow_acts.repo_refs(settings) if name == project), None) if runs else None
+    waits = waiting_ids(settings) if runs else frozenset()  # the inbox's reader: the marks and the inbox agree
     out = []
     for run in runs:
         step = run.open_step
-        flow, step_name, human = run.process, step.step if step else "", False
+        flow, step_name = run.process, step.step if step else ""
         if root is not None:
             try:
                 with flow_acts.merged(FlowRef(repo=str(root), project_id=project, process=run.process), run.id) as merged:
@@ -1885,10 +1901,10 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
                     entry = next((x for x in factory_flow.plan(merged, run.process) if step and x["id"] == step.step),
                                  None)
                     if entry is not None:
-                        step_name, human = entry["name"], entry["kind"] == "human"
+                        step_name = entry["name"]
             except Exception:  # noqa: BLE001 — its ids stand in for its names
                 pass
-        out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, human,
+        out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, run.id in waits,
                               step.begun if step else run.started, run.who, run.held, step.step if step else ""))
     return out
 

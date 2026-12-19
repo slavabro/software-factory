@@ -23,6 +23,7 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import subprocess
 import uuid
@@ -45,6 +46,7 @@ from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
 from engine.factory import runlog, targets
+from engine.factory import starts as factory_starts
 from engine.models import (
     EmitInput,
     EmitResult,
@@ -134,40 +136,34 @@ class FlowActivities:
                                      "it waits for the deploy that puts it right (" + str(e)[:200] + ")")
                 raise
             with merged(ref) as project:
-                if ref.process not in project.processes:
-                    return FlowStart(ok=False, reason=f"no flow {ref.process} on {branch}")
-                if "engine" not in project.processes[ref.process].get("runs_in", []):
-                    return FlowStart(ok=False, reason=f"{ref.process} doesn't run in the engine (runs_in)")
+                kinds = ("event",) if inp.trigger == "event" else targets.BY_HAND
+                # every check a start passes (starts.check): the flow, the executor, the subject, what its blocks
+                # need: a schedule's or an event's start too, before any spend
+                if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
+                    return FlowStart(ok=False, reason=said)
                 light = not factory_flow.needs_checkout(project, ref.process)
                 spends = factory_flow.has_agents(project, ref.process)
-                parallel = bool(project.processes[ref.process].get("parallel"))
-                try:  # the one check every start passes: the subject exists and the flow takes it
-                    targets.check(project.cfg, project.processes[ref.process], ref.process, inp.target, inp.subject,
-                                  ("event",) if inp.trigger == "event" else targets.BY_HAND)
-                except targets.TargetError as e:
+                if spends and inp.trigger in ("schedule", "event") and not settings_mod.load().unattended:
+                    # no one is there to turn it on: a run a trigger asks for doesn't start, and says so (D-22). A run a
+                    # person started is held at its agent step instead (flow_hold).
+                    said = "the spend switch is off, and this flow runs agents: it didn't start"
+                    if runlog.started_by(activity.info().workflow_run_id) is None:  # tried again: recorded once
+                        runlog.refused(ref.project_id, ref.process, target=inp.target, subject=inp.subject, who=inp.who,
+                                       trigger=inp.trigger, event=inp.event, data=inp.data, says=said, depth=inp.depth,
+                                       execution=activity.info().workflow_run_id)
+                    return FlowStart(ok=False, reason=said)
+                over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
+                if over:
+                    return FlowStart(ok=False, reason="budget " + "; ".join(over))
+                try:  # one open run per subject (runlog.busy, checked with the insert): a person's or a schedule's
+                    run = factory_starts.begin(
+                        project, ref.process, "engine", target=inp.target, subject=inp.subject, kinds=kinds, root="",
+                        who=inp.who, session="", billing="plan", event=inp.event, data=inp.data, depth=inp.depth,
+                        workflow=activity.info().workflow_id,
+                        trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
+                        execution=activity.info().workflow_run_id)
+                except (runlog.Busy, factory_starts.StartRefused) as e:
                     return FlowStart(ok=False, reason=str(e))
-                if unmet := factory.sdlc.unmet_needs(project, ref.process):  # a schedule's or an event's start too, before any spend
-                    return FlowStart(ok=False, reason=f"{ref.process} cannot start here: " + "; ".join(unmet))
-            if spends and inp.trigger in ("schedule", "event") and not settings_mod.load().unattended:
-                # no one is there to turn it on: a run a trigger asks for doesn't start, and says so (D-22). A run a
-                # person started is held at its agent step instead (flow_hold).
-                said = "the spend switch is off, and this flow runs agents: it didn't start"
-                if runlog.started_by(activity.info().workflow_run_id) is None:  # tried again: recorded once
-                    runlog.refused(ref.project_id, ref.process, target=inp.target, subject=inp.subject, who=inp.who,
-                                   trigger=inp.trigger, event=inp.event, data=inp.data, says=said, depth=inp.depth,
-                                   execution=activity.info().workflow_run_id)
-                return FlowStart(ok=False, reason=said)
-            over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
-            if over:
-                return FlowStart(ok=False, reason="budget " + "; ".join(over))
-            try:  # one open run per subject (runlog.busy, checked with the insert): a person's or a schedule's
-                run = runlog.start(ref.project_id, "", ref.process, target=inp.target, subject=inp.subject,
-                                   who=inp.who, session="", executor="engine", billing="plan", event=inp.event,
-                                   data=inp.data, depth=inp.depth, workflow=activity.info().workflow_id,
-                                   trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
-                                   execution=activity.info().workflow_run_id, parallel=parallel)
-            except runlog.Busy as e:
-                return FlowStart(ok=False, reason=str(e))
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
             if light:  # no worktree: its steps run in a folder of the run's own and read the repo as merged
@@ -385,26 +381,22 @@ class FlowActivities:
 
     @activity.defn(name="flow_wait")
     async def flow_wait(self, inp: FlowStepInput) -> FlowStepResult:
-        """The human step opens: its brief is written while the run's worktree is there (the same as `factory brief`;
-        its written views come from one cheap agent pass, kept per head commit), and the run waits in the inbox.
-        Asking again (a retry) changes nothing. A brief that can't be made never stops the run from waiting."""
+        """The human step opens through the one writer of a wait (flow.wait_for_person, the session's too): its brief is
+        written while the run's worktree is there (the same as `factory brief`; its written views come from one cheap
+        agent pass, kept per head commit), and the run waits in the inbox. Asking again (a retry) changes nothing. A
+        brief that can't be made never stops the run from waiting."""
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
-            if run.open_step is None:
-                runlog.begin(run.id, inp.step)
-                run = runlog.get(inp.run_id)
-                assert run is not None
-            note = ""
-            try:
-                with merged(inp.ref, inp.run_id) as project:
+            with contextlib.ExitStack() as stack:
+                try:  # only opening the merged flow falls back; any other error reaches Temporal and is retried
+                    project = stack.enter_context(merged(inp.ref, inp.run_id))
+                except Exception as e:  # noqa: BLE001 — the flow can't be read: the run still waits, through the same writer
+                    note = f"; {factory_flow.wait_for_person(run.id, inp.step)}: {str(e)[:200]}"
+                else:
                     on = settings_mod.load().unattended  # its written views are an agent pass: only with the switch on
-                    made = factory_brief.build(project, run, inp.step, write=on,
-                                               unwritten="" if on else factory_brief.SPEND_OFF)
-                factory_brief.save(made)
-                note = f"; its brief is kept{' (' + made['written'] + ')' if made['written'] else ''}"
-            except Exception as e:  # noqa: BLE001 — the decision is still asked; the brief is built on request
-                note = f"; no brief: {str(e)[:200]}"
+                    note = "; " + factory_flow.wait_for_person(run.id, inp.step, project, write_views=on,
+                                                               unwritten="" if on else factory_brief.SPEND_OFF)
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
 

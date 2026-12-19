@@ -11,6 +11,7 @@ branch and applies the fields to that, never to a copy a face read earlier.
     deploy-policy  the delivery policy in .factory.toml (sfactory/deploy/write.py)
     verify         [verify] commands in .factory.toml, one per line (`commands`)
     template       a copy of one of the factory's document templates, for the project to change (`name`)
+    executors      [sdlc] runs_in in .factory.toml: where a flow that does not say may run (`runs_in`, space-separated)
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 from . import config as config_mod
 from . import flow as flow_mod
 from . import identity, templates, tomledit
+from . import sdlc as sdlc_mod
 from .ci import control as ci_control
 from .ci.settings import CiSettingsError
 from .config import CONFIG_NAME, Config
@@ -131,6 +133,29 @@ def _verify(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return change
 
 
+def _executors(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    _no_name("executors", name)
+    if set(fields) - {"runs_in"}:
+        raise KindError(f"an executors change takes only `runs_in` (given {', '.join(sorted(set(fields) - {'runs_in'}))})")
+    chosen = fields.get("runs_in", "").split()
+    known = sdlc_mod.load_catalog().executors  # the one list of executors
+    if not chosen or set(chosen) - set(known):
+        raise KindError(f"executors: give runs_in as one or both of {', '.join(known)}, space-separated")
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / CONFIG_NAME
+        text = path.read_text() if path.is_file() else ""
+        new = tomledit.set_key(text, ("sdlc",), "runs_in", chosen, create=True)
+        config_mod.parse(tree, new, path)  # what is written is what every run reads
+        if new == text:
+            raise KindError("nothing to change: [sdlc] runs_in already says that")
+        path.write_text(new)
+        return [CONFIG_NAME], f"sdlc: flows with no runs_in run in {' and '.join(chosen)}", (
+            f"Sets `[sdlc] runs_in` in `{CONFIG_NAME}`: where a flow that does not say may run.\n\n"
+            "Runs already open finish where they started; a start reads the default branch, so it applies once this merges.")
+    return change
+
+
 def _ci(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return ci_control.settings_change(cfg, name, fields)
 
@@ -141,6 +166,7 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("deploy-policy", "factory/deploy-policy", _deploy_policy),
     Kind("verify", "factory/verify-settings", _verify),
     Kind("template", "factory/template", _template),
+    Kind("executors", "factory/executors-settings", _executors),
 )}
 
 REFUSALS = (KindError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,
