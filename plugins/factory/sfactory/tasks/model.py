@@ -13,11 +13,14 @@ from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
 from typing import Any
 
-STATUSES = ("open", "in_progress", "done", "dropped")
-STATUS_WORDS = {"open": "Open", "in_progress": "In progress", "done": "Done", "dropped": "Dropped"}
+STATUSES = ("open", "approved", "in_progress", "done", "dropped")  # approved: wanted, waiting to be taken
+STATUS_WORDS = {"open": "Open", "approved": "Approved", "in_progress": "In progress", "done": "Done",
+                "dropped": "Dropped"}
 PRIORITIES = ("P0", "P1", "P2", "P3")
 SIZES = ("S", "M", "L", "XL")
 CLOSED = frozenset({"done", "dropped"})
+# The named moves between two stages: the action → (the status it takes a task from, the status it moves it to)
+MOVES = {"task.approve": ("open", "approved"), "task.unapprove": ("approved", "open")}
 
 # What a change may set (a key, a URL and the times are the tracker's).
 CHANGEABLE = ("title", "body", "status", "kind", "bucket", "priority", "size", "parent", "blocked_by")
@@ -132,6 +135,13 @@ def change_problems(change: Change, kinds: Iterable[str] | None = None) -> list[
     if not change:
         problems.append("a change sets at least one field")
     return problems + _value_problems(change.values, kinds)
+
+
+def move_problems(key: str, status: str, action: str) -> list[str]:
+    """Why the named move can't be made from `status` (empty when it can, already made, or `action` is no move)."""
+    if action not in MOVES or status in MOVES[action]:
+        return []
+    return [f"{key} is {STATUS_WORDS.get(status, status).lower()}, not {STATUS_WORDS[MOVES[action][0]].lower()}"]
 
 
 def applied(task: Task, change: Change, now: str) -> Task:

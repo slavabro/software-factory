@@ -476,37 +476,37 @@ page = "/backlog?project=slavabro/software-factory&task=415"
 
 ## Implementation Checklist
 
-1. [ ] Write test 4's `move_problems` cases in `tests/test_backlog.py`, see them fail, then add the status, `MOVES` and `move_problems` in `plugins/factory/sfactory/tasks/model.py`.
-2. [ ] Add the `Approved` status to `FakeJira` in `tests/tracker_standins.py` (listed first in `CATEGORIES`, category `new`).
-3. [ ] Write tests 1 to 3 and 12 in `tests/test_tracker_port.py` and see tests 1 to 3 fail (12 pins what the commands adapter already does).
-4. [ ] Add the label stage in `plugins/factory/sfactory/tasks/providers/github.py`.
-5. [ ] Add the status mapping in `plugins/factory/sfactory/tasks/providers/jira.py`.
-6. [ ] Add the map key in `plugins/factory/sfactory/tasks/providers/memory.py` and the docstring line in `plugins/factory/sfactory/tasks/providers/commands.py`.
-7. [ ] Write test 4's event cases in `tests/test_backlog.py` and test 9 in `engine/tests/test_backlog_engine.py`, see them fail (test 9 passes after item 9), then announce `task.approved` in `plugins/factory/sfactory/tasks/store.py`.
-8. [ ] Write test 7 in `tests/test_backlog.py`, see it fail, then add the event and actions in `plugins/factory/sdlc/catalog.toml` and the description in `plugins/factory/sdlc/flows/task-apply.json`.
-9. [ ] Write test 5 in `tests/test_backlog.py`, see it fail, then add the moves in `plugins/factory/sfactory/tasks/steps.py`.
-10. [ ] Write test 6 in `tests/test_backlog.py`, see it fail, then add the column, its count and the Stopped rule in `plugins/factory/sfactory/board.py`, and the column to its docstring's "Columns" paragraph.
-11. [ ] Write test 8 in `engine/tests/test_backlog_engine.py` and see it fail.
-12. [ ] Write test 11 in `tests/test_backlog.py`, see it fail, then add `refuses` in `plugins/factory/sfactory/targets.py` and ask it in `engine/engine/actions.py`.
-13. [ ] Add `approve`, `unapprove`, the header's count and the plan view's widths in `plugins/factory/sfactory/tasks/cli.py`.
-14. [ ] Write test 10 in `engine/tests/test_backlog_engine.py`, see it fail, then change `engine/engine/desk/backlog_pages.py`.
-15. [ ] Update `docs/designs/backlog.md`: five statuses (model table and layer list), the "Columns" bullet and the placement rule in §1, the GitHub mapping table and the `[tracker.map]` example, Jira's `approved` key (none by default), `task.approved` among the events with its one exception (a task first read already approved), the two actions and what Apply runs in the task blocks paragraph (§9).
-16. [ ] Update `docs/designs/approve-and-walk-away.md` (§1: a fifth status, not "statuses stay four"; D-56; §5 task 1: agents may move a card there).
-17. [ ] Update the D-56 row in `docs/BACKLOG.md` the same way.
-18. [ ] Run `factory verify` and fix what it reports.
+1. [x] Write test 4's `move_problems` cases in `tests/test_backlog.py`, see them fail, then add the status, `MOVES` and `move_problems` in `plugins/factory/sfactory/tasks/model.py`.
+2. [x] Add the `Approved` status to `FakeJira` in `tests/tracker_standins.py` (listed first in `CATEGORIES`, category `new`).
+3. [x] Write tests 1 to 3 and 12 in `tests/test_tracker_port.py` and see tests 1 to 3 fail (12 pins what the commands adapter already does).
+4. [x] Add the label stage in `plugins/factory/sfactory/tasks/providers/github.py`.
+5. [x] Add the status mapping in `plugins/factory/sfactory/tasks/providers/jira.py`.
+6. [x] Add the map key in `plugins/factory/sfactory/tasks/providers/memory.py` and the docstring line in `plugins/factory/sfactory/tasks/providers/commands.py`.
+7. [x] Write test 4's event cases in `tests/test_backlog.py` and test 9 in `engine/tests/test_backlog_engine.py`, see them fail (test 9 passes after item 9), then announce `task.approved` in `plugins/factory/sfactory/tasks/store.py`.
+8. [x] Write test 7 in `tests/test_backlog.py`, see it fail, then add the event and actions in `plugins/factory/sdlc/catalog.toml` and the description in `plugins/factory/sdlc/flows/task-apply.json`.
+9. [x] Write test 5 in `tests/test_backlog.py`, see it fail, then add the moves in `plugins/factory/sfactory/tasks/steps.py`.
+10. [x] Write test 6 in `tests/test_backlog.py`, see it fail, then add the column, its count and the Stopped rule in `plugins/factory/sfactory/board.py`, and the column to its docstring's "Columns" paragraph.
+11. [x] Write test 8 in `engine/tests/test_backlog_engine.py` and see it fail.
+12. [x] Write test 11 in `tests/test_backlog.py`, see it fail, then add `refuses` in `plugins/factory/sfactory/targets.py` and ask it in `engine/engine/actions.py`.
+13. [x] Add `approve`, `unapprove`, the header's count and the plan view's widths in `plugins/factory/sfactory/tasks/cli.py`.
+14. [x] Write test 10 in `engine/tests/test_backlog_engine.py`, see it fail, then change `engine/engine/desk/backlog_pages.py`.
+15. [x] Update `docs/designs/backlog.md`: five statuses (model table and layer list), the "Columns" bullet and the placement rule in §1, the GitHub mapping table and the `[tracker.map]` example, Jira's `approved` key (none by default), `task.approved` among the events with its one exception (a task first read already approved), the two actions and what Apply runs in the task blocks paragraph (§9).
+16. [x] Update `docs/designs/approve-and-walk-away.md` (§1: a fifth status, not "statuses stay four"; D-56; §5 task 1: agents may move a card there).
+17. [x] Update the D-56 row in `docs/BACKLOG.md` the same way.
+18. [x] Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 
-- [ ] `approved` is in `STATUSES` of `tasks/model.py`; `Task` has no new field, `Tracker` no new method and `CAPABILITIES` no new entry.
-- [ ] `factory task approve KEY` and `unapprove KEY`, `POST …/act` with `act=task.approve|task.unapprove`, and the Desk each move the task through a `task-apply` run, which records who and when (test 8).
-- [ ] An agent or script token is not refused (test 8).
-- [ ] A move from any other stage is refused in words, by the preview and by the step (tests 4, 5, 8).
-- [ ] The contract tests pass on the memory, GitHub, Jira and commands providers (tests 1 to 3, 12).
-- [ ] `task.approved` starts a flow that follows it when a known task is approved, by action or in the tracker (test 9).
-- [ ] A Jira project that names no approved status reads exactly as it did before, and its preview refuses approval pointing to Tasks settings (tests 3, 11).
-- [ ] An approved task sits in Approved · To do on the board, the list and the plan; its card and the columns carry the matching drag targets there and back, and the pages they open make the move (tests 6, 8, 10).
+- [x] `approved` is in `STATUSES` of `tasks/model.py`; `Task` has no new field, `Tracker` no new method and `CAPABILITIES` no new entry.
+- [x] `factory task approve KEY` and `unapprove KEY`, `POST …/act` with `act=task.approve|task.unapprove`, and the Desk each move the task through a `task-apply` run, which records who and when (test 8).
+- [x] An agent or script token is not refused (test 8).
+- [x] A move from any other stage is refused in words, by the preview and by the step (tests 4, 5, 8).
+- [x] The contract tests pass on the memory, GitHub, Jira and commands providers (tests 1 to 3, 12).
+- [x] `task.approved` starts a flow that follows it when a known task is approved, by action or in the tracker (test 9).
+- [x] A Jira project that names no approved status reads exactly as it did before, and its preview refuses approval pointing to Tasks settings (tests 3, 11).
+- [x] An approved task sits in Approved · To do on the board, the list and the plan; its card and the columns carry the matching drag targets there and back, and the pages they open make the move (tests 6, 8, 10).
 - [ ] At phone width the board, the list, the plan and the drawer add no sideways scroll of the page itself, and read in both themes (look:backlog-approved, look:backlog-approved-list, look:backlog-approved-plan, look:backlog-approved-drawer).
-- [ ] `factory verify` passes.
+- [x] `factory verify` passes.
 
 ## Open Questions
 

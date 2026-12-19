@@ -10,6 +10,8 @@ prints JSON on stdout: a task is the model's fields by name (task.to_dict), anyt
     buckets  {}                                  → [{"name", "due", "state"}, …]
     setup    {"settings": {kinds, order, parked}} → ["what it made", …]
 
+A task's `status` is one of open, approved, in_progress, done, dropped; `update` moves it.
+
 What the project's commands can do is what they declare: an operation without a command is refused, and `[tracker]
 can` lists the links it keeps (parent, blocked_by, closes_on_merge). A command that exits non-zero refuses with its
 last line of output; exit 4 means no such task.

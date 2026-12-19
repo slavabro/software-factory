@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import datetime as dt
 import html
 import io
 import json
@@ -27,13 +29,14 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import feeds, actions, api, backlog, ops
+from engine import feeds, actions, api, backlog, ops, tokens
 from engine import reports as engine_reports
 from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser
 from engine.factory import report_model, report_page, runlog
+from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
-from engine.factory import tasks_form, tasks_port
+from engine.factory import tasks_form, tasks_model, tasks_port, tasks_settings
 from engine.factory import install
 from engine.factory import tasks_store
 from engine.settings import NAMESPACE, EngineSettings
@@ -84,6 +87,13 @@ def make_backlog_repo(base: Path) -> Path:
             "skip": ["design", "review", "look-plan", "build", "docs", "verify", "look", "complete", "gate", "look-again", "open-pr",
                      "name-in-pr", "report", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
+    # a flow that follows approval: what a project's own dispatch would be
+    (repo / ".factory/blocks").mkdir()
+    (repo / ".factory/blocks/note.toml").write_text(
+        'kind = "script"\nname = "Note"\ndoes = "Notes it."\nrun = ["true"]\nruns_in = ["engine"]\ncheckout = false\n')
+    (repo / ".factory/processes/on-approval.json").write_text(json.dumps({
+        "name": "On approval", "runs_in": ["engine"], "triggers": [{"event": "task.approved"}],
+        "steps": [{"id": "note", "block": "repo:note"}]}))
     (repo / ".factory/tasks.toml").write_text(f'''
 [tracker]
 kind = "commands"
@@ -410,14 +420,121 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(status, 303, page)
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "dropped")
 
+    def tracker(self, op: str, req: dict) -> dict:
+        """The stand-in tracker itself, changed by someone outside the factory."""
+        out = subprocess.run([sys.executable, str(self.base / "tracker.py"), op, str(self.base / "tracker.json")],
+                             input=json.dumps(req), text=True, capture_output=True, check=True)
+        return json.loads(out.stdout or "{}")
+
+    async def a_task(self, title: str) -> str:
+        made = await actions.act(self.client, self.settings, PROJECT, "task.create",
+                                 given={"title": title, "kind": "feature"})
+        self.assertEqual((await self.result(made.workflow_id))["state"], "ok")
+        return next(t.key for t in tasks_store.TaskStore().tasks(PROJECT) if t.title == title)
+
+    async def test_every_face_approves_and_unapproves_through_a_run_that_says_who(self):
+        from sfactory.tasks import cli as tasks_cli
+        seen: set[str] = set()
+
+        async def moved(workflow: str, who: str, column: str) -> None:
+            """The run that made the move: the light flow, ended well, with who asked, on this task; and the card."""
+            self.assertEqual((await self.result(workflow))["state"], "ok")
+            [run] = [r for r in runlog.runs(PROJECT) if r.workflow == workflow and r.id not in seen]
+            seen.add(run.id)  # the next move of this task runs under the same workflow id
+            self.assertEqual((run.process, run.who, run.target, run.subject, run.result),
+                             ("task-apply", who, "task", key, "ok"))
+            self.assertTrue(run.started and run.ended)
+            self.assertEqual(self.card(key).column, column)
+
+        async def cli(verb: str) -> str:
+            with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine:  # what it hands the engine's CLI
+                tasks_cli.main([verb, f"#{key}", "--json"], mock.Mock(project=PROJECT))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = await COMMANDS["task"](self.client, self.settings, parser().parse_args(
+                    ["task", *engine.call_args.args[0]]))
+            self.assertEqual(code, 0, out.getvalue())
+            return json.loads(out.getvalue())["workflow"]
+
+        async def call(act: str, preview: str = "") -> tuple[int, dict]:
+            status, _, text = await asyncio.to_thread(partial(
+                self.get, f"/api/v1/projects/{PROJECT}/act{preview}", method="POST", cookie="",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                body=json.dumps({"act": act, "task": key}).encode()))
+            return status, json.loads(text)
+
+        async def drag(data: str) -> None:
+            """The confirm page behind the card's drag target, and its form posted as the browser posts it."""
+            page = self.get(f"/backlog?project={PROJECT}")[2]
+            card = re.search(rf'<article [^>]*data-key="{key}"[^>]*>', page).group()
+            confirm = self.get(html.unescape(re.search(rf'{data}="([^"]+)"', card).group(1)))[2]
+            fields = {k: html.unescape(v) for k, v in
+                      re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', confirm) if k != "form"}
+            status, _, said = await asyncio.to_thread(partial(self.post, "act", **fields))
+            self.assertEqual(status, 303, said)
+
+        async with self.worker:
+            await self.current()
+            key = await self.a_task("Wanted")
+            await moved(await cli("approve"), "cli", "approved")
+            await moved(await cli("unapprove"), "cli", "open")
+            self.serve(self, self.settings)
+            self.sign_in()
+            token = tokens.make(self.settings, "script", "act", "script")  # a script's: allowed like anyone
+            for act, column in (("task.approve", "approved"), ("task.unapprove", "open")):
+                with self.subTest(act):
+                    status, said = await call(act)
+                    self.assertEqual(status, 200, said)
+                    await moved(said["data"]["workflow_id"], "token:script", column)
+            store = tasks_store.TaskStore()
+            await drag("data-approve")
+            self.assertEqual(store.get(PROJECT, key).status, "approved")
+            await drag("data-unapprove")
+            self.assertEqual(store.get(PROJECT, key).status, "open")
+            # work has started: the preview and the act refuse, and nothing runs
+            self.tracker("update", {"key": key, "change": {"status": "in_progress"}})
+            store.apply(PROJECT, "Stand-in", [dataclasses.replace(store.get(PROJECT, key), status="in_progress")])
+            before = len(runlog.runs(PROJECT))
+            self.assertEqual(actions.plan(self.settings, PROJECT, "task.approve", key).refused,
+                             f"{key} is in progress, not open")
+            status, said = await call("task.approve", "/preview")
+            self.assertEqual((status, said["data"]["refused"]), (200, f"{key} is in progress, not open"))
+            status, said = await call("task.approve")
+            self.assertEqual((status, said["error"]["message"]), (409, f"{key} is in progress, not open"))
+            self.assertEqual(len(runlog.runs(PROJECT)), before)
+
+    async def test_a_flow_follows_an_approval_by_action_and_one_made_in_the_tracker(self):
+        def followed() -> int:
+            return len([r for r in runlog.runs(PROJECT, "on-approval") if r.result == "ok"])
+
+        async def wait_for(n: int) -> None:
+            for _ in range(150):
+                if followed() >= n:
+                    break
+                await asyncio.sleep(0.2)
+            self.assertEqual(followed(), n)
+
+        async with self.worker:
+            await self.current()
+            first, second = await self.a_task("By action"), await self.a_task("In the tracker")
+            await feeds.ensure(self.client, self.settings)
+            store = tasks_store.TaskStore()
+            for _ in range(150):  # the project's first read is made, and announces nothing
+                if (feed := store.feed(PROJECT)) and feed.reconciled_at:
+                    break
+                await asyncio.sleep(0.2)
+            self.assertEqual(followed(), 0)
+            made = await actions.act(self.client, self.settings, PROJECT, "task.approve", first)
+            self.assertEqual((await self.result(made.workflow_id))["state"], "ok")
+            await wait_for(1)
+            self.tracker("update", {"key": second, "change": {"status": "approved"}})
+            await backlog.poke(self.client, self.settings, PROJECT)
+            await wait_for(2)
+            self.assertEqual([r.data["task"] for r in sorted(runlog.runs(PROJECT, "on-approval"), key=lambda r: r.started)],
+                             [first, second])
+
     async def test_the_feed_reads_a_change_made_in_the_tracker_itself(self):
-        script, db = self.base / "tracker.py", self.base / "tracker.json"
-
-        def tracker(op: str, req: dict) -> dict:
-            out = subprocess.run([sys.executable, str(script), op, str(db)], input=json.dumps(req), text=True,
-                                 capture_output=True, check=True)
-            return json.loads(out.stdout or "{}")
-
+        tracker = self.tracker
         key = tracker("create", {"draft": {"title": "Made outside", "status": "open"}})["key"]
         async with self.worker:
             await self.current()
@@ -442,6 +559,69 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                 await asyncio.sleep(0.2)
             self.assertEqual(store.get(PROJECT, key).status, "done")
             self.assertEqual(store.feed(PROJECT).error, "")
+
+
+class ApprovedOnTheDesk(unittest.TestCase):
+    """What the Desk draws of the Approved stage, from a board built in memory."""
+
+    NOW = dt.datetime(2026, 12, 5, tzinfo=dt.timezone.utc)
+    SETTINGS = tasks_settings.parse('[tracker]\nkind = "memory"\n[buckets]\norder = ["M1"]\n'
+                                    '[[kinds]]\nid = "feature"\ndepartment = "engineering"\n', "tasks.toml")
+
+    def view(self, *tasks: tuple[str, str, str], **filters: object) -> backlog.BoardView:
+        """The board of (key, status, kind) tasks, all in M1."""
+        made = [tasks_model.Task(key=k, title=f"Task {k}", status=s, kind=kind, bucket="M1",
+                                 updated="2026-12-01T00:00:00Z") for k, s, kind in tasks]
+        bound = factory_bindings.Bindings()
+        built = factory_board.build("o/r", self.SETTINGS, made, [], None, [], {}, bound, "", factory_board.Filters(**filters),
+                                    {"engineering": "Engineering"}, now=self.NOW)
+        return backlog.BoardView(board=built, settings=self.SETTINGS, bindings=bound, actions={}, default_flow="",
+                                 can=frozenset({"create", "update"}))
+
+    def card(self, page: str, key: str) -> str:
+        return re.search(rf'<article [^>]*data-key="{key}"[^>]*>', page).group()
+
+    def test_a_card_is_dragged_into_the_stage_and_back(self):
+        from engine.desk import backlog_pages as bp
+        v = self.view(("1", "open", "feature"), ("2", "approved", "feature"), ("3", "open", "epic"))
+        page = bp.board_html(v, v.board, "o/r")
+        self.assertIn("act=task.approve&amp;task=1", self.card(page, "1"))
+        self.assertNotIn("data-unapprove", self.card(page, "1"))
+        self.assertIn("act=task.unapprove&amp;task=2", self.card(page, "2"))
+        self.assertNotIn("data-approve", self.card(page, "2"))
+        self.assertNotIn("approve", self.card(page, "3"))  # unmapped: it would not move
+        self.assertIn('data-col="approved" data-accept="approve" data-label="Approved · To do"', page)
+        self.assertIn('data-col="open" data-accept="unapprove"', page)
+
+        def drawer(key: str) -> str:
+            return bp.drawer_html(v, v.board, v.board.card(key), "o/r", False, "")
+
+        for key, word in (("1", ">Approve…<"), ("2", ">Un-approve…<"), ("3", ">Approve…<")):
+            with self.subTest(key):
+                self.assertIn(word, drawer(key))
+        self.assertNotIn(">Approve…<", drawer("2"))
+
+    def test_the_list_the_plan_a_folded_lane_and_the_finding_say_approved(self):
+        from engine.desk import backlog_pages as bp
+        two = (("1", "open", "feature"), ("2", "approved", "feature"))
+        v = self.view(*two, view="list")
+        row = next(r for r in bp.list_html(v, v.board, "o/r").split("<tr") if "Task 2" in r)
+        self.assertIn("Approved · To do", row)
+        plan = bp.plan_html(v.board, "o/r")
+        self.assertRegex(plan, r'bucket=M1&amp;column=approved">1</a>')
+        self.assertIn("Approved · To do", plan)
+        folded = self.view(*two, fold=("M1",)).board
+        self.assertEqual(bp.lane_summary(folded.lanes[0], folded), "1 open, 1 approved · to do")
+        self.assertIn("2 open: 1 approved.", bp.finding(v.board, "o/r"))
+        self.assertNotIn("approved", bp.finding(self.view(("1", "open", "feature")).board, "o/r"))
+
+    def test_tasks_settings_show_jiras_unnamed_stage_as_an_empty_box(self):
+        from engine.desk import backlog_pages as bp
+        jira = tasks_settings.parse('[tracker]\nkind = "jira"\nurl = "https://x.atlassian.net"\nproject = "FO"\n', "t.toml")
+        shown = backlog.SettingsView("o/r", "t.toml", True, ("github", "jira"), jira, "Jira · FO", "", frozenset(), (),
+                                     None, 60, 3600)
+        page = bp.settings_page(EngineSettings(repos=(), time_zone="UTC"), shown, None, "", {})
+        self.assertIn('name="map.approved" value=""', page)
 
 
 class SettingsFormTest(unittest.TestCase):

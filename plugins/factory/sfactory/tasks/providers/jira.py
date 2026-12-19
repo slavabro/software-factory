@@ -12,10 +12,12 @@
     priority = "label:priority:"       # or "priority" (Jira's own, named P0…P3)
     size = "label:size:"
     bucket = "fixVersion"
+    approved = "status:Approved"       # the workflow status that is Approved · To do; none unless you name it
     dropped = "resolution:Won't Do"    # the resolution a dropped task closes with
 
 Status comes from the status's category (To Do → open, In Progress → in_progress, Done → done, or dropped when its
-resolution is the mapped one); a status change takes the issue's first transition into that category. The body is
+resolution is the mapped one); a status change takes the issue's first transition into that category. The status
+`approved` names, when it is not in the Done category, reads as approved, and no other change lands on it. The body is
 plain text kept as Atlassian document paragraphs. Blocked-by is the "Blocks" link; parent is Jira's parent.
 """
 
@@ -37,10 +39,12 @@ from ..model import Change, Draft, Task, change_problems, draft_problems
 from ..port import Adapter, Bucket, NotFound, Option, Refused, TrackerError, register
 from ..settings import TaskSettings
 
+# approved is "": the project names it itself, and Tasks settings shows the empty row to fill. A default name would
+# approve issues nobody approved.
 DEFAULT_MAP = {"kind": "issuetype", "priority": "label:priority:", "size": "label:size:", "bucket": "fixVersion",
-               "dropped": "resolution:Won't Do"}
+               "approved": "", "dropped": "resolution:Won't Do"}
 VOCABULARY = {"kind": ("issuetype", "label:"), "priority": ("priority", "label:"), "size": ("label:",),
-              "bucket": ("fixVersion",), "dropped": ("resolution:",)}
+              "bucket": ("fixVersion",), "approved": ("status:",), "dropped": ("resolution:",)}
 CATEGORY = {"new": "open", "indeterminate": "in_progress", "done": "done"}
 FIELDS = "summary,description,status,resolution,issuetype,priority,labels,fixVersions,parent,issuelinks,created," \
          "updated,resolutiondate,assignee,reporter"
@@ -132,6 +136,10 @@ class JiraTracker:
     def _label(self, field: str) -> str:
         return self.map[field].removeprefix("label:") if self.map[field].startswith("label:") else ""
 
+    def _approved(self) -> str:
+        """The name of the workflow status that is approved, folded for comparing; "" when the project names none."""
+        return self.map["approved"].removeprefix("status:").casefold()
+
     def _task(self, issue: Mapping[str, Any]) -> Task:
         f = issue["fields"]
         labels = list(f.get("labels") or [])
@@ -150,6 +158,10 @@ class JiraTracker:
         resolution = (f.get("resolution") or {}).get("name", "")
         if status == "done" and resolution == self.map["dropped"].removeprefix("resolution:"):
             status = "dropped"
+        approved = self._approved()
+        name = (f.get("status") or {}).get("name", "").casefold()
+        if approved and name == approved and status in ("open", "in_progress"):
+            status = "approved"
         kind = (f.get("issuetype") or {}).get("name", "").lower() if self.map["kind"] == "issuetype" else from_label("kind")
         priority = (f.get("priority") or {}).get("name", "") if self.map["priority"] == "priority" else from_label("priority")
         body = text_of(f.get("description"))
@@ -230,11 +242,19 @@ class JiraTracker:
         return doc_of(body + (f"\n\n[factory:moved-from {marker}]" if marker else ""))
 
     def _move(self, key: str, status: str) -> None:
-        category = {"open": "new", "in_progress": "indeterminate", "done": "done", "dropped": "done"}[status]
+        approved = self._approved()
+        if status == "approved" and not approved:
+            raise Refused(f"{key}: name the workflow status that means approved in [tracker.map] approved")
         transitions = self._call("GET", f"/rest/api/3/issue/{key}/transitions").get("transitions", [])
-        chosen = next((t for t in transitions if t["to"]["statusCategory"]["key"] == category), None)
+        if status == "approved":
+            chosen = next((t for t in transitions if t["to"]["name"].casefold() == approved), None)
+        else:
+            category = {"open": "new", "in_progress": "indeterminate", "done": "done", "dropped": "done"}[status]
+            chosen = next((t for t in transitions if t["to"]["statusCategory"]["key"] == category
+                           and t["to"]["name"].casefold() != approved), None)
         if chosen is None:
-            raise Refused(f"{key}: no transition into {status} from where it is")
+            hint = " (check the status named in [tracker.map] approved)" if status == "approved" else ""
+            raise Refused(f"{key}: no transition into {status} from where it is{hint}")
         body: dict[str, Any] = {"transition": {"id": chosen["id"]}}
         if status in ("done", "dropped"):
             resolution = "Done" if status == "done" else self.map["dropped"].removeprefix("resolution:")
@@ -305,6 +325,6 @@ class JiraTracker:
     Option("user_env", "Account variable", "the environment variable holding the account's email"),
     Option("token_env", "Token variable", "the environment variable holding its API token")), DEFAULT_MAP,
     "kind: issuetype or label:<prefix>; priority: priority or label:<prefix>; size: label:<prefix>; bucket: "
-    "fixVersion; dropped: resolution:<name>"))
+    "fixVersion; dropped: resolution:<name>; approved: status:<name> (none by default)"))
 def make(settings: TaskSettings, root: Path, project: str = "") -> JiraTracker:
     return JiraTracker(settings, root)

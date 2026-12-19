@@ -58,7 +58,8 @@ Swimlanes: Bucket ▾                                              [ + New task 
 
 **The board (kanban), the default view:**
 
-- **Columns:** Open; In progress, no flow (only when a task is in progress by hand); one column per stage name of
+- **Columns:** Open; Approved · To do (always shown: drag a card there to approve it, back to Open to un-approve); In
+  progress, no flow (only when a task is in progress by hand); one column per stage name of
   the flows the project's kinds start (the main flow's order; a flow with a new stage adds it after its neighbour, and
   a flow run by hand adds its own while it runs); Done; Dropped. Each column is headed with its count. Done and Dropped show the last 14 days and "3 of 38"; the window is a filter.
 - **Swimlanes** group cards across all columns: by bucket (the default, in plan order), department, kind, priority,
@@ -133,7 +134,7 @@ The factory has one task model, the same for every tracker:
 |---|---|
 | `key` | the tracker's own key (`12` on GitHub, `FO-12` on Jira); the only ID, shown as the tracker shows it |
 | `title`, `body` | the ask: the problem, the outcome, how we know it's done; short (the design is in the repo) |
-| `status` | one of four, fixed in code: `open`, `in_progress`, `done`, `dropped` |
+| `status` | one of five, fixed in code: `open`, `approved` (wanted, waiting to be taken), `in_progress`, `done`, `dropped` |
 | `kind` | one of the project's kinds (feature, bug, decision, …); a kind belongs to a department and starts in a flow |
 | `bucket` | the plan group (a milestone, a release, the icebox), or none (the inbox) |
 | `rank`, `priority`, `size` | order inside its bucket (where the tracker keeps one), P0 to P3, S M L XL |
@@ -146,8 +147,8 @@ The factory has one task model, the same for every tracker:
 
 1. **A flow run on this task is in flight** → the stage of the step it is on (the flow says which stage each step
    is in; the run log says which step the run is on). At a human step it also waits for you.
-2. **Otherwise its status:** `open` → Open (marked stopped, with the stage, when its latest run ended badly);
-   `in_progress` → In progress, no flow; `done` → Done; `dropped` → Dropped.
+2. **Otherwise its status:** `open` → Open; `approved` → Approved · To do (either marked stopped, with the stage, when
+   its latest run ended badly); `in_progress` → In progress, no flow; `done` → Done; `dropped` → Dropped.
 
 ## 3. Layers and duties
 
@@ -159,7 +160,7 @@ The factory has one task model, the same for every tracker:
                                                               provider; a feed keeps the projection current
  read models sfactory/board.py                                compose the board and the drawer from the projection and the
                                                               run log; read only
- model       sfactory/tasks/model.py                          Task, the four statuses, the rules; no I/O
+ model       sfactory/tasks/model.py                          Task, the five statuses, the rules; no I/O
  ports       sfactory/tasks/port.py                           the tracker port; the projection's and run log's interfaces
  providers   sfactory/tasks/providers/<kind>.py               the only code that talks to a tracker
  store       sfactory/tasks/store.py (tasks.db) · runs.v<n>.db the only code with SQL
@@ -234,11 +235,16 @@ planned, milestones; issue types need an organization, so a personal account's k
 | key, title, body, url | the issue's number, title, body, URL |
 | `open` / `done` / `dropped` | open / closed as completed / closed as not planned |
 | `in_progress` | an open issue with the label `status:in-progress` |
+| `approved` | an open issue with the label `status:approved`; with both labels it is in progress |
 | kind, priority, size | labels `kind:feature`, `priority:P1`, `size:M` |
 | bucket | the milestone; none = the inbox |
 | parent, blocked_by | sub-issues; blocked-by links |
 | changes | issues updated since the cursor: one GraphQL query ordered by update, with parent, blocked-by and the PRs that close it (reads); writes are REST through `gh` |
 | closes on merge | yes: "Closes #12" in the PR body |
+
+**Jira's `approved`** is the workflow status the project names (`[tracker.map] approved = "status:<name>"`). There is no
+default: a team's own "Approved" may mean something else, and its issues would become approved work on the next read.
+Until it is named, approving is refused before anything runs, pointing to Tasks settings.
 
 ## 5. The project's settings
 
@@ -253,6 +259,7 @@ repo = ""                             # default: this repo's origin
 
 [tracker.map]                         # where each field lives in this tracker; the adapter checks it
 in_progress = "label:status:in-progress"
+approved = "label:status:approved"    # on Jira "status:<name>", the workflow status that means approved
 kind = "label:kind:"
 priority = "label:priority:"
 size = "label:size:"
@@ -290,8 +297,10 @@ full read on a slower one), each change applied once.
 A feed runs as a **FeedWorkflow** in Temporal, one per project and source (an entity workflow, id
 `feed/<project>/<source>`): it waits for the earlier of a push (a signal from the webhook route) or its pull timer,
 runs the `feed_read` activity (read the changes, or everything when a reconcile is due; write the projection and the
-cursor in one transaction; announce `task.created`, `task.started`, `task.done`, `task.dropped`, `task.reopened` or
-`task.changed` for flows to follow, at most 50 a read and none on a project's first read), and continues as new every
+cursor in one transaction; announce `task.created`, `task.approved`, `task.started`, `task.done`, `task.dropped`,
+`task.reopened` or `task.changed` for flows to follow, at most 50 a read and none on a project's first read; a task
+first read already approved is `task.created`, not `task.approved`, so what takes approved work reads the stage, never
+the event alone), and continues as new every
 few hundred turns so its history stays small. A read that fails is said on its status and tried again next turn,
 so a feed never ends on its own; a deploy moves it to the new build by continuing it as new (engine.md §6). A task step that writes the tracker refreshes the projection itself and
 leaves the same event in its result, so a change is announced once, by whichever sees it first. The engine keeps one running per
@@ -348,6 +357,8 @@ and its default flow. The first ones:
 | `task.update` | a task | the fields to change | `task-apply` |
 | `task.start` | a task | — | `review`: Start the task → **Review** (a human step: approved → done, changes → back to open, rejected → dropped) |
 | `task.drop` | a task | a reason | `task-apply` |
+| `task.approve` | an open task | — | `task-apply`: moves it to Approved · To do |
+| `task.unapprove` | an approved task | — | `task-apply`: moves it back to Open |
 | `task.move` | a project | the file to move from | `move-tasks`: check → **Review** → move (§8) |
 
 **A project binds actions to its flows per kind** in `.factory/actions.toml`; a kind belongs to a department, so each
@@ -384,8 +395,8 @@ A change form is filled with what the task holds, and only the boxes you change 
 settings. A flow with no agent step spends nothing, so the spend switch never holds it (D-22 holds agent steps: a
 run with one starts, and waits at it while the switch is off).
 
-**The task blocks** (factory blocks, `checkout = false`): **Apply** (`task.create`, `task.update`, `task.drop` from
-the run's data), **Start the task** (in progress),
+**The task blocks** (factory blocks, `checkout = false`): **Apply** (`task.create`, `task.update`, `task.drop`,
+`task.approve`, `task.unapprove` from the run's data), **Start the task** (in progress),
 **Name the task in the PR** (the closing reference). A flow places them where its department wants them, so even a
 status change is a visible step of a flow.
 

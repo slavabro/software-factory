@@ -129,6 +129,8 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
                 found = target.find(cfg, subject)
             except factory_targets.TargetError as e:
                 refused = str(e)
+            else:
+                refused = target.refuses(cfg, action, found) if target.refuses else ""
         # the ports it needs: its target's, the one its `needs` names, the ones its choices come from
         ports: dict[str, factory_targets.Port] = {}
         if target.port is not None:
