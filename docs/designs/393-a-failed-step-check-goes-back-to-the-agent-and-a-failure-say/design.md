@@ -271,12 +271,12 @@ log and the result).
 
 ## Acceptance Criteria
 
-- [ ] A step whose `after` check fails once and passes after the agent is sent the check's name and output ends `ok` after one extra turn in the same session (tests 1, 5).
-- [ ] A step whose check never passes ends `failed` after exactly `limits.check_retries` extra turns (default 2), and its note, the engine log and `FlowResult.summary` name the check, its exit code and its output (test 2).
-- [ ] No extra turn starts once the run's `limits.budget_usd` is reached or the step's budget is spent (tests 3, 4).
-- [ ] `flow_end` does not run the `after` checks again after `flow_check` (test 6).
-- [ ] The step row's `cause` semantics are unchanged (`tests/test_flow_causes.py` passes untouched).
-- [ ] `factory verify` passes.
+- [x] A step whose `after` check fails once and passes after the agent is sent the check's name and output ends `ok` after one extra turn in the same session (tests 1, 5).
+- [x] A step whose check never passes ends `failed` after exactly `limits.check_retries` extra turns (default 2), and its note, the engine log and `FlowResult.summary` name the check, its exit code and its output (test 2).
+- [x] No extra turn starts once the run's `limits.budget_usd` is reached or the step's budget is spent (tests 3, 4).
+- [x] `flow_end` does not run the `after` checks again after `flow_check` (test 6).
+- [x] The step row's `cause` semantics are unchanged (`tests/test_flow_causes.py` passes untouched).
+- [x] `factory verify` passes.
 
 ## Open Questions
 
