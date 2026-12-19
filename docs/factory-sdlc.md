@@ -547,7 +547,7 @@ not load, answered no response or 400 and above, its `wait` selector never appea
 scheme), and `on_fail` sends the run back to Build; 75 when it could not look at all (the app never answered, no
 browser, the browser failed), the catalog's transient code, with no `looks.md`. Declared looks with an empty `[look]
 serve` are exit 0: `looks.md` opens with "Not taken: no [look] serve" and lists each look with the criteria left
-unverified, which Complete leaves unticked without failing. Sideways overflow and
+unverified, which Complete leaves unticked without failing; no image is taken, and only `looks.json` names the commit. Sideways overflow and
 console errors are facts shown, not failures; a scheme line proves the setting took, not that the page reads in it,
 which is judged from the image. Feature delivery runs it as `look` after `verify` (Complete reads its `looks.md`) and
 as `look-again` after the review gate, whose `looks.md` the merge report states and the merge approval shows, taken at
