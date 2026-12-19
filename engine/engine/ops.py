@@ -384,16 +384,28 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
     once for all of them (flow.usage_of), each flow summed over `entry.uses`. `now`: the clock, fixed by tests."""
     since = (now or datetime.now(timezone.utc)) - timedelta(days=FIGURES_DAYS)
     loaded: dict[str, Any] = {}
+    skills: dict[str, set[str]] = {}
     unread: list[str] = []
+    per_project: dict[str, dict[str, factory_flow.Figures]] = {}
+
+    def failed(project: str, why: Exception) -> None:  # the factory's own words, shown on the page
+        unread.append(f"{factory_identity.label(project)}: {str(why)[:200]}")
+
     with contextlib.ExitStack() as stack:
         for project, root in sorted(view.roots.items()):
             try:
                 cfg = _sdlc_repo(settings, project)[1]
-                loaded[project] = stack.enter_context(factory_flow.at_ref(root, f"origin/{cfg.default_branch}"))
-            except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
-                unread.append(f"{factory_identity.label(project)}: {str(e)[:200]}")
-        reads = factory_flow.usage_of(loaded, since)
-        per_project = {p: factory_flow.flow_figures(loaded[p], reads[p]) for p in loaded}
+                opened = stack.enter_context(factory_flow.at_ref(root, f"origin/{cfg.default_branch}"))
+                skills[project] = factory_flow.stage_skills(opened)  # here, so that one project fails alone
+                loaded[project] = opened
+            except Exception as err:  # noqa: BLE001
+                failed(project, err)
+        reads = factory_flow.usage_of(loaded, since, skills=skills)
+        for project, opened in loaded.items():
+            try:
+                per_project[project] = factory_flow.flow_figures(opened, reads[project])
+            except Exception as err:  # noqa: BLE001
+                failed(project, err)
 
     def one(project: str, pid: str) -> factory_flow.Figures:  # a project not counted is named, never a zero
         return per_project.get(project, {}).get(pid) or factory_flow.Figures(missing=(project,))

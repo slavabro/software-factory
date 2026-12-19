@@ -556,6 +556,14 @@ class FlowFiguresTests(Sandbox):
         self.assertEqual(set(read.call_args.kwargs["stage_skills"]), {SHOP, "a/b", "c/d"})
         self.assertEqual((len(got[SHOP].records), got["a/b"].records), (3, ()))
 
+    def test_usage_of_takes_the_skills_it_is_given(self):
+        self.seed()
+        worked_out = {SHOP: flow.stage_skills(self.project)}
+        expected = flow.usage_of({SHOP: self.project}, self.since)[SHOP].records
+        with mock.patch.object(flow, "stage_skills", side_effect=AssertionError("worked out twice")):
+            got = flow.usage_of({SHOP: self.project}, self.since, skills=worked_out)
+        self.assertEqual(got[SHOP].records, expected)
+
     def test_flow_figures_count_the_runs_and_spend_of_each_flow_in_the_window(self):
         self.seed()
         read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]

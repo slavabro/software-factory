@@ -737,8 +737,8 @@ def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
 
 
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
-    """The catalogue, each flow with its runs and spend over the window from the Desk's kept reading (never a fresh
-    transcript scan): None while it has never been read, never zeros."""
+    """The catalogue, each flow with its runs and spend over the window from the kept reading (the Desk's own, never
+    waited for; the CLI's waits, readings.background False): None while it has never been read, never zeros."""
     view = ops.flows_view(ctx.settings)
     figures = ctx.readings.ask("flows.figures", "all", partial(ops.flows_figures, ctx.settings, view))
     read = figures.value
@@ -789,8 +789,9 @@ READS: dict[str, Read] = {r.name: r for r in (
          "why), its intervals and what it last read",
          lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings))),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
-    Read("flows", "/flows", "every flow, by department, with the projects that have it",
-         _flows),
+    Read("flows", "/flows", "every flow, by department, with the projects that have it; each entry's figures (runs, "
+         "tokens, plan and billed cost over 30 days; null until read), and figures_as_of, figures_since, "
+         "figures_error and figures_unread", _flows),
     Read("flow-base", "/flows/{id}", "one flow as every project starts from it (a project's own: home=): its steps "
          "and the projects that have it", _base_flow),
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",

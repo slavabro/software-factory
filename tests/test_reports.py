@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+from isolation import need_node  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
@@ -37,14 +38,6 @@ STARTER = (ROOT / "plugins" / "factory" / "reports" / "default.html").read_text(
 
 def fixture(name: str) -> dict:
     return json.loads((FIXTURES / f"{name}.json").read_text())
-
-
-def need_node() -> None:
-    """Node runs the pages' own scripts. Where it is missing the test is skipped, except in CI, where it must be there."""
-    if not shutil.which("node"):
-        if os.environ.get("CI"):
-            raise AssertionError("node is needed in CI: the report page's scripts are run by it")
-        raise unittest.SkipTest("node is needed to run the report page's scripts")
 
 
 class Folder(unittest.TestCase):

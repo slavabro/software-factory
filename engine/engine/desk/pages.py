@@ -110,6 +110,12 @@ def as_of(*reads: Reading[Any], now: float | None = None) -> str:
     return str(ui.as_of(worst.age(now), worst.source, worst.error, worst.stale(now)))
 
 
+def read_note(read: Reading[Any] | None, what: str) -> str:
+    """How current one reading is, in a list's finding line (ui.read_note); None: not asked for yet."""
+    read = read if read is not None else Reading()
+    return str(ui.read_note(what, read.age(), read.source, read.error, read.stale()))
+
+
 def live_region(region: str, every: float, body: str) -> str:
     """A part of a page kept current while it is open (ui.live)."""
     return str(ui.live(region, every, body))
@@ -1948,16 +1954,18 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
 });
 // live regions (ui.live): read-only parts of a page, read again while the page is visible; each region's new HTML is
 // put in place. A region holding the focus is left alone (and the page is asked for again next time, not as
-// unchanged); disclosures stay open by their summary. One refresh at a time; it backs off when the Desk doesn't answer.
+// unchanged), unless the focus is on a group's fold, which gets it back;
+// disclosures and folded groups stay; each region's new interval applies, and
+// "factory:updated" tells the other scripts. One refresh at a time; it backs off when the Desk doesn't answer.
 (() => {
   const regions = () => [...document.querySelectorAll("[data-live]")];
   if (!regions().length) return;
-  const every = Math.max(5, Math.min(...regions().map((r) => +r.dataset.every || 60))) * 1000;
-  let wait = every, tag = null, timer = 0, busy = false;
+  const interval = () => Math.max(5, Math.min(...regions().map((r) => +r.dataset.every || 60))) * 1000;
+  let wait = interval(), tag = null, timer = 0, busy = false;
   const schedule = (ms) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
   const tick = async () => {
     if (busy) return;
-    if (document.hidden) { schedule(every); return; }
+    if (document.hidden) { schedule(interval()); return; }
     busy = true;
     try {
       const res = await fetch(location.href, {credentials: "same-origin", headers: tag ? {"If-None-Match": tag} : {}});
@@ -1967,19 +1975,27 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
         for (const region of regions()) {
           const next = fresh.getElementById(region.id);
           if (!next) continue;
-          if (region.contains(document.activeElement)) { all = false; continue; }
-          const open = new Set([...region.querySelectorAll("details[open] > summary")].map((s) => s.textContent));
+          const at = region.contains(document.activeElement) ? document.activeElement : null;
+          if (at && !at.dataset.band) { all = false; continue; }
+          const was = new Map([...region.querySelectorAll("details > summary")].map((s) => [s.textContent, s.parentElement.open]));
+          const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
           region.innerHTML = next.innerHTML;
-          region.querySelectorAll("details > summary").forEach((s) => { if (open.has(s.textContent)) s.parentElement.open = true; });
+          region.dataset.every = next.dataset.every;
+          region.querySelectorAll("details > summary").forEach((s) => {
+            if (was.has(s.textContent)) s.parentElement.open = was.get(s.textContent);
+          });
+          region.querySelectorAll("input[data-band]").forEach((b) => { if (folded.includes(b.dataset.band)) b.checked = false; });
+          if (at) [...region.querySelectorAll("input[data-band]")].find((b) => b.dataset.band === at.dataset.band)?.focus({preventScroll: true});
         }
         tag = all ? res.headers.get("ETag") : null;
+        document.dispatchEvent(new Event("factory:updated"));
       }
-      wait = res.ok || res.status === 304 ? every : Math.min(wait * 2, 600000);
+      wait = res.ok || res.status === 304 ? interval() : Math.min(wait * 2, 600000);
     } catch { wait = Math.min(wait * 2, 600000); }
     busy = false;
     schedule(wait);
   };
-  schedule(every);
+  schedule(wait);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule(0); });
 })();
 """
@@ -2363,7 +2379,6 @@ form.move-to select{min-height:44px}
 .strip-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
 button.quiet{background:transparent;color:var(--ink);border:1px solid var(--border);min-height:36px;padding:0 10px;
 font-weight:500}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);
 min-height:44px;padding:0 10px}
 pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:var(--size-note)/1.45 var(--mono);

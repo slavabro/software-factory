@@ -1285,14 +1285,18 @@ class Figures:
                        self.billed + other.billed, self.counted + other.counted, self.missing + other.missing)
 
 
-def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: Path | None = None) -> dict[str, Usage]:
+def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: Path | None = None,
+             skills: Mapping[str, set[str]] | None = None) -> dict[str, Usage]:
     """Each project's `Usage` from ONE read of the usage store: the costs page's settings (its prices and org) and one
     `session_records` call that stages every project's turns by its own skills. `current` is a repo whose config must
-    load (as `cost.load`); None for the catalogue, where one project's bad config is a note, not the whole read failing."""
+    load (as `cost.load`); None for the catalogue, where one project's bad config is a note, not the whole read failing.
+    `skills`: each project's `stage_skills`, when the caller worked them out already (so that one project's failure is
+    its own)."""
     from . import cost  # the costs page's settings: its prices and org, so the totals agree with it
 
     settings = cost.load(current)
-    records = cost.session_records(settings, since, stage_skills={n: stage_skills(p) for n, p in projects.items()})
+    staged = {n: stage_skills(p) for n, p in projects.items()} if skills is None else dict(skills)
+    records = cost.session_records(settings, since, stage_skills=staged)
     by_project: dict[str, list[Any]] = {n: [] for n in projects}
     for r in records:
         if r.project in by_project:

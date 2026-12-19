@@ -93,7 +93,8 @@ A **reading** is a value plus where it came from, when it was read, and why the 
 - **On-demand readers** are everything else: read when a face asks, kept for `fresh` seconds, refreshed behind the
   page, as `Kept` does today. `desk/kept.py` becomes this, so there is one mechanism.
 - **What every reading guarantees:**
-  - a face never waits for a slow read it has made before;
+  - a face never waits for a slow read it has made before (the CLI ends with its answer, so it waits for each read:
+    `Readings(background=False)`);
   - only one read per key runs at a time;
   - a failure keeps the last good value with the reason;
   - every value carries its source and age.
@@ -147,17 +148,22 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
 
 **On the Desk:**
 
-- **Ages:** every reading is shown through one component, `ui.reading(value_html, reading)`. It adds "read 20 s
-  ago", becomes "! Stale, read 6 min ago" past `stale`, and adds "couldn't read: <reason>" when the last try failed.
-  No page computes an age itself.
+- **Ages:** a reading's age is shown by the design system: beside a value by `ui.reading`, once for a section by
+  `ui.as_of`, and in a list's finding line by `ui.read_note`. Each says when it was read, says "stale" past `stale`,
+  and gives the reason when the last try failed. No page computes an age itself.
 - **Live regions:**
   - A read-only region of a page (`ui.live`: a finding, a table; never a form or a button, so nothing moves under a
-    click) is kept current by one small script (`desk.js`) while the page is visible.
+    click) is kept current by one small script (`desk.js`) while the page is visible. It may hold view-only state
+    (disclosures, folded groups), which the script keeps as the reader left it.
   - The script reads the page again, sending its last ETag (`If-None-Match`), as often as the freshest reader on it
-    (`readings.every`), and puts each region's new HTML in place. A page is rendered from kept readings, so reading
+    (`readings.every`), sooner while one is being read for the first time (5 s), and puts each region's new HTML in
+    place; the region's new interval applies from then on. A page is rendered from kept readings, so reading
     it again costs a render, not a read; an unchanged page is a 304.
   - One refresh at a time; it backs off when the Desk doesn't answer and pauses while the tab is hidden. A region
-    holding the focus is left alone (and the page is asked for again next time).
+    holding the focus is left alone (and the page is asked for again next time), unless the focus is on a group's
+    fold, which gets it back.
+  - `factory:updated` fires on the document after each refresh, for a script that works on what a region holds (the
+    list's search narrows the new rows).
   - Every page still works without JavaScript.
 - desk.md's "not real time" and its `localhost`-only Host check are superseded by this document and fleet.md §4.
 

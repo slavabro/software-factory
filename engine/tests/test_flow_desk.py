@@ -138,8 +138,8 @@ PINNED = {
     "approve/tok": "aaa8a26040f8272cfdd23e5f4626fdc139d95e1e3f4b03c9a42ca7d37b6dd343",
     "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
     "check/tok": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
-    "body/": "c81efddc7b37b7d0542385b8660fa5eb33d3c72101d3872dc85457df26433b4c",
-    "body/tok": "190f281f4845db89b0eb9573b6ffd82b7c42c5db8ebd01c77ac316e27d87edb6",  # #387: Runs in offers the project default
+    "body/": "1488f1ee9367c4880aeff8a6d97a00e0c19674d4ab88cd00f9286f82246f2efc",  # #398: 480,000 tokens read "480K", not "48K"
+    "body/tok": "58266e75d9f990688c4f964bfc63745248a497b075264041983712f3a2bcacbd",  # #387: Runs in offers the project default; #398
 }
 
 
