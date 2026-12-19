@@ -93,7 +93,8 @@ A **reading** is a value plus where it came from, when it was read, and why the 
 - **On-demand readers** are everything else: read when a face asks, kept for `fresh` seconds, refreshed behind the
   page, as `Kept` does today. `desk/kept.py` becomes this, so there is one mechanism.
 - **What every reading guarantees:**
-  - a face never waits for a slow read it has made before;
+  - a face never waits for a slow read it has made before (the CLI ends with its answer, so it waits for each read:
+    `Readings(background=False)`);
   - only one read per key runs at a time;
   - a failure keeps the last good value with the reason;
   - every value carries its source and age.
