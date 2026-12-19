@@ -628,7 +628,7 @@ class Cli(Project):
         self.proc("sample", process())
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
         self.assertEqual(json.loads(out)["used_by"], ["sample:verify", "doctor:gate", "feature-delivery:verify",
-                                                             "feature-delivery:recheck", "quality-fix:verify", "quality-fix:recheck"])  # and the factory's own flows
+                                                             "feature-delivery:recheck", "quality-fix:verify", "quality-fix:recheck", "quick-change:verify", "quick-change:recheck"])  # and the factory's own flows
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):
