@@ -258,6 +258,14 @@ def chips(label: str, links: Sequence[tuple[str, str, int, bool]]) -> str:
         for name, href, n, on in links) + "</nav>")
 
 
+def choice(label: str, options: Sequence[tuple[str, str, bool]]) -> str:
+    """One of a few ways to see the same list: links, each (name, where, is the one in use). CSS: `nav.choice a` is
+    `min-height: var(--tap)`; the one in use is marked by weight and an underline border, not by fill colour alone."""
+    return (f'<nav class="choice" aria-label="{e(label)}"><span class="note">{e(label)}</span>' + "".join(
+        f'<a href="{e(href)}"{" aria-current=" + chr(34) + "true" + chr(34) if on else ""}>{e(name)}</a>'
+        for name, href, on in options) + "</nav>")
+
+
 def pager(before: str, after: str, at: int, total: int) -> str:
     """Previous and next through a queue from inside a panel ("" where there is none), and where this one stands."""
     left = f'<a rel="prev" href="{e(before)}">‹ Previous</a>' if before else "<span></span>"
@@ -379,10 +387,20 @@ class Col:
     label: str
     num: bool = False  # a figure: right-aligned, tabular
     phone: bool = True  # shown in the row's stacked form on a phone (False: the row's title already says it)
+    href: str = ""  # the heading links here (the list sorted by this column)
+    sort: str = ""  # "ascending" or "descending": the list is sorted by this column (aria-sort, and an arrow)
 
 
 class Wide(str):
     """A row that spans the table under the row before it (what that row left, its detail): HTML."""
+
+
+def _head(col: Col) -> str:
+    """A column's heading: its label, a link when it sorts the list, and the sort in use said in words and an arrow."""
+    word = e(col.label) + (" ↓" if col.sort else "")
+    sort = f' aria-sort="{e(col.sort)}"' if col.sort else ""
+    return f'<th{" class=num" if col.num else ""}{sort}>' + (f'<a href="{e(col.href)}">{word}</a>' if col.href
+                                                              else word) + "</th>"
 
 
 def table(cols: Sequence[Col], rows: Iterable[Sequence[str] | Wide], cls: str = "", empty_text: str = "",
@@ -402,7 +420,7 @@ def table(cols: Sequence[Col], rows: Iterable[Sequence[str] | Wide], cls: str = 
         body.append(f'<tr>{"".join(cells)}</tr>')
     if not body:
         return empty(empty_text) if empty_text else ""
-    head = "".join(f'<th{" class=num" if c.num else ""}>{e(c.label)}</th>' for c in cols)
+    head = "".join(_head(c) for c in cols)
     total = ""
     if foot is not None:  # the totals row: figures right-aligned like their columns
         cells = []
@@ -821,6 +839,10 @@ nav.filters{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);ma
 nav.filters a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:36px;padding:0 10px;
 border:1px solid var(--border);border-radius:var(--radius);text-decoration:none}
 nav.filters a[aria-current]{border-color:var(--ink);font-weight:600}
+nav.choice{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);margin:0 0 var(--space-s)}
+nav.choice a{display:inline-flex;align-items:center;min-height:var(--tap);padding:0 6px;text-decoration:none;
+border-bottom:2px solid transparent}
+nav.choice a[aria-current]{font-weight:600;border-bottom-color:var(--ink)}
 nav.move{display:flex;justify-content:space-between;align-items:center;gap:var(--space-s);margin-top:var(--space-s)}
 nav.move a{display:inline-flex;align-items:center;min-height:var(--tap)}
 .case .finding{font-family:var(--serif);font-size:var(--size-finding);line-height:1.45;margin:var(--space-s) 0 var(--space-m)}

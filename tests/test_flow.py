@@ -21,7 +21,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
-from sfactory import config, flow, identity, runlog, sdlc, usage  # noqa: E402
+from sfactory import config, cost, flow, identity, runlog, sdlc, usage  # noqa: E402
 
 SHOP = "local/shop"  # make_project's id: its origin is a local path, so the checkout's folder names it
 from test_cost import Sandbox, at, turn, typed  # noqa: E402
@@ -475,6 +475,121 @@ class SpendTests(Sandbox):
         self.assertEqual(steps["design"]["input"], 100)
         self.assertEqual(got["outside"]["input"], 100)  # the dropped step's turn: outside, not lost
         self.assertEqual(got["total"]["input"], 200)
+
+
+REVIEW = {"name": "Review", "runs_in": ["session"], "triggers": [{"manual": True}],
+          "steps": [{"id": "look", "block": "repo:design", "stage": "Design"}]}  # shares design-task with feature
+NOW = dt.datetime(2026, 12, 16, 10, tzinfo=dt.timezone.utc)  # the window: from 16 Nov 10:00 (29 days back is 17 Nov)
+
+
+def ran(process: str, session: str, started: str, steps=(), billing: str = "plan", root: str = "/x") -> None:
+    """A finished run in the run log at the times given (runlog.now fixed for each write)."""
+    with mock.patch.object(runlog, "now", return_value=started):
+        run = runlog.start(SHOP, root, process, session=session, billing=billing)
+    for step, begun, ended in steps:
+        with mock.patch.object(runlog, "now", return_value=begun):
+            runlog.begin(run.id, step)
+        with mock.patch.object(runlog, "now", return_value=ended):
+            runlog.end(run.id, "ok")
+    with mock.patch.object(runlog, "now", return_value=steps[-1][2] if steps else started):
+        runlog.finish(run.id, "ok")
+
+
+class FiguresTests(unittest.TestCase):
+    def test_figures_add_up_part_by_part_and_average_over_runs(self):
+        a = flow.Figures(runs=2, tokens=3000, plan=0.16, billed=0.04, counted=1)
+        b = flow.Figures(missing=("web",))
+        both = a + b
+        self.assertEqual((both.runs, both.tokens, both.counted, both.missing), (2, 3000, 1, ("web",)))
+        self.assertAlmostEqual(both.plan, 0.16, places=6)
+        self.assertAlmostEqual(both.billed, 0.04, places=6)
+        self.assertAlmostEqual(a.cost, 0.20, places=6)  # plan + billed
+        self.assertAlmostEqual(a.avg_cost, 0.10, places=6)  # 0.20 / 2
+        self.assertEqual(a.avg_tokens, 1500)  # 3000 / 2
+        self.assertIsNone(flow.Figures().avg_cost)
+        self.assertIsNone(flow.Figures(tokens=5).avg_tokens)  # no runs: no average, never a division by zero
+        self.assertTrue(b.uncounted)  # counted nowhere
+        self.assertFalse(both.uncounted)  # counted in part
+        self.assertFalse(flow.Figures().uncounted)  # nothing missing: no runs, not "not counted"
+
+
+class FlowFiguresTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.repo = make_project(self.base / "proj", {"feature": FEATURE, "review": REVIEW})
+        self.project = sdlc.load(config.load(self.repo))
+        self.since = NOW - dt.timedelta(days=30)
+
+    def seed(self):
+        root = self.repo
+        # in the window (17 Nov): a billed run of feature (design 10:10-10:12, build 10:13-10:15) with a turn in each
+        # step, a second run with no turn, and a hand session staged by design-task outside any run
+        self.session([turn("r1", at(11), root, sid="s2", inp=1000, out=0),
+                      turn("r2", at(14), root, sid="s2", inp=1000, out=0)], "s2")
+        ran("feature", "s2", at(10), [("design", at(10), at(12)), ("build", at(13), at(15))], billing="billed")
+        ran("feature", "s5", at(30))
+        self.session([typed(at(40), root, "design-task", sid="s1"),
+                      turn("b", at(41), root, sid="s1", inp=1000, out=0)], "s1")
+        # out of the window (15 Nov, 31 days back): a run and a turn, neither counted
+        ran("feature", "s6", at(10, day=15))
+        self.session([typed(at(1, day=15), root, "design-task", sid="s6"),
+                      turn("old", at(2, day=15), root, sid="s6", inp=5000, out=0)], "s6")
+
+    def test_usage_of_gives_one_project_what_the_costs_page_counts_for_it(self):
+        self.seed()
+        mine = flow.usage(self.project, "feature", self.since)
+        settings = cost.load(self.repo)
+        expected = [r for r in cost.session_records(settings, self.since,
+                                                    stage_skills={SHOP: flow.stage_skills(self.project)})
+                    if r.project == SHOP]
+        self.assertEqual([r.message_id for r in mine.records], [r.message_id for r in expected])
+        self.assertEqual(mine.records, flow.usage_of({SHOP: self.project}, self.since, self.repo)[SHOP].records)
+
+    def test_usage_of_reads_the_store_once_for_every_project(self):
+        self.seed()
+        with mock.patch.object(cost, "session_records", wraps=cost.session_records) as read:
+            got = flow.usage_of({SHOP: self.project, "a/b": self.project, "c/d": self.project}, self.since)
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(set(read.call_args.kwargs["stage_skills"]), {SHOP, "a/b", "c/d"})
+        self.assertEqual((len(got[SHOP].records), got["a/b"].records), (3, ()))
+
+    def test_flow_figures_count_the_runs_and_spend_of_each_flow_in_the_window(self):
+        self.seed()
+        read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]
+        got = flow.flow_figures(self.project, read)
+        f = got["feature"]
+        # Opus input is $4 a million: r1 and r2 (1,000 each) inside the billed run: 2 x $0.004 = $0.008 billed;
+        # b (1,000, staged by design-task outside any run): $0.004 at plan. The 15 Nov run and turn are outside.
+        self.assertEqual((f.runs, f.tokens, f.counted, f.missing), (2, 3000, 1, ()))
+        self.assertAlmostEqual(f.plan, 0.004, places=6)
+        self.assertAlmostEqual(f.billed, 0.008, places=6)
+        total = flow.project_spend(self.project, "feature", self.since, read)["total"]
+        self.assertEqual(f.tokens, total["tokens"])
+        self.assertAlmostEqual(f.plan, total["cost"]["plan"], places=6)
+        self.assertAlmostEqual(f.billed, total["cost"]["billed"], places=6)
+        r = got["review"]  # shares design-task: b counts here too, and review never ran
+        self.assertEqual((r.runs, r.tokens), (0, 1000))
+        self.assertAlmostEqual(r.plan, 0.004, places=6)
+
+    def test_the_run_log_is_read_once_and_a_flow_that_cant_be_planned_has_no_figure(self):
+        self.seed()
+        read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]
+        spend = flow.project_spend
+
+        def refuse(project, pid, *a, **kw):
+            if pid == "review":
+                raise flow.FlowError("review: no such block")
+            return spend(project, pid, *a, **kw)
+
+        with mock.patch.object(flow, "project_spend", side_effect=refuse), \
+                mock.patch.object(runlog, "runs", wraps=runlog.runs) as runs:
+            got = flow.flow_figures(self.project, read)
+        self.assertIn("feature", got)
+        self.assertNotIn("review", got)  # absent here, so the catalogue counts it as missing in this project
+        self.assertEqual(runs.call_count, 1)
 
 
 class SettingTests(Base):

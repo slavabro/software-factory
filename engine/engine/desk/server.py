@@ -361,6 +361,8 @@ class Desk:
             self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
             self.readings.of("flow.steps").refresh(name, partial(ops.flow_step_names, settings, name))
         self.readings.of("production").refresh("all", partial(self.production_read, settings))
+        self.readings.ask("flows.figures", "all",  # the catalogue read behind the pages too: the start never waits
+                          lambda: ops.flows_figures(settings, ops.flows_view(settings)))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             for process in repo.processes:
@@ -504,7 +506,9 @@ class Desk:
             catalogue = ops.flows_view(settings)
             github = self.github.repos([Path(r) for r in catalogue.roots.values()])
             if path == "/flows":
-                return Response(200, flows_pages.flows_page(settings, catalogue, github, args, form))
+                # never waits: the first read starts behind the page, an old one refreshes (as the Overview's costs)
+                figures = self.readings.ask("flows.figures", "all", partial(ops.flows_figures, settings, catalogue))
+                return Response(200, flows_pages.flows_page(settings, catalogue, github, args, form, figures))
             entry = next((x for x in catalogue.entries if x.id == args.get("id") and x.home == args.get("home", "")), None)
             if entry is None:
                 return Response(404, pages.error_page(settings, "Flow", "no such flow", "/flows"))

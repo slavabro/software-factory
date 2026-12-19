@@ -372,6 +372,38 @@ def flows_view(settings: EngineSettings) -> FlowsView:
 
 
 @dataclass(frozen=True)
+class FlowsFigures:
+    """Each catalogue flow's runs and spend over the window, summed over the projects that have it."""
+    since: datetime
+    by_flow: dict[tuple[str, str], factory_flow.Figures]  # (home, id) → figures; `missing` names what was not counted
+    unread: tuple[str, ...]  # "project: why", for a project whose spend could not be counted
+
+
+def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None) -> FlowsFigures:
+    """The figures behind the Flows page: every readable project opened once at its merged commit, the usage store read
+    once for all of them (flow.usage_of), each flow summed over `entry.uses`. `now`: the clock, fixed by tests."""
+    since = (now or datetime.now(timezone.utc)) - timedelta(days=FIGURES_DAYS)
+    loaded: dict[str, Any] = {}
+    unread: list[str] = []
+    with contextlib.ExitStack() as stack:
+        for project, root in sorted(view.roots.items()):
+            try:
+                cfg = _sdlc_repo(settings, project)[1]
+                loaded[project] = stack.enter_context(factory_flow.at_ref(root, f"origin/{cfg.default_branch}"))
+            except Exception as e:  # noqa: BLE001 — the factory's own words, shown on the page
+                unread.append(f"{factory_identity.label(project)}: {str(e)[:200]}")
+        reads = factory_flow.usage_of(loaded, since)
+        per_project = {p: factory_flow.flow_figures(loaded[p], reads[p]) for p in loaded}
+
+    def one(project: str, pid: str) -> factory_flow.Figures:  # a project not counted is named, never a zero
+        return per_project.get(project, {}).get(pid) or factory_flow.Figures(missing=(project,))
+
+    by_flow = {(x.home, x.id): sum((one(u.project, x.id) for u in x.uses), factory_flow.Figures())
+               for x in view.entries}
+    return FlowsFigures(since, by_flow, tuple(unread))
+
+
+@dataclass(frozen=True)
 class EntryPlan:
     """A flow's steps for a run's picture (run_plan): `flow.plan` of the flow at the commit the run pinned."""
     entries: tuple[dict[str, Any], ...] = ()
@@ -828,6 +860,7 @@ def start_deploy(settings: EngineSettings, who: Who = "desk", commit: str | None
 # ---- each project's SDLC: its processes, a flow's steps and spend, settings changed by PR -------------------------
 
 FLOW_WINDOW_DAYS = 30  # the spend a flow page shows
+FIGURES_DAYS = FLOW_WINDOW_DAYS  # the Flows page's figures: the same window as a flow page's spend
 
 
 @dataclass(frozen=True)
