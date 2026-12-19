@@ -211,10 +211,11 @@ factory's.
 | design | `design-to-main` | nothing is built: the design, or a written decision, is what the PR lands |
 
 `quick-change` is listed under Engineering on the Desk but is no kind's default: it is a flow of its own for a small, local task (a colour, a touch-up, a copy
-fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has one
-short design step (the main flow's design block) and then the build, with no design review, report or design approval; its
-build step is the `quick-change` skill (the design's checklist and tests; it fails with "needs the full flow" when the
-task is not small), and the gate, the review gate, your approval of the merge, the merge gate (with the main flow's conflict path) and the deploy watch stay. A
+fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has no
+design step and no report: its one agent build is the `quick-change` skill (a plan of a few lines, the change and its tests, the
+docs the change made false; it fails with "needs the full flow" when the task is not small). Then the project's gate, a
+review gate on `sonnet`, the PR held for you, your approval of the merge (shown the change, its checks and its review),
+the merge gate (with the main flow's conflict path) and the deploy watch. A
 project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
 
 One flow, and only a merge you approve closes a task: an approval moves it to the next step, and Drop is the explicit

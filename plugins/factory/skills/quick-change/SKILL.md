@@ -1,28 +1,28 @@
 ---
 name: quick-change
-description: Builds a small, local task from its short design and its tests, and stops when the task is not small. Use when the quick flow's build step runs.
+description: Plans, builds, tests and documents a small, local task in one pass, and stops when the task is not small. Use when the quick flow's build step runs.
 argument-hint: <task key>
 metadata:
   department: engineering
   needs: shell file-edit
 ---
 
-# Build a small change from its short design
+# Plan, build and document a small change
 
-The task key is the first word of `$ARGUMENTS` (the `#` is optional). The flow's design step wrote a short design; nobody reviewed it, so it is the plan and not an approval.
+The task key is the first word of `$ARGUMENTS` (the `#` is optional). This flow has no design step and nobody reviews a plan: the plan is yours, a few lines in `build.md`.
 
 The project's guidance, if given below or in `<sdlc dir>/guidance/quick-change.md`, adds its own rules for building.
 Follow it and the repo's CLAUDE.md files for every folder you touch.
 
 1. `factory task show KEY --json`: the body is the ask and its acceptance criteria. No key: stop.
-2. `factory task design-path KEY` prints where the design is; read it and its checklist. No design: say so and stop.
-3. **Is it small?** Before you change anything: if the task needs more than a local change (a second area, stored
+2. **Is it small?** Before you change anything: if the task needs more than a local change (a second area, stored
    data, an API, a security behaviour, a decision that is the principal's), touch no file, write "needs the full flow:
    <why>" in `build.md` and fail the step. The principal starts the full flow. If it turns out big only once you are
    in it, stop the same way, and say which files you had already changed.
-4. Build by the checklist, ticking each item as it is done, with its tests, in the repo's existing patterns. Run
-   `factory verify` on what you touched.
-5. List in `build.md` the acceptance criteria you proved and any you could not.
+3. Write the plan at the top of `build.md`: what changes and where, and how each acceptance criterion will be proved.
+4. Build by the plan, with its tests, in the repo's existing patterns. Run `factory verify` on what you touched.
+5. Fix the docs and CLAUDE.md lines the change made false, with minimal edits, and nothing else.
+6. List in `build.md` the acceptance criteria you proved and any you could not. The factory commits what you leave.
 
 Leave the task's status, labels and milestone alone: a flow moves a task, and the pull request that finishes it
 closes it. Never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder).
