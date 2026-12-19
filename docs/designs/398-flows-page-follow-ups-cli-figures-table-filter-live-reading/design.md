@@ -1,6 +1,6 @@
 # #398: Flows page follow-ups, and a compact list page as design-system components
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -19,24 +19,25 @@ and fixes the findings.
 | 3 | `plugins/factory/sfactory/ui/tokens.py` | Modify | Sizes `input` (16px) and `--control` (32px) |
 | 4 | `plugins/factory/sfactory/ui/fmt.py` | Modify | `tokens` stops cutting zeros from whole numbers (310,000 reads "31K" today) |
 | 5 | `engine/engine/factory.py` | Modify | Export `sfactory.ui.listview` as `ui_list` |
-| 6 | `engine/engine/desk/flows_pages.py` | Modify | The Flows registry and columns; no list markup of its own; live regions; one start-kind rule; failed-read words |
-| 7 | `engine/engine/desk/pages.py` | Modify | `SCRIPT`'s live refresh keeps folded groups and closed disclosures, follows the new interval, announces `factory:updated`; `.sr` moves to `ui.CSS` |
+| 6 | `engine/engine/desk/flows_pages.py` | Modify | The Flows registry ("No project" is a filter value) and columns; no list markup of its own; live regions; one start-kind rule; failed-read words |
+| 7 | `engine/engine/desk/pages.py` | Modify | `read_note`; `SCRIPT`'s live refresh keeps folded groups and closed disclosures, follows the new interval, announces `factory:updated`; `.sr` moves to `ui.CSS` |
 | 8 | `engine/engine/ops.py` | Modify | `flows_figures`: one project's failure marks that project `unread` |
 | 9 | `plugins/factory/sfactory/flow.py` | Modify | `usage_of(skills=)` takes the stage skills a caller worked out already |
-| 10 | `engine/engine/readings.py` | Modify | `Kept.ask` does not wait for a first read, also after a failed one |
+| 10 | `engine/engine/readings.py` | Modify | `Kept.ask` does not wait for a first read, also after a failed one; `every` asks sooner during a first read |
 | 11 | `engine/engine/cli.py` | Modify | `get`/`do` use `Readings(background=False)`: the CLI waits for what it shows |
 | 12 | `engine/engine/api.py` | Modify | `READS["flows"]` description names the figures fields; `_flows` docstring |
 | 13 | `tests/test_listview.py` | Create | Contract tests of the model and the list components |
-| 14 | `tests/test_page_scripts.py` | Create | The search, folding and live-refresh scripts, run by node over a stub page |
+| 14 | `tests/test_page_scripts.py` | Create | The search, menu and live-refresh scripts, run by node over the components' own HTML |
 | 15 | `tests/isolation.py` | Modify | `need_node`, moved here so both script tests share it |
 | 16 | `tests/test_reports.py` | Modify | Takes `need_node` from `tests/isolation.py` |
-| 17 | `tests/test_design_system.py` | Modify | No page writes its own list controls or list table; `TOOLBAR_CSS` rules; arrow; token figures |
+| 17 | `tests/test_design_system.py` | Modify | No page writes its own list controls or list table; `STYLESHEET` covers every `*_CSS`; `TOOLBAR_CSS` rules; arrow; token figures |
 | 18 | `tests/test_flow.py` | Modify | `usage_of` uses the skills it is given |
 | 19 | `engine/tests/test_flows_desk.py` | Modify | Updated to the new page; tests for the findings and the new cells |
-| 20 | `engine/tests/test_readings.py` | Modify | `ask` after a failed read does not wait |
+| 20 | `engine/tests/test_readings.py` | Modify | `ask` after a failed read; `every` during a first read; `read_note`'s states |
 | 21 | `engine/tests/test_desk_links.py` | Modify | The crawl reads every filter combination and every presentation |
 | 22 | `docs/designs/design-system.md` | Modify | The list-page pattern, its registry, the research, the follow-ups |
 | 23 | `docs/designs/desk.md` | Modify | The Flows page's paragraph |
+| 24 | `docs/designs/platform.md` | Modify | §5: `ui.read_note`; what a live region keeps; the first-read interval; `factory:updated` |
 
 ## Technical Design
 
@@ -44,13 +45,13 @@ and fixes the findings.
 
 | Seen on the page | Answer |
 |---|---|
-| Lede of 60 words in large serif, then a freshness line | `ui.summary`: "16 flows · 4 attached to no project · last 30 days · read 1 min ago" on one line; the method behind "ⓘ How this is counted" |
+| Lede of 60 words in large serif, then a freshness line | `ui.summary`: "16 flows · 4 attached to no project" and, quieter, "Spend at list rates over 30 days, read 1 min ago" on one line; the method behind "ⓘ How this is counted" |
 | Five control rows | `ui.toolbar`: search, Filter, Group, Cards/Table, Sort on one line |
 | Pills about 70 px tall, departments wrapping | One Filter menu; 32px controls under a mouse (`--control`), 44px under a finger; a filter with more than 7 values folds and has a find box |
 | Everything equally loud | Controls in body ink with hairline borders at note size; only links that leave the list are blue; what is in use is marked by weight and fill |
 | Tall rows, blue underlined names | One line a row at note size; the name in body ink, underlined on hover |
 | "by hand" on every row | A value every row of a group shares is said once in the group's line ("all by hand"); a column that says one thing in every group is left out |
-| "None" beside "—" | "—" means nothing to show, everywhere; a zero is "0", and 0 tokens of a flow with no agent is "no agent", explained on hover and in the method |
+| "None" beside "—" | "—" means no figure, everywhere; a zero is "0", and 0 tokens of a flow with no agent is "no agent", explained on hover and in the method |
 | A header row per department | One table, one header row; each group a band that folds |
 | Sort offered twice | The table sorts by its headings; the Sort menu shows for cards, and for a phone's table (which has no headings) |
 
@@ -88,8 +89,10 @@ The toolbar sits outside the live regions, so an open menu or typed search is ne
 | Decision | Choice | Rationale |
 |---|---|---|
 | Approach | A pure registry model plus design-system renderers (over restyling the chips, or a client-side table widget) | Scales by data; works without script; other lists reuse it |
-| Menus | `<details name="toolbar">` with links | No script, one open at a time, nothing inline for the CSP |
-| Folding groups | A visually hidden checkbox in the band row, rows hidden by `:has` | One table and one header row, keyboard (space) and no script |
+| Menus | `<details name="toolbar">` with links; at ≤900px a panel is placed from the toolbar, not from its button | No script, one open at a time, nothing inline for the CSP; no panel runs off a tablet |
+| What the search reads | `[data-row]`, which the components put on each row and card | A page passes no selector that could stop matching |
+| How current | `ui.read_note` in the finding line; how often to ask again is `readings.every`'s | One owner for ages and intervals (platform.md §5), so the next five list pages repeat nothing |
+| Folding groups | A visually hidden checkbox in each group's band, its rows or cards hidden by `:has` | One mechanism for both views; one table and one header row; keyboard (space) and no script |
 | Folded groups and search | A search opens folded groups while it runs | A match is never hidden |
 | Why a row matched | Words a row is found by but does not show (every project's name, called flows) are in `data-search`; the row then says "matches …" | Finding 2 without a second line per row |
 | Columns | Projects, Starts, Runs, Tokens, Cost, Tokens/run, Cost/run, and Billed only when anything is billed | One line holds what compares flows; "Calls" stays on the flow's page |
@@ -105,10 +108,10 @@ The toolbar sits outside the live regions, so an open menu or typed search is ne
 | Finding | Fix | Proof (test number) |
 |---|---|---|
 | 1 CLI no figures | `Readings(background=False)` in `cmd_table` | 11 |
-| 2 table search | Projects column, `data-search`, "matches …" | 7, 15, 23 |
-| 3 never updates | live regions, every 5 s while being read | 16, 24 |
+| 2 table search | Projects column, `data-search`, "matches …" | 7, 15, 24 |
+| 3 never updates | live regions, every 5 s while being read | 13a, 16, 24b |
 | 4 one project fails all | per-project `try` in `flows_figures` | 17 |
-| 5 failed says "being read" | the finding line and `figures_words(failed=True)` | 18 |
+| 5 failed says "being read" | `ui.read_note` in the finding line and `figures_words(failed=True)` | 18 |
 | 6 method in lede | behind "How this is counted" | 19 |
 | 7 arrow | `↑` or `↓` from the sort's direction | 6 |
 | 8 "called" group | removed, `start_triggers` | 20 |
@@ -120,8 +123,10 @@ The toolbar sits outside the live regions, so an open menu or typed search is ne
 
 ### Code Examples
 
-The blocks below were run in a scratch copy: the page rendered [mockup.html](mockup.html), the existing design-system
-tests passed, and both scripts passed `node --check`. The scripts' behaviour has not been run.
+[mockup.html](mockup.html) is drawn by these blocks: the interface, page and reading ones ran in memory over today's
+modules, the existing design-system tests passed over them (with the wider `STYLESHEET`), and both scripts passed
+`node --check`. The other blocks (`ops`, `flow`, `cli`, `api`, the crawl) were not run. The scripts' behaviour has not
+been run, and nobody has looked at the mockup in a browser yet: widths are worked out from the stylesheet.
 
 ```python
 # plugins/factory/sfactory/ui/listview.py  (new file, in full)
@@ -319,7 +324,7 @@ def flow_cards(cards: Sequence[FlowCard]) -> str:
     for c in cards:
         more = "\n".join(c.search)
         search = f' data-search="{e(more)}"' if more else ""
-        items += (f'<li class="flow-card"{search}><span class="flow-card-head"><a class="flow-card-title" '
+        items += (f'<li class="flow-card" data-row{search}><span class="flow-card-head"><a class="flow-card-title" '
                   f'href="{e(c.href)}">{e(c.title)}</a> <span class="note">{e(c.ident)} <span data-why></span></span>'
                   f"</span>{flowline(c.kinds)}" + "".join(f'<span class="flow-card-line">{line}</span>'
                                                          for line in c.lines) + "</li>")
@@ -329,6 +334,24 @@ def flow_cards(cards: Sequence[FlowCard]) -> str:
 In `FLOW_CSS`, `.flow-card` takes `gap:2px;padding:var(--space-s) var(--space-m)` and `.flow-card-title` becomes
 `.flow-card-title{font-weight:600;min-height:var(--control);display:flex;align-items:center}`. In `CSS`, delete the
 three `nav.choice` rules. Directly after `CSS += FLOW_CSS`:
+
+```python
+# plugins/factory/sfactory/ui/html.py  (after `as_of`)
+def read_note(what: str, age: float | None, source: str, error: str = "", stale: bool = False) -> str:
+    """`as_of` in a few words, for a `summary` line: `what` was read ("Spend over 30 days, read 1 min ago"), its
+    source on hover. Anything but current is said in a shape and words too."""
+    when = fmt.ago(age)
+    if age is None:
+        said = mark("unknown", f"{what} could not be read") + f": {e(error)}" if error else \
+            mark("queued", f"{what} is being read")
+    elif error:
+        said = mark("unknown", f"{what} is not current") + f": read {e(when)}; the last try failed: {e(error)}"
+    elif stale:
+        said = mark("degraded", f"{what} is stale") + f": read {e(when)}"
+    else:
+        said = f"{e(what)}, read {e(when)}"
+    return f'<span class="note read-note"{f" title={chr(34)}From {e(source)}{chr(34)}" if source else ""}>{said}</span>'
+```
 
 ```python
 # plugins/factory/sfactory/ui/html.py  (after `CSS += FLOW_CSS`, under a "a list page" heading comment)
@@ -381,17 +404,18 @@ def _facet(state: listview.State[T], facet: listview.Facet[T], items: Sequence[T
             f'<summary>{e(facet.label)}<span class="note">{said}</span></summary>{find}<ul>{rows}</ul></details>')
 
 
-def toolbar(state: listview.State[T], items: Sequence[T], noun: str, rows: str = "", search: str = "",
+def toolbar(state: listview.State[T], items: Sequence[T], noun: str, search: str = "",
             headings_sort: bool = False) -> str:
     """The one line above a list: text search, Filter, Group, view toggle, Sort; under it, only when something is
     filtered, a tag for each filter. Every choice is a link and the menus are disclosures, so it works without
-    script; `JS` adds the search over `rows` (a selector; `search` says what it reads), Esc and click-outside.
+    script; `JS` adds the text search (`search` says what it reads; "": none) over every `[data-row]`, which
+    `list_table` and `flow_cards` mark, and Esc and click-outside.
     A control with nothing to choose is left out. `headings_sort`: the list's column headings sort it, so the Sort
     menu shows only on a phone, where there are no headings. `noun`: what is listed ("flow")."""
     spec = state.spec
     parts = ""
-    if rows:
-        parts += (f'<input type="search" class="filter" data-filter="{e(rows)}" data-list-search '
+    if search:
+        parts += ('<input type="search" class="filter" data-filter="[data-row]" data-list-search '
                   f'placeholder="{e(search)}" aria-label="{e(search)}" hidden>')
     filled = [f for f in spec.facets if any(state.counts(f, items))]
     if facets := "".join(_facet(state, f, items, len(filled) == 1) for f in spec.facets):
@@ -407,12 +431,12 @@ def toolbar(state: listview.State[T], items: Sequence[T], noun: str, rows: str =
         menus[key] = _menu(f'{word}<span class="menu-value">: <strong>{e(used.label)}</strong></span>',
                            "<ul>" + "".join(_option(c.label, state.url(**{key: c.key}), c.key == current)
                                             for c in choices) + "</ul>",
-                           "narrow" if key == "sort" and headings_sort else "")
+                           "" if key == "group" else "end narrow" if headings_sort else "end")
     parts += menus["group"]
     if len(spec.views) > 1:
         parts += choice("View", [(v.label, state.url(view=v.key), v.key == state.view) for v in spec.views])
     parts += menus["sort"]
-    parts += '<span class="note" data-found role="status"></span>' if rows else ""
+    parts += '<span class="note" data-found role="status"></span>' if search else ""
     out = f'<div class="toolbar">{parts}</div>'
     active = state.active()
     if not active:
@@ -443,6 +467,12 @@ def _anchor(state: listview.State[T], band: listview.Band) -> str:
     return f"{state.group}-{band.key}"
 
 
+def _band(anchor: str, title: str, facts: Sequence[str]) -> str:
+    """A group's line: its name, its quiet facts, and the checkbox that folds it (no script). `facts` are HTML."""
+    return (f'<label><input type="checkbox" class="sr" data-band="{anchor}" aria-label="Show {e(title)}" checked>'
+            f'<span class="band-title">{e(title)}</span> <span class="note">{" · ".join(facts)}</span></label>')
+
+
 def _nomatch(noun: str) -> str:
     return f'<p class="empty" data-nomatch hidden>No {e(noun)} matches the search.</p>'
 
@@ -467,10 +497,8 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band, Se
         said += [("all " if len(found) > 1 else "") + cols[i].cell(found[0])
                  for i, same in folded.items() if same[at]]
         anchor = e(_anchor(state, band))
-        out += (f'<tbody id="{anchor}" data-group><tr class="band"><th colspan="{len(kept)}" scope="rowgroup"><label>'
-                f'<input type="checkbox" class="sr" data-band="{anchor}" aria-label="Show {e(band.title)}" checked>'
-                f'<span class="band-title">{e(band.title)}</span> <span class="note">{" · ".join(said)}</span>'
-                "</label></th></tr>")
+        out += (f'<tbody id="{anchor}" data-group><tr class="band"><th colspan="{len(kept)}" scope="rowgroup">'
+                f"{_band(anchor, band.title, said)}</th></tr>")
         for x in found:
             cells = ""
             for i in kept:
@@ -483,7 +511,8 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band, Se
                 else:
                     cells += f'<td{" class=num" if col.num else ""}{label}>{value}</td>'
             more = "\n".join(find(x))
-            out += f'<tr{f" data-search=" + chr(34) + e(more) + chr(34) if more else ""}>{cells}</tr>'
+            search = f' data-search="{e(more)}"' if more else ""
+            out += f"<tr data-row{search}>{cells}</tr>"
         out += "</tbody>"
     return f'<div class="scroll" data-list><table class="t list"><thead><tr>{head}</tr></thead>{out}</table></div>' \
         + _nomatch(noun)
@@ -491,11 +520,13 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band, Se
 
 def list_cards(state: listview.State[T], bands: Sequence[tuple[listview.Band, Sequence[T]]],
                cards: Callable[[Sequence[T]], str], noun: str) -> str:
-    """The list as cards (`cards` draws one group's), each group a section that folds; the toolbar's text search
-    hides a group with nothing left in it."""
-    out = "".join(f'<div id="{e(_anchor(state, band))}" data-group>'
-                  f'{details(band.title, cards(found), fmt.plural(len(found), noun), open_=True)}</div>'
-                  for band, found in bands)
+    """The list as cards (`cards` draws one group's, each item marked `data-row`), under the same folding bands as the
+    table's."""
+    out = ""
+    for band, found in bands:
+        anchor = e(_anchor(state, band))
+        out += (f'<div id="{anchor}" class="band-cards" data-group><div class="band">'
+                f"{_band(anchor, band.title, [fmt.plural(len(found), noun)])}</div>{cards(found)}</div>")
     return f"<div data-list>{out}</div>" + _nomatch(noun)
 
 
@@ -518,11 +549,14 @@ details.menu[open]>summary{border-color:var(--ink)}
 details.menu.narrow{display:none}
 details.about>summary{border-color:transparent;color:var(--muted)}
 details.about>summary::after{content:none}
+details.menu.about{position:static}
+details.about .menu-panel{width:min(480px,100%)}
 details.about .menu-panel p{margin:var(--space-xs) var(--space-s)}
 details.menu{position:relative}
 .menu-panel{position:absolute;top:100%;left:0;z-index:40;width:280px;max-height:min(60vh,420px);overflow-y:auto;
 margin-top:var(--space-xs);padding:var(--space-xs);background:var(--card);border:1px solid var(--border);
 border-radius:var(--radius);box-shadow:0 8px 24px var(--shadow);font-size:var(--size-note);white-space:normal}
+details.end .menu-panel{left:auto;right:0}
 .menu-panel ul{list-style:none;margin:0;padding:0}
 .menu-panel li[hidden]{display:none}
 .menu-panel a{display:flex;align-items:center;gap:var(--space-xs);min-height:var(--control);padding:0 var(--space-xs);
@@ -538,50 +572,59 @@ details.menu-facet>summary::-webkit-details-marker{display:none}
 details.menu-facet>summary::before{content:"▸";color:var(--muted);width:1.2em}
 details.menu-facet[open]>summary::before{content:"▾"}
 details.menu-facet>summary .note{margin-left:auto;font-weight:400}
-nav.choice{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-s);overflow:hidden}
+nav.choice{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-s)}
 nav.choice a{display:inline-flex;align-items:center;min-height:var(--control);padding:0 var(--space-s);
 text-decoration:none;color:var(--fg)}
 nav.choice a+a{border-left:1px solid var(--border)}
 nav.choice a[aria-current]{font-weight:600;background:var(--track)}
 ul.active-filters{list-style:none;margin:0 0 var(--space-s);padding:0;display:flex;flex-wrap:wrap;align-items:center;
 gap:var(--space-s);font-size:var(--size-label)}
-ul.active-filters a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--space-l);
+ul.active-filters a{position:relative;display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--space-l);
 padding:0 var(--space-s);border:1px solid var(--border);border-radius:var(--radius-s);text-decoration:none;
 color:var(--fg)}
+ul.active-filters a::after{content:"";position:absolute;inset:calc((var(--space-l) - var(--control))/2) 0}
 ul.active-filters a.clear{border-color:transparent;color:var(--ink)}
 table.list{font-size:var(--size-note)}
 table.list th,table.list td{padding:var(--space-xs) var(--space-s);vertical-align:middle;white-space:nowrap}
-table.list td.title{max-width:40ch;overflow:hidden;text-overflow:ellipsis}
-table.list td.title a{color:var(--fg);font-weight:600;text-decoration:none}
+table.list td.title a{display:inline-block;max-width:40ch;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;
+color:var(--fg);font-weight:600;text-decoration:none}
+table.list td.title .note{white-space:normal}
+table.list th a{display:inline-flex;align-items:center;min-height:var(--control);color:var(--fg);text-decoration:none}
+table.list th a:hover,table.list th a:focus-visible{text-decoration:underline}
 table.list td.title a:hover,table.list td.title a:focus-visible{text-decoration:underline}
+table.list td.said{position:relative}
 table.list tr.band th{padding-top:var(--space-m);color:var(--fg);font-size:var(--size-note)}
-table.list tr.band label{display:flex;align-items:center;gap:var(--space-s);min-height:var(--control);cursor:pointer}
-table.list tr.band label::before{content:"▾";color:var(--muted)}
-table.list tr.band label:has(input:not(:checked))::before{content:"▸"}
-table.list tr.band label:has(input:focus-visible){outline:2px solid var(--ink)}
-table.list tr.band .note{font-weight:400}
-table.list tbody:has(>tr.band input:not(:checked))>tr:not(.band){display:none}
-[data-list][data-searching] table.list tbody:has(>tr.band input:not(:checked))>tr:not(.band):not([hidden]){display:table-row}
+.band label{position:relative;display:flex;align-items:center;gap:var(--space-s);min-height:var(--control);
+cursor:pointer;font-size:var(--size-note);font-weight:600}
+.band label::before{content:"▾";color:var(--muted)}
+.band label:has(input:not(:checked))::before{content:"▸"}
+.band label:has(input:focus-visible){outline:2px solid var(--ink)}
+.band .note{font-weight:400}
+.band-cards+.band-cards{margin-top:var(--space-m)}
+[data-list]:not([data-searching]) tbody:has(>.band input:not(:checked))>tr:not(.band),
+[data-list]:not([data-searching]) .band-cards:has(>.band input:not(:checked))>:not(.band){display:none}
 .tag{display:inline-block;padding:0 var(--space-xs);border:1px dashed var(--line);border-radius:var(--radius-s);
 font-size:var(--size-label);color:var(--muted)}
 @media (pointer:coarse),(max-width:640px){:root{--control:var(--tap)}
 ul.active-filters a{min-height:var(--tap)}
-table.list td.title a{display:inline-flex;align-items:center;min-height:var(--tap)}}
+ul.active-filters a::after{content:none}
+table.list td.title a{line-height:var(--tap)}}
+@media (max-width:900px){details.menu{position:static}
+details.end .menu-panel{left:0;right:auto}}
 @media (max-width:640px){
 .toolbar input.filter{flex-basis:100%;max-width:none;font-size:var(--size-input)}
 .menu-panel input.filter{font-size:var(--size-input)}
-.toolbar .menu-value{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-details.menu{position:static}
-.menu-panel{left:0;right:0;width:auto}
+.toolbar .menu:not(.end) .menu-value{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.menu-panel,details.end .menu-panel,details.about .menu-panel{left:0;right:0;width:auto}
 details.menu.narrow{display:block}
 table.list tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-s);padding:var(--space-xs) 0}
 table.list tr[hidden]{display:none}
 table.list th,table.list td{padding:0}
-table.list td.title{flex:1 1 100%;max-width:100%}
+table.list td.title{flex:1 1 100%;max-width:100%;white-space:normal}
+table.list td.title a{max-width:100%}
 table.list td.said{display:none}
 table.list tr.band{border:0;padding:var(--space-s) 0 0}
 table.list tr.band th{flex:1 1 100%;padding:0}
-[data-list][data-searching] table.list tbody:has(>tr.band input:not(:checked))>tr:not(.band):not([hidden]){display:flex}
 }
 """
 CSS += TOOLBAR_CSS
@@ -663,7 +706,8 @@ def tokens(n: float | None) -> str:
 // engine/engine/desk/pages.py, SCRIPT: replaces the whole live-regions block (comment and IIFE)
 // live regions (ui.live): read-only parts of a page, read again while the page is visible; each region's new HTML is
 // put in place. A region holding the focus is left alone (and the page is asked for again next time, not as
-// unchanged); disclosures and folded groups stay as they were; each region's new interval applies, and
+// unchanged), unless the focus is on a group's fold, which gets it back;
+// disclosures and folded groups stay; each region's new interval applies, and
 // "factory:updated" tells the other scripts. One refresh at a time; it backs off when the Desk doesn't answer.
 (() => {
   const regions = () => [...document.querySelectorAll("[data-live]")];
@@ -683,7 +727,8 @@ def tokens(n: float | None) -> str:
         for (const region of regions()) {
           const next = fresh.getElementById(region.id);
           if (!next) continue;
-          if (region.contains(document.activeElement)) { all = false; continue; }
+          const at = region.contains(document.activeElement) ? document.activeElement : null;
+          if (at && !at.dataset.band) { all = false; continue; }
           const was = new Map([...region.querySelectorAll("details > summary")].map((s) => [s.textContent, s.parentElement.open]));
           const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
           region.innerHTML = next.innerHTML;
@@ -692,6 +737,7 @@ def tokens(n: float | None) -> str:
             if (was.has(s.textContent)) s.parentElement.open = was.get(s.textContent);
           });
           region.querySelectorAll("input[data-band]").forEach((b) => { if (folded.includes(b.dataset.band)) b.checked = false; });
+          if (at) [...region.querySelectorAll("input[data-band]")].find((b) => b.dataset.band === at.dataset.band)?.focus({preventScroll: true});
         }
         tag = all ? res.headers.get("ETag") : null;
         document.dispatchEvent(new Event("factory:updated"));
@@ -709,6 +755,14 @@ def tokens(n: float | None) -> str:
 In `desk/pages.py`'s `STYLE`, delete the `.sr{...}` rule (`ui.CSS` owns it now).
 
 ```python
+# engine/engine/desk/pages.py  (after `as_of`)
+def read_note(read: Reading[Any] | None, what: str) -> str:
+    """How current one reading is, in a list's finding line (ui.read_note); None: not asked for yet."""
+    read = read if read is not None else Reading()
+    return str(ui.read_note(what, read.age(), read.source, read.error, read.stale()))
+```
+
+```python
 # engine/engine/factory.py  (beside the other ui import; add "ui_list" to __all__)
 from sfactory.ui import listview as ui_list  # noqa: E402
 ```
@@ -719,8 +773,8 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from engine import ops, readings
-from engine.desk.pages import (as_of, base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede,
-                               link, live_region, mark, part, plural, project_label)
+from engine.desk.pages import (base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
+                               live_region, mark, part, plural, project_label, read_note)
 from engine.factory import flow, flowlib, sdlc, ui, ui_fmt, ui_list
 ```
 
@@ -733,8 +787,8 @@ FIGURE_SORTS = (("runs", "Runs"), ("tokens", "Tokens"), ("cost", "Cost"), ("avg"
 METHOD = ("Runs, tokens and cost cover the last {days} days, read from the session transcripts and the run log.",
           "Cost is at API list rates: plan usage, not a bill, except where billed is named.",
           "A turn two flows share counts in each. A “per run” figure is the total ÷ runs.",
-          "“no agent”: the flow runs no agent step, so it spends no tokens. “—”: there is nothing to show.")
-BEING_READ_SECONDS = 5  # how often the page asks again while the first read is under way
+          "“no agent”: the flow runs no agent step, so it spends no tokens. “—”: no figure, "
+          "because the flow had no runs, was not counted, or its spend is not read yet.")
 
 
 def start_triggers(entry: flowlib.Entry) -> tuple[Mapping[str, Any], ...]:
@@ -779,12 +833,12 @@ def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures 
     """The Flows list's registry: a new filter is one more `Facet`, a new grouping one more `Grouping`."""
     names = dict(view.departments)
     departments = [ui_list.Choice(d, name) for d, name in view.departments] + [ui_list.Choice("none", NONE)]
-    projects = [ui_list.Choice(p, project_label(p)) for p in view.projects]
+    projects = [ui_list.Choice(p, project_label(p)) for p in view.projects] + [ui_list.Choice("none", "No project")]
     return ui_list.Spec(
         "/flows", name=lambda x: x.name, views=VIEWS,
         facets=(ui_list.Facet("department", "Department", departments,
                               lambda x: (x.department if x.department in names else "none",)),
-                ui_list.Facet("project", "Project", projects, lambda x: tuple(u.project for u in x.uses))),
+                ui_list.Facet("project", "Project", projects, lambda x: tuple(u.project for u in x.uses) or ("none",))),
         groupings=(ui_list.Grouping("department", "Department", department_band(names)),
                    ui_list.Grouping("starts", "What starts it", starts_band),
                    ui_list.Grouping("from", "Who has it", from_band)),
@@ -820,7 +874,7 @@ def figure(entry: flowlib.Entry, f: flow.Figures | None, key: str, window: int) 
         return f"{f.runs:,}" if f.runs else f'<span title="No run in the last {window} days">0</span>'
     if not f.runs:
         return ui_fmt.DASH
-    if key == "tokens" and not f.tokens and no_agent(entry):
+    if key in ("tokens", "avg_tokens") and not f.tokens and no_agent(entry):
         return '<span title="This flow runs no agent, so it spends no tokens">no agent</span>'
     if key == "billed":
         return ui_fmt.usd(f.billed) if f.billed else ui_fmt.DASH
@@ -832,7 +886,9 @@ def name_cell(entry: flowlib.Entry, f: flow.Figures | None) -> str:
     """The row's title, with a tag when some or all of its projects are not in its figures."""
     out = f'<a href="{e(entry_url(entry))}" title="{e(entry.name)}">{e(entry.name)}</a>'
     if f is not None and f.missing:
-        out += f' <span class="tag">{e(", ".join(map(project_label, f.missing)))} not counted</span>'
+        names = ", ".join(map(project_label, f.missing))
+        short = names if len(f.missing) <= 2 else plural(len(f.missing), "project")
+        out += f' <span class="tag" title="{e(names)}">{e(short)} not counted</span>'
     return out
 
 
@@ -892,26 +948,15 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     method = [line.format(days=window) for line in METHOD]
     method.append(f"By where they come from: {everywhere} in every project, {len(view.entries) - everywhere - own} "
                   f"more in the library, {own} a project’s own.")
-    fresh = ""  # how current the figures are, in the finding's line
-    if failed and figures is not None:
-        fresh = (f'<span class="note" role="status">{mark("unknown")} Spend could not be read: '
-                 f"{e(figures.error)}</span>")
-    elif figures is None or figures.read_at is None:
-        fresh = '<span class="note" role="status">Spend is being read.</span>'
-    elif figures.error or figures.stale():
-        fresh = as_of(figures)
-    else:
-        fresh = f'<span class="note">last {window} days · read {e(ui_fmt.ago(figures.age()))}</span>'
-    every = (BEING_READ_SECONDS if figures is not None and read is None and not failed
-             else readings.every(figures) if figures is not None else readings.every())
+    fresh = read_note(figures, f"Spend at list rates over {window} days")
+    every = readings.every(*([figures] if figures is not None else []))
     body = notices(args, open_changes(view, github))
     body += str(ui.summary(e(finding), "".join(f"<p>{e(line)}</p>" for line in method) if view.entries else "",
                            live_region("flows-as-of", every, fresh) if view.entries else ""))
     if view.unreadable:
         body += f'<p class="note">{mark("unknown")} Not listed: {e("; ".join(view.unreadable))}</p>'
     if view.entries:
-        body += str(ui.toolbar(state, view.entries, "flow", ".flow-card" if cards else "table.list tr:has(>td.title)",
-                               "Search flows or projects", headings_sort=not cards))
+        body += str(ui.toolbar(state, view.entries, "flow", "Search flows or projects", headings_sort=not cards))
     by_key = {(x.home, x.id): x.name for x in view.entries}
 
     def hidden(x: flowlib.Entry) -> list[str]:
@@ -988,15 +1033,29 @@ def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: 
 ```
 
 ```python
+# engine/engine/readings.py  (replaces `every`; the constant goes above it)
+FIRST_READ_SECONDS = 5.0  # how often a page asks again while a first read is under way
+
+
+def every(*reads: "Reading[Any]") -> float:
+    """How often a page showing these readings asks again while it is open: as often as its freshest reader, sooner
+    while one is being read for the first time (the engine's own state when it shows none)."""
+    return min((FIRST_READ_SECONDS if r.read_at is None and not r.error else r.reader.fresh
+                for r in reads if r.reader), default=READERS["engine.state"].fresh)
+```
+
+```python
 # engine/engine/readings.py  (replaces `Kept.ask`)
     def ask(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
-        """What is kept for `key`, at once: an old value starts a refresh (as `get`; one expired by a change is read
-        again first, so a person sees what they just did), and a key with no value starts its read behind the
+        """What is kept for `key`, at once: an old value starts a refresh (as `get`), and a key with no
+        value starts its read behind the
         page, which shows it as being read, or why the last try failed (a page of many slow reads, like the Overview,
-        never waits for the slowest)."""
+        never waits for the slowest). Only a key expired by a change, whether its last try failed or not, is read
+        again first: a person sees what they just did."""
         with self._lock:
             have = self._reads.get(key, Reading(reader=self.reader))
-        if have.read_at is not None:
+            changed = key in self._expired  # only a key tried before is ever expired
+        if have.read_at is not None or changed:
             return self.get(key, fetch)
         if not have.error or time.time() - have.tried_at >= (self.retry or self.fresh):
             self.refresh(key, fetch)
@@ -1053,7 +1112,7 @@ def keys_of(target: str) -> tuple[str, ...]:
 - Every existing `/flows?...` address keeps working (`view`, `group`, `sort`, `department`, `project`). An unknown
   view, group or sort falls back to the default; an unknown filter value matches nothing and shows as a removable tag.
 - Errors: one project unreadable → `unread`, its flows tagged "… not counted" and their missing figures "—". The whole
-  read failing → "Spend could not be read: reason" in the finding line, "—" in the table, words on each card. A failed
+  read failing → "Spend at list rates over 30 days could not be read: reason" in the finding line, "—" in the table, words on each card. A failed
   read is tried again behind the page, never waited for.
 - Without script: menus, filters, sort, view and folding all work; the search boxes stay hidden.
 - State is never red against green: chosen values carry ✓ and weight, sort an arrow, tags are words.
@@ -1083,22 +1142,26 @@ def keys_of(target: str) -> tuple[str, ...]:
 | 6 | `test_a_sorted_heading_says_its_direction` | `tests/test_design_system.py` | unit | "↑" ascending, "↓" descending, `title` from `hint` |
 | 7 | `test_the_table_has_one_header_and_folding_bands` | `tests/test_listview.py` | unit | One `<thead>`; one `tbody[data-group]` and checkbox per group; a shared `fold` value said in the band and `sr` in cells; a column uniform in every group is absent; `find` words in `data-search`; a hidden no-match line; values escaped |
 | 8 | `test_the_toolbar_is_one_line_and_needs_no_script` | same | unit | Order search, Filter, Group, view, Sort; every choice an `<a href>`; `headings_sort` marks Sort `narrow`; tags only when filtering, "Clear all" only with two, "1 of 4 flows"; `summary` puts the method in a closed `details` |
-| 9 | `test_a_page_draws_no_list_of_its_own` | `tests/test_design_system.py` | unit | Every module in `PAGES`: no `class="(toolbar\|menu\|active-filters\|list-summary)`, `data-group`, `data-band`, `ui.chips(` or `class="bfilters`, except `ui.chips(` in `inbox_pages.py` and `bfilters` in `backlog_pages.py`; `flows_pages.py` has no `<table`, `<details`, `type="search"`. Seen failing on a sample |
-| 10 | `test_the_list_is_compact_and_fits_a_phone` | same | unit | `rules(ui.TOOLBAR_CSS)` parses; controls are `min-height:var(--control)`; under `(pointer:coarse),(max-width:640px)` `--control` is `var(--tap)`; search box is `var(--size-input)` at ≤640px; a phone row wraps and hides `td.said`; `tr[hidden]` stays hidden. `tokens` of 310000, 100000, 200e6 read "310K", "100K", "200M" |
+| 9 | `test_a_page_draws_no_list_of_its_own` | `tests/test_design_system.py` | unit | Every module in `PAGES`: no `class="(toolbar\|menu\|active-filters\|list-summary)`, no `<tbody`, `<div` or `<input` tag with `data-group`, `data-band` or `data-row`, no `ui.chips(` or `class="bfilters`, except `ui.chips(` in `inbox_pages.py` and `bfilters` in `backlog_pages.py`; `flows_pages.py` has no `<table`, `<details`, `type="search"`. Seen failing on a hand-written band; the live-refresh script in `pages.py`, which reads `input[data-band]`, passes |
+| 10 | `test_the_list_is_compact_and_fits_a_phone` | same | unit | `STYLESHEET` matches every `*_CSS` constant (`(?:STYLE\|CSS\|[A-Z]+_CSS)`), so the two existing stylesheet tests parse and guard `TOOLBAR_CSS` and `FLOW_CSS` too; controls are `min-height:var(--control)`; under `(pointer:coarse),(max-width:640px)` `--control` is `var(--tap)`; search box is `var(--size-input)` at ≤640px; a heading link is `--control` tall; the tags' click area is too; no menu panel is placed from its button at ≤900px; a phone row wraps and hides `td.said`; `tr[hidden]` stays hidden. `tokens` of 310000, 100000, 200e6 read "310K", "100K", "200M" |
 | 11 | `test_the_cli_waits_for_the_figures` | `engine/tests/test_flows_desk.py`, `FlowsFiguresServedTest` | integration | Seeded as #380's test 12: `upgrade` in web and api, one turn of 1M Opus input tokens each at $4 a million, one run in web. `cli.cmd_table(None, settings, parser().parse_args(["get", "/flows"]))` prints 1 run, 2,000,000 tokens, $8.00, empty `figures_unread`, a `figures_as_of`; `get /` names `figures_as_of` |
 | 12 | `test_usage_of_takes_the_skills_it_is_given` | `tests/test_flow.py` | unit | With `skills=`, `stage_skills` is not called |
-| 13 | `test_asking_after_a_failed_first_read_does_not_wait` | `engine/tests/test_readings.py` | unit | Inside the retry window `ask` returns the old error without fetching; past it (`fresh=0`, `retry=0`) returns at once while the fetch, blocked on an Event, has started; released, `peek` holds the value |
-| 14 | Updates to #380's page tests | `engine/tests/test_flows_desk.py` | unit | Anchors `department-<id>`; `row_names` is `<td class="title"><a href="[^"]*" title="[^"]*">([^<]*)</a>`; tests of `figures_table` render `flows_page({"view":"table"})`; "—" where "Not counted", "Being read", "None" were; no "Runs, 30 days" heading |
+| 13 | `test_asking_after_a_failed_first_read_does_not_wait` | `engine/tests/test_readings.py` | unit | Inside the retry window `ask` returns the old error without fetching; past it (`fresh=0`, `retry=0`) returns at once while the fetch, blocked on an Event, has started; released, `peek` holds the value. After a failed first read and `expire()`, `ask` returns the new value |
+| 13a | `test_a_first_read_is_asked_for_again_soon_and_said_in_a_line` | same | unit | `every` is 5 for a reading never read, the reader's `fresh` once read or failed, the smaller of two; `pages.read_note` for being read, failed with its reason, stale, not current and current ("Spend, read 2 min ago") |
+| 14 | Updates to #380's page tests | `engine/tests/test_flows_desk.py` | unit | Anchors `department-<id>`; `row_names` is `<td class="title"><a href="[^"]*" title="[^"]*">([^<]*)</a>`; the search box reads `[data-row]`; `section` reads to the next `data-group`, as cards fold with the same band; tests of `figures_table` render `flows_page({"view":"table"})`; "—" where "Not counted", "Being read", "None" were; no "Runs, 30 days" heading |
 | 15 | `test_a_row_holds_what_the_search_reads` | same | unit | A flow's row `data-search` names every project (also when the cell says "All 2") and each called flow |
 | 16 | `test_the_list_and_its_age_are_live` | same | unit | `live-flows-as-of` and `live-flows-list` with `data-every="5"` while being read, the reader's interval once read; the toolbar is in neither |
 | 17 | `test_one_projects_failure_never_fails_the_reading` | same (`FlowsFiguresServedTest`) | integration | Seeded as test 11, `now=` fixed. `flow_figures` raising for `local/api`: `unread` names api once, `upgrade` counted in web alone (1 run, $4.00, `missing` api); the same for `stage_skills` |
 | 18 | `test_a_failed_read_says_so_everywhere` | same | unit | `Reading(error=...)`: no "being read"; the finding line gives the reason; table figures "—"; each card "Spend could not be read" |
-| 19 | `test_the_finding_is_one_line_and_the_method_folded` | same | unit | Hand-built view of 6 flows, 2 attached to none: "6 flows · 2 attached to no project"; none: "6 flows, each attached to a project"; the method (with 2, 3, 1 by origin) inside `details.about`; no entries: "No flows yet.", no toolbar, live region or method |
+| 19 | `test_the_finding_is_one_line_and_the_method_folded` | same | unit | Hand-built view of 6 flows, 2 attached to none: "6 flows · 2 attached to no project", and `project=none` lists those 2; none: "6 flows, each attached to a project"; the method (with 2, 3, 1 by origin) inside `details.about`; no entries: "No flows yet.", no toolbar, live region or method |
 | 20 | `test_each_grouping_holds_every_flow_once` (changed) | same | unit | A flow with no trigger sits in "By hand" |
-| 21 | `test_the_desk_warms_the_figures` | same (`FlowsFiguresServedTest`) | integration | Seeded as test 11. `Desk(lambda: settings, background=False).warm()` (`no_github`): `readings.of("flows.figures").peek("all").value` holds `upgrade` with 1 run, 2,000,000 tokens, $8.00 |
+| 21 | `test_the_desk_warms_the_figures` | same (`FlowsFiguresServedTest`) | integration | Seeded as test 11, `ops.ci_snapshot` patched too (the warm-up reads CI through the machine's `gh`). `Desk(lambda: settings, background=False).warm()` (`no_github`): `readings.of("flows.figures").peek("all").value` holds `upgrade` with 1 run, 2,000,000 tokens, $8.00 |
 | 22 | `test_the_sort_orders_each_group_in_both_views` (extended) | same | unit | An uncounted and an unread flow sort last, by name, under `sort=cost` |
-| 23 | `test_zero_and_nothing_read_apart` | same | unit | 29 runs, 0 tokens, script-only flow: "29", "no agent", "$0"; with an agent step: "0"; no runs: "0" then "—"; no "None" anywhere; all flows "by hand": no Starts column and each band says it |
-| 24 | `test_search_folding_and_refresh` | `tests/test_page_scripts.py` | unit | `ui.JS` under node with a stub document: a word only in `data-search` keeps the row and writes "matches …"; an empty group hides; no-match line; "1 matches the search"; `data-searching` set and cleared. `SCRIPT`'s refresh block with stubbed `fetch` and `setTimeout`: closed disclosure and unchecked band stay so; next wait is the new `data-every`; a focused region is left alone and no `If-None-Match` follows; `factory:updated` fires; a failure doubles the wait |
+| 23 | `test_zero_and_nothing_read_apart` | same | unit | 29 runs, 0 tokens, script-only flow: "29", "no agent" in both token columns, "$0"; with an agent step: "0"; no runs: "0" then "—"; no "None" anywhere; all flows "by hand": no Starts column and each band says it |
+| 23a | `test_a_cell_names_its_projects_shortly` | `engine/tests/test_flows_desk.py` | unit | Hand-built entries over 5 projects: no use "—", one its name, two "a, b", three "3 of 5", five "All 5", one changed adds "· changed"; figures missing 2 projects tag "a, b not counted", missing 3 "3 projects not counted", the tag's `title` naming all |
+| 24 | `test_the_search_finds_what_the_components_draw` | `tests/test_page_scripts.py` | unit | `ui.JS` under node over a small document built from the HTML of `ui.toolbar` with `list_table`, then with `list_cards` (Python's `html.parser` to JSON; the stub answers only the selectors the script uses and throws on any other). In both: `[data-row]` is one element per item and no band; a word only in `data-search` keeps the row and writes "matches …"; an empty group hides; no-match line; "1 matches the search"; `data-searching` set and cleared. The stylesheet hides folded rows and folded cards only without `data-searching` |
+| 24a | `test_esc_and_a_click_outside_close_a_menu` | same | unit | Esc with a menu open closes it and focuses its button; with none open it still closes the panel; a click outside closes the menu, one inside does not |
+| 24b | `test_the_live_refresh_keeps_what_the_reader_did` | same | unit | The live-regions block, cut from the text of `engine/engine/desk/pages.py` (no import: this CI job has no engine dependencies; a missing block fails), with stubbed `fetch` and `setTimeout`: closed disclosure and unchecked band stay so; next wait is the new `data-every`; a focused region is left alone and no `If-None-Match` follows, but one focused on a fold is replaced and the fold focused again; `factory:updated` fires; a failure doubles the wait |
 | 25 | `DeskLinksTest` | `engine/tests/test_desk_links.py` | end-to-end | The addresses opened include one with a department and a project, and every `view`, `group` and `sort` choice linked |
 
 Existing fixtures to reuse: `Fixture`, `figures_of`, `card_names`, `row_names`, `SEEN`, `no_github`, `Served`,
@@ -1112,22 +1175,23 @@ test is seen failing once first. The scripts run under node (`need_node`: skippe
 
 1. Write `tests/test_listview.py` (tests 1-5, 7, 8) and see it fail.
 2. Create `plugins/factory/sfactory/ui/listview.py`.
-3. Write tests 6, 9, 10 in `tests/test_design_system.py` and see them fail.
-4. Change `plugins/factory/sfactory/ui/tokens.py` and `plugins/factory/sfactory/ui/fmt.py`.
-5. Change `plugins/factory/sfactory/ui/html.py`: imports, `Col`, `_head`, `FlowCard`, `flow_cards`, the list components, CSS and JS.
-6. Export `ui_list` in `engine/engine/factory.py`.
-7. Write test 13 in `engine/tests/test_readings.py`, see it fail, then change `Kept.ask` in `engine/engine/readings.py`.
-8. Write test 12 in `tests/test_flow.py` and test 17 in `engine/tests/test_flows_desk.py`, see them fail, then change `plugins/factory/sfactory/flow.py` and `engine/engine/ops.py`.
-9. Write test 11 in `engine/tests/test_flows_desk.py`, see it fail, then change `engine/engine/cli.py` and `engine/engine/api.py`.
-10. Move `need_node` to `tests/isolation.py` and use it from `tests/test_reports.py`.
-11. Write test 24 in `tests/test_page_scripts.py`, see its refresh half fail, then replace the block in `engine/engine/desk/pages.py` and delete its `.sr` rule.
-12. Write or change tests 14-16 and 18-23 in `engine/tests/test_flows_desk.py` (see 21 fail with the warm-up call removed).
-13. Rebuild the list in `engine/engine/desk/flows_pages.py`.
-14. Add test 25's assertion to `engine/tests/test_desk_links.py`, see it fail, then change the crawl keys.
-15. Write in `docs/designs/design-system.md` a section "A list page" (finding line, toolbar, table, registry, the 7-value fold, control sizes, "—" and zero, phone and no-script rules, the research's "Taken" with links, the follow-ups), add the parts and `ui/listview.py` to "The parts", and say under "A page is three layers" that a list states its finding with `summary`.
-16. Update the Flows page paragraph in `docs/designs/desk.md`.
-17. File the five follow-ups as tasks (`new_task` in `factory config`) and link them from that section; when the run cannot reach the tracker, give their titles in its report.
-18. Run `factory verify` and fix what it reports.
+3. In `tests/test_design_system.py` widen `STYLESHEET` to every `*_CSS` constant, write tests 6, 9, 10 and see them fail.
+4. Move `need_node` to `tests/isolation.py` and use it from `tests/test_reports.py`.
+5. Write tests 24 and 24a in `tests/test_page_scripts.py` and see them fail.
+6. Change `plugins/factory/sfactory/ui/tokens.py` and `plugins/factory/sfactory/ui/fmt.py`.
+7. Change `plugins/factory/sfactory/ui/html.py`: imports, `Col`, `_head`, `FlowCard`, `flow_cards`, the list components, CSS and JS.
+8. Export `ui_list` in `engine/engine/factory.py`.
+9. Write tests 13 and 13a in `engine/tests/test_readings.py`, see them fail, then change `every` and `Kept.ask` in `engine/engine/readings.py` and add `read_note` to `engine/engine/desk/pages.py`.
+10. Write test 12 in `tests/test_flow.py` and test 17 in `engine/tests/test_flows_desk.py`, see them fail, then change `plugins/factory/sfactory/flow.py` and `engine/engine/ops.py`.
+11. Write test 11 in `engine/tests/test_flows_desk.py`, see it fail, then change `engine/engine/cli.py` and `engine/engine/api.py`.
+12. Write test 24b in `tests/test_page_scripts.py`, see it fail, then replace the block in `engine/engine/desk/pages.py` and delete its `.sr` rule.
+13. Write or change tests 14-16 and 18-23a in `engine/tests/test_flows_desk.py` (see 21 fail with the warm-up call removed).
+14. Rebuild the list in `engine/engine/desk/flows_pages.py`.
+15. Add test 25's assertion to `engine/tests/test_desk_links.py`, see it fail, then change the crawl keys.
+16. Write in `docs/designs/design-system.md` a section "A list page" (finding line, toolbar, table, registry, the 7-value fold, control sizes, "—" and zero, phone and no-script rules, the research's "Taken" with links, the follow-ups), add the parts and `ui/listview.py` to "The parts", and say under "A page is three layers" that a list states its finding with `summary`.
+17. Update the Flows page paragraph in `docs/designs/desk.md`, and §5 of `docs/designs/platform.md`: an age is shown by `ui.reading`, `ui.as_of` or, in a finding line, `ui.read_note`; a live region may hold view-only state (disclosures, folded groups), which the script keeps, and focus on a fold does not hold a refresh back; it asks sooner during a first read; `factory:updated` follows each refresh. Say the same of view-only state in `ui.live`'s docstring.
+18. File the five follow-ups as tasks (`new_task` in `factory config`) and link them from that section; when the run cannot reach the tracker, give their titles in its report.
+19. Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -1136,9 +1200,10 @@ test is seen failing once first. The scripts run under node (`need_node`: skippe
 - [ ] A new `Facet` or `Grouping` in `flows_list` needs no other markup (test 4); 80 departments render in the same menu.
 - [ ] The table has one header row, one-line rows and folding group bands (test 7, mockup).
 - [ ] No cell says "None"; no data is "—"; a script-only flow with runs says "no agent" (test 23).
+- [ ] A search shows its matches in a folded group, in the cards and in the table (test 24).
 - [ ] A value shared by a whole group is said once (test 7, 23).
 - [ ] In the table view at desk width there is one sort control, the headings (tests 8, 10).
-- [ ] Controls are `--control` tall under a mouse and `--tap` under a finger or at ≤640px (test 10).
+- [ ] Controls and sort headings are `--control` tall under a mouse and `--tap` under a finger or at ≤640px; a filter tag looks smaller but its click area is as tall (test 10).
 - [ ] `flows_pages.py` has no list markup of its own, and no page but the named two narrows a list another way (test 9).
 - [ ] Every filter, group, sort and view choice is a link (test 8).
 - [ ] `factory engine get /flows` prints figures when they can be read (test 11).
