@@ -295,7 +295,8 @@ model = "sonnet"
   it acts on with `on` (a target, below) and narrow it with that target's filter.
 - **Targets** (`sfactory/targets.py`, one registry): what a run acts on. A run keeps its target and its subject (the
   run log's `target` and `subject`), and its steps see the subject as `$FACTORY_SUBJECT` and under the target's data
-  name.
+  name. A target may refuse an action for the state its subject is in (`Target.refuses`), so the preview says why
+  before anything runs.
 
 | Target | Its subject | Run data | Filter | Its port (what `needs` checks) | Its flows on the Desk |
 |--------|-------------|----------|--------|--------------------------------|-----------------------|

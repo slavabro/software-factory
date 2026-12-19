@@ -116,6 +116,7 @@ factory task board --view list --kind feature --blocked
 factory task show 12
 factory task new --title "…" --kind feature --bucket M1 --body-file ask.md   # runs the task.create flow
 factory task run 12 --flow review                                           # runs a flow on the task
+factory task approve 12                                                     # to Approved · To do; unapprove: back
 ```
 
 **Through the API:** `GET /api/v1/projects/slavabro/software-factory/backlog?bucket=M1&blocked=1` returns what
@@ -405,8 +406,9 @@ the card sits in its stage; at a human step it waits for you and the question is
 run; the flow's PR names the task and the merge makes it Done: nothing else does. A failed run
 puts the card back in Open marked stopped, with the run's link.
 
-**Drag and drop** on the board is Start (Open → the first stage) and Drop (→ Dropped, asking for a reason), both the
-same actions as the buttons. Dragging between stages is refused with why: only a run moves a card there.
+**Drag and drop** on the board is Approve (Open → Approved · To do) and Un-approve (back), Start (Open or Approved →
+the first stage) and Drop (→ Dropped, asking for a reason), all the same actions as the buttons. Dragging between flow
+stages is refused with why: only a run moves a card there.
 
 ## 10. Future cases and where they land
 
