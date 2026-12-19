@@ -77,5 +77,28 @@ class CitationTest(unittest.TestCase):
         self.assertEqual(spec.read("# x\n\n## Acceptance Criteria\n\n- [ ] it works\n", DEFAULTS), ([], []))
 
 
+def heading(body: str) -> str:
+    """A design with a `## Looks` heading followed by `body` and no toml block of its own."""
+    return f"# A design\n\n## Acceptance Criteria\n\n- [ ] it works\n\n## Looks\n\n{body}\n## Open Questions\n\nNone.\n"
+
+
+class NoLooksTest(unittest.TestCase):
+    def test_a_heading_with_nothing_usable_is_a_problem_that_says_to_omit_the_section(self):
+        cases = {
+            "empty section": heading(""),
+            "prose only": heading("None.\n"),
+            "no [[look]] table": design("# nothing here\n"),
+            "two blocks": design('[[look]]\nid = "a"\npage = "/"\n', after="```toml\n[[look]]\n```\n"),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                looks, problems = spec.read(text, DEFAULTS)
+                self.assertEqual(looks, [])
+                self.assertTrue(any("omits the section" in p for p in problems), problems)
+
+    def test_no_heading_is_the_one_form_of_no_looks(self):
+        self.assertEqual(spec.read("# x\n\n## Open Questions\n\nNone.\n", DEFAULTS), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()
