@@ -548,18 +548,18 @@ says otherwise. The root suite (`tests/`) imports only `sfactory.*`; whatever ca
 
 ## Acceptance Criteria
 
-- [ ] `starts.allowed` returns a flow's `runs_in`, else `[sdlc] runs_in` (default `["engine"]`); `.factory.toml` accepts it and `factory sdlc check` reports an unknown executor in it by name (`tests/test_starts.py`, `tests/test_sdlc.py`).
-- [ ] `factory sdlc check` reports a flow no executor can run, and accepts a flow without `runs_in` when the project default covers its blocks (`tests/test_sdlc.py`).
-- [ ] Every starter (`factory sdlc run start`, `flow_start`, `actions.act`, `ops.run_flow`) refuses an executor the flow lacks, naming the command that starts it where it may run; schedules and bindings read the same set; a test starts each shipped flow from each executor (`tests/test_starts.py`, `engine/tests/test_flow_engine.py`, `tests/test_bindings.py`).
-- [ ] `runlog.start` is called only by `starts.begin` (and the refusal record `runlog.refused`) in product code, the doctor's self-test included (`tests/test_starts.py` source scan, `tests/test_doctor.py`).
-- [ ] `flow.wait_for_person` is the only code that opens a human step to wait; the engine's `flow_wait` (also when the flow can't be read) and the session's `session_next` both call it, a brief that fails never stops the wait, and `flow.advance` writes no wait (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
-- [ ] The Desk's "Runs in" shows a flow without its own `runs_in` as the project default, and can put a flow back on it (`engine/tests/test_flow_desk.py`).
-- [ ] A session run at a human step is in `factory inbox` and `ops.inbox` with brief and answer command after its conversation ended; answering with that command continues the run (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
-- [ ] `factory inbox`, `ops.inbox`, `run_line` and the Desk's `waits_for_you` agree for both executors in every state, and a run between steps is not listed; one unreadable run hides no other (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
-- [ ] A read (`brief.waiting`, `run_line`) leaves the run log unchanged (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
-- [ ] `settings.change` kind `executors` saves `[sdlc] runs_in` as a PR (`tests/test_settings_kinds.py`).
-- [ ] `docs/factory-sdlc.md` states the rule once; `docs/factory-toml.md` and the run skill point at it.
-- [ ] `factory verify` passes.
+- [x] `starts.allowed` returns a flow's `runs_in`, else `[sdlc] runs_in` (default `["engine"]`); `.factory.toml` accepts it and `factory sdlc check` reports an unknown executor in it by name (`tests/test_starts.py`, `tests/test_sdlc.py`).
+- [x] `factory sdlc check` reports a flow no executor can run, and accepts a flow without `runs_in` when the project default covers its blocks (`tests/test_sdlc.py`).
+- [x] Every starter (`factory sdlc run start`, `flow_start`, `actions.act`, `ops.run_flow`) refuses an executor the flow lacks, naming the command that starts it where it may run; schedules and bindings read the same set; a test starts each shipped flow from each executor (`tests/test_starts.py`, `engine/tests/test_flow_engine.py`, `tests/test_bindings.py`).
+- [x] `runlog.start` is called only by `starts.begin` (and the refusal record `runlog.refused`) in product code, the doctor's self-test included (`tests/test_starts.py` source scan, `tests/test_doctor.py`).
+- [x] `flow.wait_for_person` is the only code that opens a human step to wait; the engine's `flow_wait` (also when the flow can't be read) and the session's `session_next` both call it, a brief that fails never stops the wait, and `flow.advance` writes no wait (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
+- [x] The Desk's "Runs in" shows a flow without its own `runs_in` as the project default, and can put a flow back on it (`engine/tests/test_flow_desk.py`).
+- [x] A session run at a human step is in `factory inbox` and `ops.inbox` with brief and answer command after its conversation ended; answering with that command continues the run (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
+- [x] `factory inbox`, `ops.inbox`, `run_line` and the Desk's `waits_for_you` agree for both executors in every state, and a run between steps is not listed; one unreadable run hides no other (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
+- [x] A read (`brief.waiting`, `run_line`) leaves the run log unchanged (`tests/test_waits.py`, `engine/tests/test_flow_engine.py`).
+- [x] `settings.change` kind `executors` saves `[sdlc] runs_in` as a PR (`tests/test_settings_kinds.py`).
+- [x] `docs/factory-sdlc.md` states the rule once; `docs/factory-toml.md` and the run skill point at it.
+- [x] `factory verify` passes.
 
 ## Open Questions
 
