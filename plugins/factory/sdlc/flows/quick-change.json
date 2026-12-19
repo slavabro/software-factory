@@ -37,7 +37,7 @@
           "run": "factory task design-path --exists \"$FACTORY_SUBJECT\" > /dev/null"
         }
       ],
-      "instructions": "A short design, not a full one: what changes and where, the checklist, how each criterion is proved. No mockup unless the task changes what a person sees. Nobody reviews it, so keep it to what the build needs. Declare no looks: this flow takes none."
+      "instructions": "A short design, not a full one: what changes and where, the checklist, how each criterion is proved. No mockup unless the task changes what a person sees. Nobody reviews it, so keep it to what the build needs. Omit the `## Looks` section: this flow takes none."
     },
     {
       "id": "build",
