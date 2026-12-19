@@ -81,7 +81,7 @@ class DoctorTest(unittest.TestCase):
         for name in ("The project's own gate", "Every flow's commands are found", "The flows are valid", "The agent's safety box is what the config says",
                      "A project with a UI can be looked at"):
             self.assertIn(name, text)  # one failure did not stop the rest
-        self.assertRegex(text, r"A project with a UI can be looked at +FAILS .*\[look\] serve")  # with the line that says why
+        self.assertRegex(text, r"(?s)A project with a UI can be looked at +FAILS .*\[look\] serve")  # with what says why
         self.assertRegex(lines[-1], r"\n3 of \d+ failed")  # the gate, the flows and the look; the commands check passed
 
     FLOW = '{"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": true, "on": "project"}], "steps": [{"id": "s", "block": "factory:verify"%s}]}'

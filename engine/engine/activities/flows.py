@@ -9,7 +9,10 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
     flow_hold    before an agent step: the spend switch; while it is off the run is held (the run log says so) and
                  the workflow waits for it
     flow_begin   an agent step starts: the run's cost cap, then its `before` actions
-    flow_end     it ends: its `after` actions when the agent succeeded
+    flow_check   the agent said it is done: its `after` actions, the step left open, so a failing one goes back to
+                 the agent (the workflow's loop), within the run's cost cap
+    flow_end     it ends: its `after` actions when the agent succeeded, unless flow_check ran them; a failure's
+                 reason is written to the run's engine log
     flow_exec    a script step's commands, then the event it announces (every flow listening starts); a production
                  block's act instead, through the deploy record, once the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
@@ -50,6 +53,7 @@ from engine.factory import starts as factory_starts
 from engine.models import (
     EmitInput,
     EmitResult,
+    FlowCheck,
     FlowInput,
     FlowHold,
     FlowNext,
@@ -246,6 +250,25 @@ class FlowActivities:
 
         return await asyncio.to_thread(go)
 
+    @activity.defn(name="flow_check")
+    async def flow_check(self, inp: FlowStepInput) -> FlowCheck:
+        """The agent said it is done: its step's `after` actions run, the step stays open. A failure comes back with
+        the prompt that sends it to the agent, and whether the run's cost cap leaves room for that."""
+        def go() -> FlowCheck:
+            with merged(inp.ref, inp.run_id) as project:
+                try:
+                    done = factory_flow.check(project, inp.run_id, inp.step, attempt=inp.attempt)
+                except factory_flow.FlowError as e:
+                    raise _flow_error(e) from None
+                run = runlog.get(inp.run_id)
+                assert run is not None
+                cap = project.processes[inp.ref.process].get("limits", {}).get("budget_usd")
+                capped = bool(cap) and not done["ok"] and factory_flow.run_cost(run) >= float(cap)
+            return FlowCheck(ok=bool(done["ok"]), why=done["why"], feedback=done["feedback"],
+                             retries=done["retries"], capped=capped)
+
+        return await asyncio.to_thread(go)
+
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
         def go() -> FlowStepResult:
@@ -258,9 +281,14 @@ class FlowActivities:
                     if slept_in_budget(slept_marker(log), minutes):
                         result = "interrupted"
                 try:
-                    ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem, attempt=inp.attempt)
+                    ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem, attempt=inp.attempt,
+                                             checked=inp.checked)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
+            note = str((ended.get("outputs") or {}).get("note") or "")
+            if not ended["ok"] and note and not ended.get("already"):  # why, where the run's log is read (once)
+                with open(flow_paths(self.settings, inp.ref, inp.run_id).log, "a") as engine_log:
+                    engine_log.write(f"\nfactory engine: step {inp.step} {ended['result']}: {note}\n")
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]))
 

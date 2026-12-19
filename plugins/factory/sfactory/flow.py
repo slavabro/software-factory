@@ -40,6 +40,8 @@ from .config import Config
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
 COMMAND_TIMEOUT = 3600  # a script step's own commands
 TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
+CHECK_RETRIES = 2  # extra agent turns a failing `after` check may cause (`limits.check_retries`)
+WHY_LINES = 25  # lines of a failed check's output kept: a checker's explanation is a paragraph, not a line
 
 
 class FlowError(ValueError):
@@ -809,13 +811,13 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
 
 
 def _why(results: list[dict[str, Any]]) -> str:
-    """Why the actions stopped, in a line: the blocking one that failed, its exit code and the last line it printed.
-    The run log keeps only the code and the time; this is what a person needs to see without opening a log."""
+    """Why the actions stopped: the blocking one that failed, its exit code and what it printed (the last WHY_LINES
+    lines, 1500 characters at most), so a person reads the reason without re-running the hook."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    said = cause_line(failed["tail"])
-    return f"`{failed['name']}` failed (exit {failed['code']})" + (f": {said}" if said else "")[:400]
+    said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
+    return f"`{failed['name']}` failed (exit {failed['code']})" + (f":\n{said}" if said else "")[:1500]
 
 
 CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|refused|denied|missing|not permitted", re.I)
@@ -876,25 +878,26 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
 
 
 def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "",
-        attempt: int = 0) -> dict[str, Any]:
+        attempt: int = 0, checked: bool = False) -> dict[str, Any]:
     """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed.
-    `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it)."""
+    `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it). `checked`: the
+    `after` actions already ran (`check`), so they do not run again: the step ends on `result`."""
     if result not in ("ok", "failed", "interrupted"):
         raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
     with _one(run_id, step, attempt):
         if row := _ended(_reload(run_id), step, attempt):
             return _recorded(_reload(run_id), row)
-        return _end(project, run_id, step, result, problem)
+        return _end(project, run_id, step, result, problem, checked)
 
 
-def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str) -> dict[str, Any]:
+def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str, checked: bool = False) -> dict[str, Any]:
     run = _reload(run_id)
     open_step = run.open_step
     if open_step is None or open_step.step != step:
         raise FlowError(f"step `{step}` is not the open step of run `{run_id}`")
     entry = {e["id"]: e for e in plan(project, run.process)}[step]
     results: list[dict[str, Any]] = []
-    if result == "ok":
+    if result == "ok" and not checked:
         given = input_values(project, run, entry, open_step.attempt)
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
@@ -904,6 +907,34 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         result = "failed"
     runlog.end(run_id, result)
     return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
+
+
+def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0) -> dict[str, Any]:
+    """An agent step said it is done: run its `after` actions, recorded as hooks, and leave the step open.
+    {ok, hooks, why, feedback, retries}: `why` names the failing check and its output, `feedback` is the prompt that
+    sends it back to the agent."""
+    with _one(run_id, step, attempt):
+        run = _reload(run_id)
+        open_step = run.open_step
+        if open_step is None or open_step.step != step:
+            raise FlowError(f"step `{step}` is not the open step of run `{run_id}`")
+        entry = {e["id"]: e for e in plan(project, run.process)}[step]
+        given = input_values(project, run, entry, open_step.attempt)
+        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
+        limits = project.processes[run.process].get("limits", {})
+        return {"ok": ok, "hooks": results, "why": "" if ok else _why(results),
+                "feedback": "" if ok else check_feedback(results),
+                "retries": int(limits.get("check_retries", CHECK_RETRIES))}
+
+
+def check_feedback(results: list[dict[str, Any]]) -> str:
+    """The next prompt to the agent when a check failed: which check, and what it printed."""
+    failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
+    if failed is None:
+        return ""
+    shown = "\n".join(failed["tail"][-WHY_LINES:])
+    return (f"The check `{failed['name']}` ran after you said you were done and failed (exit {failed['code']}). "
+            f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
 
 Act = Callable[[dict[str, Any], runlog.Run, dict[str, str]], tuple[bool, str]]  # (entry, run, inputs) → (ok, summary)

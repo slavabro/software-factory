@@ -258,16 +258,16 @@ log and the result).
 
 ## Implementation Checklist
 
-1. Add a failing engine test for a failing `after` check (tests 1 and 2) in `engine/tests/test_flow_engine.py`; find where the Desk run page, the inbox and `factory flow show` read a failed step's reason and note it in the build's report.
-2. Add `limits.check_retries` to `plugins/factory/sfactory/sdlc.py` and its validation test.
-3. Add `[agent] resume_args` to `plugins/factory/sfactory/config.py` and `resume` to `agent_argv`/`agent_invocation` in `plugins/factory/sfactory/runner.py`, with tests.
-4. Add `check`, `check_feedback`, the `checked` flag and the longer `_why` to `plugins/factory/sfactory/flow.py`, with unit tests.
-5. Add the models to `engine/engine/models.py`; pass `resume` in `engine/engine/activities/agent.py`.
-6. Add `flow_check` and the log write to `engine/engine/activities/flows.py`; register it in `engine/engine/activities/__init__.py`.
-7. Write the loop in `engine/engine/workflows/flow.py`; make tests 1 to 5 pass.
-8. Make the Desk, inbox or run log show the step note where step 1 found they do not (same files, listed in the build's report).
-9. Document the two settings in `docs/factory-toml.md` and `docs/factory-sdlc.md`.
-10. Run the project's gate (`factory verify`) and fix what it reports.
+1. [x] Add a failing engine test for a failing `after` check (tests 1 and 2) in `engine/tests/test_flow_engine.py`; find where the Desk run page, the inbox and `factory flow show` read a failed step's reason and note it in the build's report.
+2. [x] Add `limits.check_retries` to `plugins/factory/sfactory/sdlc.py` and its validation test.
+3. [x] Add `[agent] resume_args` to `plugins/factory/sfactory/config.py` and `resume` to `agent_argv`/`agent_invocation` in `plugins/factory/sfactory/runner.py`, with tests.
+4. [x] Add `check`, `check_feedback`, the `checked` flag and the longer `_why` to `plugins/factory/sfactory/flow.py`, with unit tests.
+5. [x] Add the models to `engine/engine/models.py`; pass `resume` in `engine/engine/activities/agent.py`.
+6. [x] Add `flow_check` and the log write to `engine/engine/activities/flows.py`; register it in `engine/engine/activities/__init__.py`.
+7. [x] Write the loop in `engine/engine/workflows/flow.py`; make tests 1 to 5 pass.
+8. [x] Make the Desk, inbox or run log show the step note where step 1 found they do not (same files, listed in the build's report).
+9. [x] Document the two settings in `docs/factory-toml.md` and `docs/factory-sdlc.md`.
+10. [x] Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -283,3 +283,5 @@ log and the result).
 - [ ] Where the Desk and inbox read a failed step's reason from was not traced (the task store was not readable in this run). Recommended: build step 1 finds it; if they read only `cause`, show the step's note beside it rather than writing prose into `cause`, because `cause` routes retries.
 - [ ] Is `--continue` the right resume for the default client? Recommended: yes for `claude -p` (continues the latest conversation in the worktree, which is one run's); the build verifies with a real call in the box (`factory agent probe`) and falls back to a stored session id only if it does not.
 - [ ] The re-prompt re-reads the whole session context (cost). Recommended: accept; it is cheaper than a fresh run and the bound is two.
+- [ ] (build) A check's output is kept as its last `TAIL_LINES` (20) lines by `run_action`, so `WHY_LINES` (25) keeps at most 20 in practice. Recommended: raise `TAIL_LINES` to 25 in a follow-up if 20 proves short; the build left it, as the design does not change it.
+- [ ] (build) `factory doctor` prints a failed step's note in its table: the longer `_why` now spans lines there too (the design calls this intended). Recommended: accept; `tests/test_doctor.py` now matches the reason across lines.

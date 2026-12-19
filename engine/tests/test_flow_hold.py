@@ -12,7 +12,7 @@ from temporalio import activity
 from temporalio.worker import Worker
 
 from factory_runtime.testing import time_skipping_env
-from engine.models import (FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
+from engine.models import (FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
                            RunPaths, StepInput, StepResult)
 from engine.workflows.flow import BEHIND_LIMIT, BEHIND_RECHECK, HOLD_RECHECK, FlowWorkflow
 
@@ -65,6 +65,10 @@ class World:
             self.agents.append(inp.prompt)
             return self.session
 
+        @activity.defn(name="flow_check")
+        async def check(inp: FlowStepInput) -> FlowCheck:  # no `after` check: passes at once
+            return FlowCheck(ok=True)
+
         @activity.defn(name="flow_end")
         async def end(inp: FlowStepInput) -> FlowStepResult:
             self.ends.append(inp)
@@ -82,7 +86,7 @@ class World:
                 return StepResult(ok=True)
             return done
 
-        return [start, nxt, hold, agent, ok("flow_begin"), end, ok("flow_close"),
+        return [start, nxt, hold, agent, ok("flow_begin"), check, end, ok("flow_close"),
                 step_ok("deliver_report"), step_ok("remove_worktree")]
 
 
