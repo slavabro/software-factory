@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOCKUP: Backlog with the dispatch strip</title>
+<style>
+/* tokens copied from plugins/factory/sfactory/ui/tokens.py */
+:root{--bg:hsl(0 0% 100%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);--ink:hsl(213 32% 40%);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--ink:hsl(213 34% 70%)}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 var(--sans);padding:14px}
+.banner{border:2px dashed var(--muted);padding:8px 14px;font-weight:600;margin-bottom:22px}
+.frames{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.frame{border:1px solid var(--border);border-radius:10px;padding:14px;box-sizing:border-box;container-type:inline-size}
+.desk{width:min(1100px,100%)}.phone{width:390px;max-width:100%}
+.lede{font:19px/1.4 var(--serif);margin:0 0 14px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.stat{padding:12px 16px 12px 0;min-width:0}.stat+.stat{padding-left:16px;border-left:1px solid var(--border)}
+.label{font-size:12px;color:var(--muted)}.value{font:26px/1.2 var(--serif);font-variant-numeric:tabular-nums}
+.note{font-size:13px;color:var(--muted)}
+@container (max-width:500px){.stats{grid-template-columns:1fr 1fr}.stat,.stat+.stat{padding:10px 8px 10px 0;border-left:0}}
+button{font:inherit;font-weight:600;background:transparent;color:var(--ink);border:1px solid var(--border);border-radius:10px;min-height:44px;padding:0 10px;margin:8px 0 14px}
+.cols{display:flex;gap:14px;overflow-x:auto}.col{min-width:200px;flex:1;border-top:2px solid var(--border);padding-top:8px}
+.card{border:1px solid var(--border);border-radius:10px;padding:8px;margin-top:8px}
+h2{font-size:13px;margin:0;color:var(--muted)}h3{font:19px var(--serif);margin:0 0 8px}
+</style>
+</head>
+<body>
+<div class="banner">MOCKUP: not production code. The columns below the strip are context; #407 designs them.</div>
+<div class="frames">
+  <section class="frame desk">
+    <h3>Desk width: dispatch on</h3>
+    <p class="lede">12 open: 1 waits for you, 1 in a flow, 1 blocked.</p>
+    <div class="stats">
+      <div class="stat"><div class="label">Dispatch</div><div class="value">On</div><div class="note">looks every 10 minutes</div></div>
+      <div class="stat"><div class="label">Running</div><div class="value">1 of 1</div><div class="note">runs at once</div></div>
+      <div class="stat"><div class="label">Next up</div><div class="value">#417</div><div class="note">The support flow: watch runs and CI</div></div>
+    </div>
+    <button type="button">Turn dispatch off</button>
+    <div class="cols">
+      <div class="col"><h2>Open · 8</h2><div class="card">#148 Parallel task graph</div></div>
+      <div class="col"><h2>Approved · To do · 2</h2><div class="card">#417 The support flow</div><div class="card">#420 Prove it <div class="note">blocked by #417</div></div></div>
+      <div class="col"><h2>Build · 1</h2><div class="card">#415 The dispatch flow</div></div>
+    </div>
+  </section>
+  <section class="frame phone">
+    <h3>390 px: dispatch off</h3>
+    <p class="lede">12 open: 1 blocked.</p>
+    <div class="stats">
+      <div class="stat"><div class="label">Dispatch</div><div class="value">Off</div><div class="note">new: run the flow once by hand (factory engine flow run), then resume</div></div>
+      <div class="stat"><div class="label">Running</div><div class="value">0 of 1</div><div class="note">runs at once</div></div>
+      <div class="stat"><div class="label">Next up</div><div class="value">None</div><div class="note">1 held: blocked by 417</div></div>
+    </div>
+    <button type="button">Turn dispatch on</button>
+  </section>
+</div>
+</body>
+</html>
