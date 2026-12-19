@@ -1,59 +1,63 @@
-# Review: #398 — Compact list toolbar, and the Flows page follow-ups
+# Review: #398 — A compact list page, and the Flows page follow-ups
 
 **Design:** [design.md](design.md) · [mockup.html](mockup.html)
 
 ## What This Does
 
-Replaces the Flows page's rows of chips with one compact toolbar that the design system owns, and fixes the thirteen
-findings left from the last Flows page change.
+Rebuilds the Flows page's top and table as compact design-system parts, and fixes the thirteen findings left from the
+last Flows page change.
 
-- One row: Filter menu, Group, Sort, search, Cards/Table. On a phone two rows, or three with the longest names.
-- Active filters show as small tags you can remove, with "7 of 16 flows"; typed search says "2 match the search".
-- A new filter is one entry in a list; no new page markup. Long lists of values fold and get a find box.
-- Cards and rows are smaller; the headline is one short sentence, and how the figures are counted moves to a note.
-- The command line shows the same figures as the page; "Spend is being read" updates by itself.
-- Searching a project finds every flow it has, also those shown as "All 2 projects".
-- One project's failure no longer blanks every figure, and a failed read says so instead of "being read".
+- One summary line, one toolbar line (search, Filter, Group, Cards/Table, Sort), then the data. The five rows of links and pills are gone.
+- How the figures are counted is behind "ⓘ How this is counted".
+- One table with one header row; each group is a band you can fold; one line a flow.
+- "—" always means nothing to show; a zero is "0"; a flow with no agent says "no agent".
+- "by hand" is said once for a group, not on every row.
+- In the table, the headings are the only sort control (on a phone, a Sort menu, as there are no headings).
+- A new filter or grouping is one entry in a list, with no new page markup; long filters fold and get a find box.
+- Also fixes a figure bug found while drawing the mockup: 310,000 tokens reads "31K" today.
+- The command line shows the page's figures, "Spend is being read" updates by itself, and searching a project finds every flow it has.
 
 ## New Files
 
 - `plugins/factory/sfactory/ui/listview.py`
-  The registry and state of a filterable list, which no existing component holds.
+  The registry and state of a list page, which no existing component holds.
 - `tests/test_listview.py`
   Its contract tests.
 - `tests/test_page_scripts.py`
-  Runs the search script and the live-refresh script, which until now had no test.
+  Runs the search, folding and live-refresh scripts.
 
 ## Modified Files
 
-- `plugins/factory/sfactory/ui/html.py`, `plugins/factory/sfactory/ui/tokens.py`
-  The toolbar, the grouped list under it, smaller flow cards, sort arrows; text boxes a phone does not zoom into.
-- `engine/engine/desk/flows_pages.py`
-  The page uses the toolbar and keeps its figures live.
-- `engine/engine/desk/pages.py`, `engine/engine/readings.py`
-  Live refresh keeps what you had open; a page never waits on a read that failed.
-- `engine/engine/ops.py`, `plugins/factory/sfactory/flow.py`
-  A failure stays with the one project it belongs to.
-- `engine/engine/cli.py`, `engine/engine/api.py`, `engine/engine/factory.py`
-  Figures on the command line, and their description.
-- Seven test files in `tests/` and `engine/tests/`; `docs/designs/design-system.md`, `docs/designs/desk.md`.
+- `plugins/factory/sfactory/ui/html.py`, `plugins/factory/sfactory/ui/tokens.py`, `plugins/factory/sfactory/ui/fmt.py`
+  The new components, a compact control size, the token figure fix.
+- `engine/engine/desk/flows_pages.py`, `engine/engine/desk/pages.py`, `engine/engine/factory.py`
+  The page uses the components and keeps itself current.
+- `engine/engine/ops.py`, `engine/engine/readings.py`, `plugins/factory/sfactory/flow.py`
+  A failure stays with its project; a page never waits on a failed read.
+- `engine/engine/cli.py`, `engine/engine/api.py`
+  Figures on the command line.
+- Seven test files; `docs/designs/design-system.md`, `docs/designs/desk.md`.
 
-Totals: 3 new, 19 modified
+Totals: 3 new, 20 modified
 
 ## Key Decisions
 
-- Why menus built from links and disclosures, not a script widget? The Desk works without script, and keeps doing so.
-- Why one value per filter? It keeps every existing link; several values can be added later inside the component.
-- Why does the inbox keep its old chips? It moves in its own task; a test stops any other page from using them.
+- Why a quiet line instead of the large serif finding? On a list the finding is a count; the serif stays for pages that ask for a decision.
+- Why 32px controls? 44px controls are what reads as big. Under a finger and on a phone they stay 44px.
+- Why menus and folding without a script widget? The Desk works without script, and keeps doing so.
 
 ## Open Questions
 
-- The factory cannot take screenshots of its own Desk, so the look rests on tests and your review of the mockup.
-  Recommended: add that in its own task.
-- Several values per filter? Recommended: not now.
-- Named saved views? Recommended: not now.
+- The factory cannot screenshot its own Desk, so the look rests on tests and your review of the mockup. Recommended: add that in its own task.
+- 32px under a mouse differs from the data-presentation skill's "at least 44px". Recommended: accept, and reword the skill separately.
+- Make the table the default view? Recommended: not in this task.
+- Several values per filter, or saved views? Recommended: not now.
 - Should typed search survive choosing from a menu? Recommended: no.
 - Split into two tasks? Recommended: no.
+
+## Follow-ups, filed as tasks during the build
+
+- Inbox, Backlog, Runs, Costs and Projects move onto the same list page, one task each.
 
 ## Approval
 
