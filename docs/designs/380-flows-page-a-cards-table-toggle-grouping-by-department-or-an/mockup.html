@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mockup: Flows page</title>
+<style>
+body{font:15px system-ui,sans-serif;margin:0;color:#1d1d1f;background:#fafaf8}
+.banner{background:#fff3c4;padding:6px 12px;font-weight:600;border-bottom:1px solid #d8c26a}
+main{max-width:980px;margin:0 auto;padding:16px}
+.note{color:#6b6b6b;font-size:13px}
+nav.choice,nav.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+nav a{padding:6px 10px;border:1px solid #bbb;border-radius:6px;text-decoration:none;color:inherit;min-height:20px}
+nav a[aria-current]{background:#1d1d1f;color:#fff;font-weight:600}
+h2{font-size:16px;margin:20px 0 6px;border-bottom:1px solid #ddd}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;list-style:none;padding:0}
+.cards li{border:1px solid #ccc;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:3px}
+.cards b{font-family:Georgia,serif;font-size:17px}
+table{border-collapse:collapse;width:100%}
+th,td{padding:6px 8px;border-bottom:1px solid #e2e2e2;text-align:left}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.wrap{overflow-x:auto}
+.frames{display:flex;gap:24px;flex-wrap:wrap}
+.phone{width:390px;border:1px solid #999;padding:8px;background:#fff}
+.phone tr{display:block;border-bottom:1px solid #ddd;padding:6px 0}
+.phone td{display:flex;justify-content:space-between;border:0;padding:2px 0}
+.phone td::before{content:attr(data-l);color:#6b6b6b}
+</style></head><body>
+<div class="banner">MOCKUP: not production code</div><main>
+<h1>Flows</h1>
+<p>14 flows: 5 every project has, 6 more in the library, 3 a project’s own; 2 attached to no project. <span class="note">Runs and spend: the last 30 days, read 4 min ago.</span></p>
+<nav class="choice" aria-label="View"><span class="note">View</span><a href="#">Cards</a><a href="#" aria-current="true">Table</a></nav>
+<nav class="choice" aria-label="Group by"><span class="note">Group by</span><a href="#" aria-current="true">Department</a><a href="#">What starts it</a><a href="#">Who has it</a></nav>
+<nav class="filters" aria-label="Department"><span class="note">Department</span><a href="#" aria-current="true">All 14</a><a href="#">Build 6</a><a href="#">Quality 5</a></nav>
+
+<h2>Build <span class="note">6 flows</span></h2>
+<div class="wrap"><table>
+<thead><tr><th>Flow</th><th class="n">Runs, 30 days</th><th class="n">Tokens</th><th class="n">Cost</th><th class="n">Avg tokens</th><th class="n">Avg cost</th><th>Starts</th></tr></thead>
+<tr><td>Feature delivery</td><td class="n">12</td><td class="n">41.2M</td><td class="n">$148</td><td class="n">3.43M</td><td class="n">$12.30</td><td>by hand</td></tr>
+<tr><td>Quick change</td><td class="n">31</td><td class="n">9.8M</td><td class="n">$36</td><td class="n">316K</td><td class="n">$1.16</td><td>by hand</td></tr>
+<tr><td>Upgrade</td><td class="n">None</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td>every Monday 06:00</td></tr>
+</table></div>
+
+<h2>Cards, the same flows <span class="note">(View: Cards)</span></h2>
+<ul class="cards">
+<li><b>Feature delivery</b><span class="note">feature-delivery</span><span class="note">Library: every project · 2 projects</span><span class="note">12 runs · $148 · $12.30 a run</span></li>
+<li><b>Upgrade</b><span class="note">upgrade</span><span class="note">Library · Not attached</span><span class="note">No runs in 30 days</span></li>
+</ul>
+
+<h2>Phone (390 px), table</h2>
+<div class="frames"><div class="phone"><table><tr><td data-l="Flow"><b>Feature delivery</b></td></tr>
+<tr><td data-l="Runs, 30 days">12</td></tr><tr><td data-l="Cost">$148</td></tr></table>
+<p class="note">Tokens and averages open in the row’s stacked lines; the table never scrolls the page sideways.</p></div></div>
+<p class="note">No colour carries a signal: a flow that never ran says “None” in words.</p>
+</main></body></html>
