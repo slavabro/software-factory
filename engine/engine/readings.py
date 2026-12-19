@@ -56,10 +56,14 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
 )}
 
 
+FIRST_READ_SECONDS = 5.0  # how often a page asks again while a first read is under way
+
+
 def every(*reads: "Reading[Any]") -> float:
-    """How often a page showing these readings asks again while it is open: as often as its freshest reader (the
-    engine's own state when it shows none)."""
-    return min((r.reader.fresh for r in reads if r.reader), default=READERS["engine.state"].fresh)
+    """How often a page showing these readings asks again while it is open: as often as its freshest reader, sooner
+    while one is being read for the first time (the engine's own state when it shows none)."""
+    return min((FIRST_READ_SECONDS if r.read_at is None and not r.error else r.reader.fresh
+                for r in reads if r.reader), default=READERS["engine.state"].fresh)
 
 
 @dataclass(frozen=True)
@@ -160,14 +164,17 @@ class Kept(Generic[T]):
             return self._read(key, fetch)
 
     def ask(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
-        """What is kept for `key`, at once, never waiting: an old value starts a refresh (as `get`), and a key never
-        read starts its first read behind the page, which shows it as being read (a page of many slow reads, like
-        the Overview, never waits for the slowest)."""
+        """What is kept for `key`, at once: an old value starts a refresh (as `get`), and a key with no value starts its
+        read behind the page, which shows it as being read, or why the last try failed (a page of many slow reads, like
+        the Overview, never waits for the slowest). Only a key expired by a change, whether its last try failed or not,
+        is read again first: a person sees what they just did."""
         with self._lock:
             have = self._reads.get(key, Reading(reader=self.reader))
-        if have.read_at is not None or have.error:
+            changed = key in self._expired  # only a key tried before is ever expired
+        if have.read_at is not None or changed:
             return self.get(key, fetch)
-        self.refresh(key, fetch)
+        if not have.error or time.time() - have.tried_at >= (self.retry or self.fresh):
+            self.refresh(key, fetch)
         return self.peek(key)
 
     def refresh(self, key: Hashable, fetch: Callable[[], T]) -> None:

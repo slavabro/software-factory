@@ -18,6 +18,7 @@ from factory_runtime.temporal import get_client
 from engine import actions, api, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
+from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.worker import build_id
 
@@ -407,7 +408,8 @@ async def cmd_table(client: Client, settings: EngineSettings, a: argparse.Namesp
     def on_engine(op: Any) -> Any:
         return asyncio.run_coroutine_threadsafe(op(client), loop).result()
 
-    ctx = api.Ctx(settings, "cli", on_engine, person=not factory_flow.inside_step())
+    ctx = api.Ctx(settings, "cli", on_engine, person=not factory_flow.inside_step(),
+                  readings=Readings(background=False))  # this process ends with its answer: it waits for each read
     if a.command == "get":
         found = api.match("GET", a.path if a.path.startswith("/") else "/" + a.path)
         if found is None:

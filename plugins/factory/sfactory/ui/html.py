@@ -21,9 +21,12 @@ import html as _html
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Generic, TypeVar
 
 from .. import status
-from . import flowgraph, fmt, tokens
+from . import flowgraph, fmt, listview, tokens
+
+T = TypeVar("T")
 
 
 def e(value: object) -> str:
@@ -258,14 +261,6 @@ def chips(label: str, links: Sequence[tuple[str, str, int, bool]]) -> str:
         for name, href, n, on in links) + "</nav>")
 
 
-def choice(label: str, options: Sequence[tuple[str, str, bool]]) -> str:
-    """One of a few ways to see the same list: links, each (name, where, is the one in use). CSS: `nav.choice a` is
-    `min-height: var(--tap)`; the one in use is marked by weight and an underline border, not by fill colour alone."""
-    return (f'<nav class="choice" aria-label="{e(label)}"><span class="note">{e(label)}</span>' + "".join(
-        f'<a href="{e(href)}"{" aria-current=" + chr(34) + "true" + chr(34) if on else ""}>{e(name)}</a>'
-        for name, href, on in options) + "</nav>")
-
-
 def pager(before: str, after: str, at: int, total: int) -> str:
     """Previous and next through a queue from inside a panel ("" where there is none), and where this one stands."""
     left = f'<a rel="prev" href="{e(before)}">‹ Previous</a>' if before else "<span></span>"
@@ -389,6 +384,7 @@ class Col:
     phone: bool = True  # shown in the row's stacked form on a phone (False: the row's title already says it)
     href: str = ""  # the heading links here (the list sorted by this column)
     sort: str = ""  # "ascending" or "descending": the list is sorted by this column (aria-sort, and an arrow)
+    hint: str = ""  # the heading's title: what the column is
 
 
 class Wide(str):
@@ -397,10 +393,11 @@ class Wide(str):
 
 def _head(col: Col) -> str:
     """A column's heading: its label, a link when it sorts the list, and the sort in use said in words and an arrow."""
-    word = e(col.label) + (" ↓" if col.sort else "")
+    word = e(col.label) + (f" {ARROWS[col.sort]}" if col.sort else "")
     sort = f' aria-sort="{e(col.sort)}"' if col.sort else ""
-    return f'<th{" class=num" if col.num else ""}{sort}>' + (f'<a href="{e(col.href)}">{word}</a>' if col.href
-                                                              else word) + "</th>"
+    hint = f' title="{e(col.hint)}"' if col.hint else ""
+    return f'<th{" class=num" if col.num else ""}{sort}{hint}>' + (f'<a href="{e(col.href)}">{word}</a>' if col.href
+                                                                   else word) + "</th>"
 
 
 def table(cols: Sequence[Col], rows: Iterable[Sequence[str] | Wide], cls: str = "", empty_text: str = "",
@@ -504,6 +501,22 @@ def as_of(age: float | None, source: str, error: str = "", stale: bool = False) 
     return f'<p class="as-of note">Read {"from " + e(source) + " " if source else ""}{e(when)}.</p>'
 
 
+def read_note(what: str, age: float | None, source: str, error: str = "", stale: bool = False) -> str:
+    """`as_of` in a few words, for a `summary` line: `what` was read ("Spend over 30 days, read 1 min ago"), its
+    source on hover. Anything but current is said in a shape and words too."""
+    when = fmt.ago(age)
+    if age is None:
+        said = mark("unknown", f"{what} could not be read") + f": {e(error)}" if error else \
+            mark("queued", f"{what} is being read")
+    elif error:
+        said = mark("unknown", f"{what} is not current") + f": read {e(when)}; the last try failed: {e(error)}"
+    elif stale:
+        said = mark("degraded", f"{what} is stale") + f": read {e(when)}"
+    else:
+        said = f"{e(what)}, read {e(when)}"
+    return f'<span class="note read-note"{f" title={chr(34)}From {e(source)}{chr(34)}" if source else ""}>{said}</span>'
+
+
 def progress(steps: Sequence[tuple[str, str, bool]]) -> str:
     """Anything that runs in steps, the one way (a CI run, a rollout, a flow run): each step by its name with its
     state's shape, `Build ✓ → Replay check ▶ running → Smoke test ◆`. `steps`: (name, status key, is it the gate).
@@ -522,7 +535,8 @@ def progress(steps: Sequence[tuple[str, str, bool]]) -> str:
 
 def live(region: str, every: float, body: str) -> str:
     """A part of a page kept current while it is open: desk.js reads the page again every `every` seconds (while the
-    tab is visible) and puts this region's new HTML in place. Read-only parts only: never a form being filled."""
+    tab is visible) and puts this region's new HTML in place. Read-only parts only: never a form being filled. View-only
+    state (disclosures, folded groups) is kept as the reader left it."""
     return f'<div class="live" id="live-{e(region)}" data-live data-every="{int(every)}">{body}</div>'
 
 
@@ -654,19 +668,26 @@ class FlowCard:
     ident: str
     kinds: Sequence[str]
     lines: Sequence[str]  # HTML: projects, starts, what it calls
+    search: Sequence[str] = ()  # words it is found by that it does not show
 
 
 def flow_cards(cards: Sequence[FlowCard]) -> str:
-    items = "".join(
-        f'<li class="flow-card"><a class="flow-card-title" href="{e(c.href)}">{e(c.title)}</a>'
-        f'<span class="note">{e(c.ident)}</span>{flowline(c.kinds)}'
-        + "".join(f'<span class="flow-card-line">{line}</span>' for line in c.lines) + "</li>" for c in cards)
+    items = ""
+    for c in cards:
+        more = "\n".join(c.search)
+        search = f' data-search="{e(more)}"' if more else ""
+        items += (f'<li class="flow-card" data-row{search}><span class="flow-card-head"><a class="flow-card-title" '
+                  f'href="{e(c.href)}">{e(c.title)}</a> <span class="note">{e(c.ident)} <span data-why></span></span>'
+                  f"</span>{flowline(c.kinds)}" + "".join(f'<span class="flow-card-line">{line}</span>'
+                                                         for line in c.lines) + "</li>")
     return f'<ul class="flow-cards">{items}</ul>'
 
 
 JS = r"""// panels and queues (sfactory/ui/html.py): every page works without this; it adds keys, focus and search.
 // Esc closes the open panel; j and k move through a queue, or through the panel's Previous and Next.
 document.addEventListener("keydown", (ev) => {
+  const menu = ev.key === "Escape" && document.querySelector("details.menu[open]");
+  if (menu) { ev.preventDefault(); menu.open = false; menu.querySelector("summary").focus(); return; }
   const panel = document.querySelector(".drawer.is-open") ||
     (location.hash.length > 1 && document.querySelector(location.hash + ".drawer"));
   if (ev.key === "Escape") {
@@ -690,16 +711,46 @@ window.addEventListener("hashchange", () => {
   const open = location.hash.length > 1 && document.querySelector(location.hash + ".drawer");
   if (open) open.querySelector(".close")?.focus({preventScroll: true});
 });
-document.querySelectorAll("input.filter[data-filter]").forEach((box) => {
-  box.hidden = false;
-  box.addEventListener("input", () => {
-    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
-    document.querySelectorAll(box.dataset.filter).forEach((el) => {
-      const text = el.textContent.toLowerCase() + " " + (el.title || "").toLowerCase();
-      el.hidden = !words.every((w) => text.includes(w)) && !el.querySelector("input:checked");
-    });
-  });
+document.addEventListener("click", (ev) => {
+  document.querySelectorAll("details.menu[open]").forEach((m) => { if (!m.contains(ev.target)) m.open = false; });
 });
+// text search: hides what doesn't match (data-search: words, one a line, an item is found by but doesn't show; the
+// item's [data-why] says which of them found it). A list's search (data-list-search) also opens folded groups, hides
+// a group with nothing left and says how many match.
+const narrow = (box) => {
+  const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = [...document.querySelectorAll(box.dataset.filter)];
+  found.forEach((el) => {
+    const why = el.querySelector("[data-why]");
+    if (why) why.textContent = "";
+    const seen = (el.textContent + " " + (el.title || "")).toLowerCase();
+    const unseen = (el.dataset.search || "").split("\n").filter(Boolean);
+    const all = (seen + " " + unseen.join(" ")).toLowerCase();
+    el.hidden = !words.every((w) => all.includes(w)) && !el.querySelector("input:checked");
+    if (!why || el.hidden) return;
+    const missing = words.filter((w) => !seen.includes(w));
+    const because = unseen.filter((t) => missing.some((w) => t.toLowerCase().includes(w)));
+    if (because.length) why.textContent = "matches " + because.join(", ");
+  });
+  if (!box.hasAttribute("data-list-search")) return;
+  document.querySelectorAll("[data-list]").forEach((l) => l.toggleAttribute("data-searching", words.length > 0));
+  document.querySelectorAll("[data-group]").forEach((g) => {
+    g.hidden = [...g.querySelectorAll(box.dataset.filter)].every((el) => el.hidden);
+  });
+  document.querySelectorAll("[data-nomatch]").forEach((p) => { p.hidden = !found.length || found.some((el) => !el.hidden); });
+  const left = found.filter((el) => !el.hidden).length;
+  const said = box.parentElement.querySelector("[data-found]");
+  said.textContent = words.length ? `${left} match${left === 1 ? "es" : ""} the search` : "";
+};
+const searches = () => document.querySelectorAll("input.filter[data-filter]");
+searches().forEach((box) => { box.hidden = false; });
+document.addEventListener("input", (ev) => {
+  if (ev.target instanceof HTMLInputElement && ev.target.matches("input.filter[data-filter]")) narrow(ev.target);
+});
+document.addEventListener("factory:updated", () => searches().forEach((box) => {
+  box.hidden = false;
+  if (box.value) narrow(box);
+}));
 """
 
 
@@ -839,10 +890,6 @@ nav.filters{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);ma
 nav.filters a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:36px;padding:0 10px;
 border:1px solid var(--border);border-radius:var(--radius);text-decoration:none}
 nav.filters a[aria-current]{border-color:var(--ink);font-weight:600}
-nav.choice{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);margin:0 0 var(--space-s)}
-nav.choice a{display:inline-flex;align-items:center;min-height:var(--tap);padding:0 6px;text-decoration:none;
-border-bottom:2px solid transparent}
-nav.choice a[aria-current]{font-weight:600;border-bottom-color:var(--ink)}
 nav.move{display:flex;justify-content:space-between;align-items:center;gap:var(--space-s);margin-top:var(--space-s)}
 nav.move a{display:inline-flex;align-items:center;min-height:var(--tap)}
 .case .finding{font-family:var(--serif);font-size:var(--size-finding);line-height:1.45;margin:var(--space-s) 0 var(--space-m)}
@@ -927,11 +974,11 @@ table.t tr.wide{padding-top:0}
 FLOW_CSS = """
 ul.flow-cards{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));
 gap:var(--space-m)}
-.flow-card{display:flex;flex-direction:column;gap:var(--space-xs);padding:var(--space-m);border:1px solid var(--border);
+.flow-card{display:flex;flex-direction:column;gap:2px;padding:var(--space-s) var(--space-m);border:1px solid var(--border);
 border-radius:var(--radius);background:var(--card);position:relative;min-width:0}
 .flow-card[hidden]{display:none}
 .flow-card:hover,.flow-card:focus-within{border-color:var(--muted)}
-.flow-card-title{font-family:var(--serif);font-size:var(--size-finding);min-height:var(--tap);display:flex;align-items:center}
+.flow-card-title{font-weight:600;min-height:var(--control);display:flex;align-items:center}
 .flow-card-title::after{content:"";position:absolute;inset:0}
 .flow-card-line{font-size:var(--size-note);color:var(--muted)}
 .flowline{display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--space-xs);margin:var(--space-xs) 0}
@@ -991,3 +1038,290 @@ gap:var(--space-xs);border-left:1px dashed var(--line)}
 ol.fc>li.fc-end{flex-basis:100%;min-height:0}.fc-node,ul.fc-par{width:100%}.fc-exit,.fc-state{max-width:100%}}
 """
 CSS += FLOW_CSS
+
+
+# ---- a list page (its model: listview.py) --------------------------------------------------------------------------
+
+FACET_FOLD = 7  # a dimension with more values than this ("more than a handful") is folded and gets a box to find one
+ARROWS = {"ascending": "↑", "descending": "↓"}
+
+
+def choice(label: str, options: Sequence[tuple[str, str, bool]]) -> str:
+    """One of a few ways to see the same list, as a segmented control: links, each (name, where, is the one in use).
+    The one in use is marked by weight and a filled ground. `label` is for a screen reader."""
+    here = ' aria-current="true"'
+    return (f'<nav class="choice" aria-label="{e(label)}">' + "".join(
+        f'<a href="{e(href)}"{here if on else ""}>{e(name)}</a>' for name, href, on in options) + "</nav>")
+
+
+def _menu(head: str, body: str, cls: str = "") -> str:
+    """A button that opens a panel, no script (`name`: one open at a time). `head` and `body` are HTML."""
+    return (f'<details class="menu{" " + cls if cls else ""}" name="toolbar"><summary>{head}</summary>'
+            f'<div class="menu-panel">{body}</div></details>')
+
+
+def summary(sentence: str, about: str = "", beside: str = "", about_word: str = "How this is counted") -> str:
+    """A list page's finding in one quiet line, how current it is beside it, and the method behind a button.
+    All three are HTML."""
+    how = _menu(f'<span aria-hidden="true">ⓘ</span> {e(about_word)}', about, "about") if about else ""
+    return f'<div class="list-summary"><p>{sentence}</p>{beside}{how}</div>'
+
+
+def _option(name: str, href: str, on: bool, count: int | None = None) -> str:
+    here = ' aria-current="true"' if on else ""
+    n = "" if count is None else f'<span class="note">{count:,}</span>'
+    return (f'<li><a href="{e(href)}"{here}><span class="menu-tick" aria-hidden="true">{"✓" if on else ""}</span>'
+            f"{e(name)}{n}</a></li>")
+
+
+def _facet(state: listview.State[T], facet: listview.Facet[T], items: Sequence[T], only: bool) -> str:
+    counts = state.counts(facet, items)
+    chosen = state.chosen.get(facet.key, "")
+    found = [v for v in facet.values if counts.get(v.key) or v.key == chosen]
+    if not found:
+        return ""
+    rows = _option("All", state.url(**{facet.key: ""}), not chosen, len(state.shown(items, skip=facet.key)))
+    rows += "".join(_option(v.label, state.url(**{facet.key: v.key}), v.key == chosen, counts.get(v.key, 0))
+                    for v in found)
+    long = len(found) > FACET_FOLD
+    find = (f'<input type="search" class="filter" data-filter="[data-facet={e(facet.key)}] li" placeholder="Find" '
+            f'aria-label="Find in {e(facet.label)}" hidden>' if long else "")
+    said = e(facet.word(chosen)) if chosen else "All"
+    return (f'<details class="menu-facet" data-facet="{e(facet.key)}"{" open" if only and not long else ""}>'
+            f'<summary>{e(facet.label)}<span class="note">{said}</span></summary>{find}<ul>{rows}</ul></details>')
+
+
+def toolbar(state: listview.State[T], items: Sequence[T], noun: str, search: str = "",
+            headings_sort: bool = False) -> str:
+    """The one line above a list: text search, Filter, Group, view toggle, Sort; under it, only when something is
+    filtered, a tag for each filter. Every choice is a link and the menus are disclosures, so it works without
+    script; `JS` adds the text search (`search` says what it reads; "": none) over every `[data-row]`, which
+    `list_table` and `flow_cards` mark, and Esc and click-outside.
+    A control with nothing to choose is left out. `headings_sort`: the list's column headings sort it, so the Sort
+    menu shows only on a phone, where there are no headings. `noun`: what is listed ("flow")."""
+    spec = state.spec
+    parts = ""
+    if search:
+        parts += ('<input type="search" class="filter" data-filter="[data-row]" data-list-search '
+                  f'placeholder="{e(search)}" aria-label="{e(search)}" hidden>')
+    filled = [f for f in spec.facets if any(state.counts(f, items))]
+    if facets := "".join(_facet(state, f, items, len(filled) == 1) for f in spec.facets):
+        n = len(state.active())
+        parts += _menu("Filter" + (f" <strong>{n}</strong>" if n else ""), facets)
+    menus = {}
+    for word, key, choices, current in (("Group", "group", spec.groupings, state.group),
+                                        ("Sort", "sort", spec.sorts, state.sort)):
+        if len(choices) < 2:
+            menus[key] = ""
+            continue
+        used = next(c for c in choices if c.key == current)
+        menus[key] = _menu(f'{word}<span class="menu-value">: <strong>{e(used.label)}</strong></span>',
+                           "<ul>" + "".join(_option(c.label, state.url(**{key: c.key}), c.key == current)
+                                            for c in choices) + "</ul>",
+                           "" if key == "group" else "end narrow" if headings_sort else "end")
+    parts += menus["group"]
+    if len(spec.views) > 1:
+        parts += choice("View", [(v.label, state.url(view=v.key), v.key == state.view) for v in spec.views])
+    parts += menus["sort"]
+    parts += '<span class="note" data-found role="status"></span>' if search else ""
+    out = f'<div class="toolbar">{parts}</div>'
+    active = state.active()
+    if not active:
+        return out
+    tags = "".join(
+        f'<li><a href="{e(state.url(**{f.key: ""}))}" aria-label="Remove filter {e(f.label)}: {e(f.word(v))}">'
+        f'{e(f.label)}: {e(f.word(v))} <span aria-hidden="true">✕</span></a></li>' for f, v in active)
+    if len(active) > 1:
+        tags += f'<li><a class="clear" href="{e(state.cleared_url())}">Clear all</a></li>'
+    tags += f'<li class="note">{len(state.shown(items)):,} of {e(fmt.plural(len(items), noun))}</li>'
+    return out + f'<ul class="active-filters" aria-label="Active filters">{tags}</ul>'
+
+
+@dataclass(frozen=True)
+class ListCol(Generic[T]):
+    """A column of a `list_table`. `cell`: the item's value as HTML ("—" when there is none). `sort`: the
+    `listview.Sort` its heading chooses. `fold`: a value every row of a group shares is said once in the group's
+    line instead ("all by hand"), and a column that says one thing in every group is left out. `band`: the key of the
+    grouping whose bands say this column's value; under it the column is left out, under any other it shows."""
+    label: str
+    cell: Callable[[T], str]
+    num: bool = False
+    sort: str = ""
+    hint: str = ""  # the heading's title: what the figure is
+    fold: bool = False
+    band: str = ""
+
+
+def _anchor(state: listview.State[T], band: listview.Band) -> str:
+    return f"{state.group}-{band.key}"
+
+
+def _band(anchor: str, title: str, facts: Sequence[str]) -> str:
+    """A group's line: its name, its quiet facts, and the checkbox that folds it (no script). `facts` are HTML."""
+    return (f'<label><input type="checkbox" class="sr" data-band="{anchor}" aria-label="Show {e(title)}" checked>'
+            f'<span class="band-title">{e(title)}</span> <span class="note">{" · ".join(facts)}</span></label>')
+
+
+def _nomatch(noun: str) -> str:
+    return f'<p class="empty" data-nomatch hidden>No {e(noun)} matches the search.</p>'
+
+
+def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | None, Sequence[T]]],
+               cols: Sequence[ListCol[T]], noun: str, find: Callable[[T], Sequence[str]] = lambda x: ()) -> str:
+    """The list as one table: one header row, each group a band that folds (a checkbox: no script), one line a row.
+    A list that is not grouped (its band None) has no band line, and every column says its value on each row.
+    The first column names the row. `find`: words a row is also found by that it does not show; a search that finds
+    it by one says which."""
+    one = any(band is None for band, _ in bands)
+    folded = {} if one else {i: [len({c.cell(x) for x in found}) == 1 for _, found in bands]
+                             for i, c in enumerate(cols) if c.fold and i and c.band != state.group}
+    kept = [i for i, c in enumerate(cols) if c.band != state.group and not (i in folded and all(folded[i]))]
+    head = "".join(
+        _head(Col(cols[i].label, num=cols[i].num, hint=cols[i].hint,
+                  href=state.url(sort=cols[i].sort) if cols[i].sort else "",
+                  sort=next(s.direction for s in state.spec.sorts if s.key == state.sort)
+                  if cols[i].sort and cols[i].sort == state.sort else ""))
+        for i in kept)
+    out = ""
+    for at, (band, found) in enumerate(bands):
+        rows = ""
+        for x in found:
+            cells = ""
+            for i in kept:
+                col, value = cols[i], cols[i].cell(x)
+                label = f' data-label="{e(col.label)}"' if i else ""
+                if i == 0:
+                    cells += f'<td class="title">{value} <span class="note" data-why></span></td>'
+                elif i in folded and folded[i][at]:
+                    cells += f'<td class="said"><span class="sr">{value}</span></td>'
+                else:
+                    cells += f'<td{" class=num" if col.num else ""}{label}>{value}</td>'
+            more = "\n".join(find(x))
+            search = f' data-search="{e(more)}"' if more else ""
+            rows += f"<tr data-row{search}>{cells}</tr>"
+        if band is None:
+            out += f"<tbody>{rows}</tbody>"
+            continue
+        said = [fmt.plural(len(found), noun)]
+        said += [("all " if len(found) > 1 else "") + cols[i].cell(found[0])
+                 for i, same in folded.items() if same[at]]
+        anchor = e(_anchor(state, band))
+        out += (f'<tbody id="{anchor}" data-group><tr class="band"><th colspan="{len(kept)}" scope="rowgroup">'
+                f"{_band(anchor, band.title, said)}</th></tr>{rows}</tbody>")
+    return f'<div class="scroll" data-list><table class="t list"><thead><tr>{head}</tr></thead>{out}</table></div>' \
+        + _nomatch(noun)
+
+
+def list_cards(state: listview.State[T], bands: Sequence[tuple[listview.Band | None, Sequence[T]]],
+               cards: Callable[[Sequence[T]], str], noun: str) -> str:
+    """The list as cards (`cards` draws one group's, each item marked `data-row`), under the same folding bands as the
+    table's; a list that is not grouped is the cards alone."""
+    out = ""
+    for band, found in bands:
+        if band is None:
+            out += cards(found)
+            continue
+        anchor = e(_anchor(state, band))
+        out += (f'<div id="{anchor}" class="band-cards" data-group><div class="band">'
+                f"{_band(anchor, band.title, [fmt.plural(len(found), noun)])}</div>{cards(found)}</div>")
+    return f"<div data-list>{out}</div>" + _nomatch(noun)
+
+
+TOOLBAR_CSS = """
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.list-summary{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-m);
+margin:0 0 var(--space-s);font-size:var(--size-note)}
+.list-summary p{margin:0;font-size:var(--size-body)}
+.list-summary .live{display:contents}
+.toolbar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);margin:0 0 var(--space-s);
+font-size:var(--size-note)}
+.toolbar input.filter{flex:1 1 200px;max-width:320px;width:auto;min-height:var(--control);margin:0;
+padding:0 var(--space-s);font-size:var(--size-note);border-radius:var(--radius-s)}
+details.menu>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:var(--space-xs);
+min-height:var(--control);padding:0 var(--space-s);border:1px solid var(--border);border-radius:var(--radius-s);
+white-space:nowrap}
+details.menu>summary::-webkit-details-marker{display:none}
+details.menu>summary::after{content:"▾";color:var(--muted)}
+details.menu[open]>summary{border-color:var(--ink)}
+details.menu.narrow{display:none}
+details.about>summary{border-color:transparent;color:var(--muted)}
+details.about>summary::after{content:none}
+details.menu.about{position:static}
+details.about .menu-panel{width:min(480px,100%)}
+details.about .menu-panel p{margin:var(--space-xs) var(--space-s)}
+details.menu{position:relative}
+.menu-panel{position:absolute;top:100%;left:0;z-index:40;width:280px;max-height:min(60vh,420px);overflow-y:auto;
+margin-top:var(--space-xs);padding:var(--space-xs);background:var(--card);border:1px solid var(--border);
+border-radius:var(--radius);box-shadow:0 8px 24px var(--shadow);font-size:var(--size-note);white-space:normal}
+details.end .menu-panel{left:auto;right:0}
+.menu-panel ul{list-style:none;margin:0;padding:0}
+.menu-panel li[hidden]{display:none}
+.menu-panel a{display:flex;align-items:center;gap:var(--space-xs);min-height:var(--control);padding:0 var(--space-xs);
+text-decoration:none;color:var(--fg);overflow-wrap:anywhere;border-radius:var(--radius-s)}
+.menu-panel a:hover,.menu-panel a:focus-visible{background:var(--track)}
+.menu-panel a[aria-current]{font-weight:600}
+.menu-panel a .note{margin-left:auto}
+.menu-panel input.filter{width:100%;max-width:none}
+.menu-tick{display:inline-block;width:1.2em;flex:none}
+details.menu-facet>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:var(--space-xs);
+min-height:var(--control);padding:0 var(--space-xs);font-weight:600}
+details.menu-facet>summary::-webkit-details-marker{display:none}
+details.menu-facet>summary::before{content:"▸";color:var(--muted);width:1.2em}
+details.menu-facet[open]>summary::before{content:"▾"}
+details.menu-facet>summary .note{margin-left:auto;font-weight:400}
+nav.choice{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-s)}
+nav.choice a{display:inline-flex;align-items:center;min-height:var(--control);padding:0 var(--space-s);
+text-decoration:none;color:var(--fg)}
+nav.choice a+a{border-left:1px solid var(--border)}
+nav.choice a[aria-current]{font-weight:600;background:var(--track)}
+ul.active-filters{list-style:none;margin:0 0 var(--space-s);padding:0;display:flex;flex-wrap:wrap;align-items:center;
+gap:var(--space-s);font-size:var(--size-label)}
+ul.active-filters a{position:relative;display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--space-l);
+padding:0 var(--space-s);border:1px solid var(--border);border-radius:var(--radius-s);text-decoration:none;
+color:var(--fg)}
+ul.active-filters a::after{content:"";position:absolute;inset:calc((var(--space-l) - var(--control))/2) 0}
+ul.active-filters a.clear{border-color:transparent;color:var(--ink)}
+table.list{font-size:var(--size-note)}
+table.list th,table.list td{padding:var(--space-xs) var(--space-s);vertical-align:middle;white-space:nowrap}
+table.list td.title a{display:inline-block;max-width:40ch;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;
+color:var(--fg);font-weight:600;text-decoration:none}
+table.list td.title .note{white-space:normal}
+table.list th a{display:inline-flex;align-items:center;min-height:var(--control);color:var(--fg);text-decoration:none}
+table.list th a:hover,table.list th a:focus-visible{text-decoration:underline}
+table.list td.title a:hover,table.list td.title a:focus-visible{text-decoration:underline}
+table.list td.said{position:relative}
+table.list tr.band th{padding-top:var(--space-m);color:var(--fg);font-size:var(--size-note)}
+.band label{position:relative;display:flex;align-items:center;gap:var(--space-s);min-height:var(--control);
+cursor:pointer;font-size:var(--size-note);font-weight:600}
+.band label::before{content:"▾";color:var(--muted)}
+.band label:has(input:not(:checked))::before{content:"▸"}
+.band label:has(input:focus-visible){outline:2px solid var(--ink)}
+.band .note{font-weight:400}
+.band-cards+.band-cards{margin-top:var(--space-m)}
+[data-list]:not([data-searching]) tbody:has(>.band input:not(:checked))>tr:not(.band),
+[data-list]:not([data-searching]) .band-cards:has(>.band input:not(:checked))>:not(.band){display:none}
+.tag{display:inline-block;padding:0 var(--space-xs);border:1px dashed var(--line);border-radius:var(--radius-s);
+font-size:var(--size-label);color:var(--muted)}
+@media (pointer:coarse),(max-width:640px){:root{--control:var(--tap)}
+ul.active-filters a{min-height:var(--tap)}
+ul.active-filters a::after{content:none}
+table.list td.title a{line-height:var(--tap)}}
+@media (max-width:900px){details.menu{position:static}
+details.end .menu-panel{left:0;right:auto}}
+@media (max-width:640px){
+.toolbar input.filter{flex-basis:100%;max-width:none;font-size:var(--size-input)}
+.menu-panel input.filter{font-size:var(--size-input)}
+.toolbar .menu:not(.end) .menu-value{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.menu-panel,details.end .menu-panel,details.about .menu-panel{left:0;right:0;width:auto}
+details.menu.narrow{display:block}
+table.list tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-s);padding:var(--space-xs) 0}
+table.list tr[hidden]{display:none}
+table.list th,table.list td{padding:0}
+table.list td.title{flex:1 1 100%;max-width:100%;white-space:normal}
+table.list td.title a{max-width:100%}
+table.list td.said{display:none}
+table.list tr.band{border:0;padding:var(--space-s) 0 0}
+table.list tr.band th{flex:1 1 100%;padding:0}
+}
+"""
+CSS += TOOLBAR_CSS

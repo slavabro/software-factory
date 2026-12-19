@@ -26,8 +26,11 @@ TABLE = re.compile(r"<table\b")
 CARD_SECTION = re.compile(r'<section class="card(?! confirm)')  # a confirm page is the one dialog the desk has
 SIZE = re.compile(r"(?:font-size|border-radius):(?!999px)\d+(?:\.\d+)?px"  # 999px: fully round, a shape
                   r"|font:[^;}\"]*?\b\d+(?:\.\d+)?px")  # a size inside the font shorthand
-STYLESHEET = re.compile(r'^(?:STYLE|CSS|MARK_CSS)(?:: str)? = [^\n]*"""(.*?)"""', re.S | re.M)
+STYLESHEET = re.compile(r'^(?:STYLE|CSS|[A-Z]+_CSS)(?:: str)? = [^\n]*"""(.*?)"""', re.S | re.M)
 FRAME = re.compile(r"(?:\.wrap|\bmain)\b[^{}]*\{[^}]*\b(?:max-width|min-width|width|margin)\s*:")
+LIST_PART = re.compile(r'class="(?:toolbar|menu|active-filters|list-summary)\b'  # a list's controls, or its rows and bands
+                       r'|<(?:tbody|div|input)\b[^>]*\bdata-(?:group|band|row)\b')
+OLD_FILTERS = {"ui.chips(": "inbox_pages.py", 'class="bfilters': "backlog_pages.py"}  # until each moves to ui.toolbar
 UI = ROOT / "plugins" / "factory" / "sfactory" / "ui" / "html.py"
 
 
@@ -190,6 +193,61 @@ class DesignSystemTest(unittest.TestCase):
         self.assertIn('<rect width="11.1"', out)  # each against the largest
         phone = ui.CSS.split("@media (max-width:640px)")[1]
         self.assertIn("ul.shares li>.note{grid-column:2", phone)  # on a phone the note goes under its bar
+
+    def test_a_sorted_heading_says_its_direction(self):
+        def head(**more):
+            return ui.table([ui.Col("Cost", href="/x", **more)], [["1"]]).split("</thead>")[0]
+
+        self.assertIn('<th aria-sort="ascending"><a href="/x">Cost ↑</a>', head(sort="ascending"))
+        self.assertIn('<th aria-sort="descending"><a href="/x">Cost ↓</a>', head(sort="descending"))
+        self.assertNotRegex(head(), "[↑↓]|aria-sort|title=")
+        self.assertIn('title="At &lt;list&gt; rates"', head(hint="At <list> rates"))
+
+    def test_a_page_draws_no_list_of_its_own(self):
+        self.assertTrue(LIST_PART.search('<tbody id="x" data-group><tr class="band">'))  # the scan is seen failing
+        self.assertTrue(LIST_PART.search('<details class="menu end">'))
+        self.assertFalse(LIST_PART.search('region.querySelectorAll("input[data-band]")'))  # a script may read them
+        for path in PAGES:
+            text = path.read_text()
+            self.assertEqual(LIST_PART.findall(text), [], f"{path.name}: use ui.summary, ui.toolbar, ui.list_table, ui.list_cards")
+            for part, page in OLD_FILTERS.items():
+                if path.name != page:
+                    self.assertNotIn(part, text, f"{path.name}: a list is narrowed through ui.toolbar")
+        flows = next(p for p in PAGES if p.name == "flows_pages.py").read_text()
+        for own in ("<table", "<details", 'type="search"'):
+            self.assertNotIn(own, flows)
+
+    def test_the_list_is_compact_and_fits_a_phone(self):
+        css = ui.TOOLBAR_CSS
+        self.assertIn(css, stylesheets(UI))  # parsed and guarded with the rest
+        self.assertIn(ui.FLOW_CSS, stylesheets(UI))
+
+        def rule(selector: str, sheet: str) -> str:
+            found = re.findall(r"(?:^|[}\n{])" + re.escape(selector) + r"\{([^}]*)\}", sheet)
+            self.assertTrue(found, selector)
+            return " ".join(found)
+
+        desk, coarse = css.split("@media (pointer:coarse),(max-width:640px){")
+        coarse, tablet = coarse.split("@media (max-width:900px){")
+        tablet, phone = tablet.split("@media (max-width:640px){")
+        self.assertIn(f"--control:{tokens.CONTROL}", ui.CSS)
+        for control in (".toolbar input.filter", "details.menu>summary", ".menu-panel a", "nav.choice a",
+                        "details.menu-facet>summary", ".band label", "table.list th a"):
+            self.assertIn("min-height:var(--control)", rule(control, desk), control)
+        self.assertIn("--control:var(--tap)", rule(":root", "{" + coarse))  # every one of them, under a finger
+        self.assertIn("inset:calc((var(--space-l) - var(--control))/2) 0", rule("ul.active-filters a::after", desk))
+        self.assertIn("min-height:var(--tap)", rule("ul.active-filters a", coarse))
+        self.assertIn("font-size:var(--size-input)", rule(".toolbar input.filter", phone))
+        self.assertGreaterEqual(int(tokens.SIZES["input"].removesuffix("px")), 16)  # smaller, and an iPhone zooms the page
+        self.assertIn("position:static", rule("details.menu", "{" + tablet))  # a panel is placed from the toolbar
+        self.assertIn("position:relative", rule(".toolbar", desk))
+        self.assertIn("flex-wrap:wrap", rule("table.list tr", phone))
+        self.assertIn("display:none", rule("table.list td.said", phone))
+        self.assertLess(phone.index("table.list tr{"), phone.index("table.list tr[hidden]{display:none}"))  # search wins
+
+    def test_a_token_count_keeps_the_zeros_of_a_whole_number(self):
+        self.assertEqual([fmt.tokens(n) for n in (310_000, 100_000, 200e6, 1_500, 2_000_000, 12_300, 999, None)],
+                         ["310K", "100K", "200M", "1.5K", "2M", "12.3K", "999", fmt.DASH])
 
     def test_a_rail_reads_left_to_right_and_stacks_on_a_phone(self):
         out = ui.rail([ui.Stage("Backlog", "/backlog", "9"), ui.Stage("CI", "/ci", "2", "queued", ui.mark("stuck"))],

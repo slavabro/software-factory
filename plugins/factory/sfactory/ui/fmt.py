@@ -37,7 +37,8 @@ def tokens(n: float | None) -> str:
     for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
         if abs(n) >= size:
             v = n / size
-            return (f"{v:.2f}" if abs(v) < 10 else f"{v:.1f}" if abs(v) < 100 else f"{v:.0f}").rstrip("0").rstrip(".") + suffix
+            out = f"{v:.2f}" if abs(v) < 10 else f"{v:.1f}" if abs(v) < 100 else f"{v:.0f}"
+            return (out.rstrip("0").rstrip(".") if "." in out else out) + suffix  # never "310" cut to "31"
     return f"{n:,.0f}"
 
 

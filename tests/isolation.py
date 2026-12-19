@@ -9,6 +9,7 @@ import atexit
 import os
 import shutil
 import tempfile
+import unittest
 
 # The tests may run inside a flow step (an agent proving its build runs `factory verify`), whose environment names its run: a test
 # that asks "am I inside a flow step?" must get the answer it sets up, not the one it was launched under. What a run's environment
@@ -33,3 +34,11 @@ os.environ["FACTORY_ENGINE_CONFIG_DIR"] = os.path.join(STATE, "config")
 os.environ["FACTORY_ENGINE_CONFIG"] = os.path.join(STATE, "config", "engine.toml")
 os.environ["FACTORY_ENGINE_HOME"] = os.path.join(STATE, "share")
 os.environ["FACTORY_USER_CONFIG"] = os.path.join(STATE, "config", "factory.toml")
+
+
+def need_node() -> None:
+    """Node runs the pages' own scripts. Where it is missing the test is skipped, except in CI, where it must be there."""
+    if not shutil.which("node"):
+        if os.environ.get("CI"):
+            raise AssertionError("node is needed in CI: the pages' scripts are run by it")
+        raise unittest.SkipTest("node is needed to run the pages' scripts")

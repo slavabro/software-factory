@@ -27,15 +27,19 @@ from tests.repo_fixture import PROJECT, git, make_repo
 from tests.test_desk import Isolated, Served
 
 LIMIT = 400  # pages a crawl reads at most: every kind of page, many times over
-SHOWN = {"/flows": ("view", "group", "sort")}  # a list's presentation: each read once, not once per filter (#380)
+SHOWN = {"/flows": ("view", "group", "sort")}  # a list's presentation (keys_of)
 
 
-def presentation(target: str) -> str:
-    """The key under which a link that only changes how a list is shown counts as read: its path and presentation;
-    "" for any other link (each read on its own)."""
+def keys_of(target: str) -> tuple[str, ...]:
+    """For a list whose address holds its presentation and its filters: a key for each. A link is read unless both
+    were already read, so every filter combination and every presentation is opened, not their product."""
     url = urlsplit(target)
-    shown = sorted((k, v) for k, v in parse_qsl(url.query) if k in SHOWN.get(url.path, ()))
-    return f"{url.path}?{urlencode(shown)}" if shown else ""
+    if url.path not in SHOWN:
+        return ()
+    pairs = sorted(parse_qsl(url.query))
+    shown = [p for p in pairs if p[0] in SHOWN[url.path]]
+    filters = [p for p in pairs if p[0] not in SHOWN[url.path]]
+    return (f"{url.path} shown {urlencode(shown)}", f"{url.path} filters {urlencode(filters)}")
 
 
 class Links(HTMLParser):
@@ -101,7 +105,7 @@ class Crawl:
         self.origin = origin  # host:port of the Desk: a link anywhere else isn't the Desk's to answer
         self.pages: dict[str, Links] = {}  # where a link landed → what that page holds
         self.landed: dict[str, str] = {}  # a link → where it landed (after redirects)
-        self.shown: set[str] = set()  # each list presentation read (presentation)
+        self.shown: set[str] = set()  # each list presentation and filter combination read (keys_of)
         self.problems: list[str] = []
         self.fragments: list[tuple[str, str, str, str]] = []  # (link, #fragment, the page it is on, what it says)
         self.queue: deque[tuple[str, str, str]] = deque([(start, "(start)", "")])
@@ -119,10 +123,10 @@ class Crawl:
     def run(self) -> "Crawl":
         while self.queue and len(self.landed) < LIMIT:
             target, came_from, says = self.queue.popleft()
-            if target in self.landed or (shown := presentation(target)) in self.shown:
+            keys = keys_of(target)
+            if target in self.landed or (keys and self.shown.issuperset(keys)):
                 continue
-            if shown:
-                self.shown.add(shown)
+            self.shown.update(keys)
             status, landed, body = self.follow(target)
             self.landed[target] = landed
             where = f"{target} (from {came_from}: {says!r})"
@@ -154,6 +158,17 @@ class Crawl:
 
 def crawl(get, origin: str, start: str = "/") -> Crawl:  # type: ignore[no-untyped-def]
     return Crawl(get, origin, start).run()
+
+
+class CrawlTest(unittest.TestCase):
+    def test_every_filter_and_every_presentation_is_read_not_their_product(self) -> None:
+        """A made-up list: a filter linked only from the table is read too; one read both ways already is not."""
+        filters = ("", "&department=a", "&department=a&project=p")
+        links = [f"/flows?view=table{f}" for f in filters] + ["/flows?group=none", "/flows?group=none&department=a"]
+        body = "".join(f'<a href="{href}">x</a>' for href in links)
+        c = crawl(lambda target: (200, {}, body), "localhost:1", "/flows")
+        self.assertEqual(c.problems, [])
+        self.assertEqual(set(c.landed), {"/flows", *links[:4]})
 
 
 class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
@@ -208,6 +223,13 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         for href, name in pages.NAV:  # each nav item opens its own page, never the Overview by another name
             page = c.pages[c.landed[href]]
             self.assertEqual(page.title, f"{name} · Factory Desk", f"the nav's {name} opened {page.title!r}")
+        # the Flows list: filters are opened together too, and every way to show it that a link offers
+        opened = [dict(parse_qsl(urlsplit(t).query)) for t in c.landed if urlsplit(t).path == "/flows"]
+        self.assertTrue(any({"department", "project"} <= set(q) for q in opened), opened)
+        offered = {pair for page in c.pages.values() for href, _ in page.hrefs if urlsplit(href).path == "/flows"
+                   for pair in parse_qsl(urlsplit(href).query) if pair[0] in SHOWN["/flows"]}
+        self.assertLessEqual({"view", "group", "sort"}, {k for k, _ in offered})
+        self.assertLessEqual(offered, {pair for q in opened for pair in q.items()})
 
 if __name__ == "__main__":
     unittest.main()

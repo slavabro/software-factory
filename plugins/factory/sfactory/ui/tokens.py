@@ -31,11 +31,13 @@ FONTS = {
     "mono": "ui-monospace,SFMono-Regular,Menlo,monospace",  # what is typed: commands, paths, IDs
 }
 # At most three sizes in one display (the data-presentation rule): body, note, and the serif's two roles.
-SIZES = {"title": "26px", "finding": "19px", "figure": "26px", "body": "15px", "note": "13px", "label": "12px"}
+SIZES = {"title": "26px", "finding": "19px", "figure": "26px", "body": "15px", "note": "13px", "label": "12px",
+         "input": "16px"}  # a text box on a phone: iPhone Safari zooms the page on a smaller one
 SPACE = {"xs": "4px", "s": "8px", "m": "14px", "l": "22px", "xl": "32px"}
 RADIUS = "10px"
 RADIUS_SMALL = "4px"  # what sits in a line of text: inline code, a chip
 TAP = "44px"  # the smallest target a finger hits
+CONTROL = "32px"  # a toolbar control under a mouse; TAP under a finger (ui.CSS)
 PAGE_WIDTH = "1100px"  # every page's frame, header and content alike: no page sets its own
 
 
@@ -45,6 +47,6 @@ def css_vars() -> str:
     dark = ";".join(f"--{k}:{v[1]}" for k, v in COLOURS.items())
     rest = ";".join([*(f"--{k}:{v}" for k, v in FONTS.items()), *(f"--size-{k}:{v}" for k, v in SIZES.items()),
                      *(f"--space-{k}:{v}" for k, v in SPACE.items()), f"--radius:{RADIUS}", f"--radius-s:{RADIUS_SMALL}",
-                     f"--tap:{TAP}", f"--page-width:{PAGE_WIDTH}"])
+                     f"--tap:{TAP}", f"--control:{CONTROL}", f"--page-width:{PAGE_WIDTH}"])
     return (f":root{{{light};{rest};color-scheme:light dark}}\n"
             f"@media (prefers-color-scheme:dark){{:root{{{dark}}}}}\n")

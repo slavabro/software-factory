@@ -1232,44 +1232,44 @@ page = "/flows?view=table&group=none&sort=cost"
 
 ## Implementation Checklist
 
-1. Write `tests/test_listview.py` (tests 1-5, 7, 7a, 8) and see it fail.
-2. Create `plugins/factory/sfactory/ui/listview.py`.
-3. In `tests/test_design_system.py` widen `STYLESHEET` to every `*_CSS` constant, write tests 6, 9, 10 and see them fail.
-4. Move `need_node` to `tests/isolation.py` and use it from `tests/test_reports.py`.
-5. Write tests 24 and 24a in `tests/test_page_scripts.py` and see them fail.
-6. Change `plugins/factory/sfactory/ui/tokens.py` and `plugins/factory/sfactory/ui/fmt.py`.
-7. Change `plugins/factory/sfactory/ui/html.py`: imports, `Col`, `_head`, `FlowCard`, `flow_cards`, the list components, CSS and JS.
-8. Export `ui_list` in `engine/engine/factory.py`.
-9. Write tests 13 and 13a in `engine/tests/test_readings.py`, see them fail, then change `every` and `Kept.ask` in `engine/engine/readings.py` and add `read_note` to `engine/engine/desk/pages.py`.
-10. Write test 12 in `tests/test_flow.py` and test 17 in `engine/tests/test_flows_desk.py`, see them fail, then change `plugins/factory/sfactory/flow.py` and `engine/engine/ops.py`.
-11. Write test 11 in `engine/tests/test_flows_desk.py`, see it fail, then change `engine/engine/cli.py` and `engine/engine/api.py`.
-12. Write test 24b in `tests/test_page_scripts.py`, see it fail, then replace the block in `engine/engine/desk/pages.py` and delete its `.sr` rule.
-13. Write or change tests 14-16 and 18-23a (with 22a) in `engine/tests/test_flows_desk.py` (see 21 fail with the warm-up call removed).
-14. Rebuild the list in `engine/engine/desk/flows_pages.py`.
-15. Add test 25's assertion to `engine/tests/test_desk_links.py`, see it fail, then change the crawl keys.
-16. Write in `docs/designs/design-system.md` a section "A list page" (finding line, toolbar, table, registry, the 7-value fold, "One list", control sizes, "—" and zero, phone and no-script rules, the research's "Taken" with links, the follow-ups), add the parts and `ui/listview.py` to "The parts", and say under "A page is three layers" that a list states its finding with `summary`.
-17. Update the Flows page paragraph in `docs/designs/desk.md`, and §5 of `docs/designs/platform.md`: an age is shown by `ui.reading`, `ui.as_of` or, in a finding line, `ui.read_note`; a live region may hold view-only state (disclosures, folded groups), which the script keeps, and focus on a fold does not hold a refresh back; it asks sooner during a first read; `factory:updated` follows each refresh. Say the same of view-only state in `ui.live`'s docstring.
-18. File the five follow-ups as tasks (`new_task` in `factory config`) and link them from that section; when the run cannot reach the tracker, give their titles in its report.
-19. Run `factory verify` and fix what it reports.
+1. [x] Write `tests/test_listview.py` (tests 1-5, 7, 7a, 8) and see it fail.
+2. [x] Create `plugins/factory/sfactory/ui/listview.py`.
+3. [x] In `tests/test_design_system.py` widen `STYLESHEET` to every `*_CSS` constant, write tests 6, 9, 10 and see them fail.
+4. [x] Move `need_node` to `tests/isolation.py` and use it from `tests/test_reports.py`.
+5. [x] Write tests 24 and 24a in `tests/test_page_scripts.py` and see them fail.
+6. [x] Change `plugins/factory/sfactory/ui/tokens.py` and `plugins/factory/sfactory/ui/fmt.py`.
+7. [x] Change `plugins/factory/sfactory/ui/html.py`: imports, `Col`, `_head`, `FlowCard`, `flow_cards`, the list components, CSS and JS.
+8. [x] Export `ui_list` in `engine/engine/factory.py`.
+9. [x] Write tests 13 and 13a in `engine/tests/test_readings.py`, see them fail, then change `every` and `Kept.ask` in `engine/engine/readings.py` and add `read_note` to `engine/engine/desk/pages.py`.
+10. [x] Write test 12 in `tests/test_flow.py` and test 17 in `engine/tests/test_flows_desk.py`, see them fail, then change `plugins/factory/sfactory/flow.py` and `engine/engine/ops.py`.
+11. [x] Write test 11 in `engine/tests/test_flows_desk.py`, see it fail, then change `engine/engine/cli.py` and `engine/engine/api.py`.
+12. [x] Write test 24b in `tests/test_page_scripts.py`, see it fail, then replace the block in `engine/engine/desk/pages.py` and delete its `.sr` rule.
+13. [x] Write or change tests 14-16 and 18-23a (with 22a) in `engine/tests/test_flows_desk.py` (see 21 fail with the warm-up call removed).
+14. [x] Rebuild the list in `engine/engine/desk/flows_pages.py`.
+15. [x] Add test 25's assertion to `engine/tests/test_desk_links.py`, see it fail, then change the crawl keys.
+16. [x] Write in `docs/designs/design-system.md` a section "A list page" (finding line, toolbar, table, registry, the 7-value fold, "One list", control sizes, "—" and zero, phone and no-script rules, the research's "Taken" with links, the follow-ups), add the parts and `ui/listview.py` to "The parts", and say under "A page is three layers" that a list states its finding with `summary`.
+17. [x] Update the Flows page paragraph in `docs/designs/desk.md`, and §5 of `docs/designs/platform.md`: an age is shown by `ui.reading`, `ui.as_of` or, in a finding line, `ui.read_note`; a live region may hold view-only state (disclosures, folded groups), which the script keeps, and focus on a fold does not hold a refresh back; it asks sooner during a first read; `factory:updated` follows each refresh. Say the same of view-only state in `ui.live`'s docstring.
+18. [x] File the five follow-ups as tasks (`new_task` in `factory config`) and link them from that section; when the run cannot reach the tracker, give their titles in its report.
+19. [x] Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 
 - [ ] Above the table there is one finding line and one toolbar line (search, Filter, Group, Cards/Table, Sort), plus a tag line only while filtering (test 8, look:flows-list).
-- [ ] The method of counting is in a closed disclosure, not on the page (test 19).
-- [ ] A new `Facet` or `Grouping` in `flows_list` needs no other markup (test 4); 80 departments render in the same menu.
+- [x] The method of counting is in a closed disclosure, not on the page (test 19).
+- [x] A new `Facet` or `Grouping` in `flows_list` needs no other markup (test 4); 80 departments render in the same menu.
 - [ ] The table has one header row, one-line rows and folding group bands (test 7, look:flows-grouped-table).
 - [ ] Group → "One list" shows every flow in one table with no group lines, a heading sorts all of them together, and each row says its department, as it does under every grouping but Department (tests 7a, 22a, look:flows-one-list).
-- [ ] No cell says "None"; no data is "—"; a script-only flow with runs says "no agent" (test 23).
-- [ ] A search shows its matches in a folded group, in the cards and in the table (test 24), and a department's name finds the same flows in every grouping (test 15).
-- [ ] A value shared by a whole group is said once (test 7, 23).
-- [ ] In the table view at desk width there is one sort control, the headings (tests 8, 10).
-- [ ] Controls and sort headings are `--control` tall under a mouse and `--tap` under a finger or at ≤640px; a filter tag looks smaller but its click area is as tall (test 10).
-- [ ] `flows_pages.py` has no list markup of its own, and no page but the named two narrows a list another way (test 9).
-- [ ] Every filter, group, sort and view choice is a link (test 8).
-- [ ] `factory engine get /flows` prints figures when they can be read (test 11).
-- [ ] 310,000 tokens read "310K" (test 10).
-- [ ] The thirteen findings are fixed as the findings table says (tests 5-7, 11-13, 15-25).
-- [ ] `docs/designs/design-system.md` describes the list page, its sources and the follow-ups.
+- [x] No cell says "None"; no data is "—"; a script-only flow with runs says "no agent" (test 23).
+- [x] A search shows its matches in a folded group, in the cards and in the table (test 24), and a department's name finds the same flows in every grouping (test 15).
+- [x] A value shared by a whole group is said once (test 7, 23).
+- [x] In the table view at desk width there is one sort control, the headings (tests 8, 10).
+- [x] Controls and sort headings are `--control` tall under a mouse and `--tap` under a finger or at ≤640px; a filter tag looks smaller but its click area is as tall (test 10).
+- [x] `flows_pages.py` has no list markup of its own, and no page but the named two narrows a list another way (test 9).
+- [x] Every filter, group, sort and view choice is a link (test 8).
+- [x] `factory engine get /flows` prints figures when they can be read (test 11).
+- [x] 310,000 tokens read "310K" (test 10).
+- [x] The thirteen findings are fixed as the findings table says (tests 5-7, 11-13, 15-25).
+- [x] `docs/designs/design-system.md` describes the list page, its sources and the follow-ups.
 
 ## Open Questions
 
@@ -1283,3 +1283,5 @@ page = "/flows?view=table&group=none&sort=cost"
 - [x] One list without grouping (asked at approval, with the go-ahead): a choice of the Group menu, `group=none`.
 - [x] Sort in the toolbar and in the headings: one per presentation (headings for the desk table, the menu for cards and phones).
 - [x] The task store could not be opened in this run (sandbox); the ask was read from GitHub issue 398 (no comments) and the person's words in this run.
+- [ ] (build) `engine/tests/test_flow_desk.py` is not in the file table, but its pinned HTML of a project's flow page held the token bug ("48K" for 480,000 tokens). Recommended, and done: re-pin its two page hashes, as the file's own comment asks; those two cells are the only difference.
+- [ ] (build) Test 25's assertion also passes with the old crawl keys. Recommended, and done: keep it, and add a small unit test beside it (`CrawlTest`) that fails with the old keys (a filter linked only from the table was never opened).
