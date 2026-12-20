@@ -410,8 +410,6 @@ def finding(b: Board, project_id: str) -> str:
         parts.append(f'<a href="/inbox">{n["waits"]} {"waits" if n["waits"] == 1 else "wait"} for you</a>')
     if n["in_flow"] - n["waits"] > 0:
         parts.append(f"{n['in_flow'] - n['waits']} in a flow")
-    if n["stalled"]:
-        parts.append(f"{n['stalled']} stalled")
     if n["by_hand"]:
         parts.append(f"{n['by_hand']} in progress by hand")
     if n["blocked"]:

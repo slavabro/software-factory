@@ -2,9 +2,8 @@
 from the tasks' projection, the run log and the project's flows; it changes nothing (docs/designs/backlog.md,
 sections 1 and 2).
 
-Columns: Open; Approved · To do (always shown, empty or not: it is where a card is dragged); Stalled (in progress,
-a flow ran on it and none runs now) and In progress by hand (in progress, no flow ever ran), each only while it holds
-a task; the stages of each flow a task can be started in (the kinds' bound
+Columns: Open; Approved · To do (always shown, empty or not: it is where a card is dragged); In progress
+(only while it holds a task no stage can place); the stages of each flow a task can be started in (the kinds' bound
 `task.start` flows, and any flow a run on a task is in now);
 Done and Dropped (the last `days` days, with the whole count); Unmapped (what the project's settings can't place).
 
@@ -175,7 +174,7 @@ class Board:
     lanes: list[Lane]
     cards: list[Card]  # every card the filters keep, in key order
     total: int  # tasks in the projection
-    counts: dict[str, int]  # open, approved, in_flow, stalled, by_hand, blocked, waits
+    counts: dict[str, int]  # open, approved, in_flow, by_hand, blocked, waits
     filters: Filters
     options: dict[str, list[tuple[str, str]]]  # filter name -> (value, label)
     flows: dict[str, FlowInfo]
@@ -307,7 +306,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                        result=run.result or "", started=run.started, ended=run.ended or "")
 
     columns = [Column("open", "Open"), Column(APPROVED, "Approved · To do"),
-               Column("stalled", "Stalled"), Column("progress", "In progress by hand")]
+               Column("progress", "In progress")]
     columns += [Column(stage_column(name), name, stage=True)
                 for name in merged_stages([name for name, _ in flows[pid].stages] for pid in started_in)]
     columns += [Column("done", "Done"), Column("dropped", "Dropped"), Column("unmapped", "Unmapped")]
@@ -330,9 +329,10 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
         marks = tuple(mark(r) for r in its)
         live = next((m for m, r in zip(marks, its) if not r.ended), None)
         latest_ended = next((m for m in marks if m.ended), None)
-        flow_ran = next((m for m in marks if m.ended and m.flow in started_in), None)  # not a change to its record
-        stalled = task.status == "in_progress" and live is None and flow_ran is not None
-        ended = flow_ran if stalled else latest_ended if task.status in ("open", "approved") else None
+        # a task left in progress keeps the place its last flow run reached (a change to its record is no flow run)
+        left = next((m for m in marks if m.ended and m.flow in started_in), None) \
+            if live is None and task.status == "in_progress" else None
+        ended = left if task.status == "in_progress" else latest_ended if task.status in ("open", "approved") else None
         stopped = ended if live is None and ended and ended.result in FAILED else None
         unmapped = []
         if task.kind and settings.kinds and task.kind not in kinds:
@@ -356,12 +356,12 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                               kind_name=kind.label if kind else task.kind.replace("-", " ").capitalize(),
                               blocked=tuple(blocked), run=live, stopped=stopped, runs=marks, unmapped=tuple(unmapped),
                               design=find_design(root, settings.designs, task), lane=lane))
-    def placed_in(c: Card) -> str:
-        column = column_of(c.task, c.run, c.unmapped)
-        ran = any(m.ended and m.flow in started_in for m in c.runs)
-        return "stalled" if column == "progress" and ran else column
+    def reached(c: Card) -> RunMark | None:
+        if c.run or c.task.status != "in_progress":
+            return c.run
+        return next((m for m in c.runs if m.ended and m.flow in started_in), None)
 
-    all_cards = [replace(c, column=placed_in(c)) for c in all_cards]
+    all_cards = [replace(c, column=column_of(c.task, reached(c), c.unmapped)) for c in all_cards]
     placed = {c.task.key: where[c.column].name for c in all_cards}  # a blocked card names where its dependency sits
     all_cards = [replace(c, blocked=tuple((k, t, placed.get(k, w)) for k, t, w in c.blocked)) if c.blocked else c
                  for c in all_cards]
@@ -391,7 +391,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
     for c in shown:
         counted[c.column] = counted.get(c.column, 0) + 1
     columns = [replace(col, count=counted.get(col.id, 0), total=totals.get(col.id, 0)) for col in columns
-               if not (col.id in ("stalled", "progress", "unmapped") and not totals.get(col.id))]
+               if not (col.id in ("progress", "unmapped") and not totals.get(col.id))]
 
     lane_ids = {"bucket": order, "priority": [*PRIORITIES, ""],
                 "department": [*dict.fromkeys(k.department for k in settings.kinds), ""],
@@ -429,7 +429,6 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
     open_cards = [c for c in all_cards if not c.task.is_closed]
     counts = {"open": len(open_cards), "approved": sum(1 for c in all_cards if c.column == APPROVED),
               "in_flow": sum(1 for c in all_cards if c.run),
-              "stalled": sum(1 for c in all_cards if c.column == "stalled"),
               "by_hand": sum(1 for c in all_cards if c.column == "progress"),
               "blocked": sum(1 for c in open_cards if c.blocked), "waits": sum(1 for c in all_cards if c.waits),
               "shown": len(shown)}
