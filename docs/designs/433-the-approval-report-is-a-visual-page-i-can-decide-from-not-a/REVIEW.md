@@ -41,7 +41,7 @@ Totals: 2 new, 18 modified
 
 - Why no scripts in the page? Pictures, diagrams and fold-outs work without them, and the page is written by an agent that reads pull request text.
 - Why a frame that scrolls by itself? A page that runs no script cannot tell the Inbox how tall it is.
-- Why may links open outside the sandbox? Otherwise a link to the pull request opens broken. Only visible `https` links pass the check, and nothing happens without your click.
+- Why may links open outside the sandbox? Otherwise a link to the pull request opens broken. Only `https` links pass the check (it does not check that a link can be seen), and nothing happens without your click.
 - Why keep old flows working? A run keeps the flow it started with, so a report already in flight must not fail when this merges.
 
 ## Open Questions
@@ -50,6 +50,7 @@ Totals: 2 new, 18 modified
   Recommended: merge, judge the mockup now and a real sample page at the merge approval; file a task to let looks serve the Desk.
 - Is "no scripts" too limiting? Recommended: keep none until a real page needs one.
 - Accept links that leave the sandbox? Recommended: yes.
+- The looser link rule covers every kept HTML page, not only report pages: accept? Recommended: yes.
 - Add a report to quick change's merge approval? Recommended: no, it is meant to be fast.
 - Give release notes, incident and similar approvals a page too? Recommended: no, you approve their document itself.
 - Terminal shows only the verdict and the page's path: enough? Recommended: yes.
