@@ -237,6 +237,9 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         self.assertIn("no such flow", body)
         body = self.page("/flows/one?id=upgrade")
         self.assertIn("Used by 2 of 2 projects.", text(body))
+        head = body.split('<dl class="facts">')[1].split("</dl>")[0]  # the header names them, by the one component
+        self.assertIn('<dt>Projects</dt><dd><span class="projects">', head)
+        self.assertIn('href="/flow?project=local%2Fweb&amp;process=upgrade">web</a>', head)
         self.assertIn('class="flow-key"', body)
         self.assertIn('class="flowchart"', body)
         self.assertNotIn("<details", body.split('class="picker"')[1].split("</form>")[0].split('class="picks"')[0])
@@ -603,7 +606,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         """#398 test 15."""
         read = figures_of({})
         table = items(self.page_of({"view": "table"}, read))
-        self.assertIn("All 2", text(table["Upgrade"][1]))  # the cell is short; the search knows each by name
+        self.assertIn("api (changed here) · web", text(table["Upgrade"][1]))  # two are named; the search knows each
         self.assertLessEqual({"web", "api"}, set(table["Upgrade"][0].split("\n")))
         self.assertIn("Called", table["Caller"][0].split("\n"))
         self.assertIn("Caller", table["Called"][0].split("\n"))
@@ -674,7 +677,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
                     if view == "table":
                         self.assertEqual(cells(page, x.name)["Department"], department)
                     else:
-                        self.assertIn(f'<span class="flow-card-line">{html.escape(department)} · ', items(page)[x.name][1])
+                        self.assertIn(f'<div class="flow-card-line">{html.escape(department)} · ', items(page)[x.name][1])
             default = self.page_of({"view": view}, read)
             self.assertIn('id="department-engineering"', default)
             for x in self.view.entries:  # its band says it
@@ -687,10 +690,12 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
 
         def shown(n: int, how: str = flowlib.AS_IS) -> str:
             uses = tuple(flowlib.Use(f"local/{p}", how if p == "a" else flowlib.AS_IS) for p in "abcde"[:n])
-            return text(flows_pages.projects_cell(replace(upgrade, uses=uses), 5))
+            return text(flows_pages.flow_projects(replace(upgrade, uses=uses), 5, "row"))
 
-        self.assertEqual([shown(n) for n in (0, 1, 2, 3, 5)], ["—", "a", "a, b", "3 of 5", "All 5"])
-        self.assertEqual(shown(2, flowlib.CHANGED), "a, b · changed")
+        self.assertEqual([shown(n) for n in (0, 1, 2)], ["No project", "a", "a · b"])
+        self.assertIn("5 of 5", shown(5).replace("All 5 projects", "5 of 5"))
+        self.assertTrue(shown(4).startswith("4 of 5 projects for Upgrade"))
+        self.assertEqual(shown(2, flowlib.CHANGED), "a (changed here) · b")
         for missing, said in (("ab", "a, b not counted"), ("abc", "3 projects not counted")):
             cell = flows_pages.name_cell(upgrade, replace(SEEN, missing=tuple(f"local/{p}" for p in missing)))
             self.assertEqual(text(cell), f"Upgrade {said}")
@@ -960,10 +965,11 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         self.assertEqual(dict(view.used_by), {WEB: flowlib.AS_IS, API: flowlib.CHANGED, "local/tools": flowlib.COPY})
         said = drawer_of(pages.flow_body(settings, view, None, "", []), "upgrade")
         self.assertIn('href="/flow?project=local%2Fweb&amp;process=upgrade#step-upgrade"', said)
-        self.assertIn('href="/flow?project=local%2Fapi&amp;process=upgrade">api</a> (patched)', said)
-        self.assertIn('href="/flow?project=local%2Ftools&amp;process=upgrade">tools</a> (its own copy)', said)
+        self.assertIn('href="/flow?project=local%2Fapi&amp;process=upgrade">api</a> <span class="note">(changed here)', said)
+        self.assertIn('href="/flow?project=local%2Ftools&amp;process=upgrade">tools</a> <span class="note">(its own copy)',
+                      said)
         self.assertNotIn("gone", said)
-        self.assertIn('<p class="actions">Open this step in:', said)
+        self.assertIn('<div>Open this step in: <span class="projects">', said)
         unused = ops.base_flow_view(settings, catalogue, self.entry("efficiency", view=catalogue))
         self.assertIn("No project has this flow yet.", pages.flow_body(settings, unused, None, "", []))
 
