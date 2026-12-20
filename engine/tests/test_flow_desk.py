@@ -138,8 +138,8 @@ PINNED = {
     "approve/tok": "aaa8a26040f8272cfdd23e5f4626fdc139d95e1e3f4b03c9a42ca7d37b6dd343",
     "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
     "check/tok": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
-    "body/": "1488f1ee9367c4880aeff8a6d97a00e0c19674d4ab88cd00f9286f82246f2efc",  # #398: 480,000 tokens read "480K", not "48K"
-    "body/tok": "58266e75d9f990688c4f964bfc63745248a497b075264041983712f3a2bcacbd",  # #387: Runs in offers the project default; #398
+    "body/": "ea4ca8f99a4a0dba280ebc579ca7be6311bd3ebdc3c8fe2bb5735c15623e7544",  # #425: the legend's shapes carry their kind's tint
+    "body/tok": "61f2426beacfd1bd31d1e03f3bb6b2ad9e19568b47256700dab54c9ed5b36370",  # #387: Runs in offers the project default; #398
 }
 
 
