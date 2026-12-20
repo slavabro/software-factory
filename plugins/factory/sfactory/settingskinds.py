@@ -12,6 +12,7 @@ branch and applies the fields to that, never to a copy a face read earlier.
     verify         [verify] commands in .factory.toml, one per line (`commands`)
     template       a copy of one of the factory's document templates, for the project to change (`name`)
     executors      [sdlc] runs_in in .factory.toml: where a flow that does not say may run (`runs_in`, space-separated)
+    dispatch       [dispatch] in .factory.toml: what the dispatch flow may start (numbers; lists space-separated)
 """
 
 from __future__ import annotations
@@ -160,6 +161,37 @@ def _ci(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return ci_control.settings_change(cfg, name, fields)
 
 
+def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    _no_name("dispatch", name)
+    numbers, lists, words = ("max_parallel", "max_failures"), ("kinds", "flows", "ask_kinds"), ("auto_approve",)
+    if not fields or set(fields) - {*numbers, *lists, *words}:
+        raise KindError(f"a dispatch change takes {', '.join((*numbers, *lists, *words))}")
+    values: dict[str, object] = {}
+    for key, text in fields.items():
+        if key in numbers:
+            if not text.strip().isdigit():
+                raise KindError(f"dispatch: {key} is a whole number")
+            values[key] = int(text)
+        else:
+            values[key] = text.split() if key in lists else text.strip()
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / CONFIG_NAME
+        before = path.read_text() if path.is_file() else ""
+        text = before
+        for key, value in values.items():
+            text = tomledit.set_key(text, ("dispatch",), key, value, create=True)
+        config_mod.parse(tree, text, path)  # what is written is what every run reads
+        if text == before:
+            raise KindError("nothing to change: [dispatch] already says that")
+        path.write_text(text)
+        lines = "\n".join(f"- `{k}` = `{v}`" for k, v in values.items())
+        return [CONFIG_NAME], "dispatch: what the dispatch flow may start", (
+            f"Changes `[dispatch]` in `{CONFIG_NAME}`:\n\n{lines}\n\nRuns read the default branch, so it applies "
+            "once this merges.")
+    return change
+
+
 KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("tasks", "factory/tasks-settings", _tasks),
     Kind("ci", "factory/ci-settings", _ci),
@@ -167,6 +199,7 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("verify", "factory/verify-settings", _verify),
     Kind("template", "factory/template", _template),
     Kind("executors", "factory/executors-settings", _executors),
+    Kind("dispatch", "factory/dispatch-settings", _dispatch),
 )}
 
 REFUSALS = (KindError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,

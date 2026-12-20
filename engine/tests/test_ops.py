@@ -75,7 +75,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         await self.client.get_schedule_handle(SID).describe()  # still there, named by the checkout it runs in
         snap = await ops.snapshot(self.client, self.settings)
         self.assertEqual([(r.project, r.label, r.key) for r in snap.repos], [("", "demo", str(self.repo))])
-        self.assertEqual([f.schedule.schedule_id for f in snap.repos[0].flows], [SID])  # still shown, still its own
+        self.assertIn(SID, [f.schedule.schedule_id for f in snap.repos[0].flows])  # still shown, still its own
         self.assertEqual(await ops.flow_schedule_ids(self.client, str(self.repo), "qa"), [SID])  # can be paused
 
     async def test_a_snapshot_shows_the_repos_their_flows_schedules_and_the_builds(self):
@@ -87,11 +87,11 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         snap = await ops.snapshot(self.client, self.settings)
         (repo,) = snap.repos
         self.assertEqual((repo.project, repo.problem), ("local/demo", None))
-        (qa,) = repo.flows
+        (qa,) = [f for f in repo.flows if f.process == "qa"]
         self.assertEqual((qa.process, qa.index, qa.schedule.schedule_id), ("qa", 0, SID))
         self.assertEqual((qa.schedule.paused, qa.schedule.note), (True, schedules.NEW_FLOW_NOTE))
         self.assertIsNotNone(qa.schedule.next_run)
-        self.assertEqual([s.schedule_id for s in snap.schedules], [SID])
+        self.assertEqual({s.schedule_id for s in snap.schedules}, {f.schedule.schedule_id for f in repo.flows})
         (b,) = snap.builds
         self.assertEqual((b.build_id, b.commit, b.current, snap.current_build), ("abc123", "f00d", True, "abc123"))
         assert b.server is not None
@@ -190,11 +190,11 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertIn("origin/main:.factory.toml: unknown section [land]", said)
         self.assertIn("Fix .factory.toml on its default branch in a PR to local/demo", said)
         snap = await ops.snapshot(self.client, self.settings)
-        self.assertEqual([s.schedule_id for s in snap.schedules], [SID])  # left alone, not deleted
+        self.assertIn(SID, [s.schedule_id for s in snap.schedules])  # left alone, not deleted
         (repo,) = snap.repos
         assert repo.problem is not None
         self.assertEqual((repo.project, repo.problem.kind, repo.processes), ("local/demo", "settings", {}))
-        self.assertEqual([f.schedule.schedule_id for f in repo.flows], [SID])  # still shown
+        self.assertIn(SID, [f.schedule.schedule_id for f in repo.flows])  # still shown
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -236,7 +236,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         (repo,) = snap.repos
         assert repo.problem is not None
         self.assertEqual(repo.problem.kind, "engine behind")
-        self.assertEqual([s.schedule_id for s in snap.schedules], [SID])  # its schedules stay as they were
+        self.assertIn(SID, [s.schedule_id for s in snap.schedules])  # its schedules stay as they were
 
     async def test_the_deploy_source_is_one_action_for_every_face(self):
         with mock.patch.object(install, "DEPLOY_SOURCE", Path(tempfile.mkdtemp()) / "deploy-source.toml"):
@@ -330,6 +330,18 @@ class SettingsKeysTest(unittest.TestCase):
             self.assertIn(words, str(caught.exception), text)
         self.assertEqual(self.load('machine = "home-mbp"\n').machine, "home-mbp")
         self.assertRegex(EngineSettings().machine, r"^[a-z0-9-]+$")  # the default: from the host name
+
+    def test_the_machines_limit_on_runs_is_a_whole_number_of_at_least_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "engine.toml"
+            for text, limit in (("", 1), ("max_parallel = 3\n", 3)):
+                path.write_text(f"repos = []\n{text}")
+                self.assertEqual(settings_mod.load(path).max_parallel, limit)
+            for bad in ("0", "true", '"2"', "1.5"):
+                with self.subTest(bad):
+                    path.write_text(f"repos = []\nmax_parallel = {bad}\n")
+                    with self.assertRaisesRegex(ValueError, "max_parallel is a whole number of at least 1"):
+                        settings_mod.load(path)
 
     def test_the_settings_path_has_one_owner(self):
         with mock.patch.object(install, "SETTINGS", Path("/elsewhere/engine.toml")):

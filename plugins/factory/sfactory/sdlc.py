@@ -56,13 +56,13 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 KIND_SETTINGS: dict[str, frozenset[str]] = {
     "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs"}),
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries", "exits"}),
-    "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds"}),
+    "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds", "preapproved"}),
     "flow": frozenset({"flow"}),
 }
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires", "side"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
-                        "defaults", "checkout", "production", "edits_rules", "outcomes"})
+                        "defaults", "checkout", "production", "edits_rules", "outcomes", "hands_over"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", causes.TRANSIENT, causes.ENGINE, causes.RESUMED)
@@ -86,7 +86,7 @@ PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
                    "resume": "resumes releases into the run's environment",
                    "request": "asks the deploy record to roll a release out through the run's environment"}
 PRODUCTION = "production"  # the resource a production block touches: no other block may name it
-PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from", "parallel"})
+PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from", "parallel", "coalesce"})
 PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "runs_in", "triggers", "limits"})
 # A factory block or flow that was renamed keeps its old id here for a release, so a project's flow that names it still runs and
 # `check` says what to change: {"factory:old-id": "factory:new-id"}. Step ids and block ids of the shipped flows are a contract.
@@ -155,8 +155,9 @@ class Block:
     checkout: bool = True  # its step needs the repo's code checked out (False: a light step, e.g. a task block)
     production: str = ""  # a factory production block: what it does through the deploy record (PRODUCTION_ACTS)
     edits_rules: bool = False  # an agent block that may edit the repo's own rules (skills folders); every other agent may not
-    outcomes: list[str] = field(default_factory=list)  # script: the words its command may report when it fails (its
-    # step's `exits` route them; flow.cause records one as the failed row's cause)
+    outcomes: list[str] = field(default_factory=list)  # script: the words its command may report, passed or failed
+    # (its step's `exits` route them; the row's cause records the one it reported)
+    hands_over: list[str] = field(default_factory=list)  # script: the actions its step may start
 
 
 @dataclass
@@ -335,7 +336,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         problems.append("only an agent has a `skill`")
     if "checkout" in raw and (not isinstance(raw["checkout"], bool) or (kind == "agent" and not raw["checkout"])):
         problems.append("`checkout` is true or false (false: its step needs no checkout; never an agent)")
-    problems += _production_problems(raw, ref) + _outcomes_problems(raw)
+    problems += _production_problems(raw, ref) + _outcomes_problems(raw) + _hands_over_problems(raw, catalog)
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
         problems.append("`defaults` must be a table")
@@ -356,6 +357,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         production=str(raw.get("production", "")) if ref.startswith("factory:") else "",
         edits_rules=raw.get("edits_rules", False) is True,
         outcomes=list(raw.get("outcomes", [])) if kind == "script" and not _outcomes_problems(raw) else [],
+        hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -380,6 +382,19 @@ def _outcomes_problems(raw: dict[str, Any]) -> list[str]:
         return ["`outcomes` must be a list of distinct lowercase words, e.g. [\"conflict\"]"]
     return [f"`outcomes`: `{w}` is a step's result or the run log's own cause, not a word a block reports"
             for w in words if w in NOT_OUTCOMES]
+
+
+def _hands_over_problems(raw: dict[str, Any], catalog: Catalog) -> list[str]:
+    """A script block's `hands_over`: actions of the catalog, on any target."""
+    if "hands_over" not in raw:
+        return []
+    if raw.get("kind") != "script":
+        return ["only a script block has `hands_over`"]
+    names = raw["hands_over"]
+    if not (isinstance(names, list) and names
+            and all(isinstance(n, str) and n in catalog.actions for n in names)):
+        return ["`hands_over` must be a list of the catalog's actions, e.g. [\"task.start\"]"]
+    return []
 
 
 def _production_problems(raw: dict[str, Any], ref: str) -> list[str]:
@@ -949,6 +964,14 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return input_shape_problems(value)
     if key == "review":
         return review_shape_problems(value, catalog)
+    if key == "preapproved":
+        need = value.get("if_kept") if isinstance(value, dict) else None
+        ok = (isinstance(value, dict) and set(value) == {"data", "if_kept"}
+              and isinstance(value["data"], str) and INPUT.fullmatch(value["data"])
+              and isinstance(need, dict) and set(need) == {"from", "file"} and isinstance(need["from"], str)
+              and isinstance(need["file"], str) and FILE_NAME.fullmatch(need["file"]))
+        return [] if ok else ["preapproved: {\"data\": \"<run data name>\", "
+                              "\"if_kept\": {\"from\": \"<step>\", \"file\": \"<name>\"}}"]
     if key == "makes":
         ok = isinstance(value, list) and all(isinstance(v, str) and FILE_NAME.fullmatch(v) for v in value)
         if not ok or len(set(value)) != len(value):
@@ -1273,6 +1296,13 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     problems += _trigger_problems(process.get("triggers"), known_events, project.cfg)
     if not isinstance(process.get("parallel", False), bool):
         problems.append("`parallel` is true or false: whether a run may start while another of this flow is open")
+    coalesce = process.get("coalesce", False)
+    triggers = [t for t in process.get("triggers") or [] if isinstance(t, dict)]
+    if not isinstance(coalesce, bool):
+        problems.append("`coalesce` is true or false: one run at a time, and a start meanwhile makes it run once more")
+    elif coalesce and (any("on" in t for t in triggers) or not any("schedule" in t for t in triggers)):
+        problems.append("a `coalesce` flow runs on the project (no `on`) and has a `schedule` trigger: "
+                        "pausing it is how the flow is turned off")
     limits = process.get("limits", {})
     if not isinstance(limits, dict):
         problems.append("`limits` must be an object")
@@ -1300,6 +1330,9 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     problems += _stage_problems(steps)  # the caller's own stages
     process = {**process, "steps": made.steps}
     steps = made.steps
+    if coalesce is True and any((b := project.blocks.get(str(s.get("block")))) and b.kind == "human"
+                                for s in _all_steps(process)):
+        problems.append("a `coalesce` flow has no human step: it runs one at a time and never waits for an answer")
     all_ids = [s.get("id") for s in _all_steps(process)]
     top_ids = [s.get("id") for s in steps if isinstance(s, dict)]
     problems += [f"step id `{i}` is used twice" for i in sorted({i for i in all_ids if isinstance(i, str) and all_ids.count(i) > 1})]

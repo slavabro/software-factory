@@ -21,11 +21,12 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
+from engine import schedules
 from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
 from engine.desk.act_pages import input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
-from engine.desk.pages import (Col, actions, ago, change_started, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label, table)
 from engine.factory import bindings as factory_bindings, ui
 from engine.factory import board as factory_board
@@ -529,6 +530,8 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
 
 
 def done_notice(args: Mapping[str, str], project_id: str) -> str:
+    if said := DISPATCH_DONE.get(args.get("done", "")):
+        return notice(*said)
     if args.get("done") == "act":
         flow, what = args.get("flow_name", ""), args.get("what", "")
         if args.get("finished"):
@@ -547,7 +550,71 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
     return ""
 
 
-def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, args: Mapping[str, str], form: str) -> str:
+DISPATCH_DONE = {"resume": ("active", "On", "Dispatch is on: it is looking at the approved tasks now, "
+                            "and again whenever you approve one or a place frees."),
+                 "pause": ("paused", "Off", "Dispatch is off: nothing new starts; runs already started go on.")}
+
+
+def dispatch_strip(queue: Any, over: Mapping[str, str], schedule: Any, readable: bool, unattended: bool,
+                   form: str) -> str:
+    """Dispatch on or off, how full it is, and what starts next. `over`: why the last triage left a ready task
+    (dispatch.passed_over). `schedule`: the dispatch flow's ScheduleView, None
+    when the engine has none; `readable`: whether the engine's schedules could be read at all."""
+    button = ""
+    if not readable:
+        on, note = "Unknown", "the engine can\u2019t be read now"
+    elif schedule is None:
+        on, note = "Not set up", "the engine has not made its schedule yet"
+    elif schedule.paused:
+        new = schedule.note == schedules.NEW_FLOW_NOTE
+        on, note = "Off", "never turned on" if new or not schedule.note else e(schedule.note)
+        button = confirm_button("resume", {"schedule": schedule.schedule_id, "to": "backlog"}, "Turn dispatch on\u2026",
+                                quiet=True)
+    else:
+        on, note = (("On", "starts when you approve or a place frees") if unattended
+                    else ("On, held", f'{link("/#actions", "unattended runs are off")}: nothing starts'))
+        button = post_form("pause", {"schedule": schedule.schedule_id, "to": "backlog"}, "Turn dispatch off", form,
+                           css="quiet")
+    following = next((c for c in queue.ready if c.key not in over), None)
+    if following:
+        figure, under = e(key_text(following.key)), e(following.title)
+    elif queue.ready:
+        first = queue.ready[0].key
+        figure, under = "None", e(f"{key_text(first)} {over[first]}")
+    elif queue.held:
+        first = queue.held[0]
+        figure, under = "None", e(f"{len(queue.held)} held. First: {key_text(first.key)}, {first.why}")
+    else:
+        figure, under = "None", "nothing is approved"
+    full = not queue.free and queue.running < queue.max_parallel
+    return str(ui.strip([("Dispatch", on, note),
+                     ("Running", f"{queue.running} of {queue.max_parallel}",
+                      "waiting: this machine is at its limit" if full else "runs at once"),
+                     ("Next up", figure, under)])) + (f'<div class="strip-act">{button}</div>' if button and form else "")
+
+
+def confirm_dispatch_on(settings: EngineSettings, queue: Any, project_id: str, schedule_id: str, form: str) -> str:
+    """What turning dispatch on allows, before it is on."""
+    auto, kinds = queue.auto_approve, ", ".join(queue.ask_kinds)
+    reviewed = "skips your design approval when the design review agrees"
+    levels = [("Simple", (f"may take {' or '.join(queue.extra_flows)}; otherwise " if queue.extra_flows and auto else "")
+               + (reviewed if auto else "its flow asks you, if it has a design approval")),
+              ("Standard", reviewed if auto == "standard" else "its flow asks you, if it has a design approval"),
+              ("Complex", "always asks you about its design")]
+    skips = "<ul class=\"plain\">" + "".join(f"<li><strong>{w}</strong>: {e(t)}.</li>" for w, t in levels) + "</ul>" + (
+        f"<p>Always asks, whatever the level: {e(kinds)}.</p>" if kinds and auto else "")
+    first = (f"First: {e(key_text(queue.ready[0].key))} {e(queue.ready[0].title)}." if queue.ready
+             else "Nothing can start now.")
+    body = (f"<p>The factory then starts approved tasks by itself, up to {plural(queue.max_parallel, 'run')} at once: "
+            f"this spends money. An agent judges each one first.</p>{skips}<p>A kind whose own flow has no design approval is asked "
+            "about its design only when it is complex. Every merge still asks you.</p>"
+            f"<p>{first}</p>")
+    return confirm_page(settings, "Turn dispatch on?", body, "resume", {"schedule": schedule_id, "to": "backlog"},
+                        "Turn on", form, backlog_url(project_id))
+
+
+def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, args: Mapping[str, str], form: str,
+                 dispatch: str = "") -> str:
     b = view.board
     can_create = "create" in view.can
     new = f'<a class="button" href="{e(new_url(project_id))}">+ New task</a>' if can_create else ""
@@ -568,7 +635,7 @@ def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, arg
             drawer = drawer_html(view, b, card, project_id, args.get("expand") == "1", form)
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {e(project_label(project_id))}</p>')
     return layout(f"{project_label(project_id)} backlog", "/backlog", settings, None,
-                  done_notice(args, project_id) + finding(b, project_id) + problems + head
+                  done_notice(args, project_id) + finding(b, project_id) + dispatch + problems + head
                   + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, crumbs)
 
 

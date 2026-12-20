@@ -420,6 +420,70 @@ class ScriptOutcomes(Project):
                            "`factory:merge-gate`) reports (none)")
 
 
+class HandsOver(Project):
+    """A script block names the catalog's actions its step may start (`hands_over`)."""
+
+    def block(self, hands_over, kind="script"):
+        rest = 'run = ["true"]' if kind == "script" else 'skill = "upgrade"'
+        self.write(".factory/blocks/give.toml", f'kind = "{kind}"\nname = "Give"\ndoes = "Gives."\n{rest}\n'
+                                                f'runs_in = ["engine"]\nhands_over = {hands_over}\n')
+        self.proc("sample", process(steps=[{"id": "give", "block": "repo:give"}]))
+
+    def test_a_script_hands_over_the_catalogs_actions_on_any_target(self):
+        self.block('["task.start", "settings.change"]')
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(sdlc.load(config.load(self.root)).blocks["repo:give"].hands_over, ["task.start", "settings.change"])
+
+    def test_an_agent_an_empty_list_and_an_unknown_action_are_refused(self):
+        self.block('["task.start"]', kind="agent")
+        self.assertProblem("only a script block has `hands_over`")
+        for bad in ("[]", '["task.nope"]', '"task.start"', "[1]"):
+            self.block(bad)
+            self.assertProblem("`hands_over` must be a list of the catalog's actions")
+
+
+class Preapproved(Project):
+    """A human step may pass on a run's own data, when an earlier step kept a file that says so."""
+
+    def ask(self, rule):
+        self.proc("sample", process(steps=[{"id": "check", "block": "factory:verify"},
+                                           {"id": "ask", "block": "factory:approve", "preapproved": rule}]))
+
+    def test_the_rule_names_the_data_and_the_file(self):
+        self.ask({"data": "design_preapproved", "if_kept": {"from": "check", "file": "auto-ok.md"}})
+        self.assertEqual(self.errors(), [])
+
+    def test_a_rule_with_no_file_or_an_extra_key_is_refused(self):
+        kept = {"from": "check", "file": "auto-ok.md"}
+        for bad in ({"data": "x"}, {"data": "x", "if_kept": kept, "always": True}, {"if_kept": kept}, "yes",
+                    {"data": "X y", "if_kept": kept}, {"data": "x", "if_kept": {"from": "check"}},
+                    {"data": "x", "if_kept": {**kept, "file": "../a"}}):
+            self.ask(bad)
+            self.assertProblem('preapproved: {"data"')
+
+
+class Coalesce(Project):
+    """A flow that runs one at a time, woken by its events, turned off by its schedule."""
+
+    def flow(self, **over):
+        self.proc("sample", process(**{"coalesce": True, "triggers": [{"event": "task.approved"},
+                                                                      {"schedule": "*/30 * * * *"}], **over}))
+
+    def test_a_project_flow_with_a_schedule_may_coalesce(self):
+        self.flow()
+        self.assertEqual(self.errors(), [])
+
+    def test_what_a_coalesced_flow_cannot_be_is_named(self):
+        self.flow(coalesce="yes")
+        self.assertProblem("`coalesce` is true or false")
+        self.flow(triggers=[{"event": "task.approved", "on": "task"}, {"schedule": "*/30 * * * *"}])
+        self.assertProblem("a `coalesce` flow runs on the project")
+        self.flow(triggers=[{"event": "task.approved"}])
+        self.assertProblem("has a `schedule` trigger")
+        self.flow(steps=[{"id": "ask", "block": "factory:approve"}])
+        self.assertProblem("a `coalesce` flow has no human step")
+
+
 class SideSteps(Project):
     """A side step (`"side": true`) is entered only by a route; a pass from a step of the normal pass falls through
     past it. A side step the flow cannot reach, or cannot run, is left out of what runs (callflow.expand)."""

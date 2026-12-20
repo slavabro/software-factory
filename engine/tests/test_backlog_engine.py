@@ -24,18 +24,20 @@ import uuid
 from functools import partial
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlencode
 
 from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import feeds, actions, api, backlog, ops, tokens
+from engine import feeds, actions, api, backlog, ops, schedules, tokens
 from engine import reports as engine_reports
 from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser
 from engine.factory import report_model, report_page, runlog
 from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
+from engine.factory import dispatch as factory_dispatch
 from engine.factory import tasks_form, tasks_model, tasks_port, tasks_settings
 from engine.factory import install
 from engine.factory import tasks_store
@@ -533,6 +535,74 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual([r.data["task"] for r in sorted(runlog.runs(PROJECT, "on-approval"), key=lambda r: r.started)],
                              [first, second])
 
+    async def test_dispatch_is_turned_on_and_off_from_the_backlog_through_a_page_that_says_what_it_allows(self):
+        back = f"/backlog?project={html.escape(PROJECT).replace('/', '%2F')}"
+        (self.repo / ".factory.toml").write_text(
+            (self.repo / ".factory.toml").read_text() + '\n[dispatch]\nmax_parallel = 2\nask_kinds = ["product"]\n')
+        for name, path in (("loner", "0 3 1 1 *"), ("plain", "0 4 1 1 *")):  # one more that runs one at a time, and one not
+            (self.repo / f".factory/processes/{name}.json").write_text(json.dumps({
+                "name": name, "runs_in": ["engine"], **({"coalesce": True} if name == "loner" else {}),
+                "triggers": [{"manual": True}, {"schedule": path}], "steps": [{"id": "note", "block": "repo:note"}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "dispatch", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        async with self.worker:
+            await self.current()
+            await schedules.reconcile(self.client, self.settings)
+            [sid] = await ops.flow_schedule_ids(self.client, str(self.repo), "dispatch")
+            schedule = self.client.get_schedule_handle(sid)
+            paused = lambda d: d.schedule.state.paused  # noqa: E731
+            self.serve(self, self.settings)
+            self.sign_in()
+            get = partial(asyncio.to_thread, self.get)
+            confirm = "/confirm?" + urlencode({"action": "resume", "schedule": sid})
+            page = (await get(f"/backlog?project={PROJECT}"))[2]
+            for said in (">Off<", "never turned on", "0 of 2", "nothing is approved", "Turn dispatch on…"):
+                self.assertIn(said, page)
+            overview_page = (await get("/"))[2]
+            self.assertNotIn("· dispatch", overview_page)  # never turned on: its normal state, not a problem
+            status, _, page = await get(confirm + "&to=backlog")
+            self.assertEqual(status, 200, page)
+            for said in ("Turn dispatch on?", "up to 2 runs at once", "this spends money",
+                         "<strong>Simple</strong>: may take quick-change; otherwise skips your design approval when the design "
+                         "review agrees.", "<strong>Standard</strong>: skips your design approval when the design review agrees.",
+                         "<strong>Complex</strong>: always asks you about its design.",
+                         "Always asks, whatever the level: product.", "Every merge still asks you.", "Nothing can start now."):
+                self.assertIn(said, page)
+            self.assertTrue(paused(await schedule.describe()))  # nothing changed yet
+            self.assertEqual(runlog.runs(PROJECT, "dispatch"), [])
+            post = partial(asyncio.to_thread, self.post)
+            status, headers, page = await post("resume", schedule=sid, to="backlog", confirmed="yes")
+            self.assertEqual((status, headers["location"]), (303, f"{back}&done=resume"), page)
+            self.assertFalse(paused(await schedule.describe()))
+            page = (await get(headers["location"]))[2]
+            for said in ("Dispatch is on: it is looking at the approved tasks now", ">On<", "Turn dispatch off"):
+                self.assertIn(said, page)
+            for _ in range(200):  # turned on, it looks at once
+                if any(r.ended for r in runlog.runs(PROJECT, "dispatch")):
+                    break
+                await asyncio.sleep(0.1)
+            self.assertEqual([r.result for r in runlog.runs(PROJECT, "dispatch")], ["ok"])
+            going = runlog.start(PROJECT, "", "feature-delivery", target="task", subject="T-9", data={runlog.SLOT: "yes"})
+            status, headers, page = await post("pause", schedule=sid, to="backlog")
+            self.assertEqual((status, headers["location"]), (303, f"{back}&done=pause"), page)
+            self.assertTrue(paused(await schedule.describe()))
+            self.assertIn("Dispatch is off: nothing new starts; runs already started go on.", (await get(headers["location"]))[2])
+            self.assertFalse(runlog.get(going.id).ended)
+            # turned off by a person or after failures, the Overview and the flow's page lead to the same page
+            await ops.pause(self.client, self.settings, sid, "paused after 3 failed runs in a row")
+            self.desk.readings.changed()
+            for where in ("/", "/flow?" + urlencode({"project": PROJECT, "process": "dispatch"})):
+                with self.subTest(where):
+                    page = (await get(where))[2]
+                    self.assertRegex(page, r'<form method="get" action="/confirm" class="act"><input type="hidden" name="action" '
+                                           rf'value="resume"><input type="hidden" name="schedule" value="{sid}">')
+            [loner] = await ops.flow_schedule_ids(self.client, str(self.repo), "loner")
+            [plain] = await ops.flow_schedule_ids(self.client, str(self.repo), "plain")
+            page = (await get("/confirm?" + urlencode({"action": "resume", "schedule": loner})))[2]
+            self.assertIn("loner runs now, and again whenever what it listens to happens.", page)
+            self.assertEqual((await get("/confirm?" + urlencode({"action": "resume", "schedule": plain})))[0], 404)
+
     async def test_the_feed_reads_a_change_made_in_the_tracker_itself(self):
         tracker = self.tracker
         key = tracker("create", {"draft": {"title": "Made outside", "status": "open"}})["key"]
@@ -622,6 +692,58 @@ class ApprovedOnTheDesk(unittest.TestCase):
                                      None, 60, 3600)
         page = bp.settings_page(EngineSettings(repos=(), time_zone="UTC"), shown, None, "", {})
         self.assertIn('name="map.approved" value=""', page)
+
+
+class TheDispatchStrip(unittest.TestCase):
+    """What the Backlog says about dispatch, from a queue built by hand."""
+
+    @staticmethod
+    def task(key: str, title: str) -> factory_dispatch.Candidate:
+        return factory_dispatch.Candidate(key, title, "feature", "", "", "", ("feature-delivery",), (), (), True)
+
+    def strip(self, *ready: factory_dispatch.Candidate, held: tuple[factory_dispatch.Held, ...] = (), free: int = 1,
+              running: int = 1, over: dict[str, str] | None = None, schedule: object = "on", readable: bool = True,
+              unattended: bool = True) -> str:
+        from engine.desk import backlog_pages as bp
+        if isinstance(schedule, str):
+            schedule = ops.ScheduleView("schedule/o/r/flow-dispatch-5", "o/r", "flow-dispatch-5", schedule != "on",
+                                        "" if schedule == "on" else schedule, None, coalesce=True)
+        return bp.dispatch_strip(factory_dispatch.Queue(ready, held, free, running, 2), over or {}, schedule, readable,
+                                 unattended, "f")
+
+    def test_on_off_not_set_up_held_and_unreadable(self):
+        on = self.strip()
+        self.assertIn('<div class="value">On</div><div class="note">starts when you approve or a place frees</div>', on)
+        self.assertIn('action="/act/pause"', on)
+        for note, said in ((schedules.NEW_FLOW_NOTE, "never turned on"), ("by <me>", "by &lt;me&gt;")):
+            off = self.strip(schedule=note)
+            self.assertIn(f'<div class="value">Off</div><div class="note">{said}</div>', off)
+            self.assertIn("Turn dispatch on…", off)
+            self.assertNotIn("/act/", off)  # a page first: it spends money
+        held = self.strip(unattended=False)
+        self.assertIn('<div class="value">On, held</div>', held)
+        self.assertIn("unattended runs are off</a>: nothing starts", held)
+        for given, word in (({"schedule": None}, "Not set up"), ({"schedule": None, "readable": False}, "Unknown")):
+            shown = self.strip(**given)
+            self.assertIn(f'<div class="value">{word}</div>', shown)
+            self.assertNotIn("<button", shown)
+
+    def test_how_full_it_is(self):
+        self.assertIn('<div class="value">1 of 2</div><div class="note">runs at once</div>', self.strip())
+        self.assertIn('<div class="value">1 of 2</div><div class="note">waiting: this machine is at its limit</div>',
+                      self.strip(free=0))
+        self.assertIn('<div class="value">2 of 2</div><div class="note">runs at once</div>', self.strip(free=0, running=2))
+
+    def test_what_starts_next(self):
+        one, two = self.task("7", "A <b>"), self.task("8", "Two")
+        self.assertIn('<div class="value">#7</div><div class="note">A &lt;b&gt;</div>', self.strip(one, two))
+        why = {"7": "passed over: its files are in PR 4"}
+        self.assertIn('<div class="value">#8</div><div class="note">Two</div>', self.strip(one, two, over=why))
+        self.assertIn('<div class="value">None</div><div class="note">#7 passed over: its files are in PR 4</div>',
+                      self.strip(one, over=why))
+        held = (factory_dispatch.Held("9", "blocked by #7"), factory_dispatch.Held("10", "a run is going"))
+        self.assertIn("2 held. First: #9, blocked by #7", self.strip(held=held))
+        self.assertIn("nothing is approved", self.strip())
 
 
 class SettingsFormTest(unittest.TestCase):
