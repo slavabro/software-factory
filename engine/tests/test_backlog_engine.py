@@ -336,7 +336,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             answered = await ops.answer_flow(self.client, self.settings, waiting["run_id"], "approve", "approved")
             self.assertEqual((await self.result(answered))["state"], "ok")
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "in_progress")
-            self.assertEqual(self.card(task.key).column, "progress")
+            self.assertEqual(self.card(task.key).column, "stalled")  # its flow ended, the task still open
             after = report_model.read(report_model.path_of(PROJECT, "task", task.key))  # and the answer moved it on
             self.assertEqual(after["states"][0]["word"], "done")  # the run's: it finished
             self.assertNotIn("The task is done", [x["text"] for x in after["states"]])  # the task's: still open

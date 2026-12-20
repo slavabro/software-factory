@@ -125,7 +125,7 @@ def header(b: board_mod.Board) -> str:
     feed = b.feed
     age = f"read {feed.read_at[:16].replace('T', ' ')} UTC" if feed and feed.read_at else "not read yet: factory task sync"
     line = (f"{b.project} backlog · {n['open']} open · {n['approved']} approved · {n['in_flow']} in a flow · "
-            f"{n['by_hand']} in progress by hand · {n['blocked']} blocked · {b.source} · {age}")
+            f"{n['stalled']} stalled · {n['by_hand']} in progress by hand · {n['blocked']} blocked · {b.source} · {age}")
     if b.filters.active:
         line += "\nfiltered: " + ", ".join(f"{k}={v}" for k, v in b.filters.active) + f" ({n['shown']} shown)"
     return line + "".join(f"\n! {p}" for p in b.problems)
