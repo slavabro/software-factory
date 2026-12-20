@@ -34,6 +34,7 @@ import json
 import os
 import secrets
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -170,6 +171,25 @@ class Run:
         return {k: getattr(self, k) for k in RUN_FIELDS if k != "root"} | {"steps": [s.__dict__ for s in self.steps]}
 
 
+SLOT = "slot"  # the run data of a run that takes a slot, recorded at its start: counting needs no flow of any project
+
+
+@dataclass(frozen=True)
+class Slots:
+    """How many runs may work at once. A run recorded with `SLOT` holds one until it ends, except while it waits for
+    a person (`waiting`: those runs' ids)."""
+    project: int
+    machine: int
+    waiting: frozenset[str] = frozenset()
+
+    def used(self, runs: Iterable[Run], project: str = "") -> int:
+        return sum(1 for r in runs if r.data.get(SLOT) and not r.ended and r.id not in self.waiting
+                   and (not project or r.project == project))
+
+    def free(self, runs: list[Run], project: str) -> int:
+        return max(0, min(self.project - self.used(runs, project), self.machine - self.used(runs)))
+
+
 def connect() -> sqlite3.Connection:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -227,6 +247,10 @@ class Busy(RunLogError):
                 else f"factory sdlc run stop {self.run.id}")
 
 
+class Full(RunLogError):
+    """Every slot is taken: a start held to a limit (`Slots`) was refused."""
+
+
 def _exclusive(target: str) -> bool:
     from . import targets
 
@@ -259,10 +283,11 @@ def busy(project: str, process: str, target: str, subject: str, trigger: str = "
 def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
           session: str = "", executor: str = "session", billing: str = "plan", event: str = "",
           data: dict[str, str] | None = None, depth: int = 0, workflow: str = "", trigger: str = "manual",
-          person: bool = False, execution: str = "", parallel: bool = False) -> Run:
+          person: bool = False, execution: str = "", parallel: bool = False, within: Slots | None = None) -> Run:
     """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back. An
     engine start names its workflow `execution`: started again by a retry of the same execution (an attempt that
-    died after it recorded the run), it gets that run back, never Busy on itself."""
+    died after it recorded the run), it gets that run back, never Busy on itself.
+    `within`: held to this many runs at once, counted with the insert: Full when none is free."""
     if billing not in BILLING:
         raise RunLogError(f"billing is one of {', '.join(BILLING)}")
     if trigger not in TRIGGERS:
@@ -281,6 +306,9 @@ def start(project: str, root: str, process: str, *, target: str = "project", sub
         if kept_back and (holder := _busy(con, project, process, run.target, subject)):
             con.execute("ROLLBACK")
             raise Busy(holder)
+        if within is not None and not within.free(_open(con), project):
+            con.execute("ROLLBACK")
+            raise Full("no free slot")
         _insert(con, run)
         con.execute("COMMIT")
     finally:
@@ -584,12 +612,16 @@ def trust_lost(project: str, process: str, step: str) -> dict | None:
     return dict(zip(("at", "reason", "run"), row)) if row else None
 
 
+def _open(con: sqlite3.Connection) -> list[Run]:
+    return [_load(con, row) for row in con.execute(
+        f"SELECT {RUN_COLUMNS} FROM runs WHERE ended IS NULL ORDER BY started").fetchall()]
+
+
 def open_runs() -> list[Run]:
     """Every run that has not ended, oldest first: the inbox reads the ones waiting for a person."""
     con = connect()
     try:
-        return [_load(con, row) for row in con.execute(
-            f"SELECT {RUN_COLUMNS} FROM runs WHERE ended IS NULL ORDER BY started").fetchall()]
+        return _open(con)
     finally:
         con.close()
 

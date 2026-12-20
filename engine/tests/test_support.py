@@ -55,13 +55,11 @@ WORKS = {"name": "Works", "runs_in": ["engine"], "triggers": [{"manual": True}],
 ON_BRANCH = {**WORKS, "name": "On a branch", "starts_at": "branch"}
 
 
-class SupportTest(unittest.IsolatedAsyncioTestCase):
+class SupportTest(flow_engine.EngineCase):
     """The engine as test_flow_engine.py sets it up: one served repo, `local/demo`, its worker and a Temporal server."""
 
-    current, result = flow_engine.FlowEngineTest.current, flow_engine.FlowEngineTest.result
-
     async def asyncSetUp(self) -> None:
-        await flow_engine.FlowEngineTest.asyncSetUp(self)  # type: ignore[arg-type]
+        await super().asyncSetUp()
         self.merge({".factory/processes/works.json": json.dumps(WORKS)})
 
     def merge(self, files: dict[str, str], append: bool = False) -> None:

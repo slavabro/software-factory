@@ -228,6 +228,11 @@ def changed_only(fields: dict[str, str]) -> dict[str, str]:
             if not k.startswith("was.") and not (k.startswith("in.") and was.get(k[3:]) == v)}
 
 
+def _schedule_owner(settings: EngineSettings, sid: str) -> str:
+    """The project a flow's schedule belongs to, "" when none of the engine's."""
+    return next((p for _, p in ops.ci_projects(settings) if sid.startswith(f"schedule/{p}/flow-")), "")
+
+
 class Desk:
     """The pages and their reads. `handle` is the whole request path: checks first, then the page."""
 
@@ -728,7 +733,13 @@ class Desk:
                 return Response(200, backlog_pages.new_task_page(settings, made, form, words))
             if path == "/backlog":
                 shown = backlog.board(settings, project_id, factory_board.Filters.parse(args))
-                return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form))
+                snap = self.live(settings).snap
+                schedule = next((s for s in (snap.schedules if snap else [])
+                                 if s.project_id == project_id and s.name.startswith("flow-dispatch-")), None)
+                over = backlog.dispatch_passed_over(project_id)
+                strip_html = backlog_pages.dispatch_strip(backlog.dispatch_queue(settings, project_id), over, schedule,
+                                                          snap is not None, settings.unattended, form)
+                return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form, strip_html))
         except ops.OpError as e:
             return Response(409, pages.error_page(settings, "Backlog", str(e), backlog_pages.settings_url(project_id)))
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))
@@ -757,6 +768,21 @@ class Desk:
         action = args.get("action", "")
         if action == "spend-on":
             return Response(200, pages.confirm_spend_on(settings, form))
+        if action == "resume":
+            sid = args.get("schedule", "")
+            owner = _schedule_owner(settings, sid)
+            snap = self.live(settings).snap
+            if not any(s.schedule_id == sid and s.coalesce for s in (snap.schedules if snap else [])):
+                return Response(404, pages.message_page(settings, "Not found", "That schedule needs no confirming."))
+            if not sid.startswith(f"schedule/{owner}/flow-dispatch-"):
+                return Response(200, pages.confirm_turn_on(settings, owner, sid, form))
+            if not backlog.has_tracker(settings, owner):  # nothing it could start: what the Backlog itself says
+                return Response(200, backlog_pages.no_tracker_page(settings, owner))
+            try:
+                queue = backlog.dispatch_queue(settings, owner)
+            except ops.OpError as e:
+                return Response(409, pages.error_page(settings, "Dispatch", str(e), backlog_pages.settings_url(owner)))
+            return Response(200, backlog_pages.confirm_dispatch_on(settings, queue, owner, sid, form))
         if action == "flow-run":
             if "flow" in args:  # the Overview's picker: one value, <project>/<process> (a project id holds a slash)
                 args = {**args, "project": args["flow"].rpartition("/")[0], "process": args["flow"].rpartition("/")[2]}
@@ -964,6 +990,7 @@ class Desk:
             raise ops.OpError(f"no such change: {action}")
         given = changed_only(fields) if action == "act" else dict(fields)
         then = given.pop("then", "") if action == "answer" else ""
+        to = given.pop("to", "") if action in ("pause", "resume") else ""
         keep = dict(parse_qsl(given.pop("keep", ""))) if action == "answer" else {}
         if action == "answer" and given.get("outcome") == "changes" and not given.get("note", "").strip():
             raise ops.OpError("say what to change: the step that runs again reads your words")
@@ -973,6 +1000,8 @@ class Desk:
         except api.Refused as e:
             raise ops.OpError(str(e)) from e
         self.readings.changed()
+        if to == "backlog":
+            return backlog_pages.backlog_url(_schedule_owner(settings, given["schedule"]), {"done": action})
         where = self.after(action, given, result, settings)
         keep = {k: v for k, v in keep.items() if k in dict(inbox_pages.FILTERS)} | ({"open": then} if then else {})
         return where + "&" + urlencode(keep) if keep else where
@@ -986,7 +1015,7 @@ class Desk:
             return "/production?" + urlencode({"done": "deploy-source"})
         if action in ("pause", "resume"):
             sid = f.get("schedule", "")
-            owner = next((p for _, p in ops.ci_projects(settings) if sid.startswith(f"schedule/{p}/flow-")), "")
+            owner = _schedule_owner(settings, sid)
             flow = sid[len(f"schedule/{owner}/flow-"):].rpartition("-")[0]
             return pages.flow_url(owner, flow) + "&" + urlencode({"done": action})
         if action == "flow-run":

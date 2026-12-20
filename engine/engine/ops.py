@@ -99,6 +99,7 @@ class ScheduleView:
     note: str
     next_run: datetime | None
     checkout: str = ""  # the checkout its runs start in, as the schedule holds it (schedules.checkout_in)
+    coalesce: bool = False  # its flow runs one at a time (schedules.coalesced_in): turned on, it looks at once
 
 
 @dataclass(frozen=True)
@@ -474,7 +475,8 @@ async def schedule_views(client: Client) -> list[ScheduleView]:
         repo, name = split_id(sid)
         nxt = desc.info.next_action_times[0] if desc.info.next_action_times else None
         out.append(ScheduleView(sid, repo, name, state.paused, state.note or "", nxt,
-                                schedules.checkout_in(client, desc.schedule)))
+                                schedules.checkout_in(client, desc.schedule),
+                                schedules.coalesced_in(client, desc.schedule)))
     return out
 
 
@@ -722,6 +724,9 @@ async def resume(client: Client, settings: EngineSettings, schedule_id: str, not
     before = await _schedule_state(client, schedule_id)
     note = note or "resumed by hand"
     await client.get_schedule_handle(schedule_id).unpause(note=note)
+    handle = client.get_schedule_handle(schedule_id)
+    if schedules.coalesced_in(client, (await handle.describe()).schedule):  # on again: it looks now, not at the next tick
+        await handle.trigger()
     return log_action(settings, who, "resume", schedule_id, before, {"paused": False, "note": note})
 
 
@@ -2002,7 +2007,8 @@ def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
 
 
 def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
-    """What resuming a run would do: one that failed or that the machine's sleep cut short, whose worktree is there."""
+    """What resuming a run would do: one that failed or that the machine's sleep cut short, whose worktree is there, or
+    that had not yet run a step needing one (it is made before that step)."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
@@ -2011,8 +2017,14 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
     if not factory_runlog.resumable(run):
         raise OpError(f"run {run_id} {'is still open' if not run.ended else f'ended {run.result} on its own'}: "
                       "only a run that failed, or one the machine's sleep cut short, resumes")
+    if flow_acts.coalesced(FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project,
+                                   process=run.process)):
+        raise OpError("this flow runs one at a time and reads the state afresh: start it again instead")
     if not Path(run.root).is_dir():
-        raise OpError(f"run {run_id}'s worktree is gone: start a new run")
+        with flow_acts.merged(FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project,
+                                      process=run.process), run.id) as project:
+            if factory_flow.used_checkout(project, run):
+                raise OpError(f"run {run_id}'s worktree is gone: start a new run")
     if holder := factory_runlog.busy(run.project, run.process, run.target, run.subject):
         raise OpError(f"{holder.process} is running on it ({holder.id}): it finishes first")
     last = run.steps[-1].step if run.steps else ""

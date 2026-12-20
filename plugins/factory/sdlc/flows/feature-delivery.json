@@ -47,7 +47,8 @@
       "block": "factory:review-design",
       "description": "Design review",
       "model": "opus",
-      "budget_minutes": 60
+      "budget_minutes": 60,
+      "instructions": "Say whether the person needs to see this design. Save auto-ok.md in your output folder (one line: why it is safe to build unseen) only when no blocking finding is left and the design, as it now reads, has none of the red flags the factory:triage-tasks skill lists (read its table). Otherwise make no such file: the person is then asked."
     },
     {
       "id": "look-plan",
@@ -100,6 +101,13 @@
       "exits": {
         "changes": "design",
         "rejected": "end"
+      },
+      "preapproved": {
+        "data": "design_preapproved",
+        "if_kept": {
+          "from": "review",
+          "file": "auto-ok.md"
+        }
       }
     },
     {

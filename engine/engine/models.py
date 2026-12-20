@@ -63,6 +63,8 @@ class FlowInput(BaseModel):
     event: str = ""  # the event that started it, with `data`
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0  # flows started by events from flows: stops at the catalog's chain_depth
+    coalesce: bool = False  # one run of the flow at a time: a start while it is open makes it run once more
+    capped: bool = False  # held to max_parallel when it takes a slot (a hand-over's start)
     # trigger "resume": a run the engine failed between steps goes on (runlog.resumable)
     answer_step: str = ""  # with trigger "answer": the human step answered, and how
     answer: str = ""
@@ -75,8 +77,6 @@ class FlowStart(BaseModel):
     behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
     run_id: str = ""
     paths: RunPaths | None = None
-    checkout: bool = True  # False: a light flow (no step needs the code), run with no worktree
-    start_ref: str = ""  # what its worktree starts at (the flow's `starts_at`); "" = the default branch
 
 
 class FlowNext(BaseModel):
@@ -92,6 +92,8 @@ class FlowNext(BaseModel):
     read_only: bool = False  # an agent step whose block only looks and reports
     budget_minutes: int = 30
     paths: RunPaths | None = None
+    checkout: bool = False  # this step needs the run's worktree and it is not there yet
+    start_ref: str = ""  # with `checkout`: what it starts at (the flow's `starts_at`); "" = the default branch
 
 
 class FlowStepInput(BaseModel):
@@ -113,8 +115,6 @@ class FlowStepInput(BaseModel):
 class FlowStepResult(BaseModel):
     ok: bool
     message: str = ""
-    prepare: RunPaths | None = None  # with flow_resume: no step has finished, so its worktree is prepared (again) first
-    start_ref: str = ""  # with `prepare`: what that worktree starts at
 
 
 class FlowCheck(BaseModel):

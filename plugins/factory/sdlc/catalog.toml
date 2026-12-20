@@ -57,6 +57,8 @@ production = "the run's environment, changed through its deploy record: only the
 "support.due" = "support: a case is due, and this run is for its next step"
 "support.reported" = "support: someone reported something wrong (`key` names the cause, `title` says it)"
 "support.cleared" = "support: what was reported under `key` is over"
+"run.ended" = "the factory: a run on a task ended"
+"run.waiting" = "the factory: a run on a task waits for a person"
 
 # Values a step takes when neither it nor its block sets them. An agent step's model applies in the engine; in a
 # session a step runs in the conversation unless it or its block names a model.
@@ -270,11 +272,11 @@ inputs = [{ name = "from", label = "File", type = "text", required = true, help 
 
 [actions."settings.change"]
 name = "Change settings"
-does = "opens a PR that changes one kind of the project's settings (tasks, ci, deploy-policy, support, template), from the fields a page checked"
+does = "opens a PR that changes one kind of the project's settings (tasks, ci, deploy-policy, support, template, dispatch), from the fields a page checked"
 on = "project"
 flow = "settings-change"
 inputs = [
-  { name = "kind", label = "Kind", type = "text", required = true, help = "tasks, ci, deploy-policy, support or template" },
+  { name = "kind", label = "Kind", type = "text", required = true, help = "tasks, ci, deploy-policy, support, template or dispatch" },
   { name = "name", label = "Name", type = "text", help = "the template's name, for a template override" },
   { name = "values", label = "Values", type = "long", help = "the fields, as a JSON object of text" },
 ]

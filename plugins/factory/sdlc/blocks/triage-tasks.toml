@@ -1,0 +1,9 @@
+kind = "agent"
+name = "Triage what to start"
+does = "Picks tasks from the top of the approved queue for the free slots, judges each one's complexity and risk, and names its flow."
+skill = "triage-tasks"
+runs_in = ["engine"]
+
+[defaults]
+model = "sonnet"
+budget_minutes = 10

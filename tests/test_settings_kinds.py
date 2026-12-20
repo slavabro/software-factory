@@ -50,6 +50,7 @@ CASES = {
     "executors": ("", {"runs_in": "engine session"}, {"runs_in": "engine ci"}),
     "support": ("", {"enabled": "yes", "attempts": "3", "operations": "resume-run=ask rerun-ci=off"},
                 {"max_sessions": "2"}),
+    "dispatch": ("", {"max_parallel": "2", "ask_kinds": "product money"}, {"max_parallel": "many"}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """
@@ -200,6 +201,19 @@ class EveryKindKeepsOneContract(Fixture):
                              ({"flows": "x"}, "takes only"), ({}, "nothing to change")):
             with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
                 change(self.cfg, "", fields)(tree)
+
+    def test_a_dispatch_change_writes_the_section_and_refuses_a_bad_number_level_and_key(self):
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        kind = settingskinds.KINDS["dispatch"]
+        kind.change(self.cfg, "", {"max_parallel": "3", "auto_approve": "simple", "flows": ""})(tree)
+        got = config.load(tree).dispatch
+        self.assertEqual((got.max_parallel, got.auto_approve, got.flows, got.max_failures), (3, "simple", [], 2))
+        for fields, said in (({"max_parallel": "0"}, "at least 1"), ({"max_failures": "-1"}, "whole number"),
+                             ({"auto_approve": "complex"}, "auto_approve is simple, standard"),
+                             ({"max_open": "2"}, "takes max_parallel"), ({}, "takes max_parallel")):
+            with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
+                kind.change(self.cfg, "", fields)(tree)
 
     def test_a_tasks_change_reads_the_default_branch_not_the_checkout(self):
         (self.repo / ".factory/tasks.toml").write_text(TASKS.replace("engineering", "local-only"))  # never pushed

@@ -29,31 +29,23 @@ a release is not a tag built once (#110), the factory does not yet run its own c
 and AI access is spelled in eight places instead of one (#144). Everything after M1 (plan gate, QA, feature gate,
 standing teams, support, docs map, command-center polish) is designed or sketched, not built.
 
-## Roadmap: the board's buckets, in order
+## Roadmap: the board's three buckets
 
-Foundation first (CLAUDE.md rule 1). The principal's order: approve and walk away first (2026-12-19), then AI access (2026-12-15), then M1; #148 (the parallel task graph) builds on the dispatch flow.
+A task's bucket says what happens to it next, not what it is about (kind, priority and size say that).
 
-| Bucket (milestone) | What it gives the principal | Issues |
-|---|---|---|
-| **Now · Approve and walk away** | You approve a task (not its design) and walk away: the Backlog is one ranked list with an Approved · To do stage, a dispatch flow takes the top approved task into the flow that fits within the capacity you set, and a support flow watches runs and CI (L1 a known operation, L2 diagnose and file the fix, L3 ask you). Design: [designs/approve-and-walk-away.md](designs/approve-and-walk-away.md) | 4 tasks: the Approved stage (#407), the dispatch flow (#415), the support flow (#417), prove it (#420) |
-| **Now · One place for AI** | Every model call by the factory and its products goes through one registry, one port and one spend gate, lifted from the product that built it first | #144 (P0), then #224 finishing the move to the tracker |
-| **M1 · Idea to production** | An idea said in any window ends as a change in FamilyOffice's production; the principal answers the 3 to 5 decisions that are theirs. Design: [designs/end-to-end.md](designs/end-to-end.md) | #102 (the milestone), #108 intake and shaping, #148 orchestrator, #107 inbox windows, #110 release by tag, #101 the factory on itself |
-| **L1 · Engine and runtime** | The night crew reports when it stops; modules follow one contract; agents reach only what their job needs | #106, #143, #149 |
-| **L2 · Gates and events** | Every outside source is a feed; CI keeps running when hosted minutes don't | #100, #147 |
-| **L4 · Idea to feature** | The plan to approve before code; QA proves the feature; the feature comes back running on a preview | #122 (with UX design), #124, #125 |
-| **L6 · Spend control** | Budgets and switches per department and per run, costs by department | #117 |
-| **L7 · Upkeep** | Upgrades never stop; corrections become rules; standing teams | #244, #246, #247 (upgrade fixes), #150, #131 |
-| **L8 · Support** | Integration breaks found and repaired; incidents | #135 |
-| **L9 · Downstream departments** | Map, docs and release notes true in the same PR | #111 |
-| **L10 · Command center** | A calm control room; the workflow editor | #119, #139 |
-| **Later** (parked: nice to have, waiting on something, or not designed) | | #127 rings, #133 compliance, #136 customer support, #138 marketing, #140 release channel, #151 skill and practice evals, #152 hook pack, #154 many projects one machine, #155 new project, #209 topology, #210 delivery measures, #245 headless browser, #248 postgres 19 |
+| Bucket (milestone) | A task is here when |
+|---|---|
+| **1 · Now** | it is being built or is what you approve next, including anything that breaks runs |
+| **2 · Next** | it is defined and ready to take up once Now has room |
+| **3 · Later** | it is parked: not designed, waiting on something else, or nice to have |
 
-Layers 3 (waiting for you) and 5 (shipping) have no bucket of their own: the inbox and the release are M1's. Layers
-0 and 0b (flows you can see; the backlog you can see) are built. The decisions behind this order are below.
+The buckets are the tracker's milestones and nothing lists them in the repo; the number in a name is its place.
+The order inside Now and Next: approve and walk away first, then AI access, then idea to production (M1).
+The layer numbers (L1 to L10) used below name what each scenario proves; they are not buckets.
 
 ## The brief's scenarios: how each layer is proven
 
-Layer numbers are the buckets' L-numbers (5 shipping and 9 docs ride on M1 and L9). Each layer is done when its scenarios pass on a real project (FamilyOffice first; the brief's examples use another
+Layer numbers run L1 to L10 (5 shipping and 9 docs ride on M1 and L9). Each layer is done when its scenarios pass on a real project (FamilyOffice first; the brief's examples use another
 product's domain, and the shapes are what count).
 
 | Scenario (the brief, §5) | Proves layer |
@@ -134,9 +126,9 @@ Each is also an issue (closed when decided; the open ones are folded into the ta
 | D-53 | **One main flow for every task; only a merge closes it** (replaces D-45, amends D-42) | **Decided 2026-12-16** (the principal, after #246 and #101 were closed by an approval: "we generally should have in the backlog just one main flow like in a regular backlog"; "not tickets for just decide that do nothing"): every kind runs `feature-delivery` or a patch of it that skips or changes steps; an approval moves a task on and never closes it; the board has one column per stage name. `decide` and `task-settle` are gone. Design: [designs/322](designs/322-one-main-flow-for-every-task-kinds-only-skip-steps-the-backl/design.md) |
 | D-55 | **The principal reads one plain brief before each approval, not a form an agent fills** (the principal, 2026-12-18: "the creation of the reports at the design and merge state are taking too much time and not giving enough value"; "just enforce some skill on the output so we don't get just a stream of data assuming we have the full context … the skill/agent designs this based on the context of the task rather than being robotic") | **Decided and built 2026-12-18.** The step before each approval makes `brief.md` (plain Markdown, shaped to the task) and the approval shows it in full; a step that makes none, or an empty one, fails. The agent-written report blocks, their checks, the principal's-answer rules and `factory report write` are deleted; only the engine writes the report, which keeps the facts page. Measured before: the design-time step took a median of 8.1 minutes (4 runs), the merge-time step 5.4 (2 runs). Design: [designs/368-replace-the-agent-written-report-contract-with-one-plain-app/design.md](designs/368-replace-the-agent-written-report-contract-with-one-plain-app/design.md) |
 | D-56 | **Approval is a stage** (the principal, 2026-12-19: "I approve the task, not its design; the list is the backlog, with a stage between all and approved") | **Decided 2026-12-19:** a stage of the backlog, moved like any other, by a person or an agent; a fifth status, `approved`, kept by the tracker; no new field, no rank machinery (the principal: "let's not over engineer"). [designs/approve-and-walk-away.md](designs/approve-and-walk-away.md) |
-| D-57 | **Who picks and routes is an agent step of a flow** ("almost everything should be based on a flow, configurable, with the skill visible, calling other flows") | **Decided 2026-12-19:** the dispatch flow's pick and route steps run skills the principal can read and change; code supplies the queue reader, the guard and the hand-over step, and checks every pick |
-| D-58 | **The design approval under dispatch** | **Decided 2026-12-19:** a setting by kind and size, skipped up to a size (default S and M), asked above it or on a blocking review finding; the merge keeps D-7 |
+| D-57 | **Who picks and routes is an agent step of a flow** ("almost everything should be based on a flow, configurable, with the skill visible, calling other flows") | **Decided 2026-12-19:** the dispatch flow's pick and route steps run skills the principal can read and change; code supplies the queue reader, the guard and the hand-over step, and checks every pick. **Built (#415)** as one agent step, `triage-tasks`, that picks and routes in one model call |
+| D-58 | **The design approval under dispatch** | **Decided 2026-12-19:** a setting by kind and size, skipped up to a size (default S and M), asked above it or on a blocking review finding; the merge keeps D-7. **Built (#415)** by judged level, not size: `[dispatch] auto_approve` (default `standard`) and `ask_kinds`; a red flag makes a task complex, which always asks, and the design review must agree |
 | D-59 | **Concurrency is configurable** ("how many can run simultaneously") | **Decided 2026-12-19:** `max_parallel` per project and per machine (default 1) from a slot ledger; the parallel graph stays #148 |
-| D-60 | **Dispatch is off until a project turns it on, and stops itself** | **Decided 2026-12-19:** the spend switch and budgets apply; a task failing N times (default 2) is parked and escalated; a kill switch on the Desk and CLI |
+| D-60 | **Dispatch is off until a project turns it on, and stops itself** | **Decided 2026-12-19:** the spend switch and budgets apply; a task failing N times (default 2) is parked and escalated; a kill switch on the Desk and CLI. **Built (#415):** the flow's schedule is the switch, on the Backlog; a task that failed `max_failures` times in a row is held with its reason there; escalating it is the support flow's (#417) |
 | D-61 | **Support levels, written once** | **Decided 2026-12-19:** L1 a known cause and an operation from a closed list (a script, a command or a flow, each `auto`, `ask` or `off`), no model; L2 a read-only diagnosis and the fix filed as a task through the same queue and gates; L3 a decision to the principal; a case moves up only after the lower level is tried and recorded |
 | D-62 | **Idle cost** | **Decided 2026-12-19:** every agent flow starts with a script step that ends the run when there is nothing to do |

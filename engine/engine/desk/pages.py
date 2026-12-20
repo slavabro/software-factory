@@ -383,18 +383,25 @@ DEPENDS_WORDS = {"spend": "its cost and tokens", "runs": "its recent runs", "acc
                  "last output": "what its last run left"}
 
 
+PROJECT_HOW = {flowlib.CHANGED: "changed here", flowlib.COPY: "its own copy"}  # as is needs no word
+
+
+def project_links(uses: Iterable[tuple[str, str]], process: str, step: str = "") -> list[ui.ProjectLink]:
+    """The projects <-> flow picture every page shows (`ui.projects`), from (project, how it has the flow): each
+    leads to the flow's page there; to `step` in one that follows the flow as is, since a changed one may differ."""
+    return [ui.ProjectLink(project_label(p), flow_url(p, process)
+                           + (f"#step-{step}" if step and how in (flowlib.AS_IS, flowlib.OWN) else ""),
+                           PROJECT_HOW.get(how, "")) for p, how in uses]
+
+
 def depends_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
     """What the base scope can't say about this step, by its kind, and where it is said: the same step in each project
     that follows the flow as is; the flow's top in one that patched or copied it, since its steps may differ."""
-    def one(project: str, how: str) -> str:
-        same = how in (flowlib.AS_IS, flowlib.OWN)
-        note = {flowlib.CHANGED: " (patched)", flowlib.COPY: " (its own copy)"}.get(how, "")
-        return link(flow_url(project, view.process) + (f"#step-{entry['id']}" if same else ""),
-                    project_label(project)) + e(note)
     words = [DEPENDS_WORDS[k] for k in DEPENDS[entry["kind"]]]
     said = (", ".join(words[:-1]) + " and " + words[-1]) if len(words) > 1 else words[0]
-    if view.used_by:  # class "actions": the Desk's 44 px tap targets for its links
-        where = f'<p class="actions">Open this step in: {" · ".join(one(p, h) for p, h in view.used_by)}</p>'
+    if view.used_by:  # a div: many projects are a disclosure, which a paragraph can't hold
+        links = project_links(view.used_by, view.process, entry["id"])
+        where = f'<div>Open this step in: {ui.projects(links, "step-" + entry["id"], "this step")}</div>'
     else:
         where = ('<p class="note">No project has this flow yet. Attach it to a project under Projects on this page '
                  'to see them.</p>')
@@ -851,11 +858,15 @@ def face(entry: dict[str, Any]) -> str:
     return f'<span class="face face-{e(f)}"><span aria-hidden="true">{FACE_ICONS.get(f, "•")}</span> {e(FACE_WORDS.get(f, f))}</span>'
 
 
-def result_mark(result: str | None) -> str:
+AUTO_APPROVED = "Approved automatically"
+
+
+def result_mark(result: str | None, auto: bool = False) -> str:
+    """`auto`: a decision nobody was asked for, so a design nobody read never looks like one a person approved."""
     if not result:
         return mark("running", "Running")
     key, word = RESULT_MARKS.get(result, ("unknown", result))
-    return mark(key, word)
+    return mark(key, AUTO_APPROVED if auto and result == "approved" else word)
 
 
 def since_words(iso: str | None) -> str:
@@ -1333,7 +1344,7 @@ def output_part(view: ops.FlowView, entry: dict[str, Any], settings: EngineSetti
                        f'into code, tests, docs and config) and the files it keeps.{made}</p>')
     run, step = found
     head = (f'<p class="note">Last run: {link(run_url(view, run["id"]), run["subject"] or run["id"])} · '
-            f'{when(datetime.fromisoformat(step["begun"]), settings)} · {result_mark(step["result"])}</p>')
+            f'{when(datetime.fromisoformat(step["begun"]), settings)} · {result_mark(step["result"], bool(step.get("auto")))}</p>')
     return section("Output", makes_words(view, entry), head + output_html(run["id"], step))
 
 
@@ -1516,7 +1527,7 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]]) -> str:
             return (("waiting", "Waiting for you", st["attempt"]) if kinds.get(node.id) == "human"
                     else ("running", "Running", st["attempt"]))
         key, word = STEP_STATES.get(st["result"]) or RESULT_MARKS.get(st["result"], ("unknown", st["result"]))
-        return key, word, st["attempt"]
+        return key, AUTO_APPROVED if st.get("auto") and st["result"] == "approved" else word, st["attempt"]
 
     def leaves(node: flowgraph.Node) -> list[str]:
         if node.inside:
@@ -1550,7 +1561,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         rows.append([str(s["seq"]), f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
-                     result_mark(s["result"])])
+                     result_mark(s["result"], bool(s.get("auto")))])
         if s.get("outputs"):
             rows.append(ui.Wide(output_html(run["id"], s)))
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
@@ -1565,7 +1576,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.project_id), project_label(view.project_id))}'
               f' › {link(flow_url(view.project_id, view.process), view.name)} › {e(run["subject"] or run["id"])}</p>')
     why = f'<p class="alert">{mark("failed", "Why it ended")} {e(run["why"])}</p>' if run.get("why") else ""
-    body = lede(head_line) + why + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + table([Col("#", num=True, phone=False), Col("Step", phone=False),
+    because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
+    body = lede(head_line) + because + why + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + table([Col("#", num=True, phone=False), Col("Step", phone=False),
                                                    Col("Kind"), Col("Started"), Col("Took", num=True), Col("Model"),
                                                    Col("Tokens", num=True), Col("Cost", num=True), Col("Result")], rows))
     explain = info(f"Run <code>{e(run['id'])}</code>. A step's tokens and cost are its session's turns while the step "
@@ -1588,7 +1600,8 @@ def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, 
     for fs in scheduled:
         s = fs.schedule
         if s.paused:
-            act = post_form("resume", {"schedule": s.schedule_id}, "Resume", form) if form else ""
+            act = ("" if not form else confirm_button("resume", {"schedule": s.schedule_id}, "Turn on…") if s.coalesce
+                   else post_form("resume", {"schedule": s.schedule_id}, "Resume", form))
             out.append(f'{mark("paused", "Schedule paused")} <span class="note">{e(s.note)}</span> {act}')
         else:
             nxt = f"next {when(s.next_run, settings)}" if s.next_run else "no next run"
@@ -2138,6 +2151,15 @@ def confirm_spend_on(settings: EngineSettings, form: str) -> str:
     return confirm_page(settings, "Turn unattended agent runs on?", body, "spend-on", {}, "Turn on", form, "/")
 
 
+def confirm_turn_on(settings: EngineSettings, project_id: str, schedule_id: str, form: str) -> str:
+    """Turning on a flow that runs one at a time, on its events and its schedule."""
+    flow = schedule_id[len(f"schedule/{project_id}/flow-"):].rpartition("-")[0]
+    body = (f"<p>{e(flow)} runs now, and again whenever what it listens to happens. If it runs agents, this spends "
+            "money.</p>")
+    return confirm_page(settings, "Turn it on?", body, "resume", {"schedule": schedule_id}, "Turn on", form,
+                        flow_url(project_id, flow))
+
+
 def confirm_stop_run(settings: EngineSettings, said: dict[str, Any], form: str, back: str) -> str:
     body = (f"<p>Stop the run <strong>{e(said['flow'])}</strong> on {e(said['on'])} in {e(project_label(said['project']))}"
             f", now at <strong>{e(said['at'])}</strong>. Then {e(said['then'])}.</p>")
@@ -2376,6 +2398,7 @@ button.danger{background:transparent;color:var(--danger);border:1px solid var(--
 .place-row{gap:8px}
 form.move-to{display:inline-flex;gap:6px;align-items:center;margin:0}
 form.move-to select{min-height:44px}
+.strip-act{margin:8px 0 14px}
 .strip-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
 button.quiet{background:transparent;color:var(--ink);border:1px solid var(--border);min-height:36px;padding:0 10px;
 font-weight:500}
@@ -2390,6 +2413,7 @@ label.check input{width:20px;height:20px}
 fieldset.boxes,fieldset.setting{border:1px solid var(--border);border-radius:var(--radius);padding:8px 12px;margin:8px 0}
 form.decide .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 @media (max-width:640px){
+.strip-act button.quiet{min-height:var(--tap)}
 form.settings,div.settings{grid-template-columns:1fr}
 ul.actions-list li{grid-template-columns:1fr}
 ul.actions-list code,ul.actions-list .note,ul.actions-list form{grid-column:1;grid-row:auto}

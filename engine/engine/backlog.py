@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,9 @@ from engine import feeds, ops, settings_change
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import board as factory_board
+from engine.factory import dispatch as factory_dispatch
 from engine.factory import org as factory_org
+from engine.factory import runlog as factory_runlog
 from engine.factory import tasks_form, tasks_port, tasks_settings, tasks_store
 from engine.models import FlowRef
 from engine.recorded import recorded
@@ -81,6 +84,22 @@ def _board_of(project: Any, project_id: str, filters: Any) -> BoardView:
     return BoardView(board=built, settings=task_settings, bindings=bindings,
                      actions=dict(project.catalog.actions),
                      default_flow=str(project.catalog.actions.get("task.start", {}).get("flow", "")), can=can)
+
+
+def dispatch_queue(settings: EngineSettings, project_id: str) -> Any:
+    """What the dispatch flow would see now, whatever the page's filters hide."""
+    _, ref = _project(settings, project_id)
+    with flow_acts.merged(ref) as project:
+        try:
+            return factory_dispatch.of_project(project, factory_runlog.open_runs(), ops.waiting_ids(settings),
+                                               settings.max_parallel)
+        except factory_board.BoardError as e:
+            raise ops.OpError(str(e)) from None
+
+
+def dispatch_passed_over(project_id: str) -> dict[str, str]:
+    """Task -> why the last triage left it, for the strip."""
+    return dict(factory_dispatch.passed_over(project_id, datetime.now(timezone.utc)))
 
 
 def runnable(view: BoardView, card: Any) -> list[tuple[Any, bool]]:

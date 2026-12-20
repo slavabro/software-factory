@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 from engine import ops, readings
 from engine.desk.pages import (base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
-                               live_region, mark, part, plural, project_label, read_note)
+                               live_region, mark, part, plural, project_label, project_links, read_note)
 from engine.desk.repos import RepoGitHub
 from engine.factory import flow, flowlib, sdlc, ui, ui_fmt, ui_list
 from engine.readings import Reading
@@ -130,18 +130,10 @@ def name_cell(entry: flowlib.Entry, f: flow.Figures | None) -> str:
     return out
 
 
-def projects_cell(entry: flowlib.Entry, total: int) -> str:
-    """Who has the flow, short enough for one line; the full list is on the flow's page and in the search."""
-    if not entry.uses:
-        return str(ui_fmt.DASH)
-    if len(entry.uses) == total and total > 1:
-        out = f"All {total}"
-    elif len(entry.uses) > 2:
-        out = f"{len(entry.uses)} of {total}"
-    else:
-        out = e(", ".join(project_label(u.project) for u in entry.uses))
-    changed = any(u.how in (flowlib.CHANGED, flowlib.COPY) for u in entry.uses)
-    return out + (' <span class="note">· changed</span>' if changed else "")
+def flow_projects(entry: flowlib.Entry, total: int, where: str) -> str:
+    """Who has the flow, by the one component (`ui.projects`). `where` keeps two on one page apart."""
+    links = project_links(((u.project, u.how) for u in entry.uses), entry.id)
+    return str(ui.projects(links, f"{where}-{entry.home}-{entry.id}", entry.name, total))
 
 
 def department_words(entry: flowlib.Entry, names: Mapping[str, str]) -> str:
@@ -157,7 +149,7 @@ def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window:
 
     return [ui.ListCol("Flow", lambda x: name_cell(x, fig(x)), sort="name"),
             ui.ListCol("Department", lambda x: e(department_words(x, departments)), band="department"),
-            ui.ListCol("Projects", lambda x: projects_cell(x, total)),
+            ui.ListCol("Projects", lambda x: flow_projects(x, total, "row")),
             ui.ListCol("Starts", lambda x: e(starts_words(x)), fold=True),
             number("Runs", "runs", "runs", f"Runs in the last {window} days"),
             number("Tokens", "tokens", "tokens"),
@@ -194,18 +186,6 @@ def from_words(entry: flowlib.Entry) -> str:
     if entry.home:
         return e(f"{project_label(entry.home)}’s own")
     return "Library: every project" if entry.everywhere else "Library"
-
-
-def projects_words(entry: flowlib.Entry, total: int) -> str:
-    if not entry.uses:
-        return '<span class="note">Not attached</span>'
-    changed = [f'{e(project_label(u.project))}: <span class="note">{e(HOW[u.how].lower())}</span>'
-               for u in entry.uses if u.how in (flowlib.CHANGED, flowlib.COPY)]
-    if len(entry.uses) == total and total > 1:
-        return "; ".join([f"All {total} projects", *changed])  # "All 2 projects; web-app: changed here"
-    return ", ".join(e(project_label(u.project)) + (f': <span class="note">{e(HOW[u.how].lower())}</span>'
-                                                    if u.how in (flowlib.CHANGED, flowlib.COPY) else "")
-                     for u in entry.uses)  # "software-factory: its own copy"
 
 
 def open_changes(view: ops.FlowsView, github: dict[str, RepoGitHub], flow_id: str = "") -> str:
@@ -286,7 +266,7 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
                     (("Calls", [by_key.get(c, c[1]) for c in x.calls]), ("Called by", x.called_by)) if names_]
         return ui.FlowCard(entry_url(x), x.name, x.id, x.shape,
                            [" · ".join([*([] if state.group == "department" else [e(department_words(x, names))]),
-                                        from_words(x), projects_words(x, len(view.projects))]),
+                                        from_words(x), flow_projects(x, len(view.projects), "card")]),
                             f"Starts {e(starts_words(x))} · {steps_words(x)}", *composed,
                             e(figures_words(fig(x), window, failed))],
                            (*banded(x), *(project_label(u.project) for u in x.uses)))
@@ -391,7 +371,8 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
     body = notices(args, open_changes(view, github, entry.id))
     body += lede(e(f"{entry.description} " if entry.description else "")
                  + e(f"Used by {len(entry.uses)} of {plural(len(view.projects), 'project')}."))
-    body += facts([("Department", e(names.get(entry.department, NONE))), ("From", from_words(entry)),
+    body += facts([*([("Projects", flow_projects(entry, len(view.projects), "head"))] if entry.uses else []),
+                   ("Department", e(names.get(entry.department, NONE))), ("From", from_words(entry)),
                    ("Starts", e(starts_words(entry))),
                    *([("Based on", e(entry.based_on))] if entry.based_on else [])])
     body += part("The flow", flow_body(settings, flow, None, form, [])  # can_edit blanks the form for the base

@@ -2,8 +2,9 @@
 /factory:run). A thin durable loop over the same state machine as a session (sfactory/flow.py `advance`, in the
 flow_next activity), so what runs next (retries, a person's answer, the end) has one owner:
 
-    flow_start (budgets, one run per subject, a run in the run log) → prepare_worktree (not for a light flow, which
-    no step needs the code for; one that can't be prepared ends the run failed, and a resume prepares it again) → loop:
+    flow_start (budgets, one run per subject, the slot limit, a run in the run log) → loop:
+        before the first step that needs the code: prepare_worktree (a run that never reaches one has no worktree; one
+                     that can't be made ends the run failed, and a resume makes it again)
         agent step:  flow_hold (the spend switch: while it is off the run waits here, held in the run log, until the
                      `spend_on` signal or a recheck finds it on) → flow_begin (cost cap, `before` actions) →
                      run_agent_session (its prompt and model) → flow_check (its `after` checks; a failing one
@@ -17,7 +18,8 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
     An agent session that times out while the machine slept ends the run `interrupted`: no verdict on the step.
 
 Started by hand (`factory engine flow run`), by a Temporal Schedule (a `schedule:` trigger, engine/schedules.py) or
-by an event (`emit_event`: an `event:` trigger)."""
+by an event (`emit_event`: an `event:` trigger). A `coalesce` flow has one workflow, `<prefix>/one`: a start while it
+is open signals `again`, and it continues as new once its pass ends (flow_wake hands a Schedule's tick to it)."""
 
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ with workflow.unsafe.imports_passed_through():
         FlowHold,
         FlowInput,
         FlowNext,
+        FlowRef,
         FlowResult,
         FlowStart,
         FlowStepInput,
@@ -85,6 +88,7 @@ class FlowWorkflow:
         self.state = "starting"
         self.run_id = inp.run_id
         self.spend_on = False  # the `spend_on` signal came while the run was held for the switch
+        self.again = False  # the `again` signal came: a coalesced flow runs once more after this pass
 
     @workflow.signal(name="spend_on")
     def spend_switch_on(self) -> None:
@@ -99,30 +103,53 @@ class FlowWorkflow:
         return await workflow.execute_activity(name, arg, result_type=result_type, start_to_close_timeout=timeout,
                                                retry_policy=SHORT, summary=name.replace("_", " "))
 
+    @workflow.signal(name="again")
+    def look_again(self) -> None:
+        """Something a coalesced flow reads has changed: run once more after this pass."""
+        self.again = True
+
+    async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str,
+                          permanent: bool) -> FlowResult:
+        """The worktree could not be made: the run ends failed (an open one would hold its task and a slot), its
+        worktree goes (unpushed work is kept), and the failure counts towards pausing the flow's schedules."""
+        failed = await self._fail(step_in, why, permanent)
+        await self._state("remove_worktree", StepInput(repo=ref.repo, paths=paths), StepResult, timedelta(minutes=5))
+        await self._state("flow_close", step_in, FlowStepResult)
+        return failed
+
     @workflow.run
     async def run(self, inp: FlowInput) -> FlowResult:
+        if inp.coalesce and inp.trigger == "schedule" and not workflow.info().workflow_id.endswith("/one"):
+            # a Schedule appends the time to the ID, so its tick hands itself to the flow's one run
+            await self._state("flow_wake", inp, type(None))
+            return FlowResult(state="skipped", summary="handed to the flow's one run")
+        result = await self._once(inp)
+        if inp.coalesce and self.again:  # a new execution: history stays small; the server replays on a late signal
+            workflow.continue_as_new(inp.model_copy(update={
+                "run_id": "", "trigger": "schedule" if inp.trigger == "manual" else inp.trigger, "person": False,
+                "who": "factory", "data": {}}),
+                initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)  # on the current build
+        return result
+
+    async def _once(self, inp: FlowInput) -> FlowResult:
         ref = inp.ref
-        prepare: RunPaths | None = None
-        start_ref = ""
         if not inp.run_id:
             started = await self._state("flow_start", inp, FlowStart)
             assert isinstance(started, FlowStart)
             waited = timedelta(0)
-            while started.behind and waited < BEHIND_LIMIT:  # the repo is ahead of this build: wait for the deploy, not fail
+            # the repo is ahead of this build: wait for the deploy, not fail (a coalesced flow's next start looks again)
+            while started.behind and not inp.coalesce and waited < BEHIND_LIMIT:
                 self.state = "waiting: the engine is catching up with this repo"
                 await workflow.sleep(BEHIND_RECHECK)
                 waited += BEHIND_RECHECK
                 started = await self._state("flow_start", inp, FlowStart)
                 assert isinstance(started, FlowStart)
+            self.again = False  # what asked until here is read by this pass; a refused start never repeats itself
             if not started.ok or started.paths is None:
                 return FlowResult(state="skipped", summary=started.reason)
             self.run_id = started.run_id
-            if started.checkout:  # a light flow (no step needs the code) starts at once, with no worktree
-                prepare, start_ref = started.paths, started.start_ref
         step_in = FlowStepInput(ref=ref, run_id=self.run_id)
         try:
-            if prepare is not None and (refused := await self._prepare(step_in, prepare, start_ref)) is not None:
-                return refused
             return await self._drive(inp, step_in)
         except ActivityError as e:
             if isinstance(e.cause, CancelledError):
@@ -139,24 +166,10 @@ class FlowWorkflow:
         self.state = "failed"
         return FlowResult(state="failed", run_id=self.run_id, summary=problem)
 
-    async def _prepare(self, step_in: FlowStepInput, paths: RunPaths, start_ref: str) -> FlowResult | None:
-        """The run's worktree and the repo's setup; a refused one ends the run failed, and is what this returns."""
-        self.state = "preparing"
-        prepared = await workflow.execute_activity(
-            "prepare_worktree", StepInput(repo=step_in.ref.repo, paths=paths, process=step_in.ref.process, start_ref=start_ref),
-            result_type=StepResult, start_to_close_timeout=timedelta(minutes=35), heartbeat_timeout=HEARTBEAT_TIMEOUT,
-            retry_policy=SHORT, cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-            summary="fresh worktree and the repo's setup")
-        return None if prepared.ok else await self._fail(step_in, prepared.message, prepared.permanent)
-
     async def _drive(self, inp: FlowInput, step_in: FlowStepInput) -> FlowResult:
         ref = inp.ref
         if inp.trigger == "resume":
-            resumed = await self._state("flow_resume", step_in, FlowStepResult)
-            assert isinstance(resumed, FlowStepResult)
-            if resumed.prepare is not None and (
-                    refused := await self._prepare(step_in, resumed.prepare, resumed.start_ref)) is not None:
-                return refused
+            await self._state("flow_resume", step_in, FlowStepResult)
         if inp.trigger == "answer" and inp.answer_step:
             await self._state("flow_answer", step_in.model_copy(update={
                 "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person, "note": inp.answer_note}), FlowStepResult)
@@ -186,6 +199,26 @@ class FlowWorkflow:
                 await self._state("flow_close", step_in, FlowStepResult)
                 self.state = nxt.result
                 return FlowResult(state=nxt.result, run_id=self.run_id, summary=failed if nxt.result == "failed" else "")
+            if nxt.checkout:
+                assert paths is not None
+                self.state = "preparing"
+                try:
+                    prepared = await workflow.execute_activity(
+                        "prepare_worktree",
+                        StepInput(repo=ref.repo, paths=paths, process=ref.process, start_ref=nxt.start_ref),
+                        result_type=StepResult, start_to_close_timeout=timedelta(minutes=35),
+                        heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
+                        cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                        summary="fresh worktree and the repo's setup")
+                    unready = "" if prepared.ok else prepared.message or "the worktree could not be prepared"
+                    permanent = prepared.permanent
+                except ActivityError as e:  # the setup failed on every try
+                    if isinstance(e.cause, CancelledError):
+                        raise
+                    unready = str(e.cause or e)[:500]
+                    permanent = isinstance(e.cause, ApplicationError) and e.cause.non_retryable
+                if unready:
+                    return await self._unprepared(ref, paths, step_in, unready, permanent)
             self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "ask":
                 await self._state("flow_wait", this, FlowStepResult, WAIT)

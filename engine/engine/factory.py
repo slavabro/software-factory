@@ -16,7 +16,7 @@ if str(PLUGIN) not in sys.path:
 
 from sfactory import agent, agentresult, brief, closed, enginedeploy, enginesource, hostos, config, gh, cost, events, flow, identity, outputs, rulesguard, runenv, runlog, runner, sdlc, sdlcdiff, sources, templates, usage  # noqa: E402,E501
 from sfactory import engine as install  # noqa: E402
-from sfactory import bindings, board, callflow, delivery, flowlib, flowsteps, org, settingskinds, starts, status, stores, supportsettings, targets  # noqa: E402
+from sfactory import bindings, board, callflow, delivery, dispatch, flowlib, flowsteps, org, settingskinds, starts, status, stores, supportsettings, targets  # noqa: E402
 from sfactory.tasks import model as tasks_model, port as tasks_port, settings as tasks_settings  # noqa: E402
 from sfactory.tasks import form as tasks_form, steps as tasks_steps, store as tasks_store  # noqa: E402
 from sfactory.ci import cli as ci_words, control as ci, graph as ci_graph, model as ci_model  # noqa: E402
@@ -30,5 +30,5 @@ from sfactory.deploy import inventory as deploy_inventory, settings as deploy_se
 
 os.environ[install.CODE_VAR] = str(PLUGIN)
 
-__all__ = ["agent", "agentresult", "bindings", "board", "callflow", "delivery", "flowgraph", "flowlib", "flowsteps", "targets", "org", "settingskinds", "starts", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_inventory", "deploy_settings", "deploy_policy", "deploy_releases", "deploy_write", "tasks_form", "tasks_model", "tasks_port", "tasks_settings", "tasks_steps", "tasks_store", "supportsettings", "ui", "ui_fmt", "ui_list", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "closed", "config", "enginedeploy", "enginesource", "enginesource", "cost", "events", "flow", "hostos", "identity", "install", "outputs", "rulesguard", "runenv", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status", "stores",
+__all__ = ["agent", "agentresult", "bindings", "board", "callflow", "delivery", "dispatch", "flowgraph", "flowlib", "flowsteps", "targets", "org", "settingskinds", "starts", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_inventory", "deploy_settings", "deploy_policy", "deploy_releases", "deploy_write", "tasks_form", "tasks_model", "tasks_port", "tasks_settings", "tasks_steps", "tasks_store", "supportsettings", "ui", "ui_fmt", "ui_list", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "closed", "config", "enginedeploy", "enginesource", "enginesource", "cost", "events", "flow", "hostos", "identity", "install", "outputs", "rulesguard", "runenv", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status", "stores",
            "templates", "usage", "report_fill", "report_layout", "report_model", "report_page"]

@@ -61,6 +61,7 @@ class Desired:
     cron: str
     target: str = "project"  # what its runs act on: a schedule on an environment names it (sfactory/targets.py)
     subject: str = ""
+    coalesce: bool = False  # its ticks go to the flow's one run
 
 
 @dataclass
@@ -203,7 +204,8 @@ def desired(settings: EngineSettings) -> Wanted:
             if "engine" in starts.allowed(repo.cfg, repo.processes[pid]):  # its runs_in, else the project's
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
                 on, subject = targets.scheduled_on(repo.processes[pid]["triggers"][i])
-                out.schedules[fref.schedule_id(i)] = Desired(fref, i, cron, on, subject)
+                out.schedules[fref.schedule_id(i)] = Desired(
+                    fref, i, cron, on, subject, bool(repo.processes[pid].get("coalesce")))
     return out
 
 
@@ -219,7 +221,7 @@ def spec_digest(schedule: Schedule) -> str:
 def build(want: Desired, paused: bool, note: str, time_zone: str = "UTC") -> Schedule:
     action = ScheduleActionStartWorkflow(
         "FlowWorkflow", FlowInput(ref=want.flow, trigger="schedule", target=want.target, subject=want.subject,
-                                  who="factory"),
+                                  who="factory", coalesce=want.coalesce),
         id=f"{want.flow.workflow_prefix}/schedule-{want.index}", task_queue=TASK_QUEUE)
     schedule = Schedule(
         action=action,
@@ -345,19 +347,31 @@ async def remove_old_schedules(client: Client) -> list[str]:
 UNKNOWN = "?"  # a schedule whose checkout couldn't be read: never deleted for it
 
 
-def checkout_in(client: Client, schedule: Schedule) -> str:
-    """The checkout a flow schedule starts its runs in, as the schedule itself holds it (its FlowInput's repo): the
-    one owner of which repo a schedule is, whatever its id says. UNKNOWN when it can't be told."""
+def _input_of(client: Client, schedule: Schedule) -> FlowInput | None:
+    """What a flow schedule starts its runs with, as the schedule itself holds it; None when it can't be told."""
     action = schedule.action
     if not isinstance(action, ScheduleActionStartWorkflow) or not action.args:
-        return UNKNOWN
+        return None
     raw = action.args[0]
     try:
         got = (client.data_converter.payload_converter.from_payloads([raw], [FlowInput])[0]
                if isinstance(raw, Payload) else raw)
     except Exception:  # noqa: BLE001 — another build's input: can't be told
-        return UNKNOWN
-    return got.ref.repo if isinstance(got, FlowInput) else UNKNOWN
+        return None
+    return got if isinstance(got, FlowInput) else None
+
+
+def checkout_in(client: Client, schedule: Schedule) -> str:
+    """The checkout a flow schedule starts its runs in (its FlowInput's repo): the one owner of which repo a schedule
+    is, whatever its id says. UNKNOWN when it can't be told."""
+    got = _input_of(client, schedule)
+    return got.ref.repo if got else UNKNOWN
+
+
+def coalesced_in(client: Client, schedule: Schedule) -> bool:
+    """Whether a flow schedule's flow runs one at a time (`coalesce`); False when it can't be told."""
+    got = _input_of(client, schedule)
+    return bool(got and got.coalesce)
 
 
 async def checkout_of(client: Client, sid: str) -> str:

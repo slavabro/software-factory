@@ -2,17 +2,19 @@
 the real worker and activities, a real git repo with an origin, and a stand-in agent (a shell command that records
 its arguments): a run to a person's decision, the inbox, the answer that continues it, the step's own model on the
 agent's command line, a check, an event that starts the flow listening for it, schedule triggers as Temporal
-Schedules, and the spend switch."""
+Schedules, the spend switch, a flow that runs one at a time, work a step hands over, and the factory's dispatch flow."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import io
 import re
 import json
 import os
 import subprocess
+import sys
 import uuid
 import tempfile
 import unittest
@@ -23,15 +25,15 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import actions, ops, schedules
+from engine import actions, handover, ops, schedules
 from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser, run_line
-from engine.factory import brief, install, runlog, tasks_model, tasks_store
+from engine.factory import brief, dispatch, install, runlog, tasks_model, tasks_store
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
-from engine.models import CiControlResult, FlowInput, FlowRef, FlowStepInput, SweepResult
+from engine.models import CiControlResult, EmitInput, FlowInput, FlowRef, FlowStepInput, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
@@ -120,7 +122,12 @@ def make_flow_repo(base: Path) -> Path:
     return repo
 
 
-class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
+class EngineCase(unittest.IsolatedAsyncioTestCase):
+    """A real local Temporal server, the real worker and activities, and a repo of flows."""
+
+    def make_repo(self) -> Path:
+        return make_flow_repo(self.base)
+
     async def asyncSetUp(self):
         self.env = await local_env(
             namespace=NAMESPACE, data_converter=data_converter())
@@ -129,7 +136,7 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
-        self.repo = make_flow_repo(self.base)
+        self.repo = self.make_repo()
         self.toml = self.base / "engine.toml"
         self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
         for patch in (mock.patch.object(install, "SETTINGS", self.toml),
@@ -168,6 +175,22 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         """Each call as its prompt's first line and its model, e.g. `/write-plan T-1 --model sonnet`."""
         return [c.splitlines()[0] + " " + " ".join(re.sub(r"--add-dir \S+", "", c).split()[-2:]) for c in self.prompts()]
 
+    def commit(self, files: dict[str, str]) -> None:
+        for rel, text in files.items():
+            (self.repo / rel).write_text(text)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "change", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+    async def until(self, true, what: str) -> None:  # noqa: ANN001
+        for _ in range(600):
+            if true():
+                return
+            await asyncio.sleep(0.1)
+        self.fail(f"never: {what}")
+
+
+class FlowEngineTest(EngineCase):
     async def test_a_run_waits_for_a_person_then_goes_on_and_starts_the_flow_listening(self):
         async with self.worker:
             await self.current()
@@ -498,6 +521,20 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("paused after 3 failed runs in a row", state.note)
         self.assertEqual(runlog.failed_in_a_row("local/demo", "after"), 3)
 
+    async def test_three_worktrees_in_a_row_that_cannot_be_made_pause_the_flows_schedules(self):
+        self.commit({".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[worktree]\nsetup = ["exit 7"]\n'})
+        await schedules.reconcile(self.client, self.settings)
+        handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-1")
+        await handle.unpause(note="resumed")
+        async with self.worker:
+            await self.current()
+            for n in range(3):
+                res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "after"))
+                run = runlog.get(res["run_id"])
+                self.assertEqual((res["state"], run.result, run.steps), ("failed", "failed", []))
+                self.assertFalse(Path(run.root).exists())
+                self.assertEqual((await handle.describe()).schedule.state.paused, n == 2, n)
+
     async def checked_run(self, process: str) -> tuple[dict, runlog.Run]:
         """A run of a one-step flow whose `after` check is sent back to the agent: its result and its run."""
         async with self.worker:
@@ -553,6 +590,469 @@ class FlowEngineTest(unittest.IsolatedAsyncioTestCase):
         res, run = await self.checked_run("brief")  # a 1-minute step: under a minute is left after its first turn
         self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("failed", 1, [3]))
         self.assertIn("the gate says no\n(the step's time budget is spent)", res["summary"])
+
+
+WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
+           "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
+           "steps": [{"id": "look", "block": "repo:look"}]}
+WATCHER_SCHEDULE = "schedule/local/demo/flow-watcher-2"
+WATCHER_ID = "flow/local/demo/watcher/one"
+ASK = {"name": "Ask", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+       "steps": [{"id": "approve", "block": "factory:approve"}]}
+HEARS = {"name": "Hears", "runs_in": ["engine"], "triggers": [{"event": "run.ended"}, {"event": "run.waiting"}],
+         "steps": [{"id": "note", "block": "repo:note"}]}
+ECHO = {"name": "Echo", "runs_in": ["engine"], "triggers": [{"event": "run.ended", "on": "task"}],
+        "steps": [{"id": "note", "block": "repo:note"}]}
+
+
+def light(run: str) -> str:
+    return (f'kind = "script"\nname = "Light"\ndoes = "Runs."\nrun = [{json.dumps(run)}]\nruns_in = ["engine"]\n'
+            'checkout = false\n')
+
+
+class OneRunAtATime(EngineCase):
+    """A `coalesce` flow (a start while it is open makes it run once more) and the news that a run on a task gave its
+    place back, on the server: `watcher`'s one step says it looked, then waits for the file `go`."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.go, self.looks = self.base / "go", self.base / "looks.log"
+        self.go.touch()
+        look = f"echo look >> {self.looks}; n=0; until [ -e {self.go} ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done"
+        self.commit({".factory/blocks/look.toml": light(look), ".factory/blocks/note.toml": light("true"),
+                     **{f".factory/processes/{k}.json": json.dumps(v) for k, v in (
+                         ("watcher", WATCHER), ("ask", ASK), ("hears", HEARS))}})
+        await schedules.reconcile(self.client, self.settings)
+        self.schedule = self.client.get_schedule_handle(WATCHER_SCHEDULE)
+        self.acts = flow_acts.FlowActivities(self.client, self.settings)
+
+    def looked(self) -> int:
+        return len(self.looks.read_text().splitlines()) if self.looks.exists() else 0
+
+    def runs(self, process: str = "watcher") -> list[runlog.Run]:
+        return sorted(runlog.runs("local/demo", process), key=lambda r: r.started)
+
+    async def tick(self, depth: int = 0) -> list[str]:
+        return (await flow_acts.emit(self.client, self.settings, EmitInput(
+            event="demo.tick", repo=str(self.repo), depth=depth))).started
+
+    async def test_one_event_makes_one_run_and_any_number_during_it_one_more(self):
+        async with self.worker:
+            await self.current()
+            await self.schedule.unpause(note="on")
+            self.assertEqual(await self.tick(depth=9), [WATCHER_ID])  # no chain holds it back: it reads the state
+            self.assertEqual((await self.result(WATCHER_ID))["state"], "ok")
+            [run] = self.runs()  # the signal that started it counts once
+            self.assertEqual((run.trigger, run.event, run.depth), ("event", "demo.tick", 0))
+            self.go.unlink()
+            await self.tick()
+            await self.until(lambda: self.looked() == 2, "the second run looks")
+            for _ in range(3):
+                self.assertEqual(await self.tick(), [WATCHER_ID])
+            self.assertEqual(await ops.run_flow(self.client, self.settings, str(self.repo), "watcher"), WATCHER_ID)
+            with contextlib.suppress(ops.OpError):  # the action service may say it is running: it never starts a second
+                made = await actions.act(self.client, self.settings, "local/demo", "project.doctor", flow="watcher")
+                self.assertEqual(made.workflow_id, WATCHER_ID)
+            self.go.touch()
+            self.assertEqual((await self.result(WATCHER_ID))["state"], "ok")
+            self.assertEqual((len(self.runs()), self.looked()), (3, 3))
+            for a, b in zip(self.runs(), self.runs()[1:]):
+                self.assertLessEqual(a.ended, b.started)  # never two at once
+            await self.schedule.trigger()  # a tick, under the Schedule's own workflow ID, goes to the one run
+            await self.until(lambda: len(self.runs()) == 4 and self.runs()[-1].ended, "the tick's run")
+            last = self.runs()[-1]
+            self.assertEqual((last.workflow, last.trigger, last.who), (WATCHER_ID, "schedule", "factory"))
+
+    async def test_off_it_starts_for_nobody_but_a_person(self):
+        async with self.worker:
+            await self.current()
+            self.assertEqual(await self.tick(), [])  # paused, as every schedule is when made
+            ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="watcher")
+            await flow_acts.start_flow(self.client, FlowInput(ref=ref, trigger="event", event="demo.tick"), "k")
+            got = await self.result(WATCHER_ID)  # asked for just before it was turned off: refused, and not repeated
+            self.assertEqual((got["state"], got["summary"]), ("skipped", "its schedule is paused: the flow is off"))
+            self.assertEqual((self.runs(), self.looked()), ([], 0))
+            await ops.run_flow(self.client, self.settings, str(self.repo), "watcher")
+            self.assertEqual((await self.result(WATCHER_ID))["state"], "ok")
+            self.assertEqual(self.looked(), 1)
+
+    async def test_a_pass_asked_for_before_it_was_turned_off_does_not_run(self):
+        async with self.worker:
+            await self.current()
+            await self.schedule.unpause(note="on")
+            self.go.unlink()
+            await self.tick()
+            await self.until(lambda: self.looked() == 1, "the first run looks")
+            await self.tick()
+            await self.schedule.pause(note="off")
+            self.go.touch()
+            self.assertEqual((await self.result(WATCHER_ID))["state"], "skipped")
+            self.assertEqual((len(self.runs()), self.looked(), self.prompts()), (1, 1, []))
+
+    async def test_a_repo_ahead_of_the_build_ends_it_at_once(self):
+        async with self.worker:
+            await self.current()
+            await self.schedule.unpause(note="on")
+            self.commit({".factory.toml": (self.repo / ".factory.toml").read_text() + "\n[a_section_this_build_predates]\nk = 1\n"})
+            with mock.patch("engine.activities.flows.install.newer_reads", return_value=True):
+                await self.schedule.trigger()
+
+                async def closed() -> bool:
+                    with contextlib.suppress(Exception):  # not started yet
+                        return (await self.client.get_workflow_handle(WATCHER_ID).describe()).close_time is not None
+                    return False
+
+                for _ in range(300):
+                    if await closed():
+                        break
+                    await asyncio.sleep(0.1)
+                got = await asyncio.wait_for(self.client.get_workflow_handle(WATCHER_ID).result(), timeout=5)
+            self.assertEqual(got["state"], "skipped")  # not waiting up to two hours on its old build
+            self.assertEqual(self.looked(), 0)
+
+    async def test_the_next_pass_runs_on_the_build_that_is_current_then(self):
+        async def build_of_latest() -> str:
+            info = (await self.client.get_workflow_handle(WATCHER_ID).describe()).raw_description.workflow_execution_info
+            return info.versioning_info.deployment_version.build_id
+
+        async with self.worker:
+            await self.current()
+            await self.schedule.unpause(note="on")
+            self.go.unlink()
+            await self.tick()
+            await self.until(lambda: self.looked() == 1, "the first run looks")
+            old, self.build = self.build, f"test-{uuid.uuid4().hex[:8]}"
+            self.assertEqual(await build_of_latest(), old)
+            async with make_worker(self.client, self.settings, build=self.build):
+                await self.current()
+                await self.tick()
+                self.go.touch()
+                self.assertEqual((await self.result(WATCHER_ID))["state"], "ok")
+                self.assertEqual((self.looked(), await build_of_latest()), (2, self.build))
+
+    async def test_turning_it_on_wakes_it_and_a_failed_run_of_it_is_started_again_not_resumed(self):
+        async with self.worker:
+            await self.current()
+            await ops.resume(self.client, self.settings, WATCHER_SCHEDULE, "on")
+            await self.until(lambda: self.runs() and self.runs()[-1].ended, "it looks at once")
+            self.assertEqual(self.looked(), 1)
+            await ops.resume(self.client, self.settings, "schedule/local/demo/flow-after-1", "on")  # a plain flow waits
+            self.assertEqual(self.runs("after"), [])
+        failed = runlog.start("local/demo", str(self.repo), "watcher", executor="engine")
+        runlog.finish(failed.id, "failed", says="it broke")
+        with self.assertRaisesRegex(ops.OpError, "runs one at a time and reads the state afresh: start it again instead"):
+            ops.resume_preview(self.settings, failed.id)
+
+    async def test_a_tasks_run_says_once_that_it_waits_and_that_it_ended(self):
+        ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="ask")
+
+        def heard() -> list[tuple[str, dict[str, str]]]:
+            return [(r.event, r.data) for r in self.runs("hears") if r.ended]
+
+        async with self.worker:
+            await self.current()
+            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "ask", "task", "T-1"))
+            run_id = first["run_id"]
+            self.assertNotIn(runlog.SLOT, runlog.get(run_id).data)  # no code: no slot
+            told = {"run": run_id, "task": "T-1", "flow": "ask"}
+            await self.until(lambda: len(heard()) == 1, "the listener hears it waits")
+            self.assertEqual(heard(), [("run.waiting", {**told, "result": ""})])
+            again = FlowStepInput(ref=ref, run_id=run_id, step="approve")
+            await self.acts.flow_wait(again)  # the activity runs twice
+            await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved"))
+            await self.until(lambda: len(heard()) == 2, "the listener hears it ended")
+            self.assertEqual(heard()[1], ("run.ended", {**told, "result": "ok"}))
+            await self.acts._freed(ref, run_id, "run.ended")
+            # a run on the project says neither: the listener's own runs, and this one
+            await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "watcher"))
+            await asyncio.sleep(1)
+            self.assertEqual(len(self.runs("hears")), 2)
+
+    async def test_news_that_cannot_be_sent_never_stops_the_run(self):
+        async with self.worker:
+            await self.current()
+            with mock.patch.object(flow_acts, "emit", side_effect=RuntimeError("the default branch can't be read")):
+                first = await self.result(
+                    await ops.run_flow(self.client, self.settings, str(self.repo), "ask", "task", "T-1"))
+                self.assertEqual(first["state"], "waiting")
+                done = await self.result(
+                    await ops.answer_flow(self.client, self.settings, first["run_id"], "approve", "approved"))
+            self.assertEqual((done["state"], runlog.get(first["run_id"]).result), ("ok", "ok"))
+            self.assertEqual(self.runs("hears"), [])
+
+    async def test_a_plain_flow_following_its_own_end_stops_at_the_chains_depth(self):
+        self.commit({".factory/processes/echo.json": json.dumps(ECHO)})
+        async with self.worker:
+            await self.current()
+            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "ask", "task", "T-2"))
+            await self.result(await ops.answer_flow(self.client, self.settings, first["run_id"], "approve", "approved"))
+            await self.until(lambda: [r.depth for r in self.runs("echo") if r.ended] == [1, 2, 3], "three echoes")
+            await asyncio.sleep(1)
+            self.assertEqual(len(self.runs("echo")), 3)
+
+
+# the triaging agent's stand-in: it counts the times it was asked and writes the triage the test gives it
+TRIAGER = """
+import re, sys
+from pathlib import Path
+base, prompt = Path(sys.argv[1]), sys.argv[2]
+with (base / "asked.log").open("a") as f:
+    f.write(prompt.splitlines()[0] + "\\n")
+found = re.search(r"for the person who decides\\) in (.+?); repo", prompt)
+if "triage-tasks" in prompt.splitlines()[0]:
+    (Path(found.group(1)) / "triage.json").write_text((base / "triage.json").read_text())
+"""
+DELIVER = {"name": "Deliver", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+           "steps": [{"id": "work", "block": "repo:work"}]}
+THINK = {"name": "Think", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+         "steps": [{"id": "plan", "block": "repo:plan"}]}
+GIVER = {"name": "Giver", "runs_in": ["engine"], "coalesce": True,
+         "triggers": [{"manual": True}, {"event": "task.approved"}, {"schedule": "0 3 1 1 *"}],
+         "steps": [{"id": "give", "block": "repo:give"}]}
+
+
+class Dispatching(EngineCase):
+    """A step that hands work over (engine/handover.py), and the factory's own `dispatch` flow to the end, on a project
+    with tasks in a stand-in tracker. `deliver` is what the project runs on a feature: a script that needs the code,
+    waits for the file `go`, and fails while the file `broken` is there."""
+
+    def make_repo(self) -> Path:
+        from tests.test_backlog_engine import make_backlog_repo
+
+        repo = make_backlog_repo(self.base)
+        agent = self.base / "triager.py"
+        agent.write_text(TRIAGER)
+        self.go = self.base / "go"
+        self.go.touch()
+        work = (f"n=0; until [ -e {self.go} ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done; "
+                f"test ! -e {self.base}/broken")
+        (repo / ".factory.toml").write_text(
+            f'\n[verify]\ncommands = ["true"]\n\n[agent]\ncommand = '
+            f'{json.dumps([sys.executable, str(agent), str(self.base), "{prompt}"])}\n')
+        (repo / ".claude/skills/write-plan").mkdir(parents=True)
+        (repo / ".claude/skills/write-plan/SKILL.md").write_text("---\nname: write-plan\ndescription: x\n---\n")
+        for name, text in {
+                "blocks/work.toml": light(work).replace("checkout = false\n", ""), "blocks/plan.toml": BLOCKS["plan.toml"],
+                "blocks/give.toml": light(f"cat {self.base}/starts.json > $FACTORY_RESULT; n=0; until [ -e {self.go} ] || "
+                                          "[ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done") + 'hands_over = ["task.start"]\n',
+                "processes/deliver.json": json.dumps(DELIVER), "processes/think.json": json.dumps(THINK),
+                "processes/giver.json": json.dumps(GIVER),
+                "actions.toml": '[task.start]\nfeature = "deliver"\nquality = "think"\n'}.items():
+            (repo / ".factory" / name).write_text(text)
+        git("add", "-A", cwd=repo)
+        git("commit", "-q", "-m", "flows", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        return repo
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "factory").symlink_to(Path(__file__).resolve().parents[2] / "home" / "bin" / "factory")
+        (bin_dir / "gh").write_text(FAKE_GH)
+        (bin_dir / "gh").chmod(0o755)
+        (self.base / "gh.json").write_text("{}")
+        env = mock.patch.dict(os.environ, {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}", "FACTORY_ENGINE_CONFIG": str(self.toml),
+            "FACTORY_TASKS_DB": str(self.base / "tasks.db"), "FAKE_GH_STATE": str(self.base / "gh.json")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True)
+        self.acts = flow_acts.FlowActivities(self.client, self.settings)
+
+    async def act(self, action: str, subject: str = "", **given: str) -> str:
+        made = await actions.act(self.client, self.settings, "local/demo", action, subject, given=given)
+        self.assertEqual((await self.result(made.workflow_id))["state"], "ok")
+        return made.workflow_id
+
+    async def task(self, title: str, kind: str = "feature") -> str:
+        before = {t.key for t in tasks_store.TaskStore().tasks("local/demo")}
+        await self.act("task.create", title=title, kind=kind)
+        [key] = {t.key for t in tasks_store.TaskStore().tasks("local/demo")} - before
+        return key
+
+    def runs(self, process: str) -> list[runlog.Run]:
+        return sorted(runlog.runs("local/demo", process), key=lambda r: r.started)
+
+    def item(self, subject: str, action: str = "task.start", flow: str = "", **given: str) -> dict:
+        return {"action": action, "subject": subject, "flow": flow, "given": given, "data": {"design_preapproved": "yes"},
+                "note": "because <it fits>"}
+
+    async def give(self, source: str, *items: dict, settings: EngineSettings | None = None, held: str = "",
+                   allowed: tuple[str, ...] = ("task.start", "task.create")) -> list[str]:
+        return await handover.hand_over(self.client, settings or self.settings, "local/demo", source, allowed, items,
+                                        depth=1, held=held)
+
+    async def test_each_start_is_the_factorys_own_and_one_refused_leaves_the_others(self):
+        async with self.worker:
+            await self.current()
+            first, second, thinks = await self.task("One"), await self.task("Two"), await self.task("Three", "quality")
+            self.go.unlink()
+            said = await self.give("r.s.1", self.item("", "task.create", title="Made", kind="feature"),
+                                   self.item(first), self.item(second), self.item("", "project.doctor"), self.item("T-99"))
+            self.assertIn("task.create started in ", said[0])
+            self.assertIn(f"{first} started in deliver", said[1])
+            self.assertIn(f"{second} not started: ", said[2])
+            self.assertIn("no free slot", said[2])
+            self.assertEqual(said[3], "project.doctor not started: this step may not start project.doctor")
+            self.assertIn("T-99 not started: ", said[4])
+            [run] = self.runs("deliver")
+            self.assertEqual((run.subject, run.who, run.person, run.depth, run.trigger), (first, "factory", False, 1, "manual"))
+            self.assertEqual({k: run.data[k] for k in ("handover", "started_because", "design_preapproved", runlog.SLOT)},
+                             {"handover": "r.s.1.1", "started_because": "because <it fits>", "design_preapproved": "yes",
+                              runlog.SLOT: "yes"})
+            [made] = [r for r in runlog.runs("local/demo") if r.data.get("handover") == "r.s.1.0"]
+            self.assertEqual((made.data["target"], made.data["title"], runlog.SLOT in made.data), ("project", "Made", False))
+            off = dataclasses.replace(self.settings, unattended=False)
+            self.assertEqual(await self.give("r.s.2", self.item(thinks), settings=off),
+                             [f"{thinks} not started: the spend switch is off"])
+            self.assertEqual(await self.give("r.s.3", self.item(second), held="why"), [f"{second} not started: why"])
+            # tried again: what started is found, also when the schedule was paused in between
+            self.assertEqual(await self.give("r.s.1", self.item("", "task.create", title="Made", kind="feature"),
+                                             self.item(first), held="its schedule was paused meanwhile"),
+                             ["task.create started", f"{first} started"])
+            with mock.patch.object(handover, "_done", return_value=False):  # asked for, and no run of it is recorded
+                self.assertEqual(await self.give("r.s.1", self.item("", "task.create", title="Made", kind="feature")),
+                                 ["task.create was already handed over: see Runs"])
+            self.go.touch()
+            await self.until(lambda: self.runs("deliver")[0].ended, "the delivery ends")
+            self.assertEqual(len(self.runs("deliver")), 1)
+
+    async def test_a_step_hands_over_and_says_so_unless_its_schedule_was_paused_or_the_chain_is_at_its_end(self):
+        await schedules.reconcile(self.client, self.settings)
+        schedule = self.client.get_schedule_handle("schedule/local/demo/flow-giver-2")
+        ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="giver")
+        async with self.worker:
+            await self.current()
+            first, second = await self.task("One"), await self.task("Two")
+            (self.base / "starts.json").write_text(json.dumps({"starts": [self.item(first), self.item("T-99")]}))
+            await ops.run_flow(self.client, self.settings, str(self.repo), "giver")
+            self.assertEqual((await self.result("flow/local/demo/giver/one"))["state"], "ok")
+            [run] = self.runs("giver")
+            [note] = [o["note"] for o in runlog.outputs(run.id)]
+            self.assertIn(f"{first} started in deliver", note)
+            self.assertIn("T-99 not started: ", note)
+            [delivery] = self.runs("deliver")
+            self.assertEqual((delivery.subject, delivery.depth, delivery.data["handover"]),
+                             (first, run.depth + 1, f"{run.id}.give.1.0"))
+            await self.until(lambda: runlog.get(delivery.id).ended, "the delivery ends")
+            # the activity runs again: what it recorded is handed over again, and starts nothing twice
+            again = await self.acts.flow_exec(FlowStepInput(ref=ref, run_id=run.id, step="give", attempt=1))
+            self.assertIn(f"{first} started", again.message)
+            self.assertEqual(len(self.runs("deliver")), 1)
+            # a run nobody started by hand, and its schedule paused while it works
+            await schedule.unpause(note="on")
+            self.go.unlink()
+            (self.base / "starts.json").write_text(json.dumps({"starts": [self.item(second)]}))
+            await self.act("task.approve", second)
+            await self.until(lambda: len(self.runs("giver")) == 2 and self.runs("giver")[1].open_step, "the giver works")
+            await schedule.pause(note="off")
+            self.go.touch()
+            await self.until(lambda: self.runs("giver")[1].ended, "the giver ends")
+            [note] = [o["note"] for o in runlog.outputs(self.runs("giver")[1].id)]
+            self.assertEqual(note, f"{second} not started: its schedule was paused meanwhile")
+            deep = runlog.start("local/demo", "", "giver", depth=3)
+            self.assertEqual(await self.acts._held_back(ref, deep),
+                             "the chain of flows starting each other stopped at depth 3")
+            self.assertEqual(len(self.runs("deliver")), 1)
+
+    # ---- the factory's dispatch flow ----------------------------------------------------------------------------
+
+    def asked(self) -> list[str]:
+        log = self.base / "asked.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def triage(self, *keys: str) -> None:
+        (self.base / "triage.json").write_text(json.dumps({"starts": [
+            {"task": f"#{k}", "flow": "deliver", "level": "simple", "flags": [], "why": "one file"} for k in keys]}))
+
+    async def turn_on(self) -> None:
+        """By the schedule's own handle: `ops.resume` would wake it, and here an event must."""
+        await schedules.reconcile(self.client, self.settings)
+        [sid] = await ops.flow_schedule_ids(self.client, str(self.repo), "dispatch")
+        self.schedule = self.client.get_schedule_handle(sid)
+        state = (await self.schedule.describe()).schedule.state
+        self.assertEqual((state.paused, state.note), (True, schedules.NEW_FLOW_NOTE))  # off until a person turns it on
+        await self.schedule.unpause(note="on")
+        self.assertEqual(self.runs("dispatch"), [])
+
+    async def quiet(self) -> None:
+        """Until no run is open and none follows."""
+        since = 0
+        for _ in range(900):
+            since = 0 if runlog.open_runs() else since + 1
+            if since >= 20:
+                return
+            await asyncio.sleep(0.1)
+        self.fail("runs kept coming")
+
+    async def test_a_dispatch_run_with_nothing_approved_costs_no_agent_and_no_worktree(self):
+        async with self.worker:
+            await self.current()
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "dispatch")
+            got = await self.result(wid)
+            self.assertEqual(got["state"], "ok")
+            run = runlog.get(got["run_id"])
+            self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("look", "ok", "idle")])
+            self.assertFalse(Path(run.root).exists())
+            history = await self.client.get_workflow_handle(wid).fetch_history()
+            ran = {e.activity_task_scheduled_event_attributes.activity_type.name for e in history.events} - {""}
+            self.assertEqual(ran & {"prepare_worktree", "run_agent_session"}, set())
+            self.assertEqual(self.asked(), [])
+
+    async def test_an_approval_starts_the_top_task_and_its_end_the_next(self):
+        async with self.worker:
+            await self.current()
+            top, after = await self.task("Top"), await self.task("After")
+            self.triage(top, after)
+            await self.act("task.approve", after)  # off: nothing starts and nothing is recorded
+            await self.turn_on()
+            await self.act("task.approve", top)
+            await self.quiet()
+            first = self.runs("dispatch")[0]
+            self.assertEqual((first.trigger, first.event), ("event", "task.approved"))
+            one, two = self.runs("deliver")
+            self.assertEqual([(r.subject, r.who, r.person, r.result) for r in (one, two)],
+                             [(top, "factory", False, "ok"), (after, "factory", False, "ok")])
+            self.assertLessEqual(one.ended, two.started)  # one slot: the first gave its place back
+            self.assertEqual((one.data["design_preapproved"], one.data["started_because"]),
+                             ("yes", "dispatch judged it simple: one file"))
+            approvals = self.runs("task-apply")
+            self.assertFalse([r for r in approvals if runlog.SLOT in r.data])  # an approval's own run takes no slot
+            self.assertEqual(len(self.asked()), 2)
+            for a, b in zip(self.runs("dispatch"), self.runs("dispatch")[1:]):
+                self.assertLessEqual(a.ended, b.started)
+
+    async def test_a_malformed_triage_goes_back_once_then_the_run_fails(self):
+        async with self.worker:
+            await self.current()
+            key = await self.task("Top")
+            (self.base / "triage.json").write_text("{}")
+            await self.turn_on()
+            await self.act("task.approve", key)
+            await self.quiet()
+            runs = self.runs("dispatch")
+            self.assertIn(len(runs), (1, 2))  # the approval, and the end of the run that made it
+            for run in runs:
+                self.assertEqual(([(s.step, s.result) for s in run.steps], run.result), ([
+                    ("look", "ok"), ("triage", "ok"), ("start", "failed"), ("triage", "ok"), ("start", "failed")], "failed"))
+            self.assertEqual(self.runs("deliver"), [])
+
+    async def test_a_task_that_always_fails_is_tried_twice_then_left_alone(self):
+        (self.base / "broken").touch()
+        async with self.worker:
+            await self.current()
+            key = await self.task("Top")
+            self.triage(key)
+            await self.turn_on()
+            await self.act("task.approve", key)
+            await self.quiet()
+            self.assertEqual([r.result for r in self.runs("deliver")], ["failed", "failed"])
+            last = self.runs("dispatch")[-1]
+            self.assertEqual([s.step for s in last.steps], ["look"])  # nothing triaged again
+            self.assertEqual(dispatch.kept(last, "queue.json")["held"], [{"key": key, "why": "2 runs in a row failed"}])
+            self.assertEqual(len(self.asked()), 2)
+
 
 
 SOLO = {"name": "Solo", "runs_in": ["session"], "triggers": [{"manual": True}],
@@ -615,6 +1115,32 @@ class StartsAndWaits(unittest.TestCase):
         done = asyncio.run(flow_acts.FlowActivities(None, self.settings).flow_wait(  # type: ignore[arg-type]
             FlowStepInput(ref=self.ref(), run_id=run_id, step="approve")))
         return done.message
+
+    def test_a_worktree_is_asked_for_until_a_step_began_on_it(self):
+        """`.git` alone proves nothing: a setup that failed leaves it behind, and a failed run resumed needs it made again."""
+        run = self.started("engine", "T-1")
+        acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
+        folder = Path(flow_acts.flow_paths(self.settings, self.ref(), run.id).worktree)
+
+        def asked() -> tuple[str, bool]:
+            got = asyncio.run(acts.flow_next(FlowStepInput(ref=self.ref(), run_id=run.id)))
+            return got.step, got.checkout
+
+        self.assertEqual(asked(), ("plan", True))
+        (folder / ".git").mkdir(parents=True)
+        self.assertEqual(asked(), ("plan", True))  # left by a setup that failed, or stopped half way
+        runlog.begin(run.id, "plan")
+        runlog.end(run.id, "failed")
+        runlog.finish(run.id, "failed", says="it broke")
+        runlog.reopen(run.id)
+        runlog.begin(run.id, "plan")
+        runlog.end(run.id, "ok")
+        self.assertEqual(asked(), ("approve", False))  # a decision needs no code
+        runlog.begin(run.id, "approve")
+        runlog.end(run.id, "approved")
+        self.assertEqual(asked(), ("build", False))  # a step began on it, and it is there
+        (folder / ".git").rmdir()
+        self.assertEqual(asked(), ("build", True))
 
     def test_every_engine_starter_refuses_a_session_only_flow_in_the_same_words(self):
         said = ("flow `solo` doesn't run in the engine (runs_in: session); start it with "

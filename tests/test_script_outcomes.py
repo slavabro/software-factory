@@ -56,6 +56,12 @@ TO_END = flow_of(
     {"id": "check", "block": "repo:gate", "exits": {"conflict": "end"}, "on_fail": {"back_to": "work", "retries": 1}},
     {"id": "land", "block": "repo:ok"},
 )
+# a word that leads back to earlier work, reported by a step that passes
+BACK = flow_of(
+    {"id": "work", "block": "repo:ok"},
+    {"id": "check", "block": "repo:gate", "exits": {"conflict": "work"}},
+    {"id": "land", "block": "repo:ok"},
+)
 # a routed step that must make a file: a command that passes but leaves no file is a plain failure, whatever it said
 MAKES = flow_of(
     {"id": "work", "block": "repo:ok"},
@@ -98,7 +104,7 @@ PLAIN = flow_of(
 class Outcomes(Base):
     def setUp(self):
         super().setUp()
-        self.repo = make_project(self.base, {"route": ROUTE, "no-exit": NO_EXIT, "plain": PLAIN, "to-end": TO_END,
+        self.repo = make_project(self.base, {"route": ROUTE, "no-exit": NO_EXIT, "plain": PLAIN, "to-end": TO_END, "back": BACK,
                                              "makes": MAKES, "mixed": MIXED, "round": ROUND,
                                              "side-first": SIDE_FIRST})
         script = self.base / "gate.sh"
@@ -223,17 +229,19 @@ class Routing(Outcomes):
         self.assertEqual((run.steps[-1].result, run.steps[-1].cause), ("ok", "conflict"))
         self.assertEqual((run.routed("check", "conflict"), run.caused("check", "conflict")), (1, 0))
         self.assertEqual(self.next(run_id), "sync")
+        self.assertEqual(runlog.get(run_id).failures("check"), 0)
         self.assertFalse(flow.sent_back(self.p, run, self.entry(run_id, "sync")))  # nothing failed
 
-    def test_a_passing_steps_word_with_no_exit_or_not_declared_goes_on(self):
-        for process, word in (("no-exit", "conflict"), ("to-end", "other")):
+    def test_a_passing_steps_undeclared_or_unrouted_word_is_ignored(self):
+        for process, word in (("route", "flaky"), ("no-exit", "conflict"), ("to-end", "other")):
             with self.subTest(process):
                 run_id = self.start(process)
                 self.step(run_id, "work")
+                if process == "route":
+                    self.step(run_id, "name")
                 self.gate(word, 0)
-                self.step(run_id, "check")
-                row = runlog.get(run_id).steps[-1]
-                self.assertEqual((row.result, row.cause), ("ok", ""))
+                self.assertTrue(self.step(run_id, "check")["ok"])
+                self.assertEqual(runlog.get(run_id).steps[-1].cause, "")
                 self.assertEqual(self.next(run_id), "land")
 
     def test_a_passing_steps_word_routed_to_end_ends_the_run_ok(self):
@@ -255,6 +263,16 @@ class Routing(Outcomes):
         self.step(run_id, "check")
         self.assertEqual(self.next(run_id), "done:failed")
         self.assertEqual(runlog.get(run_id).routed("check", "conflict"), limit + 1)
+
+    def test_a_passing_word_that_leads_back_is_taken_a_bounded_number_of_times(self):
+        run_id = self.start("back")
+        self.gate("conflict", 0)
+        for _ in range(self.p.catalog.max_retries):
+            self.step(run_id, "work")
+            self.step(run_id, "check")
+        self.step(run_id, "work")
+        self.step(run_id, "check")
+        self.assertEqual(self.next(run_id), "done:failed")
 
     def test_a_word_routed_to_end_ends_the_run_failed(self):
         run_id = self.start("to-end")

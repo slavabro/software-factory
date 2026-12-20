@@ -1042,6 +1042,89 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class PreapprovedTests(Base):
+    """A human step a run was started to pass (its data says so) and an earlier step agreed to (it kept a file): through
+    `flow.advance` on the shipped flows' own plans and a real run log; nothing runs."""
+
+    RULE = {"data": "design_preapproved", "if_kept": {"from": "review", "file": "auto-ok.md"}}
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base)
+        self.p = sdlc.load(config.load(self.repo))
+
+    def start(self, pid: str = "feature-delivery", **data: str) -> str:
+        return runlog.start(SHOP, str(self.repo), pid, target="task", subject=f"{pid}-{len(runlog.runs(SHOP))}",
+                            data=data).id
+
+    def next(self, run_id: str) -> str:
+        view = flow.advance(self.p, runlog.get(run_id))
+        return view["step"]["id"] if view["state"] == "step" else f"done:{view['result']}"
+
+    def to_approval(self, run_id: str, kept: int | None) -> None:
+        """Every step up to the design approval ends ok; the review keeps `auto-ok.md` of `kept` bytes (None: none)."""
+        order = [e["id"] for e in flow.plan(self.p, runlog.get(run_id).process)]
+        first = order.index(self.next(run_id))
+        for step in order[first:order.index("approve")]:
+            row = runlog.begin(run_id, step)
+            runlog.output_begin(run_id, row.seq, step, row.attempt, "")
+            if step == "review" and kept is not None:
+                runlog.output_end(run_id, row.seq, kept=[{"name": "auto-ok.md", "bytes": kept, "sha256": ""}])
+            runlog.end(run_id, "ok")
+
+    def test_it_passes_on_the_runs_data_and_the_reviews_file_and_build_may_start(self):
+        run_id = self.start(design_preapproved="yes")
+        self.to_approval(run_id, 40)
+        self.assertEqual(self.next(run_id), "build")
+        run = runlog.get(run_id)
+        row = run.steps[-1]
+        self.assertEqual((row.step, row.result, row.auto, row.person), ("approve", "approved", True, False))
+        build = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["build"]
+        self.assertEqual(flow.unmet(self.p, run, build), "")  # `requires` holds on the recorded approval
+
+    def test_it_asks_without_the_data_or_without_the_file(self):
+        for data, kept in (({}, 40), ({"design_preapproved": "yes"}, None), ({"design_preapproved": "yes"}, 0)):
+            with self.subTest(data=data, kept=kept):
+                run_id = self.start(**data)
+                self.to_approval(run_id, kept)
+                self.assertEqual(self.next(run_id), "approve")
+
+    def test_only_the_latest_review_counts(self):
+        run_id = self.start(design_preapproved="yes")
+        self.to_approval(run_id, 40)
+        row = runlog.begin(run_id, "review")  # reviewed once more, and this time it kept no file
+        runlog.output_begin(run_id, row.seq, "review", row.attempt, "")
+        runlog.end(run_id, "ok")
+        entry = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["approve"]
+        self.assertFalse(flow.preapproved(runlog.get(run_id), entry))
+
+    def test_a_person_who_sent_the_design_back_is_asked_again(self):
+        run_id = self.start(design_preapproved="yes")
+        self.to_approval(run_id, None)
+        flow.answer(self.p, run_id, "approve", "changes", who="desk", person=True)
+        self.assertEqual(self.next(run_id), "design")
+        self.to_approval(run_id, 40)  # the review is satisfied now
+        self.assertEqual(self.next(run_id), "approve")
+
+    def test_which_shipped_approvals_carry_the_rule(self):
+        def rules(pid: str) -> dict:
+            return {e["id"]: e["preapproved"] for e in flow.plan(self.p, pid) if e["kind"] == "human"}
+        self.assertEqual(rules("feature-delivery"), {"approve": self.RULE, "approve-merge": {}})  # never the merge
+        self.assertEqual(rules("design-to-main"), {"approve": {}, "approve-merge": {}})
+
+    def test_a_quick_fix_has_no_review_so_its_plan_is_always_asked(self):
+        run_id = self.start("quality-fix", design_preapproved="yes")
+        self.to_approval(run_id, None)
+        self.assertEqual(self.next(run_id), "approve")
+
+    def test_a_step_needs_the_checkout_when_it_is_an_agents_or_its_block_says_so(self):
+        needs = {e["id"]: flow.step_needs_checkout(self.p, e) for pid in ("feature-delivery", "dispatch")
+                 for e in flow.plan(self.p, pid)}
+        self.assertEqual({k: needs[k] for k in ("design", "approve", "verify", "look", "triage")},
+                         {"design": True, "approve": False, "verify": True, "look": False, "triage": True})
+        self.assertTrue(flow.needs_checkout(self.p, "dispatch"))
+
+
 class DecisionsTest(unittest.TestCase):
     """A person's decision at a human step is the run's own record: a later step can require it or be given it, and
     nothing in the worktree stands for it (sfactory/flow.py `decision`, `unmet`)."""

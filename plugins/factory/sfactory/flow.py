@@ -95,13 +95,15 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         entry.update(commands=commands, run_from=block.run_from, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
                      transient_exits=list(value.get("transient_exits", [])),
                      transient_retries=value.get("transient_retries", 0),
-                     exits=dict(value.get("exits") or {}), outcomes=list(block.outcomes))
+                     exits=dict(value.get("exits") or {}), outcomes=list(block.outcomes),
+                     hands_over=list(block.hands_over))
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
                      outcomes=list(project.catalog.human_outcomes),
                      trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after,
                      binds=value.get("binds", "none"),
-                     review=dict(value.get("review") or {}))
+                     review=dict(value.get("review") or {}),
+                     preapproved=dict(value.get("preapproved") or {}))
         entry["sees"] = sdlc.effective_review(project, entry)  # what it shows, with the project's defaults
     return entry
 
@@ -303,7 +305,7 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             runlog.end(run.id, "skipped")
             run = _reload(run.id)
             continue
-        if entry["kind"] == "human" and passes(entry):
+        if entry["kind"] == "human" and (passes(entry) or preapproved(run, entry)):
             runlog.begin(run.id, target)
             runlog.end(run.id, "approved", auto=True, basis=version(run) if entry.get("binds") == "head" else "")
             run = _reload(run.id)
@@ -325,6 +327,20 @@ def passes(entry: dict[str, Any]) -> bool:
     it hasn't lost that trust since (D-8)."""
     return entry["asks"] == "never" or (entry["asks"] == "until-trusted" and bool(entry.get("trusted_since"))
                                         and not entry.get("trust_lost"))
+
+
+def preapproved(run: runlog.Run, entry: dict[str, Any]) -> bool:
+    """A human step this run was started to pass: the run's data holds the step's `preapproved.data`, and the step
+    `preapproved.if_kept.from` kept that non-empty file in its latest attempt. No file, no pass: the person is asked.
+    Once somebody has answered the step in this run, it always asks: who sent a design back sees it again."""
+    rule = entry.get("preapproved") or {}
+    if not rule or not run.data.get(rule["data"]):
+        return False
+    if any(s.step == entry["id"] and not s.auto for s in run.steps):
+        return False
+    need = rule["if_kept"]
+    last = next((o for o in reversed(runlog.outputs(run.id)) if o["step"] == need["from"]), None)
+    return last is not None and any(k["name"] == need["file"] and k["bytes"] > 0 for k in last["kept"])
 
 
 NOT_A_MISS = ("ok", "stopped", "budget", "interrupted")  # a person stopping a run, or its cost cap, says nothing about a checkpoint
@@ -395,14 +411,21 @@ def step_env(run: runlog.Run, step: str, phase: str, attempt: int, given: dict[s
 INPUT_NAME = sdlc.INPUT  # what the run was given (an action's inputs, an event's data): $FACTORY_DATA_<NAME>
 
 
+def step_needs_checkout(project: sdlc.Project, entry: dict[str, Any]) -> bool:
+    """Whether a step needs the repo's code checked out: an agent step, or a script block that says so."""
+    block = project.blocks.get(entry.get("block", ""))
+    return entry["kind"] == "agent" or (block is not None and block.kind == "script" and block.checkout)
+
+
+def used_checkout(project: sdlc.Project, run: runlog.Run) -> bool:
+    """Whether a step that needs the code has run: only that proves the run's worktree was ever prepared."""
+    needs = {e["id"] for e in plan(project, run.process) if step_needs_checkout(project, e)}
+    return any(s.step in needs and s.result != "skipped" for s in run.steps)
+
+
 def needs_checkout(project: sdlc.Project, pid: str) -> bool:
-    """Whether a run of the flow needs the repo's code checked out: any agent step, or a step whose block needs one.
-    A flow that needs none (a light flow: task blocks and decisions) starts at once, with no worktree."""
-    for entry in plan(project, pid):
-        block = project.blocks.get(entry.get("block", ""))
-        if entry["kind"] == "agent" or (block is not None and block.kind == "script" and block.checkout):
-            return True
-    return False
+    """Whether a run of the flow ever needs a checkout. A flow that needs none (task blocks and decisions) is light."""
+    return any(step_needs_checkout(project, entry) for entry in plan(project, pid))
 
 
 def has_agents(project: sdlc.Project, pid: str) -> bool:
@@ -959,8 +982,10 @@ def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = Non
         if row := _ended(run, step, attempt):
             entry = {e["id"]: e for e in plan(project, run.process)}[step]
             ok = row.result == "ok"
+            out = outputs.folder(run.id, step, row.attempt)
             return {**_recorded(run, row), "announce": entry.get("announce", "") if ok else "",
-                    "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)) if ok else []}
+                    "events": outputs.read_events(out) if ok else [],
+                    "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}
         return _execute(project, run_id, step, act)
 
 
@@ -993,9 +1018,11 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None) -> 
     else:
         why = cause(entry, results, "" if commands_ok else word)
     runlog.end(run_id, "ok" if ok else "failed", cause=why)
+    out = outputs.folder(run.id, step, row.attempt)
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
-            "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)) if ok else []}
+            "events": outputs.read_events(out) if ok else [],
+            "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}
 
 
 def changed_paths(root: str, default_branch: str) -> list[str]:
@@ -1223,6 +1250,7 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
             steps.append({**s.__dict__, "cost": round(cost, 4), "tokens": tokens, "outputs": left.get(s.seq),
                           "seconds": (ended - begun).total_seconds() if begun and s.ended else None})
         out.append({"why": runlog.why(run), "resumable": run.executor == "engine" and runlog.resumable(run),
+                    "started_because": run.data.get("started_because", ""),
                     **{k: getattr(run, k) for k in ("id", "target", "subject", "who", "held", "started", "ended", "result",
                                                      "billing", "executor")},
                     "steps": steps, "cost": round(total_cost, 4), "tokens": total_tokens})

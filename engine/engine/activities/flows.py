@@ -4,8 +4,10 @@ a run always follows what is merged (D-14). Worktrees and agent sessions are the
 agent.py), under `flow-<process>` in the state's worktrees and logs.
 
     flow_start   the subject and the flow's take on it (targets.check), the spend switch for a trigger's run with
-                 agents (refused, recorded why), budgets, then a run in the run log, one per subject (runlog.busy)
-    flow_next    what the run does next (flow.advance), with the prompt and model of an agent step
+                 agents (refused, recorded why), budgets, then a run in the run log, one per subject (runlog.busy) and
+                 within the slots when it is handed over (runlog.Slots)
+    flow_next    what the run does next (flow.advance), with the prompt and model of an agent step, and whether the
+                 step needs a worktree that is not there yet
     flow_hold    before an agent step: the spend switch; while it is off the run is held (the run log says so) and
                  the workflow waits for it
     flow_begin   an agent step starts: the run's cost cap, then its `before` actions
@@ -13,13 +15,15 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
                  the agent (the workflow's loop), within the run's cost cap
     flow_end     it ends: its `after` actions when the agent succeeded, unless flow_check ran them; a failure's
                  reason is written to the run's engine log
-    flow_exec    a script step's commands, then the event it announces (every flow listening starts); a production
-                 block's act instead, through the deploy record, once the safety rule lets it
+    flow_exec    a script step's commands, then the event it announces (every flow listening starts) and the work it
+                 hands over (engine/handover.py); a production block's act instead, through the deploy record, once
+                 the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
     flow_close   the run has ended: a run of failures pauses the flow's schedules, and its end is told as events
     flow_resume  a run the engine failed between steps opens again and goes on
     flow_fail    the workflow failed outside a step (an unreadable configuration, a lost repo): the run's record ends failed, with why
+    flow_wake    a schedule's tick of a coalesced flow: its one run is asked to look
     emit_event   an event: every flow listening for it starts (to the catalog's chain depth)
 """
 
@@ -36,7 +40,7 @@ from typing import Any, Iterator
 
 from temporalio import activity
 from temporalio.client import Client, WorkflowExecutionStatus
-from temporalio.common import WorkflowIDReusePolicy
+from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -139,11 +143,11 @@ def _cause_of_all(run: Any, failures: int) -> str:
 
 def started_by(run: Any) -> str:
     """What started an event's run, for its agent's prompt (names, numbers, links only): the event and its data, all
-    but the run that sent it and the run's own subject, which opens the prompt already."""
+    but the run that sent it, its slot and the run's own subject, which opens the prompt already."""
     if not run.event:
         return ""
     own = targets.BY_KEY[run.target].data if run.target in targets.BY_KEY else ""
-    given = ", ".join(f"{k} {v}" for k, v in sorted(run.data.items()) if k not in ("run", own))
+    given = ", ".join(f"{k} {v}" for k, v in sorted(run.data.items()) if k not in ("run", runlog.SLOT, own))
     return f"\n\nStarted by {run.event}" + (f": {given}" if given else "")
 
 
@@ -154,6 +158,8 @@ class FlowActivities:
 
     @activity.defn(name="flow_start")
     async def flow_start(self, inp: FlowInput) -> FlowStart:
+        loop = asyncio.get_running_loop()
+
         def go() -> FlowStart:
             ref = inp.ref
             branch = config.default_branch(Path(ref.repo))
@@ -169,14 +175,16 @@ class FlowActivities:
                                      "it waits for the deploy that puts it right (" + str(e)[:200] + ")")
                 raise
             with merged(ref) as project:
+                if inp.coalesce and inp.trigger != "manual" and asyncio.run_coroutine_threadsafe(
+                        switched_off(self.client, ref), loop).result():
+                    return FlowStart(ok=False, reason="its schedule is paused: the flow is off")
                 kinds = ("event",) if inp.trigger == "event" else targets.BY_HAND
                 # every check a start passes (starts.check): the flow, the executor, the subject, what its blocks
                 # need: a schedule's or an event's start too, before any spend
                 if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
                     return FlowStart(ok=False, reason=said)
                 light = not factory_flow.needs_checkout(project, ref.process)
-                start_ref = start_ref_of(project, ref.process, inp.data)
-                if start_ref is None:
+                if start_ref_of(project, ref.process, inp.data) is None:
                     named = project.processes[ref.process]["starts_at"]
                     return FlowStart(ok=False, reason=f"{ref.process} starts at the branch in `{named}`, and it was given none")
                 spends = factory_flow.has_agents(project, ref.process)
@@ -192,23 +200,31 @@ class FlowActivities:
                 over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
                 if over:
                     return FlowStart(ok=False, reason="budget " + "; ".join(over))
+                # work on a task that needs the code takes a slot; a light run (an approval, an edit) does not
+                holds = inp.target == targets.TASK.key and not light
+                slots = None
+                if inp.capped and holds:
+                    from engine import ops  # it imports this module
+
+                    slots = runlog.Slots(project.cfg.dispatch.max_parallel, settings_mod.load().max_parallel,
+                                         ops.waiting_ids(self.settings))
                 try:  # one open run per subject (runlog.busy, checked with the insert): a person's or a schedule's
                     run = factory_starts.begin(
                         project, ref.process, "engine", target=inp.target, subject=inp.subject, kinds=kinds, root="",
-                        who=inp.who, session="", billing="plan", event=inp.event, data=inp.data, depth=inp.depth,
+                        who=inp.who, session="", billing="plan", event=inp.event,
+                        data={**inp.data, **({runlog.SLOT: "yes"} if holds else {})}, depth=inp.depth,
                         workflow=activity.info().workflow_id,
                         trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
-                        execution=activity.info().workflow_run_id)
-                except (runlog.Busy, factory_starts.StartRefused) as e:
+                        execution=activity.info().workflow_run_id, within=slots)
+                except (runlog.Busy, runlog.Full, factory_starts.StartRefused) as e:
                     return FlowStart(ok=False, reason=str(e))
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
-            if light:  # no worktree: its steps run in a folder of the run's own and read the repo as merged
-                Path(paths.worktree).mkdir(parents=True, exist_ok=True)
+            Path(paths.worktree).mkdir(parents=True, exist_ok=True)  # where steps before the checkout run
             runlog.set_root(run.id, paths.worktree)
             factory_flow.pin_run(Path(ref.repo), run.id, f"origin/{branch}")  # the flow this run follows, to its end
             report_current(ref, run.id)
-            return FlowStart(ok=True, run_id=run.id, paths=paths, checkout=not light, start_ref=start_ref)
+            return FlowStart(ok=True, run_id=run.id, paths=paths)
 
         return await asyncio.to_thread(go)
 
@@ -222,7 +238,13 @@ class FlowActivities:
                 nxt = factory_flow.advance(project, run)
                 process = project.processes[inp.ref.process]
                 light = not factory_flow.needs_checkout(project, inp.ref.process)
-            paths = None if light else flow_paths(self.settings, inp.ref, run.id)
+                paths = None if light else flow_paths(self.settings, inp.ref, run.id)
+                checkout, start_ref = False, ""
+                if nxt["state"] == "step" and paths and factory_flow.step_needs_checkout(project, nxt["step"]):
+                    # `.git` is there before the repo's setup has run: only a step that began on it proves it finished
+                    used = factory_flow.used_checkout(project, run)
+                    checkout = not (used and (Path(paths.worktree) / ".git").exists())
+                    start_ref = start_ref_of(project, run.process, run.data) or ""
             if nxt["state"] == "done":
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]
@@ -241,7 +263,8 @@ class FlowActivities:
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             attempt=int(nxt["attempt"]),
                             model=model, edits_rules=bool(entry.get("edits_rules")),
-                            read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths)
+                            read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
+                            checkout=checkout, start_ref=start_ref)
 
         return await asyncio.to_thread(go)
 
@@ -333,7 +356,9 @@ class FlowActivities:
         """A run has ended: after PAUSE_AFTER_FAILURES failed engine runs of the process in a row, pause its
         schedules with a note (a person looks, then resumes them). Then its end is told, as events."""
         try:
-            return await self._close(inp)
+            closed = await self._close(inp)
+            await self._freed(inp.ref, inp.run_id, "run.ended")
+            return closed
         finally:  # the run has ended: its pin goes
             await asyncio.to_thread(factory_flow.unpin_run, Path(inp.ref.repo), inp.run_id)
 
@@ -385,6 +410,44 @@ class FlowActivities:
             await emit(self.client, self.settings, event)
         except config.ConfigError as e:  # the repo is ahead of this build: support has the signal, no flow can be read
             activity.logger.warning("run %s: no flow was told of %s: %s", run.id, event.event, e)
+        except Exception as e:  # noqa: BLE001 — sent again with the activity; news never fails the run it is about
+            from engine.workflows.flow import SHORT  # it imports nothing of this module; imported late as FlowWorkflow is
+
+            if activity.info().attempt < SHORT.maximum_attempts:
+                raise
+            activity.logger.warning("run %s: %s was not sent: %s", run.id, event.event, str(e)[:200])
+
+    @activity.defn(name="flow_wake")
+    async def flow_wake(self, inp: FlowInput) -> None:
+        """A schedule's tick of a coalesced flow goes to the flow's one run."""
+        await start_flow(self.client, inp, ONE)
+
+    async def _freed(self, ref: FlowRef, run_id: str, event: str) -> None:
+        """Tell the listening flows that a run on a task ended or began to wait. The id makes a retry start nothing
+        twice; a run that is resumed and ends again has more steps, so another id. Best effort: news that can't be
+        sent never fails the run it is about (a schedule behind the listener covers it)."""
+        run = runlog.get(run_id)
+        if run is None or run.target != targets.TASK.key:
+            return
+        try:
+            await emit(self.client, self.settings, EmitInput(
+                event=event, repo=ref.repo, id=f"{run.id}/{event}/{len(run.steps)}", depth=run.depth + 1,
+                data={"run": run.id, "task": run.subject, "flow": run.process, "result": run.result or ""}))
+        except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
+            activity.logger.warning("%s of run %s was not sent: %s", event, run_id, str(e)[:200])
+
+    async def _held_back(self, ref: FlowRef, run: Any) -> str:
+        """Why the run may hand nothing over now, "" when it may: the chain of flows starting each other is at its
+        limit, or nobody started the run by hand and its flow has been turned off since."""
+        with merged(ref, run.id) as project:
+            limit = project.catalog.chain_depth
+            coalesce = bool(project.processes[ref.process].get("coalesce"))
+        if run.depth + 1 > limit:
+            return f"the chain of flows starting each other stopped at depth {limit}"
+        automatic = run.trigger == "schedule" or (coalesce and run.trigger == "event")
+        if automatic and await switched_off(self.client, ref):
+            return "its schedule was paused meanwhile"
+        return ""
 
     @activity.defn(name="flow_fail")
     async def flow_fail(self, inp: FlowStepInput) -> FlowStepResult:
@@ -403,14 +466,14 @@ class FlowActivities:
 
         await asyncio.to_thread(go)
         await self.ended(inp)
+        await self._freed(inp.ref, inp.run_id, "run.ended")
         return FlowStepResult(ok=True, message=inp.problem[:200])
 
     @activity.defn(name="flow_resume")
     async def flow_resume(self, inp: FlowStepInput) -> FlowStepResult:
         """A run the engine failed between steps goes on in this workflow, on the flow as merged now (its pin went
-        when it ended). Tried again, it finds the run open and only says so again. A run that stopped before any step
-        finished is prepared again first: what failed may have been its worktree."""
-        def go() -> FlowStepResult:
+        when it ended). Tried again, it finds the run open and only says so again."""
+        def go() -> None:
             try:
                 runlog.reopen(inp.run_id)
             except runlog.RunLogError as e:
@@ -418,18 +481,9 @@ class FlowActivities:
             runlog.set_workflow(inp.run_id, activity.info().workflow_id)
             factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, f"origin/{config.default_branch(Path(inp.ref.repo))}")
             report_current(inp.ref, inp.run_id)
-            run = runlog.get(inp.run_id)
-            assert run is not None
-            resumed = FlowStepResult(ok=True, message="resumed")
-            if any(s.ended for s in run.steps):
-                return resumed
-            with merged(inp.ref, inp.run_id) as project:
-                if factory_flow.needs_checkout(project, inp.ref.process):
-                    resumed.prepare = flow_paths(self.settings, inp.ref, run.id)
-                    resumed.start_ref = start_ref_of(project, inp.ref.process, run.data) or ""
-            return resumed
 
-        return await asyncio.to_thread(go)
+        await asyncio.to_thread(go)
+        return FlowStepResult(ok=True, message="resumed")
 
     @activity.defn(name="flow_exec")
     async def flow_exec(self, inp: FlowStepInput) -> FlowStepResult:
@@ -476,6 +530,15 @@ class FlowActivities:
                 event=ev["event"], repo=inp.ref.repo, data={"run": run.id, **ev["data"]}, depth=run.depth + 1,
                 id=f"{run.id}/{inp.step}/{inp.attempt}/{i}"))
             message += f"; {ev['event']}: started {len(started.started)}"
+        if done.get("starts"):
+            from engine import handover  # it imports the action service, which imports this module
+
+            said = await handover.hand_over(self.client, self.settings, run.project,
+                                            f"{run.id}.{inp.step}.{inp.attempt}", done["hands_over"], done["starts"],
+                                            run.depth + 1, await self._held_back(inp.ref, run))
+            row = next(s for s in reversed(run.steps) if s.step == inp.step)
+            await asyncio.to_thread(runlog.output_end, run.id, row.seq, note="; ".join(said))
+            message += "; " + "; ".join(said)
         return FlowStepResult(ok=bool(done["ok"]), message=message)
 
     @activity.defn(name="flow_wait")
@@ -499,7 +562,9 @@ class FlowActivities:
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
 
-        return await asyncio.to_thread(go)
+        waits = await asyncio.to_thread(go)
+        await self._freed(inp.ref, inp.run_id, "run.waiting")
+        return waits
 
     @activity.defn(name="flow_answer")
     async def flow_answer(self, inp: FlowStepInput) -> FlowStepResult:
@@ -580,12 +645,46 @@ def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]
     return out
 
 
+ONE = "one"  # the workflow key of a coalesced flow's only run
+
+
+async def switched_off(client: Client, ref: FlowRef) -> bool:
+    """Whether every schedule of the flow is paused or not made: a coalesced flow is off then, events included."""
+    def indexes() -> list[int]:
+        with merged(ref) as project:
+            return [i for pid, i, _ in factory_flow.scheduled(project.processes) if pid == ref.process]
+
+    for i in await asyncio.to_thread(indexes):
+        try:
+            if not (await client.get_schedule_handle(ref.schedule_id(i)).describe()).schedule.state.paused:
+                return False
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:
+                raise
+    return True
+
+
+def coalesced(ref: FlowRef) -> bool:
+    """Whether the flow, as merged, runs one at a time (`coalesce`)."""
+    with merged(ref) as project:
+        return bool(project.processes.get(ref.process, {}).get("coalesce"))
+
+
 async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = False) -> str:
     """Start a flow run under `flow/<repo>/<process>/<key>`; the id is free to reuse once that run has closed, unless
     `once`: then a second start under it (an event sent again) is refused by Temporal for as long as it keeps the
-    first (the namespace's retention)."""
+    first (the namespace's retention). A coalesced flow has one id, whoever starts it: an open run is told to run once
+    more (signal-with-start), so `key` and `once` do not apply, and it starts at depth 0 (it reads the state, not the
+    event)."""
     from engine.workflows.flow import FlowWorkflow
 
+    if not inp.run_id and (inp.coalesce or await asyncio.to_thread(coalesced, inp.ref)):  # a tick says it itself
+        inp = inp.model_copy(update={"coalesce": True, "depth": 0})
+        workflow_id = f"{inp.ref.workflow_prefix}/{ONE}"
+        await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE, start_signal="again",
+                                    id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+                                    id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING)
+        return workflow_id
     workflow_id = f"{inp.ref.workflow_prefix}/{key}"
     await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE,
                                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once
@@ -611,33 +710,38 @@ async def started(client: Client, workflow_id: str) -> str:
 
 async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> EmitResult:
     """Start every flow that listens for `inp.event` (in `inp.repo`, or in every repo), unless the chain is too deep.
-    Support is told first: an event that is a signal goes into its project's case log."""
+    Support is told first: an event that is a signal goes into its project's case log.
+    A coalesced flow is not bound by the chain (start_flow), and does not start at all while it is off."""
     from engine.support import service
 
     await service.signal(client, settings, inp)  # the case log takes it whether or not a flow listens, at any depth
     if not inp.listeners:
         return EmitResult()
 
-    def listening() -> tuple[list[tuple[FlowRef, str, str]], int]:
+    def listening() -> tuple[list[tuple[FlowRef, str, str, bool]], int]:
         found, depth_limit = [], 3
         for root, name in repo_refs(settings, inp.repo):
             ref0 = FlowRef(repo=str(root), project_id=name, process="")
             with merged(ref0) as project:
                 depth_limit = project.catalog.chain_depth
-                found += [(FlowRef(repo=str(root), project_id=name, process=pid), target, subject)
+                found += [(FlowRef(repo=str(root), project_id=name, process=pid), target, subject,
+                           bool(project.processes[pid].get("coalesce")))
                           for pid, target, subject in factory_flow.listeners(project, inp.event, inp.data)]
         return found, depth_limit
 
     listening_flows, limit = await asyncio.to_thread(listening)
-    if inp.depth > limit:
-        return EmitResult(stopped=f"{inp.event}: the chain of flows starting each other stopped at depth {limit}")
-    started = []
+    started, stopped = [], ""
     key = f"{inp.event}-" + (hashlib.sha256(inp.id.encode()).hexdigest()[:16] if inp.id else uuid.uuid4().hex[:8])
-    for ref, target, subject in listening_flows:
+    for ref, target, subject, coalesce in listening_flows:
+        if coalesce and await switched_off(client, ref):
+            continue
+        if not coalesce and inp.depth > limit:
+            stopped = f"{inp.event}: the chain of flows starting each other stopped at depth {limit}"
+            continue
         flow_in = FlowInput(ref=ref, trigger="event", event=inp.event, data=inp.data, target=target, subject=subject,
                             who=inp.who, person=inp.person, depth=inp.depth)
         try:
             started.append(await start_flow(client, flow_in, key, once=bool(inp.id)))
         except WorkflowAlreadyStartedError:  # this event, sent again, already started this flow
             started.append(f"{ref.workflow_prefix}/{key}")
-    return EmitResult(started=started)
+    return EmitResult(started=started, stopped=stopped)

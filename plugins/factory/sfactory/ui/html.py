@@ -344,6 +344,45 @@ def picker(title: str, picks: Sequence[Pick], action: str, fields: Mapping[str, 
 
 
 @dataclass(frozen=True)
+class ProjectLink:
+    """One project a flow or step is connected to: its name, the flow's page there, and how it has it, in words."""
+    name: str
+    href: str
+    note: str = ""  # plain text: "changed here"
+
+
+PROJECTS_INLINE = 3  # more than this is a count that opens the list
+
+
+def projects(links: Sequence[ProjectLink], key: str, what: str, total: int | None = None,
+             search_from: int = 8) -> str:
+    """The projects a flow or step is connected to, the one way: none said in words; a few by name, in the line of
+    text they sit in; more as a count that opens a list which scrolls, with a box to search it from `search_from`.
+    `total`: how many projects there are, so the count says "3 of 9" or "All 9". `key` names this one on its page;
+    `what` is what they are connected to, said to a screen reader after the count."""
+    if not links:
+        return '<span class="projects note">No project</span>'
+
+    def one(x: ProjectLink) -> str:
+        note = f' <span class="note">({e(x.note)})</span>' if x.note else ""
+        return f'<a href="{e(x.href)}">{e(x.name)}</a>{note}'
+
+    if len(links) <= PROJECTS_INLINE:
+        dot = ' <span aria-hidden="true">·</span> '
+        return f'<span class="projects">{dot.join(f"<span>{one(x)}</span>" for x in links)}</span>'
+    n = len(links)
+    count = (f"All {n} projects" if n == total else f"{n} of {total} projects" if total
+             else f"{n} projects")
+    noted = sum(bool(x.note) for x in links)
+    anchor = "projects-" + re.sub(r"[^A-Za-z0-9_-]", "-", key)
+    search = (f'<input type="search" class="filter" data-filter="#{anchor} li" placeholder="Find a project" '
+              f'aria-label="Find a project for {e(what)}" hidden>' if n >= search_from else "")
+    return (f'<details class="projects"><summary>{count}{f" · {noted} changed" if noted else ""}'
+            f'<span class="sr"> for {e(what)}</span></summary>{search}<ul id="{anchor}">'
+            + "".join(f"<li>{one(x)}</li>" for x in links) + "</ul></details>")
+
+
+@dataclass(frozen=True)
 class Stage:
     """One stage of a rail (`rail`): its name, the page that owns it, what sits in it now (HTML, in the serif), a
     line under (HTML), and its flag (a mark: the longest wait, stuck), if any."""
@@ -544,6 +583,9 @@ def live(region: str, every: float, body: str) -> str:
 
 NODE_WORDS = {"agent": "Agent", "script": "Script", "human": "You decide", "production": "Touches production",
               "flow": "Runs a flow"}
+# the token that tints a kind's box and shape: a new kind takes a row here (and its pair in tokens.COLOURS)
+NODE_TINTS = {"agent": "tint-agent", "script": "tint-script", "human": "tint-human", "production": "tint-production",
+              "flow": "tint-flow"}
 # the key's and the card's small shapes, the same outlines as the flow page's boxes: pill, square, hexagon, octagon,
 # two stacked
 NODE_SHAPES = {
@@ -560,7 +602,7 @@ NODE_COUNTS = {"agent": ("agent step", "agent steps"), "script": ("script step",
 
 
 def node_shape(kind: str) -> str:
-    return (f'<svg class="shape" viewBox="0 0 16 16" aria-hidden="true">'
+    return (f'<svg class="shape kind-{e(kind)}" viewBox="0 0 16 16" aria-hidden="true">'
             f'{NODE_SHAPES.get(kind, NODE_SHAPES["script"])}</svg>')
 
 
@@ -678,7 +720,7 @@ def flow_cards(cards: Sequence[FlowCard]) -> str:
         search = f' data-search="{e(more)}"' if more else ""
         items += (f'<li class="flow-card" data-row{search}><span class="flow-card-head"><a class="flow-card-title" '
                   f'href="{e(c.href)}">{e(c.title)}</a> <span class="note">{e(c.ident)} <span data-why></span></span>'
-                  f"</span>{flowline(c.kinds)}" + "".join(f'<span class="flow-card-line">{line}</span>'
+                  f"</span>{flowline(c.kinds)}" + "".join(f'<div class="flow-card-line">{line}</div>'
                                                          for line in c.lines) + "</li>")
     return f'<ul class="flow-cards">{items}</ul>'
 
@@ -723,7 +765,9 @@ const narrow = (box) => {
   found.forEach((el) => {
     const why = el.querySelector("[data-why]");
     if (why) why.textContent = "";
-    const seen = (el.textContent + " " + (el.title || "")).toLowerCase();
+    let shown = el.textContent;  // a closed list of projects shows none of its names
+    el.querySelectorAll("details.projects:not([open]) ul").forEach((u) => { shown = shown.replace(u.textContent, ""); });
+    const seen = (shown + " " + (el.title || "")).toLowerCase();
     const unseen = (el.dataset.search || "").split("\n").filter(Boolean);
     const all = (seen + " " + unseen.join(" ")).toLowerCase();
     el.hidden = !words.every((w) => all.includes(w)) && !el.querySelector("input:checked");
@@ -782,7 +826,7 @@ border-bottom:1px solid var(--border);margin:0 0 var(--space-l)}
 .stat .value{font-family:var(--serif);font-size:var(--size-figure);font-variant-numeric:tabular-nums;line-height:1.2}
 .stat .value .mark{white-space:normal}
 .stat .value .words{font-size:var(--size-finding);line-height:1.3;display:block}
-dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
+dl.facts{display:grid;align-items:baseline;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
 dl.facts dt{color:var(--muted);font-size:var(--size-note);padding-top:2px}
 dl.facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .scroll{overflow-x:auto;margin-top:12px}
@@ -935,6 +979,20 @@ min-height:var(--tap)}
 ul.picks>li:has(.pick-row input[type=checkbox]:not(:checked))>.pick-setup{display:none}
 .pick-setup .setting+.setting{margin-top:var(--space-s);padding-top:var(--space-s);border-top:1px solid var(--border)}
 .pick-setup h3{margin:0 0 var(--space-xs);font-size:var(--size-note)}
+.projects a{display:inline-flex;align-items:center;min-height:var(--tap);overflow-wrap:anywhere}
+td .projects a,td details.projects>summary{min-height:var(--control)}
+details.projects{display:inline-block;vertical-align:baseline;max-width:100%}
+details.projects[open]{display:block}
+details.projects>summary{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--tap);
+cursor:pointer;color:var(--ink);list-style:none}
+details.projects>summary::-webkit-details-marker{display:none}
+details.projects>summary::after{content:"▸";color:var(--muted)}
+details.projects[open]>summary::after{content:"▾"}
+details.projects ul{list-style:none;margin:0;padding:0 var(--space-s);max-height:16rem;overflow-y:auto;
+min-width:12rem;border:1px solid var(--border);border-radius:var(--radius);background:var(--card)}
+details.projects li+li{border-top:1px solid var(--border)}
+details.projects li[hidden]{display:none}
+details.projects input.filter{margin:0 0 var(--space-xs)}
 @media (prefers-reduced-motion:reduce){.drawer .scrim,.drawer-panel{transition:none}}
 """ + status.MARK_CSS + """
 @media (max-width:900px){
@@ -954,6 +1012,7 @@ a.queue-row{flex-basis:100%}
 ul.shares{grid-template-columns:minmax(0,max-content) minmax(60px,1fr);row-gap:0}
 ul.shares li>.note{grid-column:2;margin-bottom:var(--space-xs)}
 .stats{grid-template-columns:1fr 1fr}
+td .projects a,td details.projects>summary{min-height:var(--tap)}
 ol.rail{grid-template-columns:1fr}
 .rail-stage,.rail-stage+.rail-stage{padding:var(--space-s) 0;border-left:0}
 .rail-stage+.rail-stage{border-top:1px solid var(--border)}
@@ -981,10 +1040,12 @@ border-radius:var(--radius);background:var(--card);position:relative;min-width:0
 .flow-card-title{font-weight:600;min-height:var(--control);display:flex;align-items:center}
 .flow-card-title::after{content:"";position:absolute;inset:0}
 .flow-card-line{font-size:var(--size-note);color:var(--muted)}
+.flow-card .projects a,.flow-card details.projects{position:relative;z-index:1}
 .flowline{display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--space-xs);margin:var(--space-xs) 0}
 .fl-node{display:inline-flex;align-items:center}
 .fl-node+.fl-node::before{content:"";width:var(--space-s);border-top:1px solid var(--line)}
-svg.shape{width:16px;height:16px;flex:none;fill:none;stroke:var(--muted);stroke-width:1.3}
+svg.shape{width:16px;height:16px;flex:none;fill:var(--tint,none);stroke:var(--muted);stroke-width:1.3}
+svg.shape.kind-flow path{fill:none}
 ul.flow-key{list-style:none;padding:0;margin:0 0 var(--space-m);display:flex;flex-wrap:wrap;gap:var(--space-s) var(--space-m);
 font-size:var(--size-note);color:var(--muted)}
 ul.flow-key>li{display:inline-flex;align-items:center;gap:var(--space-xs)}
@@ -1002,7 +1063,7 @@ ol.fc>li.fc-head:not(:first-child){margin-top:var(--space-s)}
 margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s)}
 ol.fc>li.fc-end{min-height:58px;justify-content:center;font-size:var(--size-label);color:var(--muted)}
 .fc-node{display:flex;width:148px;min-height:58px;color:var(--fg);text-decoration:none;--edge:var(--line);
---fill:var(--card)}
+--fill:var(--tint,var(--card))}
 .fc-face{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;padding:6px 14px;
 border:1px solid var(--edge);border-radius:var(--radius-s);background:var(--fill);overflow-wrap:anywhere}
 .fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3}
@@ -1010,7 +1071,6 @@ border:1px solid var(--edge);border-radius:var(--radius-s);background:var(--fill
 .fc-kind,.fc-exit,.fc-state{font-size:var(--size-label);line-height:1.4}
 .fc-exit,.fc-state{max-width:148px}
 .fc-node.kind-agent .fc-face{border-radius:999px;padding:6px 18px}
-.fc-node.kind-human{--fill:var(--track)}
 .fc-node.kind-human .fc-face,.fc-node.kind-production .fc-face{position:relative;isolation:isolate;border:0;
 background:var(--edge);clip-path:var(--cut)}
 .fc-node.kind-human .fc-face::before,.fc-node.kind-production .fc-face::before{content:"";position:absolute;inset:1px;
@@ -1038,6 +1098,7 @@ gap:var(--space-xs);border-left:1px dashed var(--line)}
 ol.fc>li.fc-end{flex-basis:100%;min-height:0}.fc-node,ul.fc-par{width:100%}.fc-exit,.fc-state{max-width:100%}}
 """
 CSS += FLOW_CSS
+CSS += "".join(f".kind-{kind}{{--tint:var(--{token})}}\n" for kind, token in NODE_TINTS.items())
 
 
 # ---- a list page (its model: listview.py) --------------------------------------------------------------------------

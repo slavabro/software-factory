@@ -39,6 +39,7 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         flows.flow_wait,
         flows.flow_answer,
         flows.flow_resume,
+        flows.flow_wake,
         flows.emit_event,
         flows.poll_events,
         feeds.feed_read,

@@ -109,7 +109,8 @@ its own list. Changes pass the confirm step like any other change. `tests/test_d
 
 A flow is `ui.flowchart` (one line, `ui.flowline`): left to right, wrapping at any width. A step's box holds its
 number, a short name and one line. The outline says the kind (agent pill, script square, decision hexagon, production
-octagon, called flow stacked), always with the word; colour is only a run's state. `tests/test_design_system.py` holds
+octagon, called flow stacked), always with the word; the box and its shape are also softly tinted by kind (`NODE_TINTS`,
+the `tint-*` tokens), never as the only signal; on a run page a step's state colour replaces the tint. `tests/test_design_system.py` holds
 it.
 
 ## What is configuration, not code
