@@ -249,10 +249,11 @@ def _ts(value: str) -> dt.datetime | None:
 
 def bucket_order(settings: TaskSettings, buckets: Iterable[Bucket], tasks: Iterable[Task]) -> list[str]:
     """The plan's buckets in plan order: `order` first, then the other open ones by due date and name, then no
-    bucket, then the parked and the closed ones."""
+    bucket, then the parked and the closed ones. Which buckets exist is the tracker's (and its tasks'): a name in
+    the settings that neither has is not listed."""
     known = {b.name: b for b in buckets}
     names = set(known) | {t.bucket for t in tasks if t.bucket}
-    first = list(settings.order)
+    first = [n for n in settings.order if n in names]
     rest = [n for n in names if n not in first and n not in settings.parked]
     opened = sorted((n for n in rest if known.get(n, Bucket(n)).state == "open"),
                     key=lambda n: (known.get(n, Bucket(n)).due or "9999", n.lower()))

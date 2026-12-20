@@ -184,6 +184,12 @@ class Board(unittest.TestCase):
         self.assertEqual(board.merged_stages([["Design"], ["QA", "Design"]]), ["QA", "Design"])
         self.assertEqual(board.merged_stages([["Design", "Land"], ["Own"]]), ["Design", "Land", "Own"])
 
+    def test_the_plan_order_lists_only_buckets_that_exist(self):
+        settings = ts.parse(TASKS_TOML, "tasks.toml")
+        object.__setattr__(settings, "order", ("gone", "kept", "used"))
+        got = board.bucket_order(settings, [Bucket("new"), Bucket("kept")], [task("1", bucket="used")])
+        self.assertEqual(got, ["kept", "used", "new", ""])
+
     def test_columns_are_one_set_of_stages_however_many_flows_run(self):
         b = self.make([task("1"), task("2", status="done", closed="2026-12-04T00:00:00Z")])
         self.assertEqual([c.id for c in b.columns],
@@ -306,7 +312,7 @@ class Board(unittest.TestCase):
         self.assertEqual(data["tasks"][0]["column"], "open")
         self.assertEqual(data["tasks"][0]["extra"], {"assignees": ["a"]})
         self.assertEqual([(lane["name"], lane["cards"]) for lane in data["lanes"]],
-                         [("Now", {}), ("M1", {}), ("No bucket", {"open": ["1"]})])  # the plan's buckets, even empty
+                         [("M1", {}), ("No bucket", {"open": ["1"]})])  # the tracker's planned buckets, even empty
 
     def test_a_design_is_found_as_a_file_or_as_a_folder(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -36,6 +36,7 @@ from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser
 from engine.factory import report_model, report_page, runlog
 from engine.factory import bindings as factory_bindings
+from engine.factory import config as factory_config
 from engine.factory import board as factory_board
 from engine.factory import dispatch as factory_dispatch
 from engine.factory import tasks_form, tasks_model, tasks_port, tasks_settings
@@ -210,6 +211,17 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         res = await asyncio.wait_for(self.client.get_workflow_handle(workflow_id).result(), timeout=120)
         return res.model_dump() if hasattr(res, "model_dump") else dict(res)
 
+    async def tracker_has_the_plan(self) -> None:
+        """The plan's buckets made in the tracker (`factory task setup`) and read: only then can a task name one."""
+        settings = tasks_settings.load(factory_config.load(self.repo))
+        tasks_port.open_tracker(settings, self.repo, PROJECT).setup()
+        await backlog.poke(self.client, self.settings, PROJECT, full=True)
+        for _ in range(100):
+            if any(b.name == "M1" for b in tasks_store.TaskStore().buckets(PROJECT)):
+                return
+            await asyncio.sleep(0.2)
+        self.fail("the tracker's buckets were never read")
+
     def card(self, key: str):
         return backlog.board(self.settings, PROJECT, factory_board.Filters(days=365)).board.card(key)
 
@@ -222,6 +234,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             actions.plan(self.settings, PROJECT, "task.fly")
         async with self.worker:
             await self.current()
+            await self.tracker_has_the_plan()
             made = await actions.act(self.client, self.settings, PROJECT, "task.create",
                                      given={"title": "Feeds push and pull", "kind": "feature", "bucket": "M1"})
             done = await self.result(made.workflow_id)
@@ -361,6 +374,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:
             await self.current()
+            await self.tracker_has_the_plan()
             first = await actions.act(self.client, self.settings, PROJECT, "task.capture",
                                       given={"ask": "let me filter the backlog"})
             waiting = await self.result(first.workflow_id)

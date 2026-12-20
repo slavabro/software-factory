@@ -268,6 +268,7 @@ bucket = "milestone"
 
 [buckets]
 parked = ["icebox"]                   # not the plan; the rest are ordered by `order`, then due date, then name
+                                        # (order only: a bucket the tracker no longer has is not shown)
 order = ["Now", "M1"]
 
 [[kinds]]
