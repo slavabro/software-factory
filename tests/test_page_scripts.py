@@ -39,6 +39,7 @@ const MATCH = {
   "input.filter[data-filter]": (el) => el.tag === "input" && cls(el, "filter") && "data-filter" in el.attrs,
   "details.menu[open]": (el) => el.tag === "details" && cls(el, "menu") && el.open,
   "details > summary": (el) => el.tag === "summary" && el.parentElement?.tag === "details",
+  "details.projects:not([open]) ul": (el) => el.tag === "ul" && inside(el, (p) => p.tag === "details" && cls(p, "projects") && !p.open),
   ".drawer.is-open": (el) => cls(el, "drawer") && cls(el, "is-open"),
   ".drawer.is-open [data-close]": (el) => "data-close" in el.attrs && inside(el, (p) => cls(p, "drawer") && cls(p, "is-open")),
 };

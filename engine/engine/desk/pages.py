@@ -383,18 +383,25 @@ DEPENDS_WORDS = {"spend": "its cost and tokens", "runs": "its recent runs", "acc
                  "last output": "what its last run left"}
 
 
+PROJECT_HOW = {flowlib.CHANGED: "changed here", flowlib.COPY: "its own copy"}  # as is needs no word
+
+
+def project_links(uses: Iterable[tuple[str, str]], process: str, step: str = "") -> list[ui.ProjectLink]:
+    """The projects <-> flow picture every page shows (`ui.projects`), from (project, how it has the flow): each
+    leads to the flow's page there; to `step` in one that follows the flow as is, since a changed one may differ."""
+    return [ui.ProjectLink(project_label(p), flow_url(p, process)
+                           + (f"#step-{step}" if step and how in (flowlib.AS_IS, flowlib.OWN) else ""),
+                           PROJECT_HOW.get(how, "")) for p, how in uses]
+
+
 def depends_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
     """What the base scope can't say about this step, by its kind, and where it is said: the same step in each project
     that follows the flow as is; the flow's top in one that patched or copied it, since its steps may differ."""
-    def one(project: str, how: str) -> str:
-        same = how in (flowlib.AS_IS, flowlib.OWN)
-        note = {flowlib.CHANGED: " (patched)", flowlib.COPY: " (its own copy)"}.get(how, "")
-        return link(flow_url(project, view.process) + (f"#step-{entry['id']}" if same else ""),
-                    project_label(project)) + e(note)
     words = [DEPENDS_WORDS[k] for k in DEPENDS[entry["kind"]]]
     said = (", ".join(words[:-1]) + " and " + words[-1]) if len(words) > 1 else words[0]
-    if view.used_by:  # class "actions": the Desk's 44 px tap targets for its links
-        where = f'<p class="actions">Open this step in: {" · ".join(one(p, h) for p, h in view.used_by)}</p>'
+    if view.used_by:  # a div: many projects are a disclosure, which a paragraph can't hold
+        links = project_links(view.used_by, view.process, entry["id"])
+        where = f'<div>Open this step in: {ui.projects(links, "step-" + entry["id"], "this step")}</div>'
     else:
         where = ('<p class="note">No project has this flow yet. Attach it to a project under Projects on this page '
                  'to see them.</p>')
