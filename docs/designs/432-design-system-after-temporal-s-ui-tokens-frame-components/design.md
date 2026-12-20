@@ -1,23 +1,37 @@
 # #432: Design system after Temporal's UI: tokens, frame, components
 
-**Design:** reviewed
+**Design:** awaiting review
 
 ## Description
 
-The Desk's look (serif findings, an 1100px column, a two-row top bar, unframed tables) is to become that of Temporal's
-Web UI, so the whole factory reads like one tool. This is part 1 of #431: the system is defined and put in the shared
-parts (`ui/tokens.py`, `ui/html.py`, `ui/listview.py`, a new `ui/frame.py`, the page frame). Every page takes the new
-colour, type, frame and table style at once; moving each page's own layout onto the new components is #434.
+The Desk's look and arrangement (serif findings, an 1100px column, eleven flat links in a two-row bar, three filter
+systems, no way to see one project) are to follow Temporal's Web UI where it fits the factory, so it reads like one
+tool. This is part 1 of #431: the system is defined and put in the shared parts (`ui/tokens.py`, `ui/html.py`,
+`ui/listview.py`, a new `ui/frame.py`). Every page takes the new colour, type, frame, sidebar, project places and table
+style at once; rearranging each page's own content is #434.
 
-The approval artifacts are [mockup.html](mockup.html) (Runs, one run, Overview; light, dark, phone) and the proposed
-[design-system.md](design-system.md), which replaces `docs/designs/design-system.md`.
+The approval artifacts are [mockup.html](mockup.html) (Inbox, Overview, Runs, a project, Flows, one run, All projects;
+light, dark, phone) and the proposed [design-system.md](design-system.md), which replaces
+`docs/designs/design-system.md`. The second file holds the reasoning: what the Desk is for, what is taken from Temporal
+and what is not, navigation, how a thing opens, table or cards, and each list's views and grouping.
 
-**What the mockup shows that part 1 builds, and what #434 builds:**
+### What this rests on
+
+- **Deciding is the main use.** Of the 87 changes the action log records from the Desk on this machine (2026-12-20), 58
+  are answers to waiting decisions.
+- **Temporal's UI**, read from its source at v2.60.1: a sidebar, a namespace picker that scopes everything, tables with
+  quick views and "Add filter", no group-by, no card view, details on their own pages, a bottom bar on a phone.
+- **What is wrong today**, from reading every page: `/run`, `/flow`, `/add-step`, `/skill` and `/setup` light the
+  "Projects" link; one project's state is spread over five pages with three address forms; Flows, Backlog and Inbox each
+  have their own filter controls; Runs stops at 20 with no filter; `?open=`, `?task=` and `:target` panels and a
+  separate `/decide` page show details four ways.
+
+### Built here and by #434
 
 | Seen in the mockup | Built by |
 |---|---|
-| Colours, type, sidebar, top bar, project picker, full width, framed tables, buttons, menus | #432 (every page at once) |
-| Page head with count, pills and Refresh; quick views; table footer and row actions on Runs; the run's tabs; Overview's arrangement | the components in #432, shown on `/design`; put on those pages by #434 |
+| Colours, type, sidebar with its sections and projects, waiting count, project tabs, bottom bar on a phone, System tabs, the lit item, framed tables, wider panel | #432 (every page at once) |
+| Quick views, paging, grouping by day, row menus, the Flows table as default, All projects as a table, Costs as tabs, Inbox's Waiting and Answered tabs | components in #432, shown on `/design`; put on those pages by #434 and #400 to #404 |
 
 ## Files to Create/Modify
 
@@ -27,13 +41,13 @@ The approval artifacts are [mockup.html](mockup.html) (Runs, one run, Overview; 
 | 2 | `plugins/factory/sfactory/status.py` | Modify | A `done` tone (teal); `mark()` takes a class so a pill is a mark; `URGENCY`, the tones' one order |
 | 3 | `plugins/factory/sfactory/ui/listview.py` | Modify | Quick views, server search `q`, paging, page size, hidden columns |
 | 4 | `plugins/factory/sfactory/ui/html.py` | Modify | `pill`, `status_counts`, `button_link`, `menu`, `row_menu`, `tabs`, `Fold`, quick views, search form, footer, columns, bulk; framed table style; form controls |
-| 5 | `plugins/factory/sfactory/ui/frame.py` | Create | The frame: sidebar, top bar, project picker, page head, and their CSS |
-| 6 | `engine/engine/desk/pages.py` | Modify | `document()` and `layout()` draw through `ui/frame.py`; `DeskSettings`; the live refresh keeps state by `data-keep`; styles the system now owns are deleted; `design_page()` |
+| 5 | `plugins/factory/sfactory/ui/frame.py` | Create | The frame: sidebar in sections, top bar (bottom on a phone), page head, and their CSS |
+| 6 | `engine/engine/desk/pages.py` | Modify | `NAV` in sections; `layout()` draws the frame, a project's head and tabs, and the top bar's status; each page lights its own item; Runs and Projects take one project; Engine and Fleet tabs; no production is an empty state; live refresh keeps state; styles the system owns are deleted; `design_page()` |
 | 7 | `engine/engine/desk/design_page.py` | Create | The body of `/design`: every component with sample data |
 | 8 | `engine/engine/desk/preview.py` | Create | Serves `/design` with no engine, for `[look]` |
-| 9 | `engine/engine/desk/server.py` | Modify | `/design` route; the projects read once and kept; assets from `desk/assets.py` |
-| 10 | `engine/engine/desk/flows_pages.py` | Modify | `flows_list` declares `words`; `list_table` no longer takes `find`; passes `project` to `layout` |
-| 11 | `engine/engine/desk/backlog_pages.py` | Modify | `var(--serif)`, `var(--radius-s)` removed; passes `project` to `layout` |
+| 9 | `engine/engine/desk/server.py` | Modify | `/design` route; the frame's reading; `?project=` on `/runs` and `/projects`; a project without `[deploy]` answers 200; assets from `desk/assets.py` |
+| 10 | `engine/engine/desk/flows_pages.py` | Modify | `flows_list` declares `words`; `list_table` no longer takes `find`; a project filter shows the project's place |
+| 11 | `engine/engine/desk/backlog_pages.py` | Modify | `var(--serif)`, `var(--radius-s)` removed; a project's pages pass `project` to `layout` |
 | 12 | `plugins/factory/sfactory/costpage.py` | Modify | `var(--serif)` removed; its own last-row and edge-padding table rules deleted (the framed table owns them) |
 | 13 | `plugins/factory/sfactory/reports/page.py` | Modify | `var(--radius-s)` → `var(--radius)` |
 | 14 | `.factory.toml` | Modify | `[look] serve` starts the preview |
@@ -48,15 +62,18 @@ The approval artifacts are [mockup.html](mockup.html) (Runs, one run, Overview; 
 | 23 | `engine/engine/factory.py` | Modify | Re-export `ui_frame` |
 | 24 | `engine/tests/test_desk_links.py` | Modify | `NAV` items; the crawl counts paging and column links one value at a time |
 | 25 | `engine/engine/desk/assets.py` | Create | The one stylesheet and script the Desk and the preview serve |
-| 26 | `engine/engine/readings.py` | Modify | A `projects` reader |
-| 27 | `engine/engine/ops.py` | Modify | `project_ids()` |
+| 26 | `engine/engine/readings.py` | Modify | A `frame` reader |
+| 27 | `engine/engine/ops.py` | Modify | `FrameState`, `frame_state()` |
 | 28 | `plugins/factory/sfactory/reports/layout.py` | Modify | Urgency read from `status.URGENCY`; its own `TONES` deleted |
 | 29 | `tests/test_reports.py` | Modify | `layout.TONES` → `status.URGENCY` covers every tone in use |
 | 30 | `docs/designs/desk.md` | Modify | "the figure in the serif" → "the figure at display size" |
 | 31 | `engine/tests/test_desk.py` | Modify | The current nav item is matched by address, `aria-current` and word |
 | 32 | `engine/tests/test_ci_desk.py` | Modify | The same for CI |
 | 33 | `engine/tests/test_production.py` | Modify | "No button on a read-only page" looks in `<main` (the frame has a menu button) |
-| 34 | `engine/tests/test_flows_desk.py` | Modify | "Folded behind Change" looks in `<main` (the picker is now the page's first `<details`) |
+| 34 | `engine/tests/test_flows_desk.py` | Modify | "Folded behind Change" looks in `<main` (the frame has a `<nav>` of its own) |
+| 35 | `plugins/factory/sfactory/runlog.py` | Modify | `recent(limit, project)` |
+| 36 | `tests/test_runlog.py` | Modify | One project's latest runs |
+| 37 | `engine/engine/desk/ci_pages.py` | Modify | `/ci/project` pages pass `project` to `layout` |
 
 ## Technical Design
 
@@ -70,14 +87,18 @@ listview.py ─────┘                               │
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Approaches | (a) tokens only, (b) **tokens, frame and components in the shared parts**, (c) rebuild every page now. Took (b) | (a) leaves nothing for pages to move onto; (c) is #434 |
+| Approaches | (a) tokens only, (b) **tokens, frame, navigation and components in the shared parts**, (c) rebuild every page now. Took (b) | (a) leaves nothing for pages to move onto; (c) is #434 |
 | Palette | Temporal's exact page, surface, text, muted and accent; state tones chosen to pass 4.5:1 | The task's default choice; checked by test |
+| Project scope | **Projects are sidebar items with tabs**, not a top-bar picker | Temporal's picker scopes isolated namespaces. Here one inbox and one budget span projects, and a remembered scope would hide a decision. The task names a picker: see Open Questions |
+| A project's place | The existing pages with `?project=`, under one head and tabs; clicking a project opens its Backlog | No new page or route; the address holds the place |
+| Sidebar | Five sections; Engine and Machines are one item, System, with tabs | Eleven flat links had no order; the two are both the factory's own machinery |
+| Phone | The top bar moves to the bottom by CSS | Temporal's bottom bar, with one component tree |
+| Table or cards | Table, unless the shape is the information (board, flow cards) | design-system.md, "Table, queue, board or cards" |
+| Panel | One panel, up to 720px, for things worked through in a list; a page for things with tabs | A decision is read with its documents; 640px is narrow for that |
 | Frame module | New `ui/frame.py`, not more of `html.py` | `html.py` is 1400 lines; the frame has one duty |
-| Phone sidebar | One `<nav popover>` shown as a column by CSS above 900px | One component tree, no script, Esc and click-outside built in |
-| Project picker | Opens the page filtered (`?project=`) on pages that filter by project (Flows, Backlog), else that project on Projects | Scoping every page needs each page's data scoped (#434 adds facets; the picker then takes them) |
+| What the frame reads | One kept `local` reading: the projects and what waits for a person, by the inbox's reader | `pages.py` does no I/O; a change expires local readings, so an answer shows at once |
 | Search across pages | The box becomes a GET form: typing narrows the page, Enter searches the list on the server | A client-only search would silently miss rows on other pages |
 | Page size | Default 100; 25, 50, 100 offered | No list today changes what it shows |
-| Projects in the top bar | The server keeps one reading of the ids (`readings`, `local`) and hands it on with the settings (`DeskSettings`) | `pages.py` does no I/O; a git call per repo on every page would grow with the projects |
 | State over a live refresh | Folds and ticks carry `data-keep`, a key of their own; a region with an open row menu is left until next time | What the reader opened or ticked is not lost, nor put on another row |
 | A row's menu | A popover placed from its button | A disclosure inside the table's scrolling frame is cut off at the last rows |
 | Pills | `pill()` = `mark()` with a fill, not a second state vocabulary | `status.py` stays the one owner of words and shapes |
@@ -139,6 +160,7 @@ TAP = "44px"  # the smallest target a finger hits
 CONTROL = "32px"  # a toolbar control under a mouse; TAP under a finger (ui.CSS)
 SIDE_WIDTH = "208px"  # the sidebar
 TOP_HEIGHT = "48px"  # the top bar
+PANEL_WIDTH = "720px"  # the panel beside a list, at most
 
 
 def css_vars() -> str:
@@ -147,7 +169,8 @@ def css_vars() -> str:
     dark = ";".join(f"--{k}:{v[1]}" for k, v in COLOURS.items())
     rest = ";".join([*(f"--{k}:{v}" for k, v in FONTS.items()), *(f"--size-{k}:{v}" for k, v in SIZES.items()),
                      *(f"--space-{k}:{v}" for k, v in SPACE.items()), f"--radius:{RADIUS}", f"--tap:{TAP}",
-                     f"--control:{CONTROL}", f"--side-width:{SIDE_WIDTH}", f"--top-height:{TOP_HEIGHT}"])
+                     f"--control:{CONTROL}", f"--side-width:{SIDE_WIDTH}", f"--top-height:{TOP_HEIGHT}",
+                     f"--panel-width:{PANEL_WIDTH}"])
     return (f":root{{{light};{rest};color-scheme:light dark}}\n"
             f"@media (prefers-color-scheme:dark){{:root{{{dark}}}}}\n")
 ```
@@ -637,6 +660,7 @@ tbody.fold>tr{background:none}
 tbody.fold:nth-of-type(even)>tr{background:var(--stripe)}
 table>tbody:last-child>tr:last-child td{border-bottom:0}
 p,.note{max-width:62ch}
+.drawer-panel{width:min(var(--panel-width),100vw)}
 .actions{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
 ```
 
@@ -700,9 +724,10 @@ The `facts` function gains `grid: bool = False` and writes `<dl class="facts gri
 
 ```python
 # plugins/factory/sfactory/ui/frame.py
-"""The app's frame and a page's head (docs/designs/design-system.md, "The frame"): the sidebar, the top bar with its
-project picker, the content at full width, and the title line with what acts on the page. No colour or size of its own:
-tokens through `FRAME_CSS`, which an app serves after `html.CSS`."""
+"""The app's frame and a page's head (docs/designs/design-system.md, "The frame" and "Navigation"): the sidebar in its
+sections, the top bar (at the bottom on a narrow screen), the content at full width, and the title line with what acts
+on the page. The app says what is in them. No colour or size of its own: tokens through `FRAME_CSS`, which an app serves
+after `html.CSS`."""
 
 from __future__ import annotations
 
@@ -715,15 +740,15 @@ from .html import e, menu
 ICONS = {
     "overview": '<path d="M3 3h8v8H3ZM13 3h8v5h-8ZM13 12h8v9h-8ZM3 15h8v6H3Z"/>',
     "inbox": '<path d="M3 13h5l2 3h4l2-3h5"/><path d="M5 5h14l2 8v6H3v-6Z"/>',
-    "projects": '<path d="M3 6h6l2 2h10v11H3Z"/>',
-    "flows": '<path d="M4 4h6v5H4ZM14 15h6v5h-6Z"/><path d="M7 9v8h7"/>',
     "backlog": '<path d="M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1"/>',
     "runs": '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4Z"/>',
+    "project": '<path d="M3 6h6l2 2h10v11H3Z"/>',
+    "projects": '<path d="M3 8h5l2 2h8v9H3ZM7 5h5l2 2h7v8"/>',
     "ci": '<path d="m4 12 5 5L20 6"/>',
     "production": '<path d="M4 4h16v6H4ZM4 14h16v6H4ZM7 7h1M7 17h1"/>',
-    "fleet": '<path d="M3 4h18v12H3ZM8 20h8M12 16v4"/>',
+    "flows": '<path d="M4 4h6v5H4ZM14 15h6v5h-6Z"/><path d="M7 9v8h7"/>',
     "costs": '<path d="M12 3v18M17 7H9.5a2.5 2.5 0 0 0 0 5h5a2.5 2.5 0 0 1 0 5H6"/>',
-    "engine": ('<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3'
+    "system": ('<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3'
                'M8 16l-3 3"/>'),
     "menu": '<path d="M4 6h16M4 12h16M4 18h16"/>',
 }
@@ -738,30 +763,32 @@ class NavItem:
     href: str
     label: str
     icon: str  # a key of ICONS
-    scoped: bool = False  # the page filters by `?project=`: the project picker stays on it
+    count: int = 0  # how many wait for the reader there; 0 shows nothing
 
 
-def project_picker(options: Sequence[tuple[str, str, bool]], everywhere: str) -> str:
-    """The top bar's project choice: (name, where it leads, is the one in use). `everywhere`: the page unfiltered."""
-    if not options:
-        return ""
-    used = next((name for name, _, on in options if on), "")
-    here = ' aria-current="true"'
-    rows = f'<li><a href="{e(everywhere)}"{"" if used else here}>All projects</a></li>'
-    rows += "".join(f'<li><a href="{e(href)}"{here if on else ""}>{e(name)}</a></li>' for name, href, on in options)
-    return menu(f"{e(used or 'All projects')}", f"<ul>{rows}</ul>", "picker-project", "frame")
+@dataclass(frozen=True)
+class NavSection:
+    items: Sequence[NavItem]
+    label: str = ""  # its heading; "" for none
 
 
-def frame(brand: str, nav: Sequence[NavItem], here: str, main: str, left: str = "", right: str = "") -> str:
-    """The app's body: the sidebar (folded into a menu on a narrow screen, a popover: no script), the top bar (`left`,
-    `right`: HTML) and the page. `here`: the address of the item in use."""
-    current = ' aria-current="page"'
-    items = "".join(f'<a href="{e(x.href)}"{current if x.href == here else ""}>{icon(x.icon)}<span>{e(x.label)}</span>'
-                    "</a>" for x in nav)
+def _item(x: NavItem, here: str) -> str:
+    current = ' aria-current="page"' if x.href == here else ""
+    count = f' <span class="count">{x.count:,}<span class="sr"> waiting</span></span>' if x.count else ""
+    return f'<a href="{e(x.href)}"{current}>{icon(x.icon)}<span>{e(x.label)}</span>{count}</a>'
+
+
+def frame(brand: str, sections: Sequence[NavSection], here: str, main: str, status: str = "") -> str:
+    """The app's body: the sidebar (behind a Menu button on a narrow screen, a popover: no script), the top bar with
+    `status` (HTML: only what is true on every page) and the page. `here`: the address of the item in use."""
+    nav = ""
+    for section in sections:
+        head = f'<p class="side-head">{e(section.label)}</p>' if section.label else ""
+        nav += head + "".join(_item(x, here) for x in section.items)
     return (f'<div class="app"><nav class="side" id="side" popover aria-label="Main">'
-            f'<a class="brand" href="/">{e(brand)}</a>{items}</nav>'
-            f'<header class="top"><button type="button" class="navbtn quiet" popovertarget="side" aria-label="Menu">'
-            f'{icon("menu")}</button>{left}<div class="top-right">{right}</div></header>'
+            f'<a class="brand" href="/">{e(brand)}</a>{nav}</nav>'
+            f'<header class="top"><button type="button" class="navbtn quiet" popovertarget="side">'
+            f'{icon("menu")} Menu</button><div class="top-right">{status}</div></header>'
             f'<main class="wrap">{main}</main></div>')
 
 
@@ -785,94 +812,161 @@ def page_head(title: str, *, count: int | None = None, back: tuple[str, str] = (
 FRAME_CSS = """
 .app{display:grid;grid-template-columns:var(--side-width) minmax(0,1fr);grid-template-rows:var(--top-height) 1fr;
 min-height:100vh}
-nav.side[popover]{display:flex;flex-direction:column;gap:2px;grid-row:1/3;position:sticky;top:0;inset:auto;
-align-self:start;width:auto;height:100vh;margin:0;overflow-y:auto;padding:var(--space-s);border:0;
+nav.side[popover]{display:flex;flex-direction:column;gap:1px;grid-column:1;grid-row:1/3;position:sticky;top:0;
+inset:auto;align-self:start;width:auto;height:100vh;margin:0;overflow-y:auto;padding:var(--space-s);border:0;
 border-right:1px solid var(--border);background:var(--card);color:var(--fg)}
-nav.side a{display:flex;align-items:center;gap:var(--space-s);min-height:var(--control);padding:0 var(--space-s);
-border-radius:var(--radius);color:var(--fg);text-decoration:none}
+nav.side a{display:flex;flex:none;align-items:center;gap:var(--space-s);min-height:var(--control);
+padding:0 var(--space-s);border-radius:var(--radius);color:var(--fg);text-decoration:none}
 nav.side a:hover{background:var(--track)}
 nav.side a[aria-current=page]{background:var(--pill-info);color:var(--ink);font-weight:600}
 nav.side a.brand{font-weight:600;margin-bottom:var(--space-s)}
+nav.side a .count{margin-left:auto}
+p.side-head{margin:var(--space-m) var(--space-s) var(--space-xs);font-size:var(--size-label);font-weight:600;
+color:var(--muted)}
 svg.icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;
 stroke-linejoin:round}
-header.top{position:relative;display:flex;align-items:center;gap:var(--space-s);padding:0 var(--space-l);
+header.top{grid-column:2;grid-row:1;display:flex;align-items:center;gap:var(--space-s);padding:0 var(--space-l);
 border-bottom:1px solid var(--border);background:var(--card);min-width:0}
+main.wrap{grid-column:2;grid-row:2;min-width:0}
 .top-right{margin-left:auto;display:flex;align-items:center;gap:var(--space-m)}
+.top-right a{display:inline-flex;align-items:center;min-height:var(--control);text-decoration:none}
 .navbtn{display:none}
 .back{display:inline-flex;align-items:center;min-height:var(--control);font-size:var(--size-label)}
-.page-head{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);margin:0 0 var(--space-m)}
+.page-head{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);
+margin:0 0 var(--space-m)}
 .page-head h1{margin:0}
 .head-read{display:inline-flex;gap:var(--space-s);font-size:var(--size-note);color:var(--muted)}
 .head-actions{margin-left:auto;display:flex;flex-wrap:wrap;gap:var(--space-s)}
 @media (max-width:900px){
-.app{grid-template-columns:minmax(0,1fr)}
+.app{grid-template-columns:minmax(0,1fr);grid-template-rows:1fr var(--top-height)}
 nav.side[popover]:not(:popover-open){display:none}
 nav.side[popover]:popover-open{position:fixed;inset:0 auto 0 0;width:min(280px,85vw);height:100%;
 box-shadow:0 8px 24px var(--shadow)}
 nav.side a{min-height:var(--tap)}
 .navbtn{display:inline-flex}
-header.top{padding:0 var(--space-s)}
+header.top{grid-column:1;grid-row:2;position:sticky;bottom:0;z-index:20;padding:0 var(--space-s);border-bottom:0;
+border-top:1px solid var(--border)}
+main.wrap{grid-column:1;grid-row:1}
 }
 @media (max-width:640px){.wrap{padding:var(--space-s) var(--space-m)}}
 """
 ```
 
 ```python
-# engine/engine/desk/pages.py  (imports: add `ui_frame` to the engine.factory line, `fields` to dataclasses'. NAV, the
-# settings a page is drawn with, the document and `layout` in full)
+# engine/engine/ops.py  (beside `waiting_ids`; `Counter` joins the collections import)
+@dataclass(frozen=True)
+class FrameState:
+    """What every page's frame shows: the engine's projects and how many decisions wait, by project."""
+    projects: tuple[str, ...] = ()
+    waiting: tuple[tuple[str, int], ...] = ()  # (project id, how many), only projects with one
+
+
+def frame_state(settings: EngineSettings) -> FrameState:
+    waits = Counter(str(i["project"]) for i in factory_brief.waiting(resolve=_resolver(settings)))
+    projects = tuple(sorted({name for _, name in flow_acts.repo_refs(settings)}))
+    return FrameState(projects, tuple(sorted(waits.items())))
+```
+
+```python
+# engine/engine/readings.py  (a row of READERS)
+    Reader("frame", "the repos and the run log", fresh=15, stale=120, retry=15, local=True),  # the sidebar and top bar
+```
+
+```python
+# plugins/factory/sfactory/runlog.py  (`recent` in full)
+def recent(limit: int = 20, project: str = "") -> list[Run]:
+    """The latest runs of every process on this machine, newest first; of one project when named."""
+    where, args = ("WHERE project = ? ", (project,)) if project else ("", ())
+    con = connect()
+    try:
+        return [_load(con, row) for row in con.execute(
+            f"SELECT {RUN_COLUMNS} FROM runs {where}ORDER BY started DESC LIMIT ?", (*args, limit)).fetchall()]
+    finally:
+        con.close()
+```
+
+```python
+# engine/engine/desk/pages.py  (imports: add `ui_frame` to the engine.factory line, `fields` to dataclasses',
+# `Mapping` and `Sequence` to collections.abc's. NAV, what a page is drawn with, the document and `layout` in full)
 NAV = (
-    ui_frame.NavItem("/", "Overview", "overview"), ui_frame.NavItem("/inbox", "Inbox", "inbox"),
-    ui_frame.NavItem("/projects", "Projects", "projects"), ui_frame.NavItem("/flows", "Flows", "flows", scoped=True),
-    ui_frame.NavItem("/backlog", "Backlog", "backlog", scoped=True), ui_frame.NavItem("/runs", "Runs", "runs"),
-    ui_frame.NavItem("/ci", "CI", "ci"), ui_frame.NavItem("/production", "Production", "production"),
-    ui_frame.NavItem("/fleet", "Fleet", "fleet"), ui_frame.NavItem("/costs", "Costs", "costs"),
-    ui_frame.NavItem("/engine", "Engine", "engine"))
+    ui_frame.NavSection((ui_frame.NavItem("/", "Overview", "overview"), ui_frame.NavItem("/inbox", "Inbox", "inbox"))),
+    ui_frame.NavSection((ui_frame.NavItem("/backlog", "Backlog", "backlog"),
+                         ui_frame.NavItem("/runs", "Runs", "runs")), "Work"),
+    ui_frame.NavSection((ui_frame.NavItem("/projects", "All projects", "projects"),), "Projects"),
+    ui_frame.NavSection((ui_frame.NavItem("/ci", "CI", "ci"),
+                         ui_frame.NavItem("/production", "Production", "production")), "Shipping"),
+    ui_frame.NavSection((ui_frame.NavItem("/flows", "Flows", "flows"), ui_frame.NavItem("/costs", "Costs", "costs"),
+                         ui_frame.NavItem("/engine", "System", "system")), "Factory"))
+PROJECT_TABS = (("backlog", "Backlog", "/backlog"), ("runs", "Runs", "/runs"), ("flows", "Flows", "/flows"),
+                ("ci", "CI", "/ci/project"), ("production", "Production", "/production/project"),
+                ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
+SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"))
 
 
 @dataclass(frozen=True)
 class DeskSettings(EngineSettings):
     """The engine's settings with what every page's frame shows, as the server read it (a page reads nothing)."""
-    projects: tuple[str, ...] = ()
+    shell: ops.FrameState = ops.FrameState()
 
 
-def framed(settings: EngineSettings, projects: Iterable[str]) -> DeskSettings:
-    return DeskSettings(**{f.name: getattr(settings, f.name) for f in fields(EngineSettings)},
-                        projects=tuple(projects))
+def framed(settings: EngineSettings, shell: ops.FrameState) -> DeskSettings:
+    return DeskSettings(**{f.name: getattr(settings, f.name) for f in fields(EngineSettings)}, shell=shell)
 
 
-def picker(projects: Sequence[str], here: str, project: str) -> str:
-    """The top bar's project choice; "" when no project could be read."""
-    names = identity.labels(set(projects))
-    scoped = any(x.href == here and x.scoped for x in NAV)
-    options = [(names[p], f"{here}?{urlencode({'project': p})}" if scoped else f"/projects#{anchor(p)}", p == project)
-               for p in projects]
-    return str(ui_frame.project_picker(options, here if scoped else "/projects"))
+def project_url(project: str, tab: str = "backlog") -> str:
+    path = next(path for key, _, path in PROJECT_TABS if key == tab)
+    return f"{path}?{urlencode({'project': project})}"
 
 
-def document(title: str, here: str, main: str, left: str = "", right: str = "") -> str:
+def sections(shell: ops.FrameState) -> list[ui_frame.NavSection]:
+    """`NAV` with the projects listed and the waiting counts on their items."""
+    waiting = dict(shell.waiting)
+    names = identity.labels(set(shell.projects))
+    out = []
+    for section in NAV:
+        items = [replace(x, count=sum(waiting.values())) if x.href == INBOX else x for x in section.items]
+        if section.label == "Projects":
+            items = [ui_frame.NavItem(project_url(p), names[p], "project", waiting.get(p, 0))
+                     for p in shell.projects] + items
+        out.append(ui_frame.NavSection(items, section.label))
+    return out
+
+
+def system_tabs(here: str) -> str:
+    return str(ui.tabs("System", [ui.Tab(label, href, current=href == here) for label, href in SYSTEM_TABS]))
+
+
+def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection], status: str = "") -> str:
     """The one HTML document every page is, the preview's included (desk/preview.py)."""
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css">'
             '<script src="/desk.js" defer></script></head><body>'
-            f'{ui_frame.frame("Factory Desk", NAV, here, main, left, right)}</body></html>')
+            f'{ui_frame.frame("Factory Desk", nav, here, main, status)}</body></html>')
 
 
 def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str, crumbs: str = "", *,
-           head: str = "", project: str = "") -> str:
-    """A page of the Desk. `head`: the page's own `frame.page_head`, instead of its plain title. `project`: the
-    project the page is filtered to."""
-    right = ""
+           head: str = "", project: str = "", tab: str = "") -> str:
+    """A page of the Desk. `here`: the sidebar item it belongs to. `head`: the page's own `frame.page_head`, instead of
+    its plain title. `project` and `tab`: the page is that project's place, under its name and tabs."""
+    shell = settings.shell if isinstance(settings, DeskSettings) else ops.FrameState()
+    status = ""
+    if waits := sum(n for _, n in shell.waiting):
+        status += f'<a href="{INBOX}">{mark("waiting", f"{waits} wait{_s(waits)} for you")}</a>'
+    if not settings.unattended:
+        status += f'<a href="/">{mark("paused", "Unattended runs off")}</a>'
     if lost := install.settings_problem(config_path()):
         body = f'<p class="alert">{mark("failed", "Settings missing")} {e(lost)}</p>' + body
     if live is not None:
         key, word, why = health(live)
-        right = f'<div class="health"><a href="/engine">{mark(key, word)}</a></div>'
+        status += f'<a href="/engine">{mark(key, word)}</a>'
         if why:
             body = f'<p class="alert">{mark(key, word)} {e(why)}</p>' + body
-    projects = settings.projects if isinstance(settings, DeskSettings) else ()
-    return document(title, here, f"{crumbs}{head or f'<h1>{e(title)}</h1>'}{body}", picker(projects, here, project),
-                    right)
+    if project:
+        here = project_url(project)
+        places = [ui.Tab(label, project_url(project, key), current=key == tab) for key, label, _ in PROJECT_TABS]
+        head = str(ui_frame.page_head(project_label(project))) + str(ui.tabs("Project", places)) + head
+    return document(title, here, f"{crumbs}{head or f'<h1>{e(title)}</h1>'}{body}", sections(shell), status)
 
 
 def design_page(settings: EngineSettings, args: Mapping[str, str]) -> str:
@@ -881,8 +975,29 @@ def design_page(settings: EngineSettings, args: Mapping[str, str]) -> str:
     return layout("Design system", "", settings, None, design.body(args), head=design.head(args))
 ```
 
-(`Mapping` and `Sequence` join the `collections.abc` import.) In `pages.SCRIPT`'s live refresh, ticks and folded rows are
-kept by their key beside the disclosures, and a region with an open row menu waits for the next time:
+`_s(n)` is `"s" if n == 1 else ""` ("1 waits for you", "2 wait for you"), added beside `layout`. `replace` is
+`dataclasses.replace`.
+
+Each caller of `layout` names its own item and place (every other call is unchanged):
+
+| Page (function or route) | `here` | `project=`, `tab=` |
+|---|---|---|
+| `run_page` | `/runs` | |
+| `add_step_page`, the flow page, `setup_page`, `skill_page` | `/flows` | |
+| `runs_page(settings, flow_runs, project="")` | `/runs` | the project, `runs` |
+| `projects(…, only="")`: only that repo's section, no add form | `/projects` | `only`, `setup` |
+| `flows_page` | `/flows` | `state.chosen.get("project", "")`, `flows` |
+| backlog board and a project with no tracker (`backlog_pages.py`) | `/backlog` | `project_id`, `backlog` |
+| `ci_pages` project pages | `/ci` | the project, `ci` |
+| `product_production_page`, and `no_production_page(settings, project)` | `/production` | the project, `production` |
+| `engine_page`, `fleet_page` (body led by `system_tabs(path)`) | `/engine` | |
+
+`no_production_page` is `layout(…, str(ui.empty("This project declares no [deploy], so nothing of it runs in
+production.")), project=project, tab="production")`; the server returns it with 200 for one of the engine's repos, and
+keeps the 404 for anything else.
+
+In `pages.SCRIPT`'s live refresh, ticks and folded rows are kept by their key beside the disclosures, and a region with
+an open row menu waits for the next time:
 
 ```js
 // engine/engine/desk/pages.py  (SCRIPT: added before `region.innerHTML = …`, and after it)
@@ -908,27 +1023,8 @@ STYLE: str = pages.STYLE + backlog_pages.STYLE
 SCRIPT: str = str(ui.JS) + pages.SCRIPT + backlog_pages.SCRIPT
 ```
 
-```python
-# engine/engine/readings.py  (a row of READERS)
-    Reader("projects", "each repo's git remote", fresh=300, stale=1800, retry=60, local=True),  # the ids the frame lists
-```
-
-```python
-# engine/engine/ops.py  (beside `ci_projects`)
-def project_ids(settings: EngineSettings) -> tuple[str, ...]:
-    """The id of each repo of the engine that can be read now, sorted; one that can't is left out (its card on the
-    Projects page says why)."""
-    out = set()
-    for root in settings.repo_paths():
-        try:
-            out.add(str(factory_identity.of(root)))
-        except factory_identity.IdentityError:
-            continue
-    return tuple(sorted(out))
-```
-
-`engine/tests/test_desk_links.py` reads `NAV` as pairs: it becomes `for item in pages.NAV` with `item.href` and
-`item.label`.
+`engine/tests/test_desk_links.py` reads `NAV` as pairs: it becomes
+`for item in (x for section in pages.NAV for x in section.items)` with `item.href` and `item.label`.
 
 ```python
 # engine/engine/factory.py  (beside the other `sfactory.ui` imports; add "ui_frame" to `__all__`)
@@ -1045,9 +1141,10 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
+from engine import ops
 from engine.desk import assets, design_page, pages
 
-SAMPLES = ("acme/shop", "acme/site")  # the picker's, so the frame is seen whole
+SAMPLES = ops.FrameState(("acme/shop", "acme/site"), (("acme/shop", 1),))  # so the frame is seen whole
 
 
 def answer(target: str) -> tuple[str, str] | None:
@@ -1061,7 +1158,7 @@ def answer(target: str) -> tuple[str, str] | None:
         return None
     args = dict(parse_qsl(url.query))
     main = design_page.head(args) + design_page.body(args)
-    return pages.document("Design system", "", main, pages.picker(SAMPLES, "", "")), "text/html"
+    return pages.document("Design system", "", main, pages.sections(SAMPLES)), "text/html"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1104,15 +1201,27 @@ if __name__ == "__main__":
             return Response(200, pages.design_page(settings, args))
 
 
+# (`Desk.page`: these three routes pass the project)
+        if path == "/runs":
+            project = args.get("project", "")
+            return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS, project), project))
+        # in `/projects`:  pages.projects(settings, live, *self.repo_reads(live), form, notice,
+        #                                 only=args.get("project", ""))
+        # in `/production/project`, where `chosen is None`:
+                if args.get("project", "") in {name for _, name in flow_acts.repo_refs(settings)}:
+                    return Response(200, pages.no_production_page(settings, args["project"]))
+
+
 # (`Desk.handle`: once the cookie is accepted, before the method is looked at)
         settings = self.framed(settings)
 
 
 # (`Desk`: a new method; the key is the repos, so a changed engine.toml is read at once)
     def framed(self, settings: EngineSettings) -> pages.DeskSettings:
-        """The settings with the projects every page's top bar lists, kept between requests."""
-        read = self.readings.get("projects", settings.repos, partial(ops.project_ids, settings))
-        return pages.framed(settings, read.value or ())
+        """The settings with what every page's sidebar and top bar show. A change expires the reading (it is local), so
+        an answered decision leaves the count at once; a read that fails shows no projects and no count."""
+        read = self.readings.get("frame", settings.repos, partial(ops.frame_state, settings))
+        return pages.framed(settings, read.value or ops.FrameState())
 ```
 
 ```python
@@ -1145,9 +1254,9 @@ def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures 
 In `flows_page`: delete `by_key` and `hidden`; `bands = state.arranged(view.entries)` stays for the cards;
 for the table, `page = state.paged(view.entries)` and
 `ui.list_table(state, page.bands, figures_columns(…), "flow", page)`; the last line becomes
-`return layout("Flows", "/flows", settings, None, body, project=state.chosen.get("project", ""))`.
-`card()`'s `FlowCard` search words are unchanged. Backlog pages of one project (`backlog_pages.py` lines 637 and 761)
-pass `project=project_id`.
+`return layout("Flows", "/flows", settings, None, body, project=state.chosen.get("project", ""), tab="flows")`.
+`card()`'s `FlowCard` search words are unchanged. Cards stay the first view here: the table becomes the default with
+the page's move (#434).
 
 ```toml
 # .factory.toml  (added)
@@ -1169,10 +1278,14 @@ titles and figures" → "one display size for titles and figures".
 - No shim: `--serif`, `--radius-s`, `--page-width`, `RADIUS_SMALL`, `PAGE_WIDTH`, `_menu` and `list_table`'s `find`
   are removed, not aliased.
 - No script is needed for anything new (menus, popover, folds, bulk bar, search, paging). No inline `style=` (CSP).
+- No project scope is stored (no cookie, no setting): a page's place is its address. The Inbox and its count are never
+  narrowed by a project place.
 - Do not move any page's layout onto the new components (that is #434); do not remove `strip`, `tiles`, `rail`,
   `lede` or the old Inbox and Backlog filters.
-- A page module does no I/O: the projects come from the server's kept reading.
-- Errors: a repo whose id can't be read is left out of the picker; a `page` past the end shows the last page; a
+- A page module does no I/O: the projects and waiting counts come from the server's kept reading.
+- A project id in an address that is not one of the engine's repos shows the empty list (Runs, Projects) or the page's
+  existing 404 (Backlog, CI, Production); it never becomes a sidebar item.
+- Errors: a frame reading that fails leaves the projects and the count out, and the page draws; a `page` past the end shows the last page; a
   non-numeric or huge `page`, an unknown `per` or an unknown hidden column key falls back to the default or is ignored;
   a `Spec` with a quick view on an unknown filter or a page size not offered raises `ValueError` at construction.
 - Red-green: every pill and status keeps its shape and word; the current nav item is marked by weight and fill.
@@ -1184,7 +1297,7 @@ titles and figures" → "one display size for titles and figures".
 | # | Test | File | Kind or tier | Description |
 |---|------|------|------|-------------|
 | 1 | Tokens read | `tests/test_design_system.py` | unit | The `contrast` and `seen` helpers parse `#rrggbb` and `hsl()`; `fg`, `muted`, `ink`, `done`, `warn`, `danger` are ≥ 4.5:1 on `bg`, `card`, `stripe`, `head` in both themes; each tone on its pill ≥ 4.5; `on-accent` on `accent` ≥ 4.5; no `serif` in `FONTS`; every `var(--x)` without a fallback in the shared, frame, page and report stylesheets names a token of `css_vars()` or a property those stylesheets set (`--tint`, `--fill`), so a removed token can't be left behind |
-| 2 | Frame | `tests/test_design_system.py` | unit | `.wrap` has no `max-width`; `frame.frame` draws one `<nav popover>` with every item's icon and word, `aria-current` on `here`, and a `popovertarget` button; `FRAME_CSS` parses and folds at 900px; every holder of a `menu` (`header.top`, `.page-head`, `.table-foot`, `.actions`, `.toolbar`) is `position:relative`; `p` and `.note` stop at 62ch |
+| 2 | Frame | `tests/test_design_system.py` | unit | `.wrap` has no `max-width`; `frame.frame` draws one `<nav popover>` with its section headings and every item's icon and word, `aria-current` on `here` only, a count only when above 0 (with "waiting" for a screen reader) and a `popovertarget` button; `FRAME_CSS` parses, folds at 900px and puts the top bar in the last row there; every holder of a `menu` (`.page-head`, `.table-foot`, `.actions`, `.toolbar`) is `position:relative`; `p` and `.note` stop at 62ch; the panel's width is the token |
 | 3 | Page head | `tests/test_design_system.py` | unit | `page_head("Schedules", count=6)` says "6 Schedules"; `more` sits behind "More actions"; values are escaped |
 | 4 | Pills, tabs, folds, menus | `tests/test_design_system.py` | unit | `pill` keeps shape and word; a stacked row and a framed cell keep side padding; folds alternate; a `Fold` is its own `tbody` with a labelled checkbox, open only when asked; `row_menu` with no items is ""; `status_counts` with 1,234 failed reads "1,234 failed", links to its filter, and only the one in use is `aria-current`; a `Tab` with count 0 says "0", with None nothing |
 | 5 | Quick views | `tests/test_listview.py` | unit | Counts per quick view by hand over `BOOKS`; the matching one is current; its address holds only its filters; an unknown filter key raises, and so does `per=30` |
@@ -1193,12 +1306,14 @@ titles and figures" → "one display size for titles and figures".
 | 8 | Footer, columns, bulk, row actions | `tests/test_listview.py` | unit | `hide=pages` drops the column and the menu offers it back; first column never hides; `hide=nonsense` hides nothing; bulk form and tick boxes only with `bulk`; actions precede the name; with two pages the empty line says how to search all; a bulk button has its kind |
 | 9 | Search script | `tests/test_page_scripts.py` | integration | Existing test with `Spec.words`; with `data-pages` the status adds "on this page. Enter searches all"; a box filled by the server narrows on load and says why a row matches; a row's action labels are not searched |
 | 10 | Tone | `tests/test_status.py` | unit | `done` and `passed` are toned `done`; `.mark.done` and `.mark.pill` in `MARK_CSS` |
-| 11 | `/design` and frame on the Desk | `engine/tests/test_desk_design.py` | integration | Through the Desk test server: `/design` 200 with a pill, tabs, quick views, footer, bulk form, its total and state counts equal to those counted from `ROWS`; `?page=2` shows the second page; `layout` shows the picker's projects (a temp git repo), filtered pages link `?project=`, a missing repo is left out; `project_ids` is read once over two requests; `layout` given a plain `EngineSettings` draws no picker |
-| 13 | Every component has a sample | `engine/tests/test_desk_design.py` | unit | Each `ui` or `ui_frame` function named in the components section of `docs/designs/design-system.md` is called in `design_page.py` (`row_menu`: by `list_table`), and `pill`, `status_counts`, `button_link`, `menu`, `row_menu`, `tabs`, `Fold` and `page_head` are named there; a list whose `Spec` has a `project` facet is `scoped` in `NAV` |
+| 11 | `/design` and frame on the Desk | `engine/tests/test_desk_design.py` | integration | Through the Desk test server: `/design` 200 with a pill, tabs, quick views, footer, bulk form, its total and state counts equal to those counted from `ROWS`; `?page=2` shows the second page; a temp git repo is listed in the sidebar; with a run waiting, the Inbox item, the project item and the top bar say 1, and after answering they say none; `unattended = false` says so in the top bar, true says nothing; `layout` given a plain `EngineSettings` draws no projects |
+| 13 | Every component has a sample | `engine/tests/test_desk_design.py` | unit | Each `ui` or `ui_frame` function named in the components section of `docs/designs/design-system.md` is called in `design_page.py` (`row_menu`: by `list_table`), and `pill`, `status_counts`, `button_link`, `menu`, `row_menu`, `tabs`, `Fold` and `page_head` are named there |
 | 14 | Refresh keeps state | `tests/test_page_scripts.py` | integration | Over a live region: an opened `Fold` and a ticked row are as the reader left them after a refresh; a row that is gone takes its tick with it; a region with an open row menu is not replaced |
 | 15 | Urgency | `tests/test_reports.py` | unit | `status.URGENCY` holds every tone in `STATUSES`, once; existing order cases pass |
 | 16 | The crawl's skip rule | `engine/tests/test_desk_links.py` | unit | Over made-up links of two pages, two sizes and two hidden columns: each value is opened once, a link of values already read is skipped |
 | 17 | Pages in the new frame | `engine/tests/test_desk.py`, `test_ci_desk.py`, `test_production.py`, `test_flows_desk.py` | integration | What they proved before, read from the nav item's parts or from `<main` |
+| 18 | Places | `engine/tests/test_desk_design.py` | integration | Each route that draws a page lights exactly one sidebar item (run and flow pages: Runs and Flows, not Projects); `/runs?project=`, `/projects?project=`, `/flows?project=`, `/backlog?project=`, `/ci/project` and `/production/project` light the project, show its six tabs with one current, and Runs and Projects show only its rows; a project without `[deploy]` answers 200 with its reason, an unknown one 404; `/engine` and `/fleet` light System and show both tabs |
+| 19 | One project's runs | `tests/test_runlog.py` | unit | `recent(2, project)` returns that project's two latest among others' newer runs; without a project, unchanged |
 | 12 | Preview | `engine/tests/test_desk_design.py` | integration | `preview.server(0)`, the one `main` starts, listens on `127.0.0.1`: `/`, `/desk.css`, `/desk.js` 200, else 404; both assets equal the Desk's |
 
 The link crawler would otherwise read every subset of hidden columns, past its limit of 400 pages:
@@ -1234,33 +1349,37 @@ page = "/"
 
 1. Change the palette, fonts and sizes in `plugins/factory/sfactory/ui/tokens.py`.
 2. Add the `done` tone, `URGENCY` and `mark`'s class in `plugins/factory/sfactory/status.py`, and read it in `plugins/factory/sfactory/reports/layout.py`.
-3. Add quick views, search, paging and hidden columns to `plugins/factory/sfactory/ui/listview.py`.
-4. Add the components and restyle tables, buttons and controls in `plugins/factory/sfactory/ui/html.py`.
-5. Create `plugins/factory/sfactory/ui/frame.py` and re-export it in `engine/engine/factory.py`.
-6. Add the `projects` reader in `engine/engine/readings.py` and `project_ids` in `engine/engine/ops.py`; in `engine/engine/desk/pages.py` draw `layout` through the frame, keep state by `data-keep` and delete the styles the system owns.
-7. Declare `words` and pass `project` in `engine/engine/desk/flows_pages.py`.
-8. Remove `--serif` and `--radius-s`, and pass `project`, in `engine/engine/desk/backlog_pages.py`.
-9. Remove `--serif` and the table rules the system now owns in `plugins/factory/sfactory/costpage.py`.
-10. Replace `--radius-s` in `plugins/factory/sfactory/reports/page.py`.
-11. Create `engine/engine/desk/design_page.py`.
-12. Create `engine/engine/desk/assets.py`; serve it, add the `/design` route and the kept projects in `engine/engine/desk/server.py`.
-13. Create `engine/engine/desk/preview.py`.
-14. Add `[look] serve` to `.factory.toml`.
-15. Replace `docs/designs/design-system.md` with the text of `docs/designs/432-design-system-after-temporal-s-ui-tokens-frame-components/design-system.md`.
-16. Delete `docs/designs/432-design-system-after-temporal-s-ui-tokens-frame-components/design-system.md`, and point the links to it in this folder's `design.md` and `REVIEW.md` at `docs/designs/design-system.md`.
-17. Reword the two serif lines in `plugins/factory/skills/data-presentation/SKILL.md` and the one in `docs/designs/desk.md`.
-18. Update `tests/test_design_system.py`.
-19. Update `tests/test_listview.py`.
-20. Update `tests/test_page_scripts.py`.
-21. Update `tests/test_status.py` and `tests/test_reports.py`.
-22. Create `engine/tests/test_desk_design.py`.
-23. Update `engine/tests/test_desk_links.py`, `engine/tests/test_desk.py`, `engine/tests/test_ci_desk.py`, `engine/tests/test_production.py` and `engine/tests/test_flows_desk.py`.
-24. Run the project's gate (`factory verify`) and fix what it reports.
+3. Add the `project` argument to `recent` in `plugins/factory/sfactory/runlog.py`.
+4. Add quick views, search, paging and hidden columns to `plugins/factory/sfactory/ui/listview.py`.
+5. Add the components and restyle tables, buttons, controls and the panel in `plugins/factory/sfactory/ui/html.py`.
+6. Create `plugins/factory/sfactory/ui/frame.py` and re-export it in `engine/engine/factory.py`.
+7. Add `FrameState` and `frame_state` in `engine/engine/ops.py` and the `frame` reader in `engine/engine/readings.py`.
+8. In `engine/engine/desk/pages.py`, draw `layout` through the frame with `NAV`'s sections, project places and each page's own item; keep state by `data-keep` and delete the styles the system owns.
+9. Declare `words` and pass the project place in `engine/engine/desk/flows_pages.py`.
+10. Remove `--serif` and `--radius-s`, and pass the project place, in `engine/engine/desk/backlog_pages.py`.
+11. Pass the project place in `engine/engine/desk/ci_pages.py`.
+12. Remove `--serif` and the table rules the system now owns in `plugins/factory/sfactory/costpage.py`.
+13. Replace `--radius-s` in `plugins/factory/sfactory/reports/page.py`.
+14. Create `engine/engine/desk/design_page.py`.
+15. Create `engine/engine/desk/assets.py`; serve it, add `/design`, the frame reading and the project routes in `engine/engine/desk/server.py`.
+16. Create `engine/engine/desk/preview.py`.
+17. Add `[look] serve` to `.factory.toml`.
+18. Replace `docs/designs/design-system.md` with the text of `docs/designs/432-design-system-after-temporal-s-ui-tokens-frame-components/design-system.md`.
+19. Delete `docs/designs/432-design-system-after-temporal-s-ui-tokens-frame-components/design-system.md`, and point the links to it in this folder's `design.md` and `REVIEW.md` at `docs/designs/design-system.md`.
+20. Reword the two serif lines in `plugins/factory/skills/data-presentation/SKILL.md` and the one in `docs/designs/desk.md`.
+21. Update `tests/test_design_system.py`.
+22. Update `tests/test_listview.py`.
+23. Update `tests/test_page_scripts.py`.
+24. Update `tests/test_status.py`, `tests/test_reports.py` and `tests/test_runlog.py`.
+25. Create `engine/tests/test_desk_design.py`.
+26. Update `engine/tests/test_desk_links.py`, `engine/tests/test_desk.py`, `engine/tests/test_ci_desk.py`, `engine/tests/test_production.py` and `engine/tests/test_flows_desk.py`.
+27. Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
 - [ ] `ui/tokens.py` holds the task's page, surface, text, muted and accent values; no `serif`, `--radius-s` or `--page-width` remains in `plugins/` or `engine/` (test 1).
-- [ ] Every Desk page is drawn by `ui/frame.frame`: sidebar with icons, top bar with project picker and health, content with no maximum width (test 2, 11).
+- [ ] Every Desk page is drawn by `ui/frame.frame`: sidebar in five sections with icons and the projects, a top bar with what waits, the spend switch while off and health, content with no maximum width (test 2, 11).
+- [ ] Every page lights exactly one sidebar item; a project's pages share one head and six tabs; no project scope is stored (test 18).
 - [ ] `ui/frame.page_head`, `ui.pill`, `status_counts`, `menu`, `row_menu`, `tabs`, `Fold`, the table footer and `Bulk` exist and each appears on `/design` (tests 3, 4, 8, 11, 13).
 - [ ] `listview.State` keeps quick view, filters, search, page, page size and hidden columns in the address (tests 5 to 8).
 - [ ] The Desk and the preview serve the same stylesheet and script, and a live refresh keeps what the reader opened or ticked (tests 12, 14).
@@ -1274,22 +1393,29 @@ page = "/"
 |---|---|
 | Serif titles, findings and figures | Sans everywhere; the finding stays under the title |
 | One 1100px column | Full width; prose capped at 62ch |
-| Top navigation, two rows when narrow | Left sidebar and a top bar; a menu under 900px |
+| Eleven flat links, two rows when narrow | A sidebar in sections with the projects; a menu and a bottom bar under 900px |
+| A project is a section of one page | A project is a place with tabs |
+| Panels 640px | Up to 720px |
 | No framed tables; hairlines only | Framed tables, tinted header, alternating rows. Sections still are not boxes |
 | "Filter" menu; controls hand-listed | Quick views, "Add filter", tags; paging, columns, row and bulk actions |
 | "Done" is quiet grey | Teal, with its shape and word |
 
 ## Open Questions
 
-- [ ] The mockup of Runs, one run and Overview: is this the look you want? The task says you approve it before anything is built. Recommended: yes; the palette reads in both themes (every text and pill at least 4.5:1).
+- [ ] The mockup: is this the look and arrangement you want? The task says you approve it before anything is built. Recommended: yes.
+- [ ] Projects in the sidebar instead of the top-bar project picker the task names? Recommended: yes. Temporal's picker separates isolated worlds; here a remembered scope would hide waiting decisions, and only two pages could be narrowed by one today.
+- [ ] "Side panel": read as both the left sidebar and the panel that slides in from the right. Recommended: as above, five sections on the left, one wider panel on the right, pages for things with tabs.
+- [ ] Table as the Flows page's default, cards one click away (you asked for the toggle in #380, where cards stayed first)? Recommended: yes, the page is read to compare spend and use; changes with #434.
+- [ ] Runs grouped by day by default? Recommended: yes, it is read as a timeline; changes with #402.
+- [ ] One "System" item for Engine and Machines? Recommended: yes, both are rarely opened and both are the factory's machinery.
+- [ ] Clicking a project opens its Backlog, not its setup? Recommended: yes, the common question is where its work is.
 - [x] Temporal's exact palette, not only its layout? Recommended and taken: yes (the task's default).
 - [x] Does the finding sentence stay? Taken: yes, under each title, in sans.
 - [x] Light and dark: follow the system setting.
 - [x] Bulk approve in the Inbox? No; `Bulk` has no user yet and is only shown on `/design`.
-- [ ] The split between this task and #434: the three mockup pages get colour, type, frame and table style here; their new heads, quick views, tabs and arrangement come with #434. Recommended: yes, as the task and #434 are written.
+- [ ] The split between this task and #434: navigation, colour, type and table style land here; each page's content is rearranged by #434 and #400 to #404. Recommended: yes.
 - [ ] Add `[look] serve` to this repo's `.factory.toml` (the factory then runs that command from a checkout, outside the agent's sandbox)? Recommended: yes, it serves sample data on loopback only; without it no step can take the screenshots each PR asks for.
 - [ ] "Before and after screenshots": `/design` is new, so this PR has only "after"; live pages can't be served for a look without fixtures for the whole Desk. Recommended: file a task for that before #434, which needs it for every page.
 - [ ] One PR or one per migration step (the task's "one PR each")? A run delivers one PR. Recommended: one PR for part 1, committed in the checklist's order.
-- [ ] The project picker does not scope pages that have no project filter yet. Recommended: accept; #434 adds the filter per list and the picker follows.
 - [ ] The data-presentation skill (used by every product) names the serif. Recommended: reword it as listed, so the factory's rule and its design system agree.
-- [ ] No split into sub-tasks although 34 files change: tokens, frame and components only work as one. Recommended: keep as one.
+- [ ] No split into sub-tasks although 37 files change: tokens, frame and navigation only work as one. Recommended: keep as one.
