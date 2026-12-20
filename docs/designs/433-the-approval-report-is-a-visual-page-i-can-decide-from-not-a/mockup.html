@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mockup: the Inbox decision panel with a report page</title>
+<style>:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);--line:hsl(0 0% 56%);--track:hsl(0 0% 93%);--ok:hsl(0 0% 11% / .55);--warn:hsl(34 58% 37%);--danger:hsl(350 40% 45%);--ink:hsl(213 32% 40%);--scrim:rgb(0 0 0 / .28);--shadow:rgb(0 0 0 / .12);--tint-agent:hsl(213 55% 86%);--tint-script:hsl(0 0% 95%);--tint-human:hsl(45 65% 94%);--tint-production:hsl(350 35% 89%);--tint-flow:hsl(280 45% 93%);--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--size-title:26px;--size-finding:19px;--size-figure:26px;--size-body:15px;--size-note:13px;--size-label:12px;--size-input:16px;--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;--space-xl:32px;--radius:10px;--radius-s:4px;--tap:44px;--control:32px;--page-width:1100px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--line:hsl(0 0% 48%);--track:hsl(0 0% 18%);--ok:hsl(0 0% 98% / .55);--warn:hsl(38 55% 62%);--danger:hsl(350 48% 70%);--ink:hsl(213 34% 70%);--scrim:rgb(0 0 0 / .5);--shadow:rgb(0 0 0 / .4);--tint-agent:hsl(213 34% 19%);--tint-script:hsl(0 0% 19%);--tint-human:hsl(38 45% 13%);--tint-production:hsl(350 35% 13%);--tint-flow:hsl(265 25% 13%)}}
+
+body{margin:0;padding:14px;background:var(--bg);color:var(--fg);font:var(--size-body)/1.45 var(--sans)}
+.banner{border:2px dashed var(--warn);padding:6px 10px;font-weight:700}
+.both{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-start}
+.w{max-width:960px;flex:1 1 560px}.ph{width:390px;max-width:100%}
+.panel{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:16px;container-type:inline-size}
+h2{font:400 var(--size-finding) var(--serif);margin:4px 0}h4{margin:14px 0 6px}small,.k{color:var(--muted);font-size:var(--size-note)}
+.finding{font:var(--size-finding)/1.35 var(--serif)}
+.frame{border:1px solid var(--border);border-radius:var(--radius);padding:12px;background:var(--bg)}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.st,.box{border:1px solid var(--border);border-radius:var(--radius);padding:8px}
+.st small,.box small{display:block}.att{border-color:var(--warn);border-style:dashed}
+.flow{display:flex;gap:8px;align-items:center}.box{flex:1}.now{border:2px solid var(--ink)}
+.new{font-size:var(--size-label);border:1px solid var(--ink);color:var(--ink);border-radius:var(--radius-s);padding:0 5px}
+svg{width:100%;max-width:420px}details{margin:10px 0}summary{min-height:32px;cursor:pointer}
+footer{border-top:1px solid var(--border);padding-top:10px}button{min-height:44px;padding:0 14px;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg);color:var(--fg)}
+.p{background:var(--fg);color:var(--bg)}
+@container (max-width:460px){.cards{grid-template-columns:1fr}.flow{flex-direction:column;align-items:stretch}}
+</style><p class="banner">MOCKUP: not production code. The words and figures inside the page are an example; each real page is designed by the agent.</p>
+<div class="both"><section class="w"><h3>Desk (panel up to 960px)</h3><div class="panel"><small class="k">Approve the merge · Feature delivery</small><h2>The approval report is a visual page I can decide from</h2>
+<small>#433 · waiting 4 minutes</small><p class="finding">The card now leads with the verdict and a picture; approve unless the phone view worries you.</p>
+<div class="frame"><div class="pg">
+<div class="cards"><div class="st"><small>Recommended</small><b>★ Approve the merge</b></div>
+<div class="st"><small>Proven</small><b>✓ Tests and CI pass</b></div>
+<div class="st att"><small>Not known</small><b>▲ Not looked at on a phone</b></div></div>
+<h4>What changes for you</h4>
+<div class="flow"><div class="box"><small>Before</small>A long document among other text</div><span>→</span>
+<div class="box now"><small>After</small>Verdict, one page, one fold</div></div>
+<h4>How it is built <span class="new">new: a draw check</span></h4>
+<svg viewBox="0 0 320 60" role="img" aria-label="Report step, then check, then Inbox"><g fill="none" stroke="currentColor"><rect x="2" y="14" width="86" height="32" rx="6"/><rect x="117" y="14" width="86" height="32" rx="6" stroke-dasharray="4 3"/><rect x="232" y="14" width="86" height="32" rx="6"/><path d="M90 30h24M205 30h24"/></g><g fill="currentColor" font-size="11" text-anchor="middle"><text x="45" y="34">Report step</text><text x="160" y="34">Check</text><text x="275" y="34">Inbox</text></g></svg>
+<h4>Your choices</h4>
+<div class="cards"><div class="st"><small>★ Approve</small>Merges now. Undone by a revert.</div><div class="st"><small>Ask for changes</small>About one more build.</div><div class="st"><small>Reject</small>Nothing merges.</div></div>
+<details><summary>Words used here</summary><p><b>Inbox</b>: where decisions wait for you.</p></details></div></div><small><u>Open the page full size</u></small>
+<details><summary>Everything else</summary><p>looks.md · the change · checks · files the steps kept</p></details>
+<footer><button class="p">Approve</button> <button>Ask for changes…</button> <button>Reject…</button></footer></div></section><section class="ph"><h3>Phone (390px)</h3><div class="panel"><small class="k">Approve the merge · Feature delivery</small><h2>The approval report is a visual page I can decide from</h2>
+<small>#433 · waiting 4 minutes</small><p class="finding">The card now leads with the verdict and a picture; approve unless the phone view worries you.</p>
+<div class="frame"><div class="pg">
+<div class="cards"><div class="st"><small>Recommended</small><b>★ Approve the merge</b></div>
+<div class="st"><small>Proven</small><b>✓ Tests and CI pass</b></div>
+<div class="st att"><small>Not known</small><b>▲ Not looked at on a phone</b></div></div>
+<h4>What changes for you</h4>
+<div class="flow"><div class="box"><small>Before</small>A long document among other text</div><span>→</span>
+<div class="box now"><small>After</small>Verdict, one page, one fold</div></div>
+<h4>How it is built <span class="new">new: a draw check</span></h4>
+<svg viewBox="0 0 320 60" role="img" aria-label="Report step, then check, then Inbox"><g fill="none" stroke="currentColor"><rect x="2" y="14" width="86" height="32" rx="6"/><rect x="117" y="14" width="86" height="32" rx="6" stroke-dasharray="4 3"/><rect x="232" y="14" width="86" height="32" rx="6"/><path d="M90 30h24M205 30h24"/></g><g fill="currentColor" font-size="11" text-anchor="middle"><text x="45" y="34">Report step</text><text x="160" y="34">Check</text><text x="275" y="34">Inbox</text></g></svg>
+<h4>Your choices</h4>
+<div class="cards"><div class="st"><small>★ Approve</small>Merges now. Undone by a revert.</div><div class="st"><small>Ask for changes</small>About one more build.</div><div class="st"><small>Reject</small>Nothing merges.</div></div>
+<details><summary>Words used here</summary><p><b>Inbox</b>: where decisions wait for you.</p></details></div></div><small><u>Open the page full size</u></small>
+<details><summary>Everything else</summary><p>looks.md · the change · checks · files the steps kept</p></details>
+<footer><button class="p">Approve</button> <button>Ask for changes…</button> <button>Reject…</button></footer></div></section></div></html>
