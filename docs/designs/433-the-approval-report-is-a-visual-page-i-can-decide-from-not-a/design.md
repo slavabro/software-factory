@@ -1,13 +1,14 @@
 # #433: The approval report is a visual page I can decide from, not a wall of text
 
-**Design:** reviewed
+**Design:** awaiting review
 
 ## Description
 
-The card the principal approves from is a long Markdown document among other long text, so they cannot tell what they are
-deciding. The report step will make a visual page (`brief.html`, designed by the agent from short guidelines) and the one-sentence
-verdict (`finding.txt`), and the Inbox will lead with those two and fold everything else. This holds for the design approval, the
-merge approval, and any flow that adds the `factory:report` step to present something.
+The card the principal approves from is a long Markdown document among other long text, so they cannot tell what is asked of
+them. The report step will make a short visual page (`brief.html`, designed by the agent from brief guidelines): what is
+asked, the main considerations and the data behind them. `finding.txt` says the ask in one sentence. The Inbox shows that
+sentence, the page, one fold for everything else and small answer buttons; it does not explain what each answer does. This
+holds for the design approval, the merge approval, and any flow that adds the `factory:report` step.
 
 The branch `slavabro/brief-page` (commit `0ab448e`, read it with `git show 0ab448e`) is a starting point. It is kept in part and
 changed where this design differs: the panel no longer buries the page, screenshots can be shown, a page that would not draw is
@@ -26,8 +27,8 @@ sent back to the agent, the sandbox policy has one owner, and pinned or copied f
 | 7 | `plugins/factory/sdlc/flows/design-to-main.json` | Modify | `report-merge` instructions; `approve-merge` shows `brief.html` |
 | 8 | `engine/engine/factory.py` | Modify | Export `keptpage` |
 | 9 | `engine/engine/desk/server.py` | Modify | A kept HTML page is served through `keptpage` |
-| 10 | `engine/engine/desk/inbox_pages.py` | Modify | A decision with a page, in the panel and on `/decide`, leads with the finding and the page; the rest is folded |
-| 11 | `engine/engine/desk/pages.py` | Modify | Styles for the frame and the wider panel |
+| 10 | `engine/engine/desk/inbox_pages.py` | Modify | A decision with a page, in the panel and on `/decide`, shows the ask, the page, one fold and small answers |
+| 11 | `engine/engine/desk/pages.py` | Modify | Styles for the frame, the wider panel and the small answers |
 | 12 | `plugins/factory/sfactory/reports/__init__.py` | Modify | Docstring: `brief.html` |
 | 13 | `plugins/factory/sfactory/reports/cli.py` | Modify | Docstring: `brief.html` |
 | 14 | `plugins/factory/sfactory/reports/model.py` | Modify | Docstring: `brief.html` |
@@ -46,7 +47,7 @@ sent back to the agent, the sandbox policy has one owner, and pinned or copied f
 report step (agent)                     check (the block's `after`)          approval (the principal)
   $FACTORY_OUT/brief.html   --------->  factory page check   -------->  Inbox row:   finding.txt
   $FACTORY_OUT/*.png (pictures)         problems go back to the         Inbox panel: finding, the page, "Everything else", answers
-  $FACTORY_OUT/finding.txt              agent (check_retries)           /decide:     the same, a form in the open
+  $FACTORY_OUT/finding.txt (the ask)    agent (check_retries)           /decide:     the same, a form in the open
                                                                         terminal:    finding, the page's path
                          served by /kept:  keptpage.shown() inlines the pictures; keptpage.HEADERS sandbox it
 ```
@@ -66,7 +67,9 @@ existing approval action.
 | Pictures | A relative `<img src>` beside the page, inlined when served | An agent cannot type base64; the file also opens as it is on disk |
 | Links | `https://…` with `target="_blank"`, or `#…` | A sandboxed frame cannot reach Desk pages (the cookie is SameSite=Strict) and the panel already lists the run's files |
 | Popups from the page | Allowed to leave the sandbox, for kept HTML only | Without it a link to GitHub opens with no scripts and is broken. Files of the change (`/changed`) keep the strict policy |
-| The panel and `/decide` around a page | Finding, page, one fold "Everything else" whose closed line says what is inside, answers (a form to tick stays in the open) | The page is the content; other files, views and kept files are reference |
+| The panel and `/decide` around a page | The ask in one sentence, page, one fold "Everything else" (also holds "Open the whole brief" and "Open the run"), answers; a form to tick stays in the open | The principal: the focus is the supporting data and what is asked, not the decision. The case's question, why and "What each answer does" are not drawn beside a page |
+| Answer buttons beside a page | The Desk's small answers, `q-acts`, the style of a queue row: 36px on a desk, 44px on a phone | The principal: "small buttons follows the design of the system" |
+| What the page leads with | What is asked, then the main considerations and their data; no account of what approving or rejecting does, no option cards | Same request; approve and reject are common knowledge |
 | The frame's height | 70vh, scrolling by itself, with "Open the page full size" above it | With no script and no same origin nothing can size the frame to its content. On a phone the first thing to tap is the full-size page |
 | Panel width | 960px on a desk when it holds a page (640px otherwise) | A page in 640px reads as a phone layout |
 | Runs in flight and project copies of the flows | The skill says the step's required file wins | A run pins its flow at start but takes the skill from the running build; an old flow still asking for `brief.md` must pass. The Desk still draws a kept `.md` |
@@ -335,11 +338,28 @@ def _file_html(run: str, f: dict[str, Any]) -> str:
 ```
 
 ```python
+# engine/engine/desk/inbox_pages.py  (replaces _answers)
+def _answers(item: dict[str, Any], form: str, then: str, drawn: bool = False) -> str:
+    """The answers, at the foot of the panel: Approve is one press; a change needs its words; Reject asks again. Beside
+    a report page (`drawn`) they are the small ones, and the link to the whole brief is folded with the rest."""
+    page = link(decide_url(item["run"], item["step"]),
+                "Review and approve…" if item.get("boxes") else "Open the whole brief")
+    if item.get("executor") != "engine":
+        return f'<p>This run is in a developer’s session: answer it there.</p>{page}'
+    if not form:
+        return page
+    out = _choices(item, form, then)
+    if not drawn:
+        return f'<div class="answers">{out}</div><p class="note">{page}</p>'
+    tick = f'<p class="note">{page}</p>' if item.get("boxes") else ""  # boxes are ticked only on that page
+    return f'<div class="answers q-acts">{out}</div>{tick}'
+
+
 # engine/engine/desk/inbox_pages.py  (replaces panel)
 def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, Any]], chosen: dict[str, str],
           titles: dict[tuple[str, str], str], form: str) -> str:
-    """One decision, ready to answer: the finding first. With a report page, the page follows and everything else is in
-    one fold; without one, the files under review are shown and the rest is folded."""
+    """One decision, ready to answer: the finding first. With a report page: the ask, the page, one fold, the answers.
+    Without one, the case, the files under review and the rest folded."""
     case = item.get("case", {})
     at = next(n for n, i in enumerate(items) if key_of(i) == key_of(item))
     around = [inbox_url(chosen, key_of(items[n])) if 0 <= n < len(items) else "" for n in (at - 1, at + 1)]
@@ -352,7 +372,10 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
     files = detail.get("files", [])
     drawn = _drawn(files)
     body = move + f'<p class="note">{on}waiting {e(since_words(item.get("since")))}</p>'
-    body += case_html(case, "" if drawn else item.get("shows", ""))  # the page says what is decided
+    if drawn:  # the ask in one sentence; the page says the rest, and nothing explains the answers
+        body += f'<p class="finding">{e(case.get("headline") or item.get("shows", ""))}</p>'
+    else:
+        body += case_html(case, item.get("shows", ""))
     body += "".join(_file_html(item["run"], f) for f in drawn)
     more = "".join(_file_html(item["run"], f) for f in files if f not in drawn)
     read, kept = _read(item, detail.get("outputs", {}))
@@ -366,10 +389,13 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
             more += details(v["name"], str(ui.prose(v["text"])))
     if kept:
         more += details("Files the steps kept", kept, str(len(detail.get("outputs", {}).get("kept", []))))
-    body += details("Everything else", more, FOLDED) if drawn and more else more
-    run = run_url_of(item["project"], item["process"], item["run"])
-    body += f'<p class="note">{link(run, "Open the run")}</p>{_trust(item, form)}'
-    body += f'<footer class="panel-foot">{_answers(item, form, then)}</footer>'
+    run = link(run_url_of(item["project"], item["process"], item["run"]), "Open the run")
+    if drawn:  # the links are reference too: the panel shows the ask, the page and the answers
+        more += f'<p>{link(decide_url(item["run"], item["step"]), "Open the whole brief")}</p><p>{run}</p>'
+        body += details("Everything else", more, FOLDED) + _trust(item, form)
+    else:
+        body += more + f'<p class="note">{run}</p>{_trust(item, form)}'
+    body += f'<footer class="panel-foot">{_answers(item, form, then, bool(drawn))}</footer>'
     kicker = " · ".join(e(x) for x in (item["step_name"], item["name"], project_label(item["project"])))
     return str(ui.panel("decision", kicker, title_of(item, titles), f'<div class="case">{body}</div>',
                         close=inbox_url(chosen), opened=True, cls="has-page" if drawn else ""))
@@ -387,9 +413,14 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
     if nothing and not drawn:
         parts.append(nothing)
 # the lines `top = ...` and `body = ...` near the end become
-    top = case_html(case, "" if drawn else b["shows"]) if case.get("headline") else lede(head_line)
+    if drawn:
+    top = f'<p class="finding">{e(case.get("headline") or b["shows"])}</p>'
+else:
+    top = case_html(case, b["shows"]) if case.get("headline") else lede(head_line)
     page = "".join(_file_html(b["run"], f) for f in drawn)
     body = f'<div class="case">{top}</div>{page}{"".join(parts)}<section class="card confirm">{act}</section>'
+# and in the form's markup above, the line that wraps the buttons becomes
+               + f'<div class="actions{" q-acts" if _drawn(b["files"]) else ""}">{buttons}</div></form>')
 ```
 
 ```css
@@ -398,13 +429,14 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
 .full-page a{display:inline-flex;align-items:center;min-height:var(--tap)}
 iframe.kept-page{display:block;width:100%;height:70vh;resize:vertical;border:1px solid var(--border);border-radius:var(--radius)}
 .drawer.has-page .drawer-panel{width:min(960px,100vw)}
+.panel-foot .q-acts,.decide .q-acts{justify-content:flex-start}
 ```
 
 ```markdown
 <!-- plugins/factory/skills/report/SKILL.md -->
 ---
 name: report
-description: Makes the page the principal reads before they approve a design or a merge, or when a flow presents data or a report to them — a visual, self-contained HTML page shaped to the task, from the long material the earlier steps left. Use when a flow's "Write the report" step runs, or when asked to show the principal where a piece of work stands.
+description: Makes the page the principal reads before they approve a design or a merge, or when a flow presents data or a report to them — a short visual page showing what is asked, the main considerations and the data behind them. Use when a flow's "Write the report" step runs, or when asked to show the principal where a piece of work stands.
 argument-hint: "[task key]"
 metadata:
   department: cos
@@ -412,27 +444,28 @@ metadata:
 
 # Show the principal
 
-Turn what the earlier steps made (design, review, checks, pull request, data) into **one page the principal understands at a
-glance and decides from**. They remember nothing about the task. The subject is `$FACTORY_SUBJECT`; facts come from
-`factory task show KEY` and `gh pr view`. Ask: what would you show them in two minutes at a whiteboard?
+Turn what the earlier steps made (design, review, checks, pull request, data) into **one page a person understands at a
+glance**. They remember nothing about the task. The subject is `$FACTORY_SUBJECT`; facts come from `factory task show KEY`
+and `gh pr view`. Present it as you would to a colleague at a whiteboard, in two minutes.
 
 In `$FACTORY_OUT` write:
 
-- `brief.html`: the page. Its design is yours: cards, diagrams, a mockup, terminal-style text, whatever explains this best.
-- `finding.txt`: the verdict in one plain sentence. The Inbox leads with it.
+- `brief.html`: the page. Its design is yours: figures, a diagram, a mockup, a small table, whatever explains this best.
+- `finding.txt`: what is asked of them, in one plain sentence. The Inbox shows it above the page.
 
 The files the step requires win over these names: write what it asks for, in the format its name says.
 
 ## Big picture
 
-- **Show before telling.** Diagrams, before and after, status cards, comparisons. If the work changes something people see,
-  draw it, or show the screenshots. A wall of text is a failed page.
-- **First screen** (about one phone screen shows before scrolling): what this is, what you recommend, what the decision is
-  and what each way costs.
-- **Then, as far as this task needs:** where do things stand, what is proven and what is not known (keep them apart), how is
-  it built (say where the architecture changes or new infrastructure appears), where to look. Fold detail in `<details>`.
+- **What is asked, first.** The task in the reader's words: the problem and what is proposed or was built.
+- **Then the main considerations**, the few things that could change their answer, each with the data that supports it.
+  Say where the architecture changes or new infrastructure appears, and what nobody checked, as considerations.
+- **Do not explain the answers.** No account of what approving, rejecting or waiting does, no option cards: the buttons
+  are under the page. A real choice between designs is a consideration.
+- **Show the data.** Figures, before and after, a picture of what changes. A wall of text is a failed page.
+- **Short and human.** A few lines a section; no status labels or filled-in-form headings. Fold detail in `<details>`.
 - **Plain words.** Explain any term they may not know. Name a task or pull request by its title, number last.
-- **Honest.** Read, never invent; say what no step looked at. Never answer for the principal.
+- **Honest.** Read, never invent. Never answer for the principal.
 
 Figures and colour: `factory:data-presentation`.
 
@@ -448,7 +481,7 @@ Before you finish, run `factory page check "$FACTORY_OUT"` and fix what it print
 
 ```toml
 # plugins/factory/sdlc/blocks/report.toml  (the `does` line, and [defaults] whole)
-does = "Makes brief.html, the visual page the principal reads before they approve, from what the earlier steps left, and finding.txt, the verdict the Inbox leads with. The decision step lists the page in its review files. The engine's own facts (stages, times, proof) are on the Desk's Report page."
+does = "Makes brief.html, the visual page the principal reads before they approve, from what the earlier steps left, and finding.txt, what is asked, in one sentence. The decision step lists the page in its review files. The engine's own facts (stages, times, proof) are on the Desk's Report page."
 
 [defaults]
 model = "sonnet"
@@ -459,12 +492,12 @@ after = [{ name = "the page draws", run = "factory page check \"$FACTORY_OUT\"" 
 
 ```json
 // plugins/factory/sdlc/flows/feature-delivery.json  (step `report`; its `makes` goes, the block's applies; model, budget and inputs unchanged)
-      "instructions": "Show the principal what they are approving: the design. The subject is task-$FACTORY_SUBJECT. State what the looks will cover (input `looks`): when they are not taken, say why and name every unverified criterion."
+      "instructions": "Show the principal what they are approving: the design. The subject is task-$FACTORY_SUBJECT. Say briefly what the looks will cover (input `looks`): when they are not taken, say why and what stays unverified, in plain words."
 ```
 
 ```json
 // plugins/factory/sdlc/flows/feature-delivery.json  (step `report-merge`; its `makes` goes, the block's applies; model, budget and inputs unchanged)
-      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. State what the looks found (input `looks`): its verdict line, any failed look or page wider than the screen, and show the pictures that matter. When it says they were not taken, say why and name every unverified criterion."
+      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`): any failed look or page wider than the screen, and show the pictures that matter. When they were not taken, say why and what stays unverified, in plain words."
 ```
 
 In both approvals of `feature-delivery.json` and in `approve-merge` of `design-to-main.json`, the review file `brief.md` becomes
@@ -477,8 +510,8 @@ In both approvals of `feature-delivery.json` and in `approve-merge` of `design-t
 
 > **The report before an approval** is a page, not a block of that file. Feature delivery's step *Write the report* (block
 > `factory:report`, skill `report`; the block carries what it makes and the check) makes `brief.html`, a visual page the
-> agent designs for the task from short guidelines and no template, and `finding.txt`, the sentence the decision leads with. The approval that follows lists the page in
-> `review.files`: the Inbox draws it in place and folds everything else; the terminal brief prints the finding and the page's
+> agent designs for the task from short guidelines and no template, and `finding.txt`, what is asked in one sentence. The approval that follows lists the page in
+> `review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
 > path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
 > `factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
 > present something to a person adds the same step. A step that makes none of its files, or an empty one, fails. A project's
@@ -488,7 +521,7 @@ In both approvals of `feature-delivery.json` and in `approve-merge` of `design-t
 In "**The brief** is what a decision shows", add to the Desk bullet: "a page under review is drawn at the top and the rest is folded".
 
 `docs/BACKLOG.md`, at the end of the D-55 row: "Amended 2026-12-20 (#433): the document is a visual page, `brief.html`,
-designed by the agent from short guidelines (the principal: the card was not usable). Design:
+designed by the agent from short guidelines; it shows what is asked, the considerations and their data, not what each answer does (the principal: the card was not usable). Design:
 [designs/433-…/design.md](designs/433-the-approval-report-is-a-visual-page-i-can-decide-from-not-a/design.md)".
 
 ## Constraints & Verification
@@ -514,9 +547,9 @@ designed by the agent from short guidelines (the principal: the card was not usa
 | 3 | Pictures beside the page | `tests/test_keptpage.py` | unit | `shown` inlines a kept PNG; leaves `../x.png`, a symlink leading out, and one that would pass the limit |
 | 4 | Command | `tests/test_keptpage.py` | unit | Through `sfactory.cli.main`: exit 0 and silent for a sound page, a sound folder and a folder with only `brief.md`; 1 with the lines, each naming its page |
 | 5 | Flows | `tests/test_report_steps.py` | contract | A bare `factory:report` step resolves (`sdlc.resolve`) to `makes` `brief.html` and `finding.txt` and the page check; so does each shipped report step, and the next approval lists the page |
-| 6 | Skill | `tests/test_report_steps.py` | contract | The skill names both files, what a decision needs, the rule that the step's files win; no `JSON`; the guard against a fixed heading (`## Verdict`) stays, and no template file is named |
+| 6 | Skill | `tests/test_report_steps.py` | contract | The skill names both files, the ask and the considerations, no account of the answers, the rule that the step's files win; no `JSON`; the guard against a fixed heading (`## Verdict`) stays, and no template file is named |
 | 7 | Finding and mockup view | `tests/test_brief.py` | integration | `build` carries the finding; `text` prints it before the first view, and the page as `== brief.html from <step>: open <path> ==`; a brief with no `finding` key prints as before; a listed page and its step's pictures are not in the mockup view, another step's mockup is |
-| 8 | Panel | `engine/tests/test_flow_desk.py` | unit | With a page: finding before the frame, frame before "Everything else", `looks.md` and views inside it, `has-page`, the full-size link before the frame, the frame's plain title, no `allow-scripts` or `allow-same-origin`. Without one, the existing order test still passes. A `brief.html` that was not kept: "Not kept in this run.", no frame, no `has-page`, nothing folded under "Everything else" |
+| 8 | Panel | `engine/tests/test_flow_desk.py` | unit | With a page: finding before the frame, no "You are deciding" or "What each answer does", answers in `q-acts`, the whole-brief and run links inside the fold, frame before "Everything else", `looks.md` and views inside it, `has-page`, the full-size link before the frame, the frame's plain title, no `allow-scripts` or `allow-same-origin`. Without one, the existing order test still passes. A `brief.html` that was not kept: "Not kept in this run.", no frame, no `has-page`, nothing folded under "Everything else" |
 | 9 | Decision page | `engine/tests/test_flow_desk.py` | unit | With a page: the frame, then views, other files and "Nothing to show for" inside "Everything else", then a form's section and the answer card outside it. Without one, the order is as today |
 | 10 | Served headers | `engine/tests/test_flow_desk.py` | integration | The received policy is parsed, never compared with the constant: `/kept` and `/changed` on HTML both have `sandbox` without `allow-scripts` or `allow-same-origin`, and `default-src 'none'`; `/kept` has `frame-ancestors 'self'` and the inlined picture; `/changed` has no popup flag |
 | 11 | The step, end to end | `tests/test_report_steps.py` | integration | A run with a bare `factory:report` step, no agent or model call (as `tests/test_flow.py` tests `flow.check`), with a `factory` first on PATH that runs this checkout's `sfactory`, never the installed one: `<script>` in `brief.html` makes `flow.check` not ok and its feedback names the page and the tag; a sound page ends the step ok with both files kept; with no `brief.html` the step fails on `makes` |
@@ -551,8 +584,8 @@ Reuse: `InboxRenderTest.item` and `detail`, the kept-run setup in `FlowDeskTest`
 ## Acceptance Criteria
 
 - [ ] `feature-delivery.json` and `design-to-main.json`: every `factory:report` step, through its block's defaults, makes `brief.html` and `finding.txt` and runs `factory page check`; the approval after it lists `brief.html`.
-- [ ] `skills/report/SKILL.md` holds guidelines only: no template, no required section list.
-- [ ] The Inbox panel and `/decide` of a decision with a page show the finding, the page and one "Everything else" fold before the answers; a form to tick is not folded.
+- [ ] `skills/report/SKILL.md` holds guidelines only: no template, no required section list; it asks for the ask, the considerations and their data, and no account of what each answer does.
+- [ ] The Inbox panel and `/decide` of a decision with a page show the finding, the page and one "Everything else" fold before small (`q-acts`) answers, with no question, "Why this is asked" or "What each answer does"; a form to tick is not folded.
 - [ ] `/kept` serves HTML with `keptpage.HEADERS` and pictures inlined; no response or frame has `allow-scripts` or `allow-same-origin`.
 - [ ] `factory page check` exits 1 and names each thing that would not draw.
 - [ ] `factory brief RUN` prints the finding and the page's path.
@@ -568,3 +601,4 @@ Reuse: `InboxRenderTest.item` and `detail`, the kept-run setup in `FlowDeskTest`
 - [ ] Quick change's merge approval has no report. Recommended: leave it, because that flow promises none and is meant to be fast; add the step if its card also proves unreadable.
 - [ ] Release notes, architecture doc, incident and task intake approvals show their own Markdown document. Recommended: leave them, because the document is the thing approved; a flow that wants a page adds `factory:report`.
 - [ ] The terminal shows the finding and the page's path, not the page. Recommended: that is enough, because a terminal cannot draw it.
+- [x] Does this drop the earlier rule that a report states the decision with its options and costs? Yes, for report pages (the principal, 2026-12-20: "not need to explain the decision"). A real design choice is shown as a consideration.
