@@ -35,10 +35,11 @@ A task's bucket says what happens to it next, not what it is about (kind, priori
 
 | Bucket (milestone) | A task is here when |
 |---|---|
-| **Now** | it is being built or is what you approve next, including anything that breaks runs |
-| **Next** | it is defined and ready to take up once Now has room |
-| **Later** | it is parked: not designed, waiting on something else, or nice to have |
+| **1 · Now** | it is being built or is what you approve next, including anything that breaks runs |
+| **2 · Next** | it is defined and ready to take up once Now has room |
+| **3 · Later** | it is parked: not designed, waiting on something else, or nice to have |
 
+The buckets are the tracker's milestones and nothing lists them in the repo; the number in a name is its place.
 The order inside Now and Next: approve and walk away first, then AI access, then idea to production (M1).
 The layer numbers (L1 to L10) used below name what each scenario proves; they are not buckets.
 

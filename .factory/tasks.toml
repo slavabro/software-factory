@@ -4,11 +4,6 @@
 [tracker]
 kind = "github"
 
-[buckets]
-# the plan, in order (docs/BACKLOG.md): Now is being built or approved next, Next is ready and waiting; Later is parked
-order = ["Now", "Next"]
-parked = ["Later"]
-
 # a task's kind names the department that runs its flows (sfactory/org.toml)
 [[kinds]]
 id = "feature"
