@@ -51,15 +51,16 @@ REVIEWED = {
 }
 FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED}
 REVIEW_DESIGN = ROOT / "plugins" / "factory" / "skills" / "review-design" / "SKILL.md"
-DONE_ON_PAPER = ("\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's "
-                 "gate (`factory verify`), before you report it done.")
+DONE_ON_PAPER = "\nThe work may be done on paper (a ticked checklist): check it against this before you report it done."
+GATED = ("\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
+         "(`factory verify`), before you report it done.")
 MERGED = ("\nThe factory merges origin/main into the branch before this step. Resolve any conflict it leaves "
           "(`git status`) and do not merge or commit it yourself: the factory commits.")
 
 
-def expected(*why: str, merged: bool = False) -> str:
+def expected(*why: str, merged: bool = False, gated: bool = False) -> str:
     """The paragraph a step that runs again is told: the contract the prompt and feedback.md keep, word for word."""
-    return "This step runs again. What sent it back:\n" + "\n".join(why) + (MERGED if merged else "") + DONE_ON_PAPER
+    return "This step runs again. What sent it back:\n" + "\n".join(why) + (MERGED if merged else "") + (GATED if gated else DONE_ON_PAPER)
 
 
 def asked(step: str, words: str) -> str:
@@ -385,6 +386,38 @@ class DesignReview(Session):
         for name in ("feedback.md", "previous.md", "changes.md", "review-findings.md", "full review",
                      "This step runs again"):
             self.assertIn(name, skill)
+
+
+class TheGateIsForCode(Session):
+    """Only a step whose block `changes_code` is told to run the project's gate when it runs again."""
+
+    def told(self, block: str, replace: str = "") -> str:
+        toml = f'[verify]\ncommands = ["true"]\n[sdlc]\nreplace = {{ {replace} }}\n' if replace else ""
+        flows = {"one": {**ROUND, "steps": [{"id": "design", "block": block, "stage": "Design"}, ROUND["steps"][1]]}}
+        base = self.base / f"p{len(list(self.base.iterdir()))}"
+        base.mkdir()
+        with flow.at_ref(make_project(base, flows, toml), "origin/main") as p:
+            entry = flow.plan(p, "one")[0]
+            run_id = runlog.start(SHOP, str(base / "shop"), "one", target="task", subject=base.name).id
+            flow.begin(p, run_id, "design")
+            flow.end(p, run_id, "design", "interrupted")
+            return flow.feedback(p, runlog.get(run_id), entry)
+
+    def test_a_step_that_changes_code_is_told_to_run_the_gate(self):
+        for block in ("factory:implement-feature", "factory:quick-change", "factory:upgrade"):
+            with self.subTest(block=block):
+                self.assertTrue(self.told(block).endswith(GATED))
+
+    def test_report_review_and_design_steps_are_not(self):
+        for block in ("factory:report", "factory:review-design", "factory:review-code", "factory:design-task", "repo:design"):
+            with self.subTest(block=block):
+                said = self.told(block)
+                self.assertTrue(said.endswith(DONE_ON_PAPER), said)
+                self.assertNotIn("factory verify", said)
+
+    def test_a_repo_block_in_a_factory_blocks_place_keeps_its_declaration(self):
+        said = self.told("factory:implement-feature", '"factory:implement-feature" = "repo:build"')
+        self.assertTrue(said.endswith(GATED), said)
 
 
 class SkillsAgree(Session):
