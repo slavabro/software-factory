@@ -418,5 +418,37 @@ class DesignSystemTest(unittest.TestCase):
         self.assertEqual(fmt.clip("short", 70), "short")
 
 
+class ProjectsTest(unittest.TestCase):
+    """The one picture of "projects <-> flow" (`ui.projects`) at none, one, two and many."""
+
+    def drawn(self, n: int, total: int | None = None, note: str = "") -> str:
+        links = [ui.ProjectLink(f"p{i}", f"/flow?project=p{i}&process=f", note if i == 0 else "") for i in range(n)]
+        return ui.projects(links, "row-/f", "Upgrade", total)
+
+    def test_none_is_said_in_words(self):
+        self.assertEqual(self.drawn(0), '<span class="projects note">No project</span>')
+
+    def test_a_few_are_named_in_the_line(self):
+        for n in (1, 2):
+            out = self.drawn(n, note="changed here")
+            self.assertNotIn("<details", out)
+            self.assertEqual(out.count("<a href="), n)
+            self.assertIn('href="/flow?project=p0&amp;process=f">p0</a> <span class="note">(changed here)</span>', out)
+
+    def test_many_are_a_count_that_opens_a_searchable_scrolling_list(self):
+        out = self.drawn(30, total=41, note="changed here")
+        self.assertIn("<summary>30 of 41 projects · 1 changed<", out)
+        self.assertEqual(out.count("<li>"), 30)  # every one is there: none cut off
+        self.assertIn('data-filter="#projects-row--f li"', out)
+        self.assertIn('<ul id="projects-row--f">', out)
+        self.assertIn("All 30 projects<", self.drawn(30, total=30))
+        self.assertRegex(ui.CSS, r"details\.projects ul\{[^}]*max-height:16rem;overflow-y:auto")
+        self.assertIn(".projects a{display:inline-flex;align-items:center;min-height:var(--tap);overflow-wrap:anywhere}",
+                      ui.CSS)
+        self.assertIn("td .projects a,td details.projects>summary{min-height:var(--tap)}",
+                      ui.CSS.split("@media (max-width:640px)")[1])
+        self.assertIn("details.projects:not([open]) ul", ui.JS)
+
+
 if __name__ == "__main__":
     unittest.main()

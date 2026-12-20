@@ -344,6 +344,45 @@ def picker(title: str, picks: Sequence[Pick], action: str, fields: Mapping[str, 
 
 
 @dataclass(frozen=True)
+class ProjectLink:
+    """One project a flow or step is connected to: its name, the flow's page there, and how it has it, in words."""
+    name: str
+    href: str
+    note: str = ""  # plain text: "changed here"
+
+
+PROJECTS_INLINE = 3  # more than this is a count that opens the list
+
+
+def projects(links: Sequence[ProjectLink], key: str, what: str, total: int | None = None,
+             search_from: int = 8) -> str:
+    """The projects a flow or step is connected to, the one way: none said in words; a few by name, in the line of
+    text they sit in; more as a count that opens a list which scrolls, with a box to search it from `search_from`.
+    `total`: how many projects there are, so the count says "3 of 9" or "All 9". `key` names this one on its page;
+    `what` is what they are connected to, said to a screen reader after the count."""
+    if not links:
+        return '<span class="projects note">No project</span>'
+
+    def one(x: ProjectLink) -> str:
+        note = f' <span class="note">({e(x.note)})</span>' if x.note else ""
+        return f'<a href="{e(x.href)}">{e(x.name)}</a>{note}'
+
+    if len(links) <= PROJECTS_INLINE:
+        dot = ' <span aria-hidden="true">·</span> '
+        return f'<span class="projects">{dot.join(f"<span>{one(x)}</span>" for x in links)}</span>'
+    n = len(links)
+    count = (f"All {n} projects" if n == total else f"{n} of {total} projects" if total
+             else f"{n} projects")
+    noted = sum(bool(x.note) for x in links)
+    anchor = "projects-" + re.sub(r"[^A-Za-z0-9_-]", "-", key)
+    search = (f'<input type="search" class="filter" data-filter="#{anchor} li" placeholder="Find a project" '
+              f'aria-label="Find a project for {e(what)}" hidden>' if n >= search_from else "")
+    return (f'<details class="projects"><summary>{count}{f" · {noted} changed" if noted else ""}'
+            f'<span class="sr"> for {e(what)}</span></summary>{search}<ul id="{anchor}">'
+            + "".join(f"<li>{one(x)}</li>" for x in links) + "</ul></details>")
+
+
+@dataclass(frozen=True)
 class Stage:
     """One stage of a rail (`rail`): its name, the page that owns it, what sits in it now (HTML, in the serif), a
     line under (HTML), and its flag (a mark: the longest wait, stuck), if any."""
@@ -681,7 +720,7 @@ def flow_cards(cards: Sequence[FlowCard]) -> str:
         search = f' data-search="{e(more)}"' if more else ""
         items += (f'<li class="flow-card" data-row{search}><span class="flow-card-head"><a class="flow-card-title" '
                   f'href="{e(c.href)}">{e(c.title)}</a> <span class="note">{e(c.ident)} <span data-why></span></span>'
-                  f"</span>{flowline(c.kinds)}" + "".join(f'<span class="flow-card-line">{line}</span>'
+                  f"</span>{flowline(c.kinds)}" + "".join(f'<div class="flow-card-line">{line}</div>'
                                                          for line in c.lines) + "</li>")
     return f'<ul class="flow-cards">{items}</ul>'
 
@@ -726,7 +765,9 @@ const narrow = (box) => {
   found.forEach((el) => {
     const why = el.querySelector("[data-why]");
     if (why) why.textContent = "";
-    const seen = (el.textContent + " " + (el.title || "")).toLowerCase();
+    let shown = el.textContent;  // a closed list of projects shows none of its names
+    el.querySelectorAll("details.projects:not([open]) ul").forEach((u) => { shown = shown.replace(u.textContent, ""); });
+    const seen = (shown + " " + (el.title || "")).toLowerCase();
     const unseen = (el.dataset.search || "").split("\n").filter(Boolean);
     const all = (seen + " " + unseen.join(" ")).toLowerCase();
     el.hidden = !words.every((w) => all.includes(w)) && !el.querySelector("input:checked");
@@ -785,7 +826,7 @@ border-bottom:1px solid var(--border);margin:0 0 var(--space-l)}
 .stat .value{font-family:var(--serif);font-size:var(--size-figure);font-variant-numeric:tabular-nums;line-height:1.2}
 .stat .value .mark{white-space:normal}
 .stat .value .words{font-size:var(--size-finding);line-height:1.3;display:block}
-dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
+dl.facts{display:grid;align-items:baseline;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
 dl.facts dt{color:var(--muted);font-size:var(--size-note);padding-top:2px}
 dl.facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .scroll{overflow-x:auto;margin-top:12px}
@@ -938,6 +979,20 @@ min-height:var(--tap)}
 ul.picks>li:has(.pick-row input[type=checkbox]:not(:checked))>.pick-setup{display:none}
 .pick-setup .setting+.setting{margin-top:var(--space-s);padding-top:var(--space-s);border-top:1px solid var(--border)}
 .pick-setup h3{margin:0 0 var(--space-xs);font-size:var(--size-note)}
+.projects a{display:inline-flex;align-items:center;min-height:var(--tap);overflow-wrap:anywhere}
+td .projects a,td details.projects>summary{min-height:var(--control)}
+details.projects{display:inline-block;vertical-align:baseline;max-width:100%}
+details.projects[open]{display:block}
+details.projects>summary{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--tap);
+cursor:pointer;color:var(--ink);list-style:none}
+details.projects>summary::-webkit-details-marker{display:none}
+details.projects>summary::after{content:"▸";color:var(--muted)}
+details.projects[open]>summary::after{content:"▾"}
+details.projects ul{list-style:none;margin:0;padding:0 var(--space-s);max-height:16rem;overflow-y:auto;
+min-width:12rem;border:1px solid var(--border);border-radius:var(--radius);background:var(--card)}
+details.projects li+li{border-top:1px solid var(--border)}
+details.projects li[hidden]{display:none}
+details.projects input.filter{margin:0 0 var(--space-xs)}
 @media (prefers-reduced-motion:reduce){.drawer .scrim,.drawer-panel{transition:none}}
 """ + status.MARK_CSS + """
 @media (max-width:900px){
@@ -957,6 +1012,7 @@ a.queue-row{flex-basis:100%}
 ul.shares{grid-template-columns:minmax(0,max-content) minmax(60px,1fr);row-gap:0}
 ul.shares li>.note{grid-column:2;margin-bottom:var(--space-xs)}
 .stats{grid-template-columns:1fr 1fr}
+td .projects a,td details.projects>summary{min-height:var(--tap)}
 ol.rail{grid-template-columns:1fr}
 .rail-stage,.rail-stage+.rail-stage{padding:var(--space-s) 0;border-left:0}
 .rail-stage+.rail-stage{border-top:1px solid var(--border)}
@@ -984,6 +1040,7 @@ border-radius:var(--radius);background:var(--card);position:relative;min-width:0
 .flow-card-title{font-weight:600;min-height:var(--control);display:flex;align-items:center}
 .flow-card-title::after{content:"";position:absolute;inset:0}
 .flow-card-line{font-size:var(--size-note);color:var(--muted)}
+.flow-card .projects a,.flow-card details.projects{position:relative;z-index:1}
 .flowline{display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--space-xs);margin:var(--space-xs) 0}
 .fl-node{display:inline-flex;align-items:center}
 .fl-node+.fl-node::before{content:"";width:var(--space-s);border-top:1px solid var(--line)}
