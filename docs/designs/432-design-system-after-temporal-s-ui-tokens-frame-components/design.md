@@ -1,6 +1,6 @@
 # #432: Design system after Temporal's UI: tokens, frame, components
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -24,17 +24,17 @@ The approval artifacts are [mockup.html](mockup.html) (Runs, one run, Overview; 
 | # | File | Action | Description |
 |---|------|--------|-------------|
 | 1 | `plugins/factory/sfactory/ui/tokens.py` | Modify | Temporal palette, pill and table fills, sans only, new sizes, 4px radius, frame sizes |
-| 2 | `plugins/factory/sfactory/status.py` | Modify | A `done` tone (teal); `mark()` takes a class so a pill is a mark |
+| 2 | `plugins/factory/sfactory/status.py` | Modify | A `done` tone (teal); `mark()` takes a class so a pill is a mark; `URGENCY`, the tones' one order |
 | 3 | `plugins/factory/sfactory/ui/listview.py` | Modify | Quick views, server search `q`, paging, page size, hidden columns |
 | 4 | `plugins/factory/sfactory/ui/html.py` | Modify | `pill`, `status_counts`, `button_link`, `menu`, `row_menu`, `tabs`, `Fold`, quick views, search form, footer, columns, bulk; framed table style; form controls |
 | 5 | `plugins/factory/sfactory/ui/frame.py` | Create | The frame: sidebar, top bar, project picker, page head, and their CSS |
-| 6 | `engine/engine/desk/pages.py` | Modify | `layout()` draws through `ui/frame.py`; styles the system now owns are deleted; `design_page()` |
+| 6 | `engine/engine/desk/pages.py` | Modify | `document()` and `layout()` draw through `ui/frame.py`; `DeskSettings`; the live refresh keeps state by `data-keep`; styles the system now owns are deleted; `design_page()` |
 | 7 | `engine/engine/desk/design_page.py` | Create | The body of `/design`: every component with sample data |
 | 8 | `engine/engine/desk/preview.py` | Create | Serves `/design` with no engine, for `[look]` |
-| 9 | `engine/engine/desk/server.py` | Modify | `/design` route |
+| 9 | `engine/engine/desk/server.py` | Modify | `/design` route; the projects read once and kept; assets from `desk/assets.py` |
 | 10 | `engine/engine/desk/flows_pages.py` | Modify | `flows_list` declares `words`; `list_table` no longer takes `find`; passes `project` to `layout` |
 | 11 | `engine/engine/desk/backlog_pages.py` | Modify | `var(--serif)`, `var(--radius-s)` removed; passes `project` to `layout` |
-| 12 | `plugins/factory/sfactory/costpage.py` | Modify | `var(--serif)` removed |
+| 12 | `plugins/factory/sfactory/costpage.py` | Modify | `var(--serif)` removed; its own last-row and edge-padding table rules deleted (the framed table owns them) |
 | 13 | `plugins/factory/sfactory/reports/page.py` | Modify | `var(--radius-s)` → `var(--radius)` |
 | 14 | `.factory.toml` | Modify | `[look] serve` starts the preview |
 | 15 | `docs/designs/design-system.md` | Modify | Replaced by this folder's `design-system.md` |
@@ -47,6 +47,16 @@ The approval artifacts are [mockup.html](mockup.html) (Runs, one run, Overview; 
 | 22 | `engine/tests/test_desk_design.py` | Create | `/design`, the frame and the preview server |
 | 23 | `engine/engine/factory.py` | Modify | Re-export `ui_frame` |
 | 24 | `engine/tests/test_desk_links.py` | Modify | `NAV` items; the crawl counts paging and column links one value at a time |
+| 25 | `engine/engine/desk/assets.py` | Create | The one stylesheet and script the Desk and the preview serve |
+| 26 | `engine/engine/readings.py` | Modify | A `projects` reader |
+| 27 | `engine/engine/ops.py` | Modify | `project_ids()` |
+| 28 | `plugins/factory/sfactory/reports/layout.py` | Modify | Urgency read from `status.URGENCY`; its own `TONES` deleted |
+| 29 | `tests/test_reports.py` | Modify | `layout.TONES` → `status.URGENCY` covers every tone in use |
+| 30 | `docs/designs/desk.md` | Modify | "the figure in the serif" → "the figure at display size" |
+| 31 | `engine/tests/test_desk.py` | Modify | The current nav item is matched by address, `aria-current` and word |
+| 32 | `engine/tests/test_ci_desk.py` | Modify | The same for CI |
+| 33 | `engine/tests/test_production.py` | Modify | "No button on a read-only page" looks in `<main` (the frame has a menu button) |
+| 34 | `engine/tests/test_flows_desk.py` | Modify | "Folded behind Change" looks in `<main` (the picker is now the page's first `<details`) |
 
 ## Technical Design
 
@@ -67,6 +77,9 @@ listview.py ─────┘                               │
 | Project picker | Opens the page filtered (`?project=`) on pages that filter by project (Flows, Backlog), else that project on Projects | Scoping every page needs each page's data scoped (#434 adds facets; the picker then takes them) |
 | Search across pages | The box becomes a GET form: typing narrows the page, Enter searches the list on the server | A client-only search would silently miss rows on other pages |
 | Page size | Default 100; 25, 50, 100 offered | No list today changes what it shows |
+| Projects in the top bar | The server keeps one reading of the ids (`readings`, `local`) and hands it on with the settings (`DeskSettings`) | `pages.py` does no I/O; a git call per repo on every page would grow with the projects |
+| State over a live refresh | Folds and ticks carry `data-keep`, a key of their own; a region with an open row menu is left until next time | What the reader opened or ticked is not lost, nor put on another row |
+| A row's menu | A popover placed from its button | A disclosure inside the table's scrolling frame is cut off at the last rows |
 | Pills | `pill()` = `mark()` with a fill, not a second state vocabulary | `status.py` stays the one owner of words and shapes |
 | `/design` | A route outside the sidebar | It is for whoever builds pages, not for daily use |
 | `[look] serve` | A preview server with `/design` only, no engine, no token, loopback | The task asks screenshots of each PR; only the look step can take them. Serving live pages needs fixtures for the whole Desk (#382 left that out) |
@@ -142,6 +155,7 @@ def css_vars() -> str:
 ```python
 # plugins/factory/sfactory/status.py  (changes)
 NEUTRAL, INFO, ATTENTION, NEGATIVE, DONE = "neutral", "info", "attention", "negative", "done"  # tones
+URGENCY = (DONE, NEUTRAL, INFO, ATTENTION, NEGATIVE)  # every tone, rising: what decides a report's page (reports/layout)
 # in STATUSES: the tone of "done" and of "passed" becomes DONE; every other row is unchanged
 
 
@@ -166,6 +180,11 @@ line-height:20px}
 .mark.pill.done{background:var(--pill-done)}.mark.pill.attention{background:var(--pill-attention)}
 .mark.pill.negative{background:var(--pill-negative)}
 """
+```
+
+```python
+# plugins/factory/sfactory/reports/layout.py  (`TONES` is deleted; `primary_state`'s last line)
+    return max(words, key=lambda w: status.URGENCY.index(status.status(w).tone), default="") if words else ""
 ```
 
 ```python
@@ -322,19 +341,24 @@ def button_link(label: str, href: str, kind: str = "primary") -> str:
 
 def menu(head: str, body: str, cls: str = "", name: str = "toolbar", label: str = "") -> str:
     """A button that opens a panel, no script (`name`: one open at a time). `head` and `body` are HTML; `label` names
-    a button whose head is only an icon."""
+    a button whose head is only an icon. Where it sits has `position:relative`: its panel is placed from there on a
+    narrow screen."""
     said = f' aria-label="{e(label)}"' if label else ""
     group = f' name="{e(name)}"' if name else ""
     return (f'<details class="menu{" " + e(cls) if cls else ""}"{group}><summary{said}>{head}</summary>'
             f'<div class="menu-panel">{body}</div></details>')
 
 
-def row_menu(of: str, items: Sequence[str]) -> str:
-    """A row's actions behind one icon at its start (`items`: links or forms, HTML); "" when it has none."""
+def row_menu(of: str, items: Sequence[str], key: str = "") -> str:
+    """A row's actions behind one icon at its start (`items`: links or forms, HTML); "" when it has none. A popover, so
+    the table's own scrolling never cuts it off. `key`: the row's own, when another row may have the same name."""
     if not items:
         return ""
-    body = "<ul>" + "".join(f"<li>{i}</li>" for i in items) + "</ul>"
-    return menu('<span aria-hidden="true">⋯</span>', body, "row-menu", "row", f"Actions for {of}")
+    ident = "row-" + re.sub(r"[^A-Za-z0-9_-]", "-", key or of)
+    body = "".join(f"<li>{i}</li>" for i in items)
+    return (f'<button type="button" class="row-menu quiet" popovertarget="{ident}" aria-label="Actions for {e(of)}">'
+            f'<span aria-hidden="true">⋯</span></button><div class="menu-panel row-panel" id="{ident}" popover>'
+            f"<ul>{body}</ul></div>")
 
 
 @dataclass(frozen=True)
@@ -357,11 +381,13 @@ def tabs(label: str, items: Sequence[Tab]) -> str:
 
 @dataclass(frozen=True)
 class Fold:
-    """A row of `table` whose detail (HTML) opens on demand. `label` names it to a screen reader."""
+    """A row of `table` whose detail (HTML) opens on demand. `label` names it to a screen reader;
+    `key` is the row's own, when another row may have the same label."""
     cells: Sequence[str]
     detail: str
     label: str
     open: bool = False
+    key: str = ""
 
 
 @dataclass(frozen=True)
@@ -370,7 +396,7 @@ class Bulk:
     `do=<value>` of the button pressed. Only where acting on many is safe."""
     action: str
     fields: Mapping[str, str]
-    buttons: Sequence[tuple[str, str]]  # (label, value)
+    buttons: Sequence[tuple[str, str, str]]  # (label, value, kind: "secondary", or "danger" with its ✕)
 
 
 def quick_views(state: listview.State[T], items: Sequence[T]) -> str:
@@ -439,7 +465,7 @@ def table(cols: Sequence[Col], rows: Iterable[Sequence[str] | Wide | Fold], cls:
                 plain = []
             checked = " checked" if row.open else ""
             toggle = (f'<label class="fold-toggle"><input type="checkbox" class="sr"{checked} '
-                      f'aria-label="Details of {e(row.label)}"></label>')
+                      f'data-keep="fold:{e(row.key or row.label)}" aria-label="Details of {e(row.label)}"></label>')
             bodies.append(f'<tbody class="fold"><tr>{cells_of(row.cells, toggle)}</tr>'
                           f'<tr class="wide"><td colspan="{len(cols)}">{row.detail}</td></tr></tbody>')
         else:
@@ -518,8 +544,8 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | N
                actions: Callable[[T], Sequence[str]] | None = None,
                select: Callable[[T], str] | None = None, bulk: Bulk | None = None) -> str:
     """The list as one table: one header row, each group a band that folds (a checkbox: no script), one line a row.
-    The first column names the row; `actions` (links or forms, HTML) sit behind an icon before it; with `bulk`, a tick
-    box per row (`select`: its key) and a bar that shows while one is ticked. `page` (`state.paged`): the bands are
+    The first column names the row; `actions` (links or forms, HTML) sit behind an icon before it; `select` is a row's own key
+    (two rows may share a name); with `bulk` too, a tick box per row and a bar that shows while one is ticked. `page` (`state.paged`): the bands are
     its, and the footer offers page size, paging and columns; a band still says its whole count. A row is also found
     by the spec's `words`; a search that finds it by one says which."""
     one = any(band is None for band, _ in bands)
@@ -542,9 +568,10 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | N
                 col, value = cols[i], cols[i].cell(x)
                 label = f' data-label="{e(col.label)}"' if i else ""
                 if i == 0:
-                    tick = (f'<input type="checkbox" name="pick.{e(select(x))}" value="yes" '
+                    key = select(x) if select else state.spec.name(x)
+                    tick = (f'<input type="checkbox" name="pick.{e(key)}" value="yes" data-keep="pick:{e(key)}" '
                             f'aria-label="Select {e(state.spec.name(x))}"> ' if bulk and select else "")
-                    acts = row_menu(state.spec.name(x), actions(x)) if actions else ""
+                    acts = row_menu(state.spec.name(x), actions(x), key) if actions else ""
                     cells += f'<td class="title">{tick}{acts}{value} <span class="note" data-why></span></td>'
                 elif i in folded and folded[i][at]:
                     cells += f'<td class="said"><span class="sr">{value}</span></td>'
@@ -568,16 +595,21 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | N
         made += table_footer(state, page, noun, [(column_key(cols[i].label), cols[i].label) for i in offered if i])
     if bulk:
         hidden_ = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in bulk.fields.items())
-        buttons = "".join(f'<button type="submit" name="do" value="{e(v)}">{e(label)}</button>'
-                          for label, v in bulk.buttons)
+        buttons = "".join(f'<button type="submit" class="{e(kind)}" name="do" value="{e(v)}">{e(label)}</button>'
+                          for label, v, kind in bulk.buttons)
         made = (f'<form class="bulk-form" method="get" action="{e(bulk.action)}">{hidden_}'
                 f'<div class="bulk">{buttons}</div>{made}</form>')
-    return made + _nomatch(noun)
+    return made + _nomatch(noun, page is not None and page.pages > 1)
 ```
 
 A row's own forms (`actions`) must be links when `bulk` is used (a form cannot nest); the docstring of `Bulk` says so.
 
-In `JS`, inside `narrow`, the two lines that write the count become:
+`_nomatch` gains `paged: bool = False`: then it says "No flow on this page matches. Press Enter to search all."; on one
+page it says what it says today. `list_table` passes `page is not None and page.pages > 1`.
+
+In `JS`, `narrow` leaves a row's own actions out of what it searches (the selector `details.projects:not([open]) ul` gains
+`, .row-panel`), the line that shows the boxes also runs `narrow(box)` on a filled one (so a page opened by a search says
+why a row is there), and the two lines that write the count become:
 
 ```js
 // plugins/factory/sfactory/ui/html.py  (JS, in `narrow`)
@@ -596,13 +628,16 @@ CSS in `ui/html.py`: change these rules of `CSS` and `TOOLBAR_CSS`, and add the 
 /* plugins/factory/sfactory/ui/html.py  (CSS: these replace the rules with the same selector) */
 .wrap{padding:var(--space-m) var(--space-l)}
 .scroll{overflow-x:auto;margin-top:12px;border:1px solid var(--border);border-radius:var(--radius)}
-.scroll:has(details.row-menu[open]){overflow:visible}
 table{width:100%;border-collapse:collapse;font-size:var(--size-body)}
 th{text-align:left;font-size:var(--size-label);font-weight:600;color:var(--muted);background:var(--head);
 border-bottom:1px solid var(--border);padding:var(--space-xs) var(--space-s)}
 td{border-bottom:1px solid var(--border);padding:var(--space-xs) var(--space-s);vertical-align:top}
 tbody tr:nth-child(even){background:var(--stripe)}
-tbody tr:last-child td{border-bottom:0}
+tbody.fold>tr{background:none}
+tbody.fold:nth-of-type(even)>tr{background:var(--stripe)}
+table>tbody:last-child>tr:last-child td{border-bottom:0}
+p,.note{max-width:62ch}
+.actions{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
 ```
 
 ```css
@@ -636,15 +671,17 @@ min-height:var(--control);cursor:pointer}
 .fold-toggle:has(input:checked)::before{content:"▾"}
 .fold-toggle:has(input:focus-visible){outline:2px solid var(--ink)}
 dl.facts.grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:var(--space-s) var(--space-m)}
+@media (max-width:640px){input[type=text],select,textarea{font-size:var(--size-input)}}
 ```
 
 ```css
 /* plugins/factory/sfactory/ui/html.py  (TOOLBAR_CSS: added before its first @media) */
 .toolbar form.search{display:contents}
-details.row-menu{display:inline-block;margin-right:var(--space-xs);vertical-align:middle}
-details.row-menu>summary{justify-content:center;min-width:var(--control);border-color:transparent}
-details.row-menu>summary::after{content:none}
-.table-foot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);margin-top:var(--space-s);
+button.row-menu{min-width:var(--control);padding:0;margin-right:var(--space-xs);border-color:transparent;
+color:var(--fg)}
+.row-panel[popover]{position:fixed;inset:auto;margin:0;width:max-content;min-width:180px;max-width:280px;
+color:var(--fg);position-area:bottom span-right;position-try-fallbacks:flip-block}
+.table-foot{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);margin-top:var(--space-s);
 font-size:var(--size-note)}
 .table-foot nav.move{margin:0;gap:var(--space-s)}
 .table-foot .menu-panel{top:auto;bottom:100%}
@@ -654,7 +691,10 @@ form.bulk-form:has(input[name^="pick."]:checked) .bulk{display:flex}
 
 Also in `TOOLBAR_CSS`: `table.list td.title a` drops `color:var(--fg)` and `text-decoration:none` (links are
 underlined), and the `:hover` underline rules for `td.title a` are deleted. `details.menu>summary`, `.button` and
-`button` take `var(--tap)` under a finger through the existing `--control:var(--tap)` rule.
+`button` take `var(--tap)` under a finger through the existing `--control:var(--tap)` rule. In the phone blocks the side
+padding of a stacked row becomes `var(--space-s)`, so it stands off the table's frame: `table.t tr` and `table.flowt tr`
+`padding:10px var(--space-s)`, `table.list tr` `padding:var(--space-xs) var(--space-s)`, `table.list tr.band`
+`padding:var(--space-s) var(--space-s) 0`; `table.flowt th,table.flowt td` on a desk take `padding:10px`.
 
 The `facts` function gains `grid: bool = False` and writes `<dl class="facts grid">` when set.
 
@@ -698,6 +738,7 @@ class NavItem:
     href: str
     label: str
     icon: str  # a key of ICONS
+    scoped: bool = False  # the page filters by `?project=`: the project picker stays on it
 
 
 def project_picker(options: Sequence[tuple[str, str, bool]], everywhere: str) -> str:
@@ -754,12 +795,12 @@ nav.side a[aria-current=page]{background:var(--pill-info);color:var(--ink);font-
 nav.side a.brand{font-weight:600;margin-bottom:var(--space-s)}
 svg.icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;
 stroke-linejoin:round}
-header.top{display:flex;align-items:center;gap:var(--space-s);padding:0 var(--space-l);
+header.top{position:relative;display:flex;align-items:center;gap:var(--space-s);padding:0 var(--space-l);
 border-bottom:1px solid var(--border);background:var(--card);min-width:0}
 .top-right{margin-left:auto;display:flex;align-items:center;gap:var(--space-m)}
 .navbtn{display:none}
 .back{display:inline-flex;align-items:center;min-height:var(--control);font-size:var(--size-label)}
-.page-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);margin:0 0 var(--space-m)}
+.page-head{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);margin:0 0 var(--space-m)}
 .page-head h1{margin:0}
 .head-read{display:inline-flex;gap:var(--space-s);font-size:var(--size-note);color:var(--muted)}
 .head-actions{margin-left:auto;display:flex;flex-wrap:wrap;gap:var(--space-s)}
@@ -777,40 +818,49 @@ header.top{padding:0 var(--space-s)}
 ```
 
 ```python
-# engine/engine/desk/pages.py  (imports: `identity` and `ui` already come from engine.factory; add `ui_frame` to that
-# line. NAV and `layout` in full)
-NAV = tuple(ui_frame.NavItem(*x) for x in (
-    ("/", "Overview", "overview"), ("/inbox", "Inbox", "inbox"), ("/projects", "Projects", "projects"),
-    ("/flows", "Flows", "flows"), ("/backlog", "Backlog", "backlog"), ("/runs", "Runs", "runs"), ("/ci", "CI", "ci"),
-    ("/production", "Production", "production"), ("/fleet", "Fleet", "fleet"), ("/costs", "Costs", "costs"),
-    ("/engine", "Engine", "engine")))
-SCOPED = ("/flows", "/backlog")  # pages that filter by `?project=`: the picker stays on them
+# engine/engine/desk/pages.py  (imports: add `ui_frame` to the engine.factory line, `fields` to dataclasses'. NAV, the
+# settings a page is drawn with, the document and `layout` in full)
+NAV = (
+    ui_frame.NavItem("/", "Overview", "overview"), ui_frame.NavItem("/inbox", "Inbox", "inbox"),
+    ui_frame.NavItem("/projects", "Projects", "projects"), ui_frame.NavItem("/flows", "Flows", "flows", scoped=True),
+    ui_frame.NavItem("/backlog", "Backlog", "backlog", scoped=True), ui_frame.NavItem("/runs", "Runs", "runs"),
+    ui_frame.NavItem("/ci", "CI", "ci"), ui_frame.NavItem("/production", "Production", "production"),
+    ui_frame.NavItem("/fleet", "Fleet", "fleet"), ui_frame.NavItem("/costs", "Costs", "costs"),
+    ui_frame.NavItem("/engine", "Engine", "engine"))
 
 
-def project_ids(settings: EngineSettings) -> list[str]:
-    """The id of each repo of the engine that can be read now; one that can't is left out of the picker (the Projects
-    page says why)."""
-    out = []
-    for root in settings.repo_paths():
-        try:
-            out.append(identity.of(root))
-        except identity.IdentityError:
-            continue
-    return sorted(set(out))
+@dataclass(frozen=True)
+class DeskSettings(EngineSettings):
+    """The engine's settings with what every page's frame shows, as the server read it (a page reads nothing)."""
+    projects: tuple[str, ...] = ()
 
 
-def picker(settings: EngineSettings, here: str, project: str) -> str:
-    ids = project_ids(settings)
-    names = identity.labels(set(ids))
-    scoped = here in SCOPED
+def framed(settings: EngineSettings, projects: Iterable[str]) -> DeskSettings:
+    return DeskSettings(**{f.name: getattr(settings, f.name) for f in fields(EngineSettings)},
+                        projects=tuple(projects))
+
+
+def picker(projects: Sequence[str], here: str, project: str) -> str:
+    """The top bar's project choice; "" when no project could be read."""
+    names = identity.labels(set(projects))
+    scoped = any(x.href == here and x.scoped for x in NAV)
     options = [(names[p], f"{here}?{urlencode({'project': p})}" if scoped else f"/projects#{anchor(p)}", p == project)
-               for p in ids]
+               for p in projects]
     return str(ui_frame.project_picker(options, here if scoped else "/projects"))
+
+
+def document(title: str, here: str, main: str, left: str = "", right: str = "") -> str:
+    """The one HTML document every page is, the preview's included (desk/preview.py)."""
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css">'
+            '<script src="/desk.js" defer></script></head><body>'
+            f'{ui_frame.frame("Factory Desk", NAV, here, main, left, right)}</body></html>')
 
 
 def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str, crumbs: str = "", *,
            head: str = "", project: str = "") -> str:
-    """The Desk's document. `head`: the page's own `frame.page_head`, instead of its plain title. `project`: the
+    """A page of the Desk. `head`: the page's own `frame.page_head`, instead of its plain title. `project`: the
     project the page is filtered to."""
     right = ""
     if lost := install.settings_problem(config_path()):
@@ -820,20 +870,61 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
         right = f'<div class="health"><a href="/engine">{mark(key, word)}</a></div>'
         if why:
             body = f'<p class="alert">{mark(key, word)} {e(why)}</p>' + body
-    main = f"{crumbs}{head or f'<h1>{e(title)}</h1>'}{body}"
-    return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css">'
-        '<script src="/desk.js" defer></script></head><body>'
-        f'{ui_frame.frame("Factory Desk", NAV, here, main, picker(settings, here, project), right)}</body></html>'
-    )
+    projects = settings.projects if isinstance(settings, DeskSettings) else ()
+    return document(title, here, f"{crumbs}{head or f'<h1>{e(title)}</h1>'}{body}", picker(projects, here, project),
+                    right)
 
 
-def design_page(settings: EngineSettings) -> str:
+def design_page(settings: EngineSettings, args: Mapping[str, str]) -> str:
     """Every component with sample data (desk/design_page.py)."""
     from engine.desk import design_page as design
-    return layout("Design system", "", settings, None, design.body(), head=design.head())
+    return layout("Design system", "", settings, None, design.body(args), head=design.head(args))
+```
+
+(`Mapping` and `Sequence` join the `collections.abc` import.) In `pages.SCRIPT`'s live refresh, ticks and folded rows are
+kept by their key beside the disclosures, and a region with an open row menu waits for the next time:
+
+```js
+// engine/engine/desk/pages.py  (SCRIPT: added before `region.innerHTML = …`, and after it)
+          if (region.querySelector(":popover-open")) { all = false; continue; }  // a row's menu is being used
+          const ticked = new Map([...region.querySelectorAll("input[data-keep]")].map((b) => [b.dataset.keep, b.checked]));
+          // … the lines that replace the HTML and restore disclosures and bands are unchanged …
+          region.querySelectorAll("input[data-keep]").forEach((b) => {
+            if (ticked.has(b.dataset.keep)) b.checked = ticked.get(b.dataset.keep);
+          });
+```
+
+```python
+# engine/engine/desk/assets.py
+"""The one stylesheet and the one script the Desk serves, and its preview too (desk/preview.py): what a look shows is
+what the Desk draws."""
+
+from __future__ import annotations
+
+from engine.desk import backlog_pages, pages
+from engine.factory import ui
+
+STYLE: str = pages.STYLE + backlog_pages.STYLE
+SCRIPT: str = str(ui.JS) + pages.SCRIPT + backlog_pages.SCRIPT
+```
+
+```python
+# engine/engine/readings.py  (a row of READERS)
+    Reader("projects", "each repo's git remote", fresh=300, stale=1800, retry=60, local=True),  # the ids the frame lists
+```
+
+```python
+# engine/engine/ops.py  (beside `ci_projects`)
+def project_ids(settings: EngineSettings) -> tuple[str, ...]:
+    """The id of each repo of the engine that can be read now, sorted; one that can't is left out (its card on the
+    Projects page says why)."""
+    out = set()
+    for root in settings.repo_paths():
+        try:
+            out.add(str(factory_identity.of(root)))
+        except factory_identity.IdentityError:
+            continue
+    return tuple(sorted(out))
 ```
 
 `engine/tests/test_desk_links.py` reads `NAV` as pairs: it becomes `for item in pages.NAV` with `item.href` and
@@ -857,35 +948,46 @@ look step has something to open with no engine (desk/preview.py). No figure here
 
 from __future__ import annotations
 
-from engine.factory import ui, ui_fmt, ui_frame, ui_list as listview
+from collections.abc import Mapping
 
-ROWS = (("Add a health check", "running", "Running", "feature-delivery", 312.0),
-        ("Fix the flaky login test", "failed", "Failed", "quick-change", 95.0),
-        ("Upgrade dependencies", "done", "Done", "upgrade", 1240.0),
-        ("Approve the merge", "waiting", "Waits for you", "feature-delivery", None),
-        ("Nightly cleanup", "paused", "Paused", "doctor", None))
+from engine.factory import flowgraph, ui, ui_fmt, ui_frame, ui_list as listview
+
+PLAN = [{"id": "build", "kind": "agent", "face": "agent", "name": "Build", "calls": (), "group": ""},
+        {"id": "verify", "kind": "script", "face": "script", "name": "Verify", "calls": (), "group": "",
+         "on_fail": {"back_to": "build"}},
+        {"id": "approve", "kind": "human", "face": "gate", "name": "Approve", "calls": (), "group": ""}]
 Row = tuple[str, str, str, str, "float | None"]
+ROWS: tuple[Row, ...] = (
+    ("Add a health check", "running", "Running", "feature-delivery", 312.0),
+    ("Fix the flaky login test", "failed", "Failed", "quick-change", 95.0),
+    ("Upgrade every dependency of the shop, the site and the shared library they both use", "done", "Done", "upgrade",
+     1240.0),
+    ("Approve the merge", "waiting", "Waits for you", "feature-delivery", None),
+    ("Nightly cleanup", "paused", "Paused", "doctor", None),
+    *((f"Health check {n}", "done", "Done", "doctor", 40.0 + n) for n in range(1, 26)))  # enough for a second page
+STATES = {k: w for _, k, w, _, _ in ROWS}
 
 
 def spec() -> listview.Spec[Row]:
-    states = [listview.Choice(k, w) for _, k, w, _, _ in ROWS]
+    states = [listview.Choice(k, w) for k, w in STATES.items()]
     return listview.Spec(
         "/design", name=lambda x: x[0], words=lambda x: (x[3],),
         facets=(listview.Facet("state", "State", states, lambda x: (x[1],)),),
-        groupings=(listview.ONE_LIST,), sorts=(listview.Sort("name", "Name"),),
+        groupings=(listview.ONE_LIST,), sorts=(listview.Sort("name", "Name"),), per=25,
         quick=(listview.Quick("all", "All"), listview.Quick("failed", "Failures", {"state": "failed"}),
                listview.Quick("running", "Running", {"state": "running"})))
 
 
-def head() -> str:
+def head(args: Mapping[str, str]) -> str:
     return str(ui_frame.page_head(
         "Sample runs", count=len(ROWS), refresh="/design", read='<span>read 2 s ago</span>',
-        pills=ui.status_counts([(k, w.lower(), 1, f"/design?state={k}", False) for _, k, w, _, _ in ROWS]),
+        pills=ui.status_counts([(k, w.lower(), sum(x[1] == k for x in ROWS), f"/design?state={k}", args.get("state") == k)
+                                for k, w in STATES.items()]),
         primary=ui.button_link("Start a run", "/design"), more=(ui.button_link("Export", "/design", "quiet"),)))
 
 
-def body() -> str:
-    state = listview.State.read(spec(), {})
+def body(args: Mapping[str, str]) -> str:
+    state = listview.State.read(spec(), args)
     page = state.paged(ROWS)
     cols = [ui.ListCol("Run", lambda x: f'<a href="/design">{ui.e(x[0])}</a>', sort="name"),
             ui.ListCol("State", lambda x: ui.pill(x[1], x[2])),
@@ -893,7 +995,7 @@ def body() -> str:
             ui.ListCol("Took", lambda x: ui.e(str(ui_fmt.duration(x[4]))), num=True)]
     listed = ui.toolbar(state, ROWS, "run", "Search runs or flows") + ui.list_table(
         state, page.bands, cols, "run", page, actions=lambda x: ['<a href="/design">Open</a>'],
-        select=lambda x: x[0], bulk=ui.Bulk("/design", {}, (("Stop", "stop"),)))
+        select=lambda x: x[0], bulk=ui.Bulk("/design", {}, (("✕ Stop", "stop", "danger"),)))
     detail = (ui.tabs("Run", [ui.Tab("Steps", "/design", 3, True), ui.Tab("Outputs", "/design", 2)])
               + ui.facts([("Flow", "feature-delivery"), ("Started", "18:02"), ("Model", "<code>sonnet</code>")],
                          grid=True)
@@ -903,11 +1005,33 @@ def body() -> str:
     controls = ui.actions(
         '<button type="button">Primary</button>', '<button type="button" class="secondary">Secondary</button>',
         '<button type="button" class="quiet">Quiet</button>', '<button type="button" class="danger">✕ Danger</button>',
+        ui.menu("More actions", '<ul><li><a href="/design">Export</a></li></ul>', name="sample"),
         '<label>Choose <select><option>One</option></select></label>')
     states = " ".join(ui.pill(k) for k in ("running", "done", "failed", "paused", "waiting", "unknown"))
-    return (ui.lede("1 sample run failed and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>")
+    return (ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
-            + ui.card("The part you act from", "<p>One box on a page.</p>"))
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept())
+
+
+def kept() -> str:
+    """The components that keep their duty, in the new tokens."""
+    drawn = ui.flowchart(flowgraph.nodes(PLAN, [("", [p["id"] for p in PLAN])], str), lambda n: ui.NodeFace(),
+                         {"failure": "If it fails"})
+    picks = [ui.Pick("acme/shop", "shop", on=True), ui.Pick("acme/site", "site", unset="Needs setup")]
+    waits = [ui.QueueRow("Approve the merge", "#sample", "2 h ago", "Ship it?", ("feature-delivery",))]
+    side = ui.bars([3, 5, 2, 6], "Runs a day", "6 today")
+    shares = ui.shares([("feature-delivery", 8.0, "80%"), ("upgrade", 2.0, "20%")], "Spend by flow")
+    return (ui.section("Nothing, old and failed", ui.empty("No runs yet.") + ui.as_of(40, "GitHub")
+                       + ui.as_of(7200, "GitHub", stale=True) + ui.as_of(7200, "GitHub", error="timed out"))
+            + ui.section("Figures", ui.strip([("Runs", "16", "this week"), ("Spend", "$42", "of $100")]))
+            + ui.section("Windows", ui.tiles(ui.tile("Runs", "/design", side, "6"), ui.tile("Spend", "/design", shares)))
+            + ui.section("Work moving", ui.rail([ui.Stage("Backlog", "/design", "9"), ui.Stage("Runs", "/design", "2")],
+                                                "Work by stage"))
+            + ui.section("A flow", ui.flow_key() + drawn)
+            + ui.split(ui.section("What waits", ui.queue(waits)),
+                       ui.section("Giving it to projects", ui.picker("Projects", picks, "", {})))
+            + ui.panel("sample", "Waits for you", "Approve the merge", "<p>Opened beside the list.</p>")
+            + ui.mechanics([("Build", "<code>6a21797</code>")]))
 ```
 
 ```python
@@ -919,26 +1043,31 @@ from __future__ import annotations
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, urlsplit
 
-from engine.desk import design_page, pages
-from engine.factory import ui, ui_frame
+from engine.desk import assets, design_page, pages
 
-
-def document() -> str:
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Design system</title>'
-            '<link rel="stylesheet" href="/desk.css"><script src="/desk.js" defer></script></head><body>'
-            f'{ui_frame.frame("Factory Desk", pages.NAV, "", design_page.head() + design_page.body())}</body></html>')
+SAMPLES = ("acme/shop", "acme/site")  # the picker's, so the frame is seen whole
 
 
-ROUTES = {"/": (document, "text/html"), "/design": (document, "text/html"),
-          "/desk.css": (lambda: pages.STYLE, "text/css"), "/desk.js": (lambda: str(ui.JS), "text/javascript")}
+def answer(target: str) -> tuple[str, str] | None:
+    """(body, content type) of an address, or None."""
+    url = urlsplit(target)
+    if url.path == "/desk.css":
+        return assets.STYLE, "text/css"
+    if url.path == "/desk.js":
+        return assets.SCRIPT, "text/javascript"
+    if url.path not in ("/", "/design"):
+        return None
+    args = dict(parse_qsl(url.query))
+    main = design_page.head(args) + design_page.body(args)
+    return pages.document("Design system", "", main, pages.picker(SAMPLES, "", "")), "text/html"
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        found = ROUTES.get(self.path.split("?")[0])
-        body = found[0]().encode() if found else b"not found\n"
+        found = answer(self.path)
+        body = found[0].encode() if found else b"not found\n"
         self.send_response(200 if found else 404)
         self.send_header("Content-Type", f"{found[1] if found else 'text/plain'}; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -950,10 +1079,14 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def server(port: int) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, required=True)
-    ThreadingHTTPServer(("127.0.0.1", ap.parse_args().port), Handler).serve_forever()
+    server(ap.parse_args().port).serve_forever()
     return 0
 
 
@@ -962,9 +1095,24 @@ if __name__ == "__main__":
 ```
 
 ```python
-# engine/engine/desk/server.py  (in `Desk.page`, after the "/desk.css" branch)
+# engine/engine/desk/server.py  (`Desk.page`: the two assets, then the new route)
+        if path == "/desk.js":
+            return Response(200, assets.SCRIPT, "text/javascript; charset=utf-8")
+        if path == "/desk.css":
+            return Response(200, assets.STYLE, "text/css; charset=utf-8")
         if path == "/design":
-            return Response(200, pages.design_page(settings))
+            return Response(200, pages.design_page(settings, args))
+
+
+# (`Desk.handle`: once the cookie is accepted, before the method is looked at)
+        settings = self.framed(settings)
+
+
+# (`Desk`: a new method; the key is the repos, so a changed engine.toml is read at once)
+    def framed(self, settings: EngineSettings) -> pages.DeskSettings:
+        """The settings with the projects every page's top bar lists, kept between requests."""
+        read = self.readings.get("projects", settings.repos, partial(ops.project_ids, settings))
+        return pages.framed(settings, read.value or ())
 ```
 
 ```python
@@ -1007,19 +1155,23 @@ pass `project=project_id`.
 serve = "cd engine && ../.venv/bin/python -m engine.desk.preview --port $PORT"
 ```
 
-In `costpage.py`, `.headline` and `.value` use `var(--sans)`. In `reports/page.py`, `HOST_CSS` `.notice` uses
+In `costpage.py`, `.headline` and `.value` use `var(--sans)`, and the rules `th:first-child,td:first-child{…}`,
+`th:last-child,td:last-child{…}` and `tbody tr:last-child td{…}` are deleted. The docstrings in `ui/html.py` that say
+"in the serif" (`lede`, `strip`, `tile`, `Stage`) drop it; `live`'s adds that ticks and folded rows are kept by key. In `reports/page.py`, `HOST_CSS` `.notice` uses
 `var(--radius)`. In the data-presentation `SKILL.md`: "figure in the serif" → "figure at display size", "the serif for
 titles and figures" → "one display size for titles and figures".
 
 ## Constraints & Verification
 
 - No colour, font, type size or radius outside `ui/tokens.py`; `frame.py` and `design_page.py` are held by the same
-  tests as pages (`design_page.py` joins `PAGES`, `frame.py` joins the stylesheet and size scans).
+  tests as pages (`design_page.py` joins `PAGES`; `frame.py` joins the stylesheet and size scans; `<main class="wrap">` is looked for in
+  `frame.py` and `costpage.py`).
 - No shim: `--serif`, `--radius-s`, `--page-width`, `RADIUS_SMALL`, `PAGE_WIDTH`, `_menu` and `list_table`'s `find`
   are removed, not aliased.
 - No script is needed for anything new (menus, popover, folds, bulk bar, search, paging). No inline `style=` (CSP).
 - Do not move any page's layout onto the new components (that is #434); do not remove `strip`, `tiles`, `rail`,
   `lede` or the old Inbox and Backlog filters.
+- A page module does no I/O: the projects come from the server's kept reading.
 - Errors: a repo whose id can't be read is left out of the picker; a `page` past the end shows the last page; a
   non-numeric or huge `page`, an unknown `per` or an unknown hidden column key falls back to the default or is ignored;
   a `Spec` with a quick view on an unknown filter or a page size not offered raises `ValueError` at construction.
@@ -1031,18 +1183,23 @@ titles and figures" → "one display size for titles and figures".
 
 | # | Test | File | Kind or tier | Description |
 |---|------|------|------|-------------|
-| 1 | Tokens read | `tests/test_design_system.py` | unit | The `contrast` and `seen` helpers parse `#rrggbb` and `hsl()`; `fg`, `muted`, `ink`, `done`, `warn`, `danger` are ≥ 4.5:1 on `bg`, `card`, `stripe`, `head` in both themes; each tone on its pill ≥ 4.5; `on-accent` on `accent` ≥ 4.5; no `serif` in `FONTS` or `ui.CSS` |
-| 2 | Frame | `tests/test_design_system.py` | unit | `.wrap` has no `max-width`; `frame.frame` draws one `<nav popover>` with every item's icon and word, `aria-current` on `here`, and a `popovertarget` button; `FRAME_CSS` parses and folds at 900px |
+| 1 | Tokens read | `tests/test_design_system.py` | unit | The `contrast` and `seen` helpers parse `#rrggbb` and `hsl()`; `fg`, `muted`, `ink`, `done`, `warn`, `danger` are ≥ 4.5:1 on `bg`, `card`, `stripe`, `head` in both themes; each tone on its pill ≥ 4.5; `on-accent` on `accent` ≥ 4.5; no `serif` in `FONTS`; every `var(--x)` without a fallback in the shared, frame, page and report stylesheets names a token of `css_vars()` or a property those stylesheets set (`--tint`, `--fill`), so a removed token can't be left behind |
+| 2 | Frame | `tests/test_design_system.py` | unit | `.wrap` has no `max-width`; `frame.frame` draws one `<nav popover>` with every item's icon and word, `aria-current` on `here`, and a `popovertarget` button; `FRAME_CSS` parses and folds at 900px; every holder of a `menu` (`header.top`, `.page-head`, `.table-foot`, `.actions`, `.toolbar`) is `position:relative`; `p` and `.note` stop at 62ch |
 | 3 | Page head | `tests/test_design_system.py` | unit | `page_head("Schedules", count=6)` says "6 Schedules"; `more` sits behind "More actions"; values are escaped |
-| 4 | Pills, tabs, folds, menus | `tests/test_design_system.py` | unit | `pill` keeps shape and word; a `Fold` is its own `tbody` with a labelled checkbox, open only when asked; `row_menu` with no items is "" |
-| 5 | Quick views | `tests/test_listview.py` | unit | Counts per quick view by hand over `BOOKS`; the matching one is current; its address holds only its filters; an unknown filter key raises |
+| 4 | Pills, tabs, folds, menus | `tests/test_design_system.py` | unit | `pill` keeps shape and word; a stacked row and a framed cell keep side padding; folds alternate; a `Fold` is its own `tbody` with a labelled checkbox, open only when asked; `row_menu` with no items is ""; `status_counts` with 1,234 failed reads "1,234 failed", links to its filter, and only the one in use is `aria-current`; a `Tab` with count 0 says "0", with None nothing |
+| 5 | Quick views | `tests/test_listview.py` | unit | Counts per quick view by hand over `BOOKS`; the matching one is current; its address holds only its filters; an unknown filter key raises, and so does `per=30` |
 | 6 | Server search | `tests/test_listview.py` | unit | `q` narrows by name and `words`; shows as a removable tag; `cleared_url` drops it |
-| 7 | Paging | `tests/test_listview.py` | unit | 130 items, `per=25`, page 3 → 51–75 of 130; band totals are whole; page 99 → the last; a filter change returns to page 1; junk `page`/`per` → defaults |
-| 8 | Footer, columns, bulk, row actions | `tests/test_listview.py` | unit | `hide=pages` drops the column and the menu offers it back; first column never hides; bulk form and tick boxes only with `bulk`; actions precede the name |
-| 9 | Search script | `tests/test_page_scripts.py` | integration | Existing test with `Spec.words`; with `data-pages` the status adds "on this page. Enter searches all" |
+| 7 | Paging | `tests/test_listview.py` | unit | 130 items, `per=25`, page 3 → 51–75 of 130; band totals are whole; page 99 → the last; a filter change returns to page 1; junk `page`/`per` → defaults; no items → total 0, first 0, one page, no footer |
+| 8 | Footer, columns, bulk, row actions | `tests/test_listview.py` | unit | `hide=pages` drops the column and the menu offers it back; first column never hides; `hide=nonsense` hides nothing; bulk form and tick boxes only with `bulk`; actions precede the name; with two pages the empty line says how to search all; a bulk button has its kind |
+| 9 | Search script | `tests/test_page_scripts.py` | integration | Existing test with `Spec.words`; with `data-pages` the status adds "on this page. Enter searches all"; a box filled by the server narrows on load and says why a row matches; a row's action labels are not searched |
 | 10 | Tone | `tests/test_status.py` | unit | `done` and `passed` are toned `done`; `.mark.done` and `.mark.pill` in `MARK_CSS` |
-| 11 | `/design` and frame on the Desk | `engine/tests/test_desk_design.py` | integration | Through the Desk test server: `/design` 200 with a pill, tabs, quick views, footer, bulk form; `layout` shows the picker's projects (a temp git repo), filtered pages link `?project=`, a missing repo is left out |
-| 12 | Preview | `engine/tests/test_desk_design.py` | integration | `ThreadingHTTPServer` with `preview.Handler` on port 0: `/`, `/desk.css`, `/desk.js` 200, else 404 |
+| 11 | `/design` and frame on the Desk | `engine/tests/test_desk_design.py` | integration | Through the Desk test server: `/design` 200 with a pill, tabs, quick views, footer, bulk form, its total and state counts equal to those counted from `ROWS`; `?page=2` shows the second page; `layout` shows the picker's projects (a temp git repo), filtered pages link `?project=`, a missing repo is left out; `project_ids` is read once over two requests; `layout` given a plain `EngineSettings` draws no picker |
+| 13 | Every component has a sample | `engine/tests/test_desk_design.py` | unit | Each `ui` or `ui_frame` function named in the components section of `docs/designs/design-system.md` is called in `design_page.py` (`row_menu`: by `list_table`), and `pill`, `status_counts`, `button_link`, `menu`, `row_menu`, `tabs`, `Fold` and `page_head` are named there; a list whose `Spec` has a `project` facet is `scoped` in `NAV` |
+| 14 | Refresh keeps state | `tests/test_page_scripts.py` | integration | Over a live region: an opened `Fold` and a ticked row are as the reader left them after a refresh; a row that is gone takes its tick with it; a region with an open row menu is not replaced |
+| 15 | Urgency | `tests/test_reports.py` | unit | `status.URGENCY` holds every tone in `STATUSES`, once; existing order cases pass |
+| 16 | The crawl's skip rule | `engine/tests/test_desk_links.py` | unit | Over made-up links of two pages, two sizes and two hidden columns: each value is opened once, a link of values already read is skipped |
+| 17 | Pages in the new frame | `engine/tests/test_desk.py`, `test_ci_desk.py`, `test_production.py`, `test_flows_desk.py` | integration | What they proved before, read from the nav item's parts or from `<main` |
+| 12 | Preview | `engine/tests/test_desk_design.py` | integration | `preview.server(0)`, the one `main` starts, listens on `127.0.0.1`: `/`, `/desk.css`, `/desk.js` 200, else 404; both assets equal the Desk's |
 
 The link crawler would otherwise read every subset of hidden columns, past its limit of 400 pages:
 
@@ -1076,37 +1233,38 @@ page = "/"
 ## Implementation Checklist
 
 1. Change the palette, fonts and sizes in `plugins/factory/sfactory/ui/tokens.py`.
-2. Add the `done` tone and `mark`'s class in `plugins/factory/sfactory/status.py`.
+2. Add the `done` tone, `URGENCY` and `mark`'s class in `plugins/factory/sfactory/status.py`, and read it in `plugins/factory/sfactory/reports/layout.py`.
 3. Add quick views, search, paging and hidden columns to `plugins/factory/sfactory/ui/listview.py`.
 4. Add the components and restyle tables, buttons and controls in `plugins/factory/sfactory/ui/html.py`.
 5. Create `plugins/factory/sfactory/ui/frame.py` and re-export it in `engine/engine/factory.py`.
-6. Draw `layout` through the frame and delete the styles the system owns in `engine/engine/desk/pages.py`.
+6. Add the `projects` reader in `engine/engine/readings.py` and `project_ids` in `engine/engine/ops.py`; in `engine/engine/desk/pages.py` draw `layout` through the frame, keep state by `data-keep` and delete the styles the system owns.
 7. Declare `words` and pass `project` in `engine/engine/desk/flows_pages.py`.
 8. Remove `--serif` and `--radius-s`, and pass `project`, in `engine/engine/desk/backlog_pages.py`.
-9. Remove `--serif` in `plugins/factory/sfactory/costpage.py`.
+9. Remove `--serif` and the table rules the system now owns in `plugins/factory/sfactory/costpage.py`.
 10. Replace `--radius-s` in `plugins/factory/sfactory/reports/page.py`.
 11. Create `engine/engine/desk/design_page.py`.
-12. Add the `/design` route in `engine/engine/desk/server.py`.
+12. Create `engine/engine/desk/assets.py`; serve it, add the `/design` route and the kept projects in `engine/engine/desk/server.py`.
 13. Create `engine/engine/desk/preview.py`.
 14. Add `[look] serve` to `.factory.toml`.
 15. Replace `docs/designs/design-system.md` with the text of `docs/designs/432-design-system-after-temporal-s-ui-tokens-frame-components/design-system.md`.
-16. Delete `docs/designs/432-design-system-after-temporal-s-ui-tokens-frame-components/design-system.md`.
-17. Reword the two serif lines in `plugins/factory/skills/data-presentation/SKILL.md`.
+16. Delete `docs/designs/432-design-system-after-temporal-s-ui-tokens-frame-components/design-system.md`, and point the links to it in this folder's `design.md` and `REVIEW.md` at `docs/designs/design-system.md`.
+17. Reword the two serif lines in `plugins/factory/skills/data-presentation/SKILL.md` and the one in `docs/designs/desk.md`.
 18. Update `tests/test_design_system.py`.
 19. Update `tests/test_listview.py`.
 20. Update `tests/test_page_scripts.py`.
-21. Update `tests/test_status.py`.
+21. Update `tests/test_status.py` and `tests/test_reports.py`.
 22. Create `engine/tests/test_desk_design.py`.
-23. Update `engine/tests/test_desk_links.py`.
+23. Update `engine/tests/test_desk_links.py`, `engine/tests/test_desk.py`, `engine/tests/test_ci_desk.py`, `engine/tests/test_production.py` and `engine/tests/test_flows_desk.py`.
 24. Run the project's gate (`factory verify`) and fix what it reports.
 
 ## Acceptance Criteria
 
-- [ ] `ui/tokens.py` holds the task's page, surface, text, muted and accent values; no `serif`, `--radius-s` or `--page-width` remains in `plugins/` or `engine/` (grep).
+- [ ] `ui/tokens.py` holds the task's page, surface, text, muted and accent values; no `serif`, `--radius-s` or `--page-width` remains in `plugins/` or `engine/` (test 1).
 - [ ] Every Desk page is drawn by `ui/frame.frame`: sidebar with icons, top bar with project picker and health, content with no maximum width (test 2, 11).
-- [ ] `ui/frame.page_head`, `ui.pill`, `status_counts`, `menu`, `row_menu`, `tabs`, `Fold`, the table footer and `Bulk` exist and each appears on `/design` (tests 3, 4, 8, 11).
+- [ ] `ui/frame.page_head`, `ui.pill`, `status_counts`, `menu`, `row_menu`, `tabs`, `Fold`, the table footer and `Bulk` exist and each appears on `/design` (tests 3, 4, 8, 11, 13).
 - [ ] `listview.State` keeps quick view, filters, search, page, page size and hidden columns in the address (tests 5 to 8).
-- [ ] `docs/designs/design-system.md` states tokens, each component with when to use it, and the filter and action rules.
+- [ ] The Desk and the preview serve the same stylesheet and script, and a live refresh keeps what the reader opened or ticked (tests 12, 14).
+- [ ] `docs/designs/design-system.md` states tokens, each component with when to use it, and the filter and action rules (test 13 for the components).
 - [ ] `/design` reads in both themes and has no sideways scroll at phone width, with the sidebar folded (look:design).
 - [ ] `factory verify` passes.
 
@@ -1123,6 +1281,7 @@ page = "/"
 
 ## Open Questions
 
+- [ ] The mockup of Runs, one run and Overview: is this the look you want? The task says you approve it before anything is built. Recommended: yes; the palette reads in both themes (every text and pill at least 4.5:1).
 - [x] Temporal's exact palette, not only its layout? Recommended and taken: yes (the task's default).
 - [x] Does the finding sentence stay? Taken: yes, under each title, in sans.
 - [x] Light and dark: follow the system setting.
@@ -1133,4 +1292,4 @@ page = "/"
 - [ ] One PR or one per migration step (the task's "one PR each")? A run delivers one PR. Recommended: one PR for part 1, committed in the checklist's order.
 - [ ] The project picker does not scope pages that have no project filter yet. Recommended: accept; #434 adds the filter per list and the picker follows.
 - [ ] The data-presentation skill (used by every product) names the serif. Recommended: reword it as listed, so the factory's rule and its design system agree.
-- [ ] No split into sub-tasks although about 22 files change: tokens, frame and components only work as one. Recommended: keep as one.
+- [ ] No split into sub-tasks although 34 files change: tokens, frame and components only work as one. Recommended: keep as one.

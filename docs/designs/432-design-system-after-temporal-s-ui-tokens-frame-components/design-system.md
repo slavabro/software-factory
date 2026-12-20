@@ -29,7 +29,7 @@ Light and dark follow the system setting. No state is told by colour alone: ever
 | Sidebar | Every page of the app, an icon and its word; the one in use filled. Under 900px it folds into a menu button (a popover: no script) |
 | Top bar | The project picker at the left, the engine's health at the right. A page that filters by project opens filtered; else the choice opens that project on Projects |
 | Page head (`page_head`) | A list: the count is the title ("6 Schedules"), Refresh and read time, status count pills, one primary button at the right. A detail page: back link, status and name, one button and "More actions" |
-| Content | Full width; running prose stays under 62ch |
+| Content | Full width; running prose and notes stay under 62ch |
 
 ## Components (`ui/html.py`), and when to use each
 
@@ -39,7 +39,7 @@ Light and dark follow the system setting. No state is told by colour alone: ever
 | `pill` | A state in a table cell, a page head or a count | A state inside a sentence: `mark` |
 | `status_counts` | How many are in each state, each opening that filter | Totals that are not states |
 | `button`, `button.secondary`, `.quiet`, `.danger`, `button_link` | Actions; one primary in a section | A link to read something |
-| `menu`, `row_menu` | "More actions"; a row's actions, an icon at the row's start | A single action: a button |
+| `menu`, `row_menu` | "More actions"; a row's actions, an icon at the row's start (a popover, so the table never cuts it off). What holds a `menu` is `position:relative` | A single action: a button |
 | `table`, `list_table` | Rows to compare; framed, compact, underlined links | Named values of one thing: `facts` |
 | `Fold` (a row of `table`) | A row whose detail is read on demand | Detail everyone needs: a column |
 | table footer (`list_table`) | Page size, paging, shown columns | A table that is not a list |
@@ -51,7 +51,8 @@ Light and dark follow the system setting. No state is told by colour alone: ever
 | `card` | The one box: the part a page is acted from, a confirm step | Grouping: `section` |
 
 `strip`, `tiles`, `rail`, `split`, `bars`, `shares`, `flowchart` and the panel keep their duties, in the new tokens.
-`/design` on the Desk shows every component with sample data.
+`/design` on the Desk shows each of these with sample data. A part inside a live region keeps what the reader opened
+or ticked by its own key (`data-keep`).
 
 A page is three layers, in order: **the decision** (`lede` or the page head), **the meaning** (tables, facts, strips,
 each figure with what it is compared to), **the mechanics** (`mechanics`, folded).
@@ -67,7 +68,7 @@ found by). No page writes a control, a band or a list table of its own.
 | Add filter, then chips | Each filter in use is a tag to remove; "Clear all" from two |
 | The address is the view | Quick view, filters, search, group, sort, view, page, page size and hidden columns are all in it, so it can be bookmarked and sent. An unknown value of a choice is the default; an unknown filter value matches nothing |
 | A choice starts at page one | Changing a filter, search, group, sort or page size goes back to the first page |
-| Search | Typing narrows what is on the page; Enter searches the whole list, on the server, and works without script |
+| Search | Typing narrows what is on the page; Enter searches the whole list, on the server, and works without script. A list of several pages says so when nothing on this page matches |
 | Counts say what a click gives | Counted under the other filters; a value with none is hidden unless in use |
 | A long filter folds | More than 7 values: folded, with a box to find one |
 | "—" and zero | "—" is no figure; a zero is "0"; unknown sorts last |
@@ -77,7 +78,7 @@ found by). No page writes a control, a band or a list table of its own.
 | Rule | What it means |
 |---|---|
 | A row's actions | One icon button at the start of the row (`row_menu`), never a row of buttons |
-| Bulk actions | Tick boxes only where acting on many is safe, and the bar appears only while a row is ticked. No bulk approve in the Inbox |
+| Bulk actions | Tick boxes only where acting on many is safe, and the bar appears only while a row is ticked; its buttons are secondary, or danger with ✕. No bulk approve in the Inbox |
 | A change is shown first | Every action opens its confirm step, as before |
 
 ## Phone
@@ -102,4 +103,5 @@ Words that belong to a project live in its `.factory.toml`: a CI stage's name an
 `tests/test_design_system.py` fails a page module that writes a colour, a font stack, a type size or a radius, builds a
 table by hand, boxes a section, draws a list control, or restates a rule or the frame the system owns; it parses every
 stylesheet; it checks that every token reaches both themes, that text and pills read (4.5:1), that step tints stay apart
-without red and green, that a table and a list stack on a phone, and that the sidebar folds.
+without red and green, that a table and a list stack on a phone, that the sidebar folds, that no stylesheet uses a token that is gone, and
+(`engine/tests/test_desk_design.py`) that every component named here has its sample on `/design`.

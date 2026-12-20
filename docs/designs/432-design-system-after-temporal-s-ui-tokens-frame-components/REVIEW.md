@@ -8,7 +8,7 @@ Defines the Desk's new look after Temporal's Web UI and puts it in the shared pa
 
 - After this lands, every page has the new colours, type, left sidebar, project picker, full width and framed tables
 - Page heads with counts, quick views, row menus, table footers and tabs are built and shown on a new `/design` page
-- Real pages take those new parts in #434: the mockup's Runs, run and Overview arrangements are that end state, not this one
+- Real pages take those new parts in #434 (moving every Desk page onto the design system): the mockup's Runs, run and Overview arrangements are that end state, not this one
 - Rules that change: no more serif, no 1100px column, no top navigation, tables are framed, "Done" turns teal
 
 ## New Files
@@ -19,8 +19,10 @@ Defines the Desk's new look after Temporal's Web UI and puts it in the shared pa
   Every component with sample data.
 - `engine/engine/desk/preview.py`
   Serves that page alone, so screenshots can be taken without the engine.
+- `engine/engine/desk/assets.py`
+  The one stylesheet and script, so the preview looks exactly like the Desk.
 - `engine/tests/test_desk_design.py`
-  Tests for both.
+  Tests for these.
 
 ## Modified Files
 
@@ -30,18 +32,22 @@ Defines the Desk's new look after Temporal's Web UI and puts it in the shared pa
   New components, framed tables, buttons and form controls moved in from the Desk.
 - `plugins/factory/sfactory/ui/listview.py`
   Quick views, whole-list search, paging, hidden columns, all kept in the address.
-- `plugins/factory/sfactory/status.py`
-  A teal "done" tone and pills.
+- `plugins/factory/sfactory/status.py`, `reports/layout.py`
+  A teal "done" tone and pills; one order of urgency, which reports read too.
 - `engine/engine/desk/pages.py`, `server.py`, `flows_pages.py`, `backlog_pages.py`, `engine/engine/factory.py`
-  Draw through the new frame.
+  Draw through the new frame; a live refresh keeps what you opened or ticked.
+- `engine/engine/readings.py`, `engine/engine/ops.py`
+  Read the list of projects once and keep it, so no page waits for it.
 - `plugins/factory/sfactory/costpage.py`, `reports/page.py`
-  Drop removed tokens.
+  Drop removed tokens and table rules.
 - `.factory.toml`
   Says how to serve the design page for screenshots.
-- `docs/designs/design-system.md`, the data-presentation skill, and the matching tests
-  The new rules.
+- `docs/designs/design-system.md`, `docs/designs/desk.md`, the data-presentation skill
+  The new rules. This folder's proposed copy moves into the first of them.
+- Ten existing test files
+  Follow the new frame, tokens and list behaviour.
 
-Totals: 4 new, 19 modified or removed
+Totals: 5 new, 28 modified, 1 removed
 
 ## Key Decisions
 
@@ -51,12 +57,14 @@ Totals: 4 new, 19 modified or removed
 
 ## Open Questions
 
+- Is the mockup the look you want? The task asks for your approval before anything is built. Recommended: yes.
 - Add the serving command to `.factory.toml`? The factory would run it outside the agent's sandbox. Recommended: yes; it shows sample data on this machine only.
 - "Before and after" screenshots: this PR can only show "after", of the design page. Recommended: file a task to serve the whole Desk with sample data before #434.
 - One PR for part 1, not one per step, since a run delivers one. Recommended: accept.
 - Mockup pages arrive in two parts (#432 the style, #434 the layouts). Recommended: accept.
+- The project picker does not scope pages that have no project filter yet. Recommended: accept.
 - Reword the two "serif" lines in the data-presentation skill, which other products also use. Recommended: yes.
-- Keep it one task, not split, although about 22 files change. Recommended: yes.
+- Keep it one task, not split, although 34 files change. Recommended: yes.
 
 ## Approval
 
