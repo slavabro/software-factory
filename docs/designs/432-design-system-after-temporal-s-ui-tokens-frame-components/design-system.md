@@ -23,13 +23,13 @@ In order of use. A page, a column or a control that serves none of these is left
 
 | Temporal does | Here | Why |
 |---|---|---|
-| Left sidebar, icon and word, the one in use filled | Taken, with section headings and the projects listed | Eleven unlike destinations read better in groups |
+| Left sidebar, icon and word, the one in use filled, a line between two groups | Taken, with section headings and the projects listed | Eleven unlike destinations read better in groups |
 | Namespace picker that scopes every page | **Not taken**: each project is a sidebar item with its own tabs | A namespace is a world of its own; projects share one inbox and one budget, and a remembered scope would hide a waiting decision |
 | Page head: count as title, Refresh, status counts, one button | Taken for lists | |
 | Saved views in a bar above the table | Taken as quick views, fixed by the page; none stored | One person; an address is a saved view |
 | Filter chips, "Add filter" | Taken; no query language | Tens to hundreds of rows, not millions |
 | Framed dense table, footer with page size and columns | Taken | |
-| No group-by | **Not taken**: lists group | 16 flows in 8 departments, runs by day: the bands answer the question |
+| No group-by in a list | **Partly taken**: one list unless the bands answer the question | Runs by day, tasks by milestone or project, production by product. Flows follow Temporal: one list |
 | No card view | Mostly taken: a table unless the shape is the information | Below |
 | Details open as a full page or an expanded row; drawers only for settings | A page or an expanded row, **and** a reading panel for a queue worked through | Deciding in a queue must not lose the place |
 | Bottom bar on a phone | Taken: the top bar moves to the bottom | Menu and the waiting count sit under the thumb |
@@ -48,7 +48,8 @@ In order of use. A page, a column or a control that serves none of these is left
 
 | Rule | |
 |---|---|
-| One place lit | Every page lights the one sidebar item it belongs to; a page of one project lights the project |
+| One place lit | A page about one project (a run, a flow, a task form, a pipeline) lights that project, whichever list you came from; any other lights its own item. A confirm step lights what it goes back to; "Not found" and `/design` light nothing |
+| One way back | A page below another has one back link above its title; no breadcrumbs |
 | A project's place | Its name, then tabs: Backlog, Runs, Flows, CI, Production, Setup. Each tab is that page with `?project=`, so the address holds the place |
 | Cross-project lists stay whole | Inbox, Runs, Backlog, Flows from the sidebar show every project; Project is a filter or a group there |
 | Under 900px | The sidebar is behind a Menu button (a popover: no script); the top bar sits at the bottom |
@@ -61,7 +62,12 @@ In order of use. A page, a column or a control that serves none of these is left
 | A few facts about one row: a run's step | The row expands under itself | Fits in a few lines |
 | A thing with parts of its own: a run, a flow, a project, a CI pipeline | A full page with a back link and tabs | It has tabs |
 
-There is one panel (`ui.panel`, `--panel-width`) and no second page that shows the same thing.
+There is one panel (`ui.panel`, `--panel-width`), and no second page shows the same thing. Two things still differ:
+
+| Today | Becomes |
+|---|---|
+| `/decide` shows a decision as a page: only it has an approval's tick boxes and its files in full | The Inbox's panel takes both and `/decide` goes (#434). Until then the panel links to it |
+| Backlog's panel has Expand (1080px) | Stays, as the reader's choice for a long task; it is the only other width |
 
 ## Table, queue, board or cards
 
@@ -80,9 +86,9 @@ Never a grid of cards for facts: facts of many things are a table, of one thing 
 |---|---|---|---|---|
 | Inbox | Waiting, Answered | none, Project | oldest first | queue |
 | Backlog (one project) | All, Needs you, In a flow, Blocked | lanes: milestone, department, kind, priority, none | plan order | Board, List, Plan |
-| Backlog (every project) | — | none | waiting first | table, a row a project |
+| Backlog (every project) | All, Needs you, In a flow, Blocked | Project, none | plan order | table, a row a task |
 | Runs | All, Running, Waiting for you, Didn't finish, Today | Day, Flow, Project, none | newest | table |
-| Flows | All, On a schedule, Attached to none | Department, What starts it, Who has it, none | name | Table, Cards |
+| Flows | All, On a schedule, Attached to none | none, Department, What starts it, Who has it | name | Table (Department is a column), Cards |
 | All projects | — | none | waiting first | table |
 | CI runs | All, Failed, Running | none, Project | newest | table |
 | Production | — | Product | environment order | table |
@@ -91,7 +97,8 @@ Never a grid of cards for facts: facts of many things are a table, of one thing 
 
 **When to group:** by default only when the band changes what you do or how you scan, there are about ten bands or
 fewer, and most hold more than one row. Never by what the page is already scoped to. A value the whole band shares
-leaves the columns. A list that fits one screen is not grouped.
+leaves the columns. A list that fits one screen is not grouped: 17 flows in 7 departments are two rows a band, so Flows is
+one list.
 
 The table is the end state. The lists move onto it one by one (#434 and #400 to #404); until then a page keeps its
 present grouping.
@@ -117,8 +124,8 @@ Light and dark follow the system setting. No state is told by colour alone: ever
 | Part | Rule |
 |---|---|
 | Sidebar | Sections as above; an app declares them, the frame draws them |
-| Top bar | Only what is true everywhere: how many wait for you (a link to the Inbox), "Unattended runs off" while they are off, the engine's health |
-| Page head (`page_head`) | A list: the count is the title ("128 Runs"), Refresh and read time, status count pills, one primary button at the right. A detail page: back link, status and name, one button and "More actions" |
+| Top bar | The same on every page: how many wait for you (a link to the Inbox), "Runs off" while unattended runs are off, the engine's health. A phone leaves out an engine that runs well |
+| Page head (`page_head`) | A list: the count is the title ("128 Runs"), Refresh and read time, one primary button at the right, and status count pills only when the list has no quick views. A project's tab: the project's name, what waits there, and the tab's own button and read time. A detail page: back link, status and name, one button and "More actions" |
 | Content | Full width; running prose and notes stay under 62ch |
 
 ## Components (`ui/html.py`), and when to use each
@@ -127,7 +134,7 @@ Light and dark follow the system setting. No state is told by colour alone: ever
 |---|---|---|
 | `lede` | The one-sentence finding under a title: what to act on | A second sentence of explanation |
 | `pill` | A state in a table cell, a page head or a count | A state inside a sentence: `mark` |
-| `status_counts` | How many are in each state, each opening that filter | Totals that are not states |
+| `status_counts` | How many are in each state, each opening that filter, for a list with no quick views | A list with quick views: they count already |
 | `button`, `button.secondary`, `.quiet`, `.danger`, `button_link` | Actions; one primary in a section | A link to read something |
 | `menu`, `row_menu` | "More actions"; a row's actions, an icon at the row's start (a popover, so the table never cuts it off). What holds a `menu` is `position:relative` | A single action: a button |
 | `table`, `list_table` | Rows to compare; framed, compact, underlined links | Named values of one thing: `facts` |
