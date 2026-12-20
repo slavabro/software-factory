@@ -5,10 +5,8 @@
 kind = "github"
 
 [buckets]
-# the plan, in order (docs/BACKLOG.md): approve and walk away, AI access, the board's follow-ups, milestone M1, then the roadmap's layers; Later is parked
-order = ["Now · Approve and walk away", "Now · One place for AI", "Now · Backlog board", "M1 · Idea to production",
-         "L1 · Engine and runtime", "L2 · Gates and events", "L4 · Idea to feature", "L6 · Spend control",
-         "L7 · Upkeep", "L8 · Support", "L9 · Downstream departments", "L10 · Command center"]
+# the plan, in order (docs/BACKLOG.md): Now is being built or approved next, Next is ready and waiting; Later is parked
+order = ["Now", "Next"]
 parked = ["Later"]
 
 # a task's kind names the department that runs its flows (sfactory/org.toml)
