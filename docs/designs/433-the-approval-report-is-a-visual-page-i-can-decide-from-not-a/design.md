@@ -1,6 +1,6 @@
 # #433: The approval report is a visual page I can decide from, not a wall of text
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -18,9 +18,9 @@ sent back to the agent, the sandbox policy has one owner, and pinned or copied f
 
 | # | File | Action | Description |
 |---|---|---|---|
-| 1 | `plugins/factory/sfactory/keptpage.py` | Create | The one owner of a kept page: sandbox flags and headers, images beside the page inlined, the check, `factory page check` |
+| 1 | `plugins/factory/sfactory/keptpage.py` | Create | The one owner of a kept page: sandbox flags and headers, images beside the page inlined, the check, `factory page check` and `factory page style` |
 | 2 | `plugins/factory/sfactory/cli.py` | Modify | Dispatch `factory page`; docstring line |
-| 3 | `plugins/factory/sfactory/brief.py` | Modify | The brief carries `finding`; the terminal prints it; the report page and its pictures are not listed as a mockup |
+| 3 | `plugins/factory/sfactory/brief.py` | Modify | The brief and its case carry `finding`; the terminal prints it; the report page and its pictures are not listed as a mockup |
 | 4 | `plugins/factory/skills/report/SKILL.md` | Modify | Rewrite: short guidelines for a visual page |
 | 5 | `plugins/factory/sdlc/blocks/report.toml` | Modify | `does` says what the step makes; its `[defaults]` carry `makes` and the page check, so every flow that adds the step has both |
 | 6 | `plugins/factory/sdlc/flows/feature-delivery.json` | Modify | `report`, `report-merge`: short instructions, no `makes` of their own (the block's apply); both approvals show `brief.html` |
@@ -34,10 +34,11 @@ sent back to the agent, the sandbox policy has one owner, and pinned or copied f
 | 14 | `plugins/factory/sfactory/reports/model.py` | Modify | Docstring: `brief.html` |
 | 15 | `docs/factory-sdlc.md` | Modify | The report before an approval; where the brief shows |
 | 16 | `docs/BACKLOG.md` | Modify | D-55 records the amendment |
-| 17 | `tests/test_keptpage.py` | Create | The check, the inlining, the command |
-| 18 | `tests/test_report_steps.py` | Modify | The block, the flows, the skill, and the step end to end |
-| 19 | `tests/test_brief.py` | Modify | The finding and the mockup view |
-| 20 | `engine/tests/test_flow_desk.py` | Modify | The panel, the decision page, the served headers |
+| 17 | `docs/VISION.md` | Modify | What an approval shows |
+| 18 | `tests/test_keptpage.py` | Create | The check, the inlining, the command |
+| 19 | `tests/test_report_steps.py` | Modify | The block, the flows, the skill, and the step end to end |
+| 20 | `tests/test_brief.py` | Modify | The finding and the mockup view |
+| 21 | `engine/tests/test_flow_desk.py` | Modify | The panel, the decision page, the served headers |
 
 ## Technical Design
 
@@ -60,6 +61,7 @@ existing approval action.
 | Decision | Choice | Rationale |
 |---|---|---|
 | What the agent is held to | Short guidelines; no template, no content check | The principal: "No tight harness or template on the agent's response" |
+| How a page looks at home in the Desk | `factory page style` prints the Desk's tokens (`ui/tokens.py`) as CSS; the skill asks the agent to paste them in | The principal: "follows the design of the system". The page loads nothing, so the values must be inside it, and a command works from any project. It gives the look only; the layout stays the agent's |
 | What is checked | Only that the page draws as written: nothing blocked by the sandbox, pictures present, links that work, a viewport | A blocked script or picture leaves a silent hole the agent never sees; this is mechanical, not editorial |
 | Where the check runs | An `after` action in the block's `[defaults]`, beside `makes` | It gives the agent the problems and a retry; a `makes` failure would only fail the run. On the block, any flow that adds `factory:report` gets both without repeating them |
 | What the check is given | The step's output folder: every HTML page in it, and none is fine | A copied or pinned flow whose step sets `makes = ["brief.md"]` inherits the block's check and must pass; a page that should be there and is not is caught by `makes` |
@@ -67,7 +69,7 @@ existing approval action.
 | Pictures | A relative `<img src>` beside the page, inlined when served | An agent cannot type base64; the file also opens as it is on disk |
 | Links | `https://…` with `target="_blank"`, or `#…` | A sandboxed frame cannot reach Desk pages (the cookie is SameSite=Strict) and the panel already lists the run's files |
 | Popups from the page | Allowed to leave the sandbox, for kept HTML only | Without it a link to GitHub opens with no scripts and is broken. Files of the change (`/changed`) keep the strict policy |
-| The panel and `/decide` around a page | The ask in one sentence, page, one fold "Everything else" (also holds "Open the whole brief" and "Open the run"), answers; a form to tick stays in the open | The principal: the focus is the supporting data and what is asked, not the decision. The case's question, why and "What each answer does" are not drawn beside a page |
+| The panel and `/decide` around a page | The ask in one sentence, page, one fold "Everything else" (also holds "Open the whole brief" and "Open the run"), answers; a form to tick stays in the open | The principal: the focus is the supporting data and what is asked, not the decision. The case's question, why and "What each answer does" are not drawn beside a page; what a step did write of them (`words.txt`, `decisions.json`) is in the fold. With no `finding.txt`, the ask is the decision's name and its `shows` goes in the fold |
 | Answer buttons beside a page | The Desk's small answers, `q-acts`, the style of a queue row: 36px on a desk, 44px on a phone | The principal: "small buttons follows the design of the system" |
 | What the page leads with | What is asked, then the main considerations and their data; no account of what approving or rejecting does, no option cards | Same request; approve and reject are common knowledge |
 | The frame's height | 70vh, scrolling by itself, with "Open the page full size" above it | With no script and no same origin nothing can size the frame to its content. On a phone the first thing to tap is the full-size page |
@@ -87,6 +89,7 @@ what it made. Standard library only.
     problems(path) -> list[str]    what would not draw, or must not be there; [] when it is sound
     factory page check PATH        a page, or a folder's pages: prints the problems, exit 1; silent and 0 when sound (a
                                    folder with no page is sound: what a step must make is its `makes`)
+    factory page style             the Desk's colours, type sizes and spacing as CSS, to paste into a page's <style>
 """
 
 from __future__ import annotations
@@ -96,6 +99,8 @@ import base64
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+
+from .ui import tokens
 
 LIMIT = 8 * 1024 * 1024  # a page as served, its pictures inlined
 PAGES = frozenset({".html", ".htm"})
@@ -217,10 +222,16 @@ def problems(path: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(prog="factory page", description="Will a page made for a person draw where it is shown?")
-    ap.add_argument("action", choices=["check"])
-    ap.add_argument("path", type=Path, help="a page, or a folder: every page in it")
+    ap = argparse.ArgumentParser(prog="factory page", description="A page made for a person: will it draw where it is "
+                                 "shown, and the Desk's look for it.")
+    ap.add_argument("action", choices=["check", "style"])
+    ap.add_argument("path", type=Path, nargs="?", help="for check: a page, or a folder: every page in it")
     args = ap.parse_args(argv)
+    if args.action == "style":
+        print(tokens.css_vars(), end="")
+        return 0
+    if args.path is None:
+        ap.error("check needs a page or a folder")
     pages = (sorted(p for p in args.path.iterdir() if p.suffix.lower() in PAGES) if args.path.is_dir() else [args.path])
     found = [f"{page.name}: {line}" for page in pages for line in problems(page)]
     for line in found:
@@ -236,8 +247,9 @@ def main(argv: list[str]) -> int:
         return keptpage.main(argv[lead + 1:])
 ```
 
-In the module docstring add, after the `factory notify` line:
+In the module docstring add, after the `factory notify` line, two lines:
 `    factory page check PATH                a page made for a person draws as written where it is shown (keptpage.py)`
+`    factory page style                     the Desk's look as CSS, to paste into such a page`
 
 ```python
 # plugins/factory/sfactory/brief.py  (import keptpage; the two constants become)
@@ -267,6 +279,8 @@ def _mockup(kept: list[dict[str, Any]], rec: dict[str, Any], run: runlog.Run,
                               records=used, listed=listed)
 # (the returned dict gains, after "shows")
         "finding": first_sentence(_report_files(run).get("headline", "")),
+# (in case(): the returned dict gains, before "headline"; its docstring names it: "finding" is the report's own sentence, or "")
+        "finding": first_sentence(said.get("headline", "")),
 ```
 
 ```python
@@ -320,6 +334,19 @@ def _drawn(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [f for f in files if f.get("kind") == "page" and not f["missing"]]
 
 
+def _ask(case: dict[str, Any], step_name: str) -> str:
+    """What is asked, in one sentence, above a page: the report's own; else the decision's name ("Approve the design").
+    Never the summary's first line, which says what was done."""
+    return case.get("finding") or step_name
+
+
+def _said(case: dict[str, Any], shows: str) -> str:
+    """What a step wrote for the decision besides the finding (its words, an open question; with no finding, what the
+    decision step says it shows), for the fold: a page takes their place, and nothing a step said is lost."""
+    note = f"<p>{e(shows[:1].upper() + shows[1:])}.</p>" if shows and not case.get("finding") else ""
+    return note + case_html(case | {"headline": ""}, "")
+
+
 def _file_html(run: str, f: dict[str, Any]) -> str:
     """A file the decision's review names, in full: it is what is being decided about, so it is never a link only."""
     url = "" if f["missing"] else kept_url(run, f["seq"], f["name"])
@@ -341,18 +368,16 @@ def _file_html(run: str, f: dict[str, Any]) -> str:
 # engine/engine/desk/inbox_pages.py  (replaces _answers)
 def _answers(item: dict[str, Any], form: str, then: str, drawn: bool = False) -> str:
     """The answers, at the foot of the panel: Approve is one press; a change needs its words; Reject asks again. Beside
-    a report page (`drawn`) they are the small ones, and the link to the whole brief is folded with the rest."""
-    page = link(decide_url(item["run"], item["step"]),
-                "Review and approve…" if item.get("boxes") else "Open the whole brief")
+    a report page (`drawn`) they are the small ones, and the link to the whole brief is in the fold, unless it is where
+    the boxes are ticked."""
+    page = "" if drawn and not item.get("boxes") else link(
+        decide_url(item["run"], item["step"]), "Review and approve…" if item.get("boxes") else "Open the whole brief")
     if item.get("executor") != "engine":
         return f'<p>This run is in a developer’s session: answer it there.</p>{page}'
     if not form:
         return page
-    out = _choices(item, form, then)
-    if not drawn:
-        return f'<div class="answers">{out}</div><p class="note">{page}</p>'
-    tick = f'<p class="note">{page}</p>' if item.get("boxes") else ""  # boxes are ticked only on that page
-    return f'<div class="answers q-acts">{out}</div>{tick}'
+    note = f'<p class="note">{page}</p>' if page else ""
+    return f'<div class="answers{" q-acts" if drawn else ""}">{_choices(item, form, then)}</div>{note}'
 
 
 # engine/engine/desk/inbox_pages.py  (replaces panel)
@@ -373,11 +398,12 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
     drawn = _drawn(files)
     body = move + f'<p class="note">{on}waiting {e(since_words(item.get("since")))}</p>'
     if drawn:  # the ask in one sentence; the page says the rest, and nothing explains the answers
-        body += f'<p class="finding">{e(case.get("headline") or item.get("shows", ""))}</p>'
+        body += f'<p class="finding">{e(_ask(case, item["step_name"]))}</p>'
     else:
         body += case_html(case, item.get("shows", ""))
     body += "".join(_file_html(item["run"], f) for f in drawn)
-    more = "".join(_file_html(item["run"], f) for f in files if f not in drawn)
+    more = _said(case, item.get("shows", "")) if drawn else ""
+    more += "".join(_file_html(item["run"], f) for f in files if f not in drawn)
     read, kept = _read(item, detail.get("outputs", {}))
     if read:
         more += f'<h3>Read</h3><ul class="plain reading-list">{read}</ul>'
@@ -395,7 +421,8 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
         body += details("Everything else", more, FOLDED) + _trust(item, form)
     else:
         body += more + f'<p class="note">{run}</p>{_trust(item, form)}'
-    body += f'<footer class="panel-foot">{_answers(item, form, then, bool(drawn))}</footer>'
+    foot = _answers(item, form, then, bool(drawn))
+    body += f'<footer class="panel-foot">{foot}</footer>' if foot else ""
     kicker = " · ".join(e(x) for x in (item["step_name"], item["name"], project_label(item["project"])))
     return str(ui.panel("decision", kicker, title_of(item, titles), f'<div class="case">{body}</div>',
                         close=inbox_url(chosen), opened=True, cls="has-page" if drawn else ""))
@@ -404,19 +431,22 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
 ```python
 # engine/engine/desk/inbox_pages.py  (in decide_page)
 # the line `parts += [_file_html(b["run"], f) for f in b["files"]]` becomes
-    drawn = _drawn(b["files"])
+    drawn, case = _drawn(b["files"]), b.get("case") or {}  # the later `case = ...` line goes
+    if drawn:
+        parts.insert(0, _said(case, b["shows"]))
     parts += [_file_html(b["run"], f) for f in b["files"] if f not in drawn]
     nothing = f'<p class="note">Nothing to show for: {e(", ".join(skipped))}.</p>' if skipped else ""
     if drawn:  # the page is what is read; a form, what could not be written and the answers stay in the open
-        parts = [details("Everything else", "".join(parts) + nothing, FOLDED)] if parts or nothing else []
+        folded = "".join(parts) + nothing
+        parts = [details("Everything else", folded, FOLDED)] if folded else []
 # the later `if skipped:` becomes
     if nothing and not drawn:
         parts.append(nothing)
 # the lines `top = ...` and `body = ...` near the end become
     if drawn:
-    top = f'<p class="finding">{e(case.get("headline") or b["shows"])}</p>'
-else:
-    top = case_html(case, b["shows"]) if case.get("headline") else lede(head_line)
+        top = f'<p class="finding">{e(_ask(case, b["step_name"]))}</p>'
+    else:
+        top = case_html(case, b["shows"]) if case.get("headline") else lede(head_line)
     page = "".join(_file_html(b["run"], f) for f in drawn)
     body = f'<div class="case">{top}</div>{page}{"".join(parts)}<section class="card confirm">{act}</section>'
 # and in the form's markup above, the line that wraps the buttons becomes
@@ -462,12 +492,17 @@ The files the step requires win over these names: write what it asks for, in the
   Say where the architecture changes or new infrastructure appears, and what nobody checked, as considerations.
 - **Do not explain the answers.** No account of what approving, rejecting or waiting does, no option cards: the buttons
   are under the page. A real choice between designs is a consideration.
-- **Show the data.** Figures, before and after, a picture of what changes. A wall of text is a failed page.
-- **Short and human.** A few lines a section; no status labels or filled-in-form headings. Fold detail in `<details>`.
+- **Show the data.** Figures, before and after. If the work changes something people see, the main picture is that thing,
+  before and after, not how it is built. A wall of text is a failed page.
+- **First view.** About one phone screen shows before scrolling: the ask and the strongest piece of data belong there.
+  `finding.txt` is shown just above, so open with the problem and the proposal, not the same sentence again.
+- **Short and human.** A few lines a section. A heading says its point in a sentence, never a form's label ("Size of the
+  change"). File and test counts are not data for the reader. Fold detail in `<details>`.
 - **Plain words.** Explain any term they may not know. Name a task or pull request by its title, number last.
 - **Honest.** Read, never invent. Never answer for the principal.
 
-Figures and colour: `factory:data-presentation`.
+Figures and colour: `factory:data-presentation`. Make the page look at home in the Desk: paste what `factory page style`
+prints into its `<style>` and use those colours, type sizes and spaces.
 
 ## Where the page is shown
 
@@ -524,6 +559,10 @@ In "**The brief** is what a decision shows", add to the Desk bullet: "a page und
 designed by the agent from short guidelines; it shows what is asked, the considerations and their data, not what each answer does (the principal: the card was not usable). Design:
 [designs/433-…/design.md](designs/433-the-approval-report-is-a-visual-page-i-can-decide-from-not-a/design.md)".
 
+`docs/VISION.md`: after "Each with options and a recommendation." add "An approval shows what is asked, the main
+considerations and the data behind them; options only where there is a real choice." In "Ideas in, decisions out", "a
+decision with options" becomes "a decision, with options where there is a real choice".
+
 ## Constraints & Verification
 
 - Both sandbox policies, the frame's flags, the page and picture types and the size limit live only in `keptpage.py`;
@@ -545,12 +584,12 @@ designed by the agent from short guidelines; it shows what is asked, the conside
 | 1 | Sound page | `tests/test_keptpage.py` | unit | A page with inline SVG, `<style>`, `url(#g)`, an embedded `@font-face` (`data:`), `details`, a `#` link, an https `_blank` link and a viewport has no problems |
 | 2 | What would not draw | `tests/test_keptpage.py` | unit | One case each: `<script>`, `onclick`, `<link>`, `@import`, `url(http…)`, remote picture, unquoted relative `src`, link without `_blank`, `rel=opener`, `http:` and relative links, meta refresh, no viewport, over the limit, `fill` and `filter` with a remote `url()`, `<body background>`, `image-set` with a remote address. A picture that is missing, `../x.png`, a symlink leading out, and one that would pass the limit are each named; with one good and one missing picture, only the missing one is |
 | 3 | Pictures beside the page | `tests/test_keptpage.py` | unit | `shown` inlines a kept PNG; leaves `../x.png`, a symlink leading out, and one that would pass the limit |
-| 4 | Command | `tests/test_keptpage.py` | unit | Through `sfactory.cli.main`: exit 0 and silent for a sound page, a sound folder and a folder with only `brief.md`; 1 with the lines, each naming its page |
+| 4 | Command | `tests/test_keptpage.py` | unit | Through `sfactory.cli.main`: exit 0 and silent for a sound page, a sound folder and a folder with only `brief.md`; 1 with the lines, each naming its page; `check` with no path is a usage error. `style` prints CSS that, pasted into a minimal page, passes the check and defines `--ink` for light and for dark |
 | 5 | Flows | `tests/test_report_steps.py` | contract | A bare `factory:report` step resolves (`sdlc.resolve`) to `makes` `brief.html` and `finding.txt` and the page check; so does each shipped report step, and the next approval lists the page |
-| 6 | Skill | `tests/test_report_steps.py` | contract | The skill names both files, the ask and the considerations, no account of the answers, the rule that the step's files win; no `JSON`; the guard against a fixed heading (`## Verdict`) stays, and no template file is named |
-| 7 | Finding and mockup view | `tests/test_brief.py` | integration | `build` carries the finding; `text` prints it before the first view, and the page as `== brief.html from <step>: open <path> ==`; a brief with no `finding` key prints as before; a listed page and its step's pictures are not in the mockup view, another step's mockup is |
-| 8 | Panel | `engine/tests/test_flow_desk.py` | unit | With a page: finding before the frame, no "You are deciding" or "What each answer does", answers in `q-acts`, the whole-brief and run links inside the fold, frame before "Everything else", `looks.md` and views inside it, `has-page`, the full-size link before the frame, the frame's plain title, no `allow-scripts` or `allow-same-origin`. Without one, the existing order test still passes. A `brief.html` that was not kept: "Not kept in this run.", no frame, no `has-page`, nothing folded under "Everything else" |
-| 9 | Decision page | `engine/tests/test_flow_desk.py` | unit | With a page: the frame, then views, other files and "Nothing to show for" inside "Everything else", then a form's section and the answer card outside it. Without one, the order is as today |
+| 6 | Skill | `tests/test_report_steps.py` | contract | The skill names both files, the ask and the considerations, holds the instruction "Do not explain the answers" and no longer asks what the decision is or costs; it names the first view, `factory page style`, the rule that the step's files win; no `JSON`; the guard against a fixed heading (`## Verdict`) stays, and no template file is named |
+| 7 | Finding and mockup view | `tests/test_brief.py` | integration | `build` and `case` carry the finding, '' when only a summary exists; `text` prints it before the first view, and the page as `== brief.html from <step>: open <path> ==`; a brief with no `finding` key prints as before; a listed page and its step's pictures are not in the mockup view, another step's mockup is |
+| 8 | Panel | `engine/tests/test_flow_desk.py` | unit | With a page: finding before the frame; with a case that has `words`, a question, a why and options, "You are deciding", "Why this is asked" and "What each answer does" appear only inside the fold, never before "Everything else" or after it closes; answers in `q-acts`, the whole-brief and run links inside the fold, frame before "Everything else", `looks.md` and views inside it, `has-page`, the full-size link before the frame, the frame's plain title, no `allow-scripts` or `allow-same-origin`. Without one, the existing order test still passes. A `brief.html` that was not kept: "Not kept in this run.", no frame, no `has-page`, nothing folded under "Everything else". With boxes to tick, "Review and approve…" is outside the fold and no Approve button is drawn. A run in a developer's session, and one with no `form`: no answer form, the whole-brief link once (in the fold), the session note still shown, no empty footer. With no `finding`, the ask is the step's name and `shows` is in the fold |
+| 9 | Decision page | `engine/tests/test_flow_desk.py` | unit | With a page: the frame, then views, other files and "Nothing to show for" inside "Everything else", then a form's section and the answer card outside it, its buttons in `q-acts`; with a case that has `words`, a question, a why and options, those three headings and the words appear only inside the fold; with no `finding`, the ask is the step's name and `shows` is in the fold; "Some parts could not be written" is outside it. Without one, the order is as today |
 | 10 | Served headers | `engine/tests/test_flow_desk.py` | integration | The received policy is parsed, never compared with the constant: `/kept` and `/changed` on HTML both have `sandbox` without `allow-scripts` or `allow-same-origin`, and `default-src 'none'`; `/kept` has `frame-ancestors 'self'` and the inlined picture; `/changed` has no popup flag |
 | 11 | The step, end to end | `tests/test_report_steps.py` | integration | A run with a bare `factory:report` step, no agent or model call (as `tests/test_flow.py` tests `flow.check`), with a `factory` first on PATH that runs this checkout's `sfactory`, never the installed one: `<script>` in `brief.html` makes `flow.check` not ok and its feedback names the page and the tag; a sound page ends the step ok with both files kept; with no `brief.html` the step fails on `makes` |
 
@@ -560,34 +599,36 @@ Reuse: `InboxRenderTest.item` and `detail`, the kept-run setup in `FlowDeskTest`
 
 1. [ ] Create `plugins/factory/sfactory/keptpage.py` as above.
 2. [ ] Add the `page` dispatch and docstring line to `plugins/factory/sfactory/cli.py`.
-3. [ ] Take the page and picture types from `keptpage` and change `_mockup`, `build` and `text` in `plugins/factory/sfactory/brief.py`.
+3. [ ] Take the page and picture types from `keptpage` and change `_mockup`, `build`, `case` and `text` in `plugins/factory/sfactory/brief.py`.
 4. [ ] Rewrite `plugins/factory/skills/report/SKILL.md`.
 5. [ ] Change `does` and `[defaults]` in `plugins/factory/sdlc/blocks/report.toml`.
 6. [ ] Change both report steps and both approvals in `plugins/factory/sdlc/flows/feature-delivery.json`.
 7. [ ] Change `report-merge` and `approve-merge` in `plugins/factory/sdlc/flows/design-to-main.json`.
 8. [ ] Export `keptpage` from `engine/engine/factory.py`.
 9. [ ] Serve kept pages through it, and take the types, limit and strict policy from it, in `engine/engine/desk/server.py`.
-10. [ ] Change `_file_html`, `panel`, `decide_page` and the module docstring in `engine/engine/desk/inbox_pages.py`.
+10. [ ] Add `_ask`, `_said` and `_drawn`, and change `_file_html`, `_answers`, `panel`, `decide_page` and the module docstring in `engine/engine/desk/inbox_pages.py`.
 11. [ ] Add the styles to `engine/engine/desk/pages.py`.
 12. [ ] Say `brief.html` in the docstrings of `plugins/factory/sfactory/reports/__init__.py`.
 13. [ ] Say `brief.html` in the docstring of `plugins/factory/sfactory/reports/cli.py`.
 14. [ ] Say `brief.html` in the docstring of `plugins/factory/sfactory/reports/model.py`.
 15. [ ] Update `docs/factory-sdlc.md`.
 16. [ ] Update `docs/BACKLOG.md`.
-17. [ ] Create `tests/test_keptpage.py` (tests 1 to 4).
-18. [ ] Update `tests/test_report_steps.py` (tests 5, 6 and 11).
-19. [ ] Add test 7 to `tests/test_brief.py`.
-20. [ ] Add tests 8 to 10 to `engine/tests/test_flow_desk.py`.
-21. [ ] Write `$FACTORY_OUT/sample-report.html` with the new skill for one merged pull request of this repo (a support-flow one if `gh pr list --state merged --search support` finds one) and check it with `plugins/factory/sfactory/keptpage.py` (`PYTHONPATH=plugins/factory python3 -m sfactory page check`). Save it as `keptpage.shown()` returns it, pictures already inlined: the Desk running at that approval is still the old one and inlines nothing.
-22. [ ] Run the project's gate (`factory verify`) (it runs `tests/test_keptpage.py` with the rest) and fix what it reports.
+17. [ ] Update `docs/VISION.md`.
+18. [ ] Create `tests/test_keptpage.py` (tests 1 to 4).
+19. [ ] Update `tests/test_report_steps.py` (tests 5, 6 and 11).
+20. [ ] Add test 7 to `tests/test_brief.py`.
+21. [ ] Add tests 8 to 10 to `engine/tests/test_flow_desk.py`.
+22. [ ] Write `$FACTORY_OUT/sample-report.html` with the new skill for one merged pull request of this repo (a support-flow one if `gh pr list --state merged --search support` finds one) and check it with `plugins/factory/sfactory/keptpage.py` (`PYTHONPATH=plugins/factory python3 -m sfactory page check`). Save it as `keptpage.shown()` returns it, pictures already inlined: the Desk running at that approval is still the old one and inlines nothing.
+23. [ ] Run the project's gate (`factory verify`) (it runs `tests/test_keptpage.py` with the rest) and fix what it reports.
 
 ## Acceptance Criteria
 
 - [ ] `feature-delivery.json` and `design-to-main.json`: every `factory:report` step, through its block's defaults, makes `brief.html` and `finding.txt` and runs `factory page check`; the approval after it lists `brief.html`.
 - [ ] `skills/report/SKILL.md` holds guidelines only: no template, no required section list; it asks for the ask, the considerations and their data, and no account of what each answer does.
-- [ ] The Inbox panel and `/decide` of a decision with a page show the finding, the page and one "Everything else" fold before small (`q-acts`) answers, with no question, "Why this is asked" or "What each answer does"; a form to tick is not folded.
+- [ ] The Inbox panel and `/decide` of a decision with a page show the finding, the page and one "Everything else" fold before small (`q-acts`) answers; "You are deciding", "Why this is asked" and "What each answer does" never appear outside the fold; a form to tick is not folded.
 - [ ] `/kept` serves HTML with `keptpage.HEADERS` and pictures inlined; no response or frame has `allow-scripts` or `allow-same-origin`.
 - [ ] `factory page check` exits 1 and names each thing that would not draw.
+- [ ] `factory page style` prints the Desk's tokens as CSS, and the skill tells the agent to use them.
 - [ ] `factory brief RUN` prints the finding and the page's path.
 - [ ] The build step's output folder holds `sample-report.html`, which passes the page check, so the approver can open a real one from the merge decision.
 - [ ] `factory verify` passes.
