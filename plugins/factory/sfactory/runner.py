@@ -96,6 +96,7 @@ def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
 # not a sandbox: the agent runs as the user (docs/factory-sdlc.md, "Who counts as a person").
 FLOW_DENIED = (
     "Bash(factory engine flow answer*)", "Bash(factory sdlc run answer*)", "Bash(factory engine do answer*)",
+    "Bash(factory engine flow discuss*)", "Bash(factory engine do discuss*)",  # a person's session, never an agent's
     "Bash(factory engine do production-*)", "Bash(factory engine do flow-*)", "Bash(env *)", "Bash(env)",
     "Bash(printenv*)", "Bash(unset *)", "Bash(export *)", "Bash(*FACTORY_FLOW_RUN*)",
     # a held pull request is the person's to release, and the refs and objects are the factory's to move: git plumbing that
@@ -116,36 +117,52 @@ def _allowed(cfg: Config, tools: list[str] | None, sandboxed: bool) -> list[str]
     return [*[t for t in cfg.agent_allowed_tools if not t.startswith("Bash(")], "Bash"]
 
 
+def _placed(command: list[str], extra: list[str], resume: list[str]) -> list[str]:
+    """`command` with `{args}` and `{resume}` put where it names them, else at its end."""
+    out: list[str] = []
+    for part in command:
+        out += extra if part == "{args}" else resume if part == "{resume}" else [part]
+    return out + ([] if "{args}" in command else extra) + ([] if "{resume}" in command else resume)
+
+
 def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | None = None,
                deny: tuple[str, ...] = (), dirs: tuple[str, ...] = (), settings: Path | None = None,
-               resume: bool = False) -> list[str]:
-    """The agent command with its placeholders filled; with a model, `[agent] model_args` appended; with `resume`,
-    `[agent] resume_args` (the prompt continues the step's own session). `tools`: the
-    tools it may use instead of `[agent] allowed_tools` (a narrow agent, as a decision's brief writer), `deny` more it
-    may not. FLOW_DENIED is always denied. `dirs`: folders outside the worktree the step is told to use, each given to
-    the agent with `[agent] dir_args`. In a tree pinned to factory code (pin.py), `[agent] plugin_args` loads that
-    code's plugin, so the session's skills and hooks are the engine's build's, not the installed copy's."""
+               session: str = "", resume: bool = False, interactive: bool = False) -> list[str]:
+    """The agent command with its placeholders filled; with a model, `[agent] model_args` added. `session`: the
+    session's ID; with `resume` it is continued (`[agent] resume_args`), else a new one is given that name where the
+    client can (`[agent] session_args`). `interactive`: `[agent] interactive_command`, for a person at a terminal.
+    `tools`: the tools it may use instead of `[agent] allowed_tools` (a narrow agent, as a decision's brief writer),
+    `deny` more it may not. FLOW_DENIED is always denied. `dirs`: folders outside the worktree the step is told to use,
+    each given to the agent with `[agent] dir_args`. `settings`: the run's box (isolation = "sandbox"), by which the
+    client confines itself. In a tree pinned to factory code (pin.py), `[agent] plugin_args` loads that code's plugin,
+    so the session's skills and hooks are the engine's build's, not the installed copy's."""
     fill = {
         "{prompt}": prompt,
         "{allowed_tools}": ",".join(_allowed(cfg, tools, settings is not None)),
         "{disallowed_tools}": ",".join(dict.fromkeys([*cfg.agent_disallowed_tools, *FLOW_DENIED, *deny])),
     }
-    out = []
-    for part in cfg.agent_command:
+
+    def filled(part: str) -> str:
         for k, v in fill.items():
             part = part.replace(k, v)
-        out.append(part.replace("{default_branch}", cfg.default_branch))
+        return part.replace("{default_branch}", cfg.default_branch)
+
+    extra: list[str] = []
     if model:
-        out += [a.replace("{model}", model) for a in cfg.agent_model_args]
-    if resume:  # the same session as the step's first prompt: the client's own "continue" (`[agent] resume_args`)
-        out += list(cfg.agent_resume_args)
+        extra += [a.replace("{model}", model) for a in cfg.agent_model_args]
+    if session and not resume:
+        extra += [a.replace("{session}", session) for a in cfg.agent_session_args]
     for folder in dirs:
-        out += [a.replace("{dir}", folder) for a in cfg.agent_dir_args]
+        extra += [a.replace("{dir}", folder) for a in cfg.agent_dir_args]
     if code := pin.code():
-        out += [a.replace("{plugin}", code) for a in cfg.agent_plugin_args]
-    if settings is not None:  # isolation = "sandbox": the client confines itself by the run's settings, and never prompts
-        out += [a.replace("{settings}", str(settings)) for a in cfg.agent_isolation_args]
-    return out
+        extra += [a.replace("{plugin}", code) for a in cfg.agent_plugin_args]
+    if settings is not None:
+        isolation = cfg.agent_interactive_isolation_args if interactive else cfg.agent_isolation_args
+        extra += [a.replace("{settings}", str(settings)) for a in isolation]
+    resumed = [a.replace("{session}", session) for a in cfg.agent_resume_args] if resume else []
+    command = cfg.agent_interactive_command if interactive else cfg.agent_command
+    # placeholders are placed first: a prompt that holds `{args}` is text, never a place
+    return [filled(p) for p in _placed(command, extra, resumed)]
 
 
 def _alive(pid: int) -> bool:
@@ -445,12 +462,14 @@ def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> 
 
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
                      dirs: tuple[str, ...] = (), edits_rules: bool = False,
-                     resume: bool = False) -> tuple[list[str], dict] | None:
+                     session: str = "", resume: bool = False,
+                     interactive: bool = False) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH.
-    `resume`: the prompt continues the session the worktree's last prompt began (`agent_argv`)."""
+    `session`, `resume`, `interactive`: which session, and for whom (`agent_argv`)."""
     run_env = runenv.with_tools(wcfg, worktree, dict(env))
-    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules)
-    argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings, resume=resume)
+    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules, interactive)
+    argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings, session=session, resume=resume,
+                      interactive=interactive)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 
 

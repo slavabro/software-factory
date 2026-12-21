@@ -27,7 +27,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -88,7 +88,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      instructions=sdlc.with_guidance(project, block, value.get("instructions", "")),
                      guidance=sdlc.guidance_path(project, block), edits_rules=block.edits_rules,
                      changes_code=block.changes_code,
-                     before=value.get("before", []), after=value.get("after", []))
+                     before=value.get("before", []), after=value.get("after", []),
+                     exits=dict(value.get("exits") or {}), resume=str(value.get("resume") or ""))
     elif block.kind == "script":
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
         entry.update(commands=commands, run_from=block.run_from, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
@@ -98,7 +99,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      hands_over=list(block.hands_over))
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
-                     outcomes=list(project.catalog.human_outcomes),
+                     outcomes=[o for o in project.catalog.human_outcomes
+                               if o != "revise" or "revise" in value.get("exits", {})],
                      trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after,
                      binds=value.get("binds", "none"),
                      review=dict(value.get("review") or {}),
@@ -189,8 +191,8 @@ def _first(by: dict[str, dict[str, Any]], order: list[str]) -> str | tuple[str, 
 
 def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
            sleep_retries: int, max_retries: int) -> str | tuple[str, str]:
-    """The step after the run's last ended step, or ("end", result). One table (`exits`) routes a person's answer and a
-    script's `ok` or the word its block reports (at most `max_retries` times per step and word); `on_fail` routes any
+    """The step after the run's last ended step, or ("end", result). One table (`exits`) routes a person's answer, an
+    agent's `ok` and a script's `ok` or the word its block reports (at most `max_retries` times per step and word); `on_fail` routes any
     other failure of a script."""
     last = run.steps[-1]
     entry = by.get(last.step)
@@ -304,7 +306,7 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             runlog.end(run.id, "skipped")
             run = _reload(run.id)
             continue
-        if entry["kind"] == "human" and (passes(entry) or preapproved(run, entry)):
+        if entry["kind"] == "human" and (passes(entry) or preapproved(project, run, entry)):
             runlog.begin(run.id, target)
             runlog.end(run.id, "approved", auto=True, basis=version(run) if entry.get("binds") == "head" else "")
             run = _reload(run.id)
@@ -328,7 +330,7 @@ def passes(entry: dict[str, Any]) -> bool:
                                         and not entry.get("trust_lost"))
 
 
-def preapproved(run: runlog.Run, entry: dict[str, Any]) -> bool:
+def preapproved(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> bool:
     """A human step this run was started to pass: the run's data holds the step's `preapproved.data`, and the step
     `preapproved.if_kept.from` kept that non-empty file in its latest attempt. No file, no pass: the person is asked.
     Once somebody has answered the step in this run, it always asks: who sent a design back sees it again."""
@@ -338,7 +340,7 @@ def preapproved(run: runlog.Run, entry: dict[str, Any]) -> bool:
     if any(s.step == entry["id"] and not s.auto for s in run.steps):
         return False
     need = rule["if_kept"]
-    last = next((o for o in reversed(runlog.outputs(run.id)) if o["step"] == need["from"]), None)
+    last = next((o for o in reversed(produced(project, run)) if o["work"] == need["from"]), None)
     return last is not None and any(k["name"] == need["file"] and k["bytes"] > 0 for k in last["kept"])
 
 
@@ -431,11 +433,17 @@ def inputs_folder(run_id: str, step: str, attempt: int) -> Path:
     return out.parent / f"{out.name}.in"
 
 
-def _latest_kept(run: runlog.Run, step: str, file: str) -> Path | None:
-    """The file as the latest attempt of `step` in this run kept it."""
-    for o in reversed(runlog.outputs(run.id)):
-        if o["step"] == step and file in {k["name"] for k in o["kept"]}:
-            return outputs.folder(run.id, step, o["attempt"]) / file
+def produced(project: sdlc.Project, run: runlog.Run) -> list[dict[str, Any]]:
+    """The run's step outputs, each with `work`: the step whose work it is (a revision's is the step it resumes)."""
+    works = {e["id"]: e.get("resume") or e["id"] for e in plan(project, run.process)}
+    return [{**o, "work": works.get(o["step"], o["step"])} for o in runlog.outputs(run.id)]
+
+
+def _latest_kept(project: sdlc.Project, run: runlog.Run, step: str, file: str) -> Path | None:
+    """The file as the latest attempt of `step`'s work (itself or a revision of it) kept it."""
+    for o in reversed(produced(project, run)):
+        if o["work"] == step and file in {k["name"] for k in o["kept"]}:
+            return outputs.folder(run.id, o["step"], o["attempt"]) / file
     return None
 
 
@@ -449,7 +457,7 @@ def input_values(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], 
 
 
 def _from_file(project: sdlc.Project, run: runlog.Run, folder: Path, item: Any) -> str:
-    found = _latest_kept(run, item["from"], item["file"])
+    found = _latest_kept(project, run, item["from"], item["file"])
     return str(found or outputs.folder(run.id, item["from"], 1) / item["file"])
 
 
@@ -556,10 +564,24 @@ _ABOUT = closed.covering("flow._ABOUT", sdlc.INPUT_FORMS, {
 })
 
 
-def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int) -> str:
-    """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, why it
-    runs again and the files that say what it left and what changed since, where to keep files, and the ones it must
-    make."""
+def approval_notes(project: sdlc.Project, run: runlog.Run) -> list[str]:
+    """The notes a person gave with an approval, one line per human step, from its latest decision."""
+    notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
+    lines = []
+    for entry in plan(project, run.process):
+        if entry["kind"] != "human":
+            continue
+        row = decision(run, entry["id"], project.catalog.human_outcomes)
+        if row and row.result == "approved" and not row.auto and notes.get(row.seq):
+            lines.append(f"- {entry['name']}: {notes[row.seq]}")
+    return lines
+
+
+def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attempt: int, again: bool = True) -> str:
+    """What an agent is told besides its skill and task, the same in a session and the engine: its inputs, what the
+    person said with an approval, why it runs again and the files that say what it left and what changed since
+    (`again=False` leaves these out: a discussion, which nothing has sent back yet), where to keep files, and the ones
+    it must make."""
     out = outputs.folder(run.id, entry["id"], attempt)
     lines = []
     if entry.get("inputs"):
@@ -568,9 +590,11 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         for name, item in entry["inputs"].items():
             what = _ABOUT[sdlc.input_kind(item)](item)
             lines.append(f"- {name}: {values[name]}{what}")
-    if again := feedback(project, run, entry):
-        lines.append(again)
-    if again and (files := reentry_files(run, entry, attempt)):  # a step first entered by an outcome route has none
+    if said := approval_notes(project, run):
+        lines.append("The person approved and added these notes (for your work; nothing to re-check):\n" + "\n".join(said))
+    if sent := feedback(project, run, entry) if again else "":
+        lines.append(sent)
+    if sent and (files := reentry_files(run, entry, attempt)):  # a step first entered by an outcome route has none
         lines.append(f"Read also, in {files[0].parent}: previous.md (your last attempt "
                      "and what it left) and changes.md (what changed in the work since, with the command that shows the "
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
@@ -587,24 +611,30 @@ FILES_SHOWN = 20  # repo paths previous.md and changes.md list by name
 REENTRY_GIT_TIMEOUT = 30  # seconds for changes.md's git reads: flow_begin has 2 minutes, a hung git must not use them
 
 
+def _mine(entry: dict[str, Any]) -> frozenset[str]:
+    """The step ids whose attempts are this step's earlier attempts: itself, and the step it resumes."""
+    return frozenset({entry["id"], entry.get("resume") or entry["id"]})
+
+
 def reentry_files(run: runlog.Run, entry: dict[str, Any], attempt: int) -> list[Path]:
-    """The files a step that ended before in this run is given (`REENTRY_FILES`, in the `reentry/` folder of the
+    """The files a step that ended before in this run (a revision: or the step it resumes) is given (`REENTRY_FILES`, in the `reentry/` folder of the
     inputs folder of `attempt`: a folder of their own, so no template or source input of the same name overwrites one);
     [] the first time. Pure, so flow_next names them before the step begins; `_write_reentry` writes them."""
-    if not any(r.ended and r.step == entry["id"] for r in run.steps):
+    if not any(r.ended and r.step in _mine(entry) for r in run.steps):
         return []
     folder = inputs_folder(run.id, entry["id"], attempt) / "reentry"
     return [folder / name for name in REENTRY_FILES]
 
 
 def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
-    """What sent the step back since its last attempt, one line each: a person who asked for changes (with their words),
+    """What sent the step back since its last attempt, one line each: a person who asked for changes or a revision (with
+    their words),
     a step that failed or was rejected (with its note). The first time: the failure right before it, when that step's
     `exits` routed the word it reported here (a merge conflict sent to the step that resolves it); else []. A route
     target whose `when` is unset is skipped (its row comes between), so the step after it is not told it was sent back:
     it runs as a first entry."""
     rows = [r for r in run.steps if r.ended]
-    mine = [i for i, r in enumerate(rows) if r.step == entry["id"]]
+    mine = [i for i, r in enumerate(rows) if r.step in _mine(entry)]
     if not mine:
         prev = rows[-1] if rows else None
         by = {e["id"]: e for e in plan(project, run.process)}
@@ -620,9 +650,9 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
         if not _sends_back(r, by):
             continue
         name, said = (by.get(r.step) or {}).get("name", r.step), notes.get(r.seq, "")
-        if r.result == "changes" and said:
+        if r.result in ("changes", "revise") and said:
             why.append(f"- {name}: the person asked for changes, in these words: {said}")
-        elif r.result == "changes":
+        elif r.result in ("changes", "revise"):
             why.append(f"- {name}: the person asked for changes. Read what they asked for in the task's and the pull "
                        "request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
                        "Questions, then do that.")
@@ -632,10 +662,10 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
 
 
 def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
-    """A row that sends the run back (the one rule `_reasons` and `catches_up` read): a person's changes, a rejection,
+    """A row that sends the run back (the one rule `_reasons` and `catches_up` read): a person's changes or revision, a rejection,
     a failure, but not one that sent nothing back: the world's (`transient`), the engine's (`engine`), a step a person
     resumed (`resumed`), each of which runs the same step again, or one `on_fail: continue` goes on past."""
-    if row.result in ("changes", "rejected"):
+    if row.result in ("revise", "changes", "rejected"):
         return True
     return row.result == "failed" and row.cause not in (runlog.TRANSIENT, runlog.ENGINE, runlog.RESUMED) \
         and (by.get(row.step) or {}).get("on_fail") != "continue"
@@ -666,7 +696,7 @@ def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> s
     otherwise report done and send the run round again. Only a step whose block `changes_code` is told to run the
     project's gate: it has nothing to judge in any other's work. "" the first time, unless an outcome route sent the run
     to it (`_reasons`). Pure: reads the run log only."""
-    mine = [r for r in run.steps if r.ended and r.step == entry["id"]]
+    mine = [r for r in run.steps if r.ended and r.step in _mine(entry)]
     why = _reasons(project, run, entry)
     if not mine and not why:
         return ""
@@ -731,7 +761,7 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
         missing = [p for p in reentry_files(run, entry, row.attempt) if not p.exists()]
         if not missing:
             return
-        last = [r for r in run.steps if r.ended and r.step == entry["id"]][-1]
+        last = [r for r in run.steps if r.ended and r.step in _mine(entry)][-1]
         records = {o["seq"]: o for o in runlog.outputs(run.id)}
         record = records.get(last.seq, {})
         texts: dict[str, Callable[[], str]] = {
@@ -750,13 +780,15 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
         pass
 
 
-def _open_outputs(run: runlog.Run, row: runlog.StepRow) -> None:
-    """A step attempt starts: its output folder, and the working tree it starts from."""
+def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
+    """A step attempt starts: its output folder, and the working tree it starts from (`base`: the tree a person's
+    session started from, when the step's work is already done)."""
     outputs.folder(run.id, row.step, row.attempt).mkdir(parents=True, exist_ok=True)
-    try:
-        base = outputs.snapshot(Path(run.root))
-    except OSError:
-        base = ""
+    if not base:
+        try:
+            base = outputs.snapshot(Path(run.root))
+        except OSError:
+            base = ""
     runlog.output_begin(run.id, row.seq, row.step, row.attempt, base)
 
 
@@ -857,33 +889,38 @@ def cause_line(tail: list[str]) -> str:
 
 
 def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False,
-          attempt: int = 0) -> dict[str, Any]:
+          attempt: int = 0, base: str = "") -> dict[str, Any]:
     """An agent step starts: recorded with its model (its own on a subagent or in a session of its own, as every
     engine step is; else the conversation's, as given), then its `before` actions run. A blocking failure ends the
-    step as failed. `attempt` names the try that is meant (the engine's): run again, it changes nothing."""
+    step as failed. `attempt` names the try that is meant (the engine's): run again, it changes nothing. `base`:
+    the tree a person's own session started from, when it did the step's work: what the step changed is measured from
+    there, and nothing is merged into work already done."""
     with _one(run_id, step, attempt):
         if row := _ended(_reload(run_id), step, attempt):
             return {**_recorded(_reload(run_id), row), "ok": False}  # already closed: no agent to start
-        return _begin(project, run_id, step, model, own_session)
+        return _begin(project, run_id, step, model, own_session, base)
 
 
-def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_session: bool) -> dict[str, Any]:
+def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_session: bool,
+           base: str = "") -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("agent",))
     if (open_row := run.open_step) is not None:
+        if not any(o["seq"] == open_row.seq for o in runlog.outputs(run.id)):  # a begin cut off before it recorded the tree
+            _open_outputs(run, open_row, base)
         _write_reentry(project, run, entry, open_row)  # a begin cut off before it wrote them
         return {"step": step, "ok": True, "already": True, "hooks": [], "attempt": open_row.attempt,
                 "out": str(outputs.folder(run.id, step, open_row.attempt)),
                 "context": context(project, entry, run, open_row.attempt)}
     used = entry["model"] if entry["runs"] == "subagent" or own_session else model
     behind = ""
-    if catches_up(project, run, entry):  # sent back: it works on the branch as it is now
+    if not base and catches_up(project, run, entry):  # sent back: it works on the branch as it is now
         try:
             outputs.catch_up(Path(run.root), project.cfg.default_branch)
         except OSError as e:
             behind = str(e)
     row = runlog.begin(run_id, step, used)
-    _open_outputs(run, row)  # after the merge: what it brought in is not this step's change
+    _open_outputs(run, row, base)  # after the merge: what it brought in is not this step's change
     _write_reentry(project, run, entry, row)  # from the tree _open_outputs recorded, after the merge
     given, problem = prepare_inputs(project, run, entry, row.attempt)
     problem = behind or problem
@@ -931,10 +968,12 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
     return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
 
 
-def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0) -> dict[str, Any]:
+def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
+          discussed: bool = False) -> dict[str, Any]:
     """An agent step said it is done: run its `after` actions, recorded as hooks, and leave the step open.
     {ok, hooks, why, feedback, retries}: `why` names the failing check and its output, `feedback` is the prompt that
-    sends it back to the agent."""
+    sends it back to the agent. `discussed`: a person's session did the work, and may not have left a file the step
+    `makes`: that fails too, so the session is asked for it instead of the step failing."""
     with _one(run_id, step, attempt):
         run = _reload(run_id)
         open_step = run.open_step
@@ -943,9 +982,15 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0) -> di
         entry = {e["id"]: e for e in plan(project, run.process)}[step]
         given = input_values(project, run, entry, open_step.attempt)
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
+        why, said = ("", "") if ok else (_why(results), check_feedback(results))
+        if ok and discussed:
+            out = outputs.folder(run.id, step, open_step.attempt)
+            there = {k["name"] for k in outputs.kept(out) if k["bytes"] > 0}
+            if missing := [m for m in entry.get("makes", []) if m not in there]:
+                ok, why = False, "did not make " + ", ".join(missing)
+                said = f"Save {', '.join(missing)} in {out}; change nothing else."
         limits = project.processes[run.process].get("limits", {})
-        return {"ok": ok, "hooks": results, "why": "" if ok else _why(results),
-                "feedback": "" if ok else check_feedback(results),
+        return {"ok": ok, "hooks": results, "why": why, "feedback": said,
                 "retries": int(limits.get("check_retries", CHECK_RETRIES))}
 
 
@@ -1087,19 +1132,37 @@ def outputs_text(run: runlog.Run) -> str:
 NOTE_LIMIT = 4000  # characters of a person's note with their answer
 
 
+def takes_note(entry: dict[str, Any]) -> bool:
+    """An approval here may carry a note: not one bound to the head, since nothing changes the work after it."""
+    return entry.get("binds") != "head"
+
+
+def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, person: bool, note: str) -> str:
+    """Why this answer cannot be taken, in words; "" when it can. The one rule: the service asks before it starts the
+    flow, `answer` asks again as it records."""
+    if outcome not in outcomes:
+        return f"an answer is one of {', '.join(outcomes)}"
+    if outcome == "revise" and not (person and note.strip()):
+        return "revise is a person's, with what to change (--note)"
+    if outcome == "approved" and note.strip() and not approve_note:
+        return "this approval takes no note: the work is not changed after it (revise it, or approve with no note)"
+    return ""
+
+
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
            person: bool = False, note: str = "", again: bool = False) -> dict[str, Any]:
-    """A human step's answer: one of the catalog's outcomes, which picks the step's exit; recorded with who gave it
-    and whether a person did (what a production step relies on). `note`: the person's words, kept with the step for
-    the one that runs again (`feedback`). `again`: the engine is trying the same answer a second time, so one already
-    recorded stands."""
-    if outcome not in project.catalog.human_outcomes:
-        raise FlowError(f"an answer is one of {', '.join(project.catalog.human_outcomes)}")
+    """A human step's answer: one of the step's outcomes, which picks its exit; recorded with who gave it and whether
+    a person did (what a production step relies on). `note`: the person's words, kept with the step. With `approved`
+    they go to later agent steps (not at a decision bound to the head: nothing is changed after it); `revise` needs
+    them and a person; with the others they are for the step that runs again (`feedback`). `again`: the engine is trying
+    the same answer a second time, so one already recorded stands."""
     run = _reload(run_id)
     if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
         _keep_words(run_id, last, step, note)
         return {"step": step, "ok": True, "result": outcome}
     entry = _expect(project, run, step, ("human",))
+    if said := answer_refusal(entry["outcomes"], takes_note(entry), outcome, person, note):
+        raise FlowError(said)
     if run.open_step is None:
         runlog.begin(run_id, step)
     basis = version(run) if entry.get("binds") == "head" else ""
@@ -1511,7 +1574,19 @@ class MergeStage:
     index: int
 
 
-Op = Change | Insert | Remove | Move | RenameStage | SplitStage | MergeStage
+REVISE_ONLY = ("Change only what the person asked for: leave everything else as it is, and say in your summary what "
+               "you changed.")
+
+
+@dataclass(frozen=True)
+class SetRevise:
+    """A human step's Revise: `by` revises ("" turns it off), then the run goes on from `then`."""
+    step: str
+    by: str
+    then: str
+
+
+Op = Change | Insert | Remove | Move | RenameStage | SplitStage | MergeStage | SetRevise
 
 
 @dataclass(frozen=True)
@@ -1558,13 +1633,77 @@ def _stage_word(groups: list[list[Any]], g: int) -> str:
 
 
 def _referrers(process: dict[str, Any], step: str) -> list[str]:
-    """Steps whose on_fail or exits lead to `step`."""
+    """Steps whose on_fail or exits lead to `step`, or that continue its session (`resume`)."""
     found = []
     for s in sdlc._all_steps(process):
         on_fail = s.get("on_fail")
-        if (isinstance(on_fail, dict) and on_fail.get("back_to") == step) or step in (s.get("exits") or {}).values():
+        if (isinstance(on_fail, dict) and on_fail.get("back_to") == step) or step in (s.get("exits") or {}).values() \
+                or s.get("resume") == step:
             found.append(str(s.get("id")))
     return found
+
+
+def revise_defaults(entries: list[dict[str, Any]], step: str) -> tuple[str, str]:
+    """(who revises, where the run goes on) as a human step's form first shows them, from the flow's plan; ("", "") with
+    no agent step before it. Who: the agent step that kept the first reviewed file that is not the report's, else the
+    one `exits.changes` leads to, else the nearest earlier one. Then: the last report before the decision, else the
+    decision; for one bound to the head, the project's gate after the reviser, so the work is proved again."""
+    at = next(i for i, e in enumerate(entries) if e["id"] == step)
+    here, before = entries[at], entries[:at]
+    agents = [e["id"] for e in before if e["kind"] == "agent" and not e.get("side") and e["block"] != "factory:report"]
+    if not agents:
+        return "", ""
+    reports = [e["id"] for e in before if e["block"] == "factory:report"]
+    reviewed = next((w["from"] for w in here["sees"]["files"] if w["from"] not in reports), "")
+    by = next((s for s in (reviewed, here["exits"].get("changes", "")) if s in agents), agents[-1])
+    if here.get("binds") == "head":
+        order = [e["id"] for e in entries]
+        gates = [e["id"] for e in entries[order.index(by) + 1:] if e["block"] == "factory:verify" and not e.get("side")]
+        return by, gates[0] if gates else step
+    return by, reports[-1] if reports else step
+
+
+def _revise_words(process: dict[str, Any], human: dict[str, Any], name_of: Any) -> str:
+    """A human step's Revise, in words: who, then where; "off"."""
+    side = next((s for s in process["steps"] if s.get("id") == (human.get("exits") or {}).get("revise")), None)
+    if side is None or not side.get("resume"):
+        return "off"
+    then = (side.get("exits") or {}).get("ok", "")
+    named = {s.get("id"): name_of(s) for s in sdlc._all_steps(process)}
+    return f"{named.get(side['resume'], side['resume'])} revises, then {named.get(then, then)}"
+
+
+def _set_revise(process: dict[str, Any], groups: list[list[Any]], op: SetRevise, name_of: Any) -> tuple[str, str, str]:
+    """A human step's Revise turned on, changed or off: its route and the side step it leads to, as one change."""
+    g, i = _where(groups, op.step)
+    human = groups[g][1][i]
+    before, was = _revise_words(process, human, name_of), (human.get("exits") or {}).get("revise", "")
+    if op.by:
+        author = _find(process, op.by)
+        _find(process, op.then)
+        sid = was or f"revise-{op.step}"
+        there = next((s for s in process["steps"] if s.get("id") == sid), None)
+        if there is not None and not there.get("resume"):
+            raise FlowError(f"a step `{sid}` is already in this flow, and it revises nothing: rename it first")
+        if there is not None and there["resume"] == op.by:  # the same reviser: what else the step says stays
+            there["exits"] = {"ok": op.then}
+        else:
+            made = {"id": sid, "block": author.get("block"), "description": f"Revise: {name_of(author)}", "side": True,
+                    "resume": op.by, "instructions": REVISE_ONLY, "exits": {"ok": op.then}}
+            if there is not None:
+                h, n = _where(groups, sid)
+                groups[h][1][n] = made
+            else:
+                groups[g][1].insert(i + 1, made)
+        human["exits"] = {"revise": sid, **{k: v for k, v in (human.get("exits") or {}).items() if k != "revise"}}
+    elif was:
+        human["exits"] = {k: v for k, v in human["exits"].items() if k != "revise"}
+        side = next((s for s in process["steps"] if s.get("id") == was), None)
+        if side is not None and side.get("resume") and not _referrers(process, was):
+            h, n = _where(groups, was)
+            groups[h][1].pop(n)
+    _flatten(process, groups)
+    return f"{name_of(human)} Revise", before, _revise_words(process, human, name_of)
 
 
 def _structure(process: dict[str, Any], op: Op, name_of: Any) -> tuple[str, str, str]:
@@ -1635,6 +1774,8 @@ def _structure(process: dict[str, Any], op: Op, name_of: Any) -> tuple[str, str,
         del groups[op.index]
         _flatten(process, groups)
         return "Stage", name, f"merged into {_stage_word(groups, op.index - 1)}"
+    if isinstance(op, SetRevise):
+        return _set_revise(process, groups, op, name_of)
     raise FlowError(f"not a change: {op!r}")
 
 
@@ -1662,6 +1803,8 @@ def preview(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[dict[st
                 done.append(Done(op, old, f"{where} {op.key}", _words(old), _words(op.value)))
         else:
             what, before, after = _structure(changed, op, name_of)
+            if isinstance(op, SetRevise) and before == after:
+                continue
             done.append(Done(op, None, what, before, after))
     if not done:
         raise FlowError("nothing changes")
@@ -1684,7 +1827,7 @@ def apply(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[Path, lis
 
 
 OP_KINDS = {"change": Change, "insert": Insert, "remove": Remove, "move": Move, "rename-stage": RenameStage,
-            "split-stage": SplitStage, "merge-stage": MergeStage}
+            "split-stage": SplitStage, "merge-stage": MergeStage, "set-revise": SetRevise}
 
 
 def op_to_dict(op: Op) -> dict[str, Any]:
@@ -2089,6 +2232,21 @@ def run_cost(run: runlog.Run) -> float:
     return spend_under(Path(run.root)) if run.executor == "engine" and run.root.startswith("/") else 0.0
 
 
+def answer_facts(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> dict[str, Any]:
+    """What a face says about a decision's answers: `approve_note` (an approval may carry one), `author` (the name of the
+    step a revision resumes, "" with no revise path), `goes_on` (where the run goes on after it, "" when that is this
+    decision), `goes_to` (where the work goes back to when changes are asked) and `discuss` (the author can be talked to)."""
+    by = {e["id"]: e for e in plan(project, run.process)}
+    exits = entry.get("exits") or {}
+    side = by.get(exits.get("revise", ""))
+    then = (side.get("exits") or {}).get("ok", "") if side else ""
+    return {"approve_note": takes_note(entry),
+            "author": by[side["resume"]]["name"] if side and side.get("resume") in by else "",
+            "goes_on": by[then]["name"] if then in by and then != entry["id"] else "",
+            "goes_to": by[exits["changes"]]["name"] if exits.get("changes") in by else "",
+            "discuss": side is not None and run.executor == "engine" and bool(project.cfg.agent_interactive_command)}
+
+
 def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
     """The person's decision a run is waiting for (its open step is a human step), with what it takes to decide."""
     open_step = run.open_step
@@ -2105,7 +2263,7 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
             "target": run.target, "subject": run.subject,
             "step": entry["id"], "step_name": entry["name"], "shows": entry.get("shows", ""),
             "outcomes": entry.get("outcomes", []), "exits": entry.get("exits", {}), "since": open_step.begun,
-            "executor": run.executor}
+            "executor": run.executor, **answer_facts(project, run, entry)}
 
 
 def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,

@@ -105,10 +105,22 @@
         "set": "code"
       },
       "exits": {
+        "revise": "revise-merge",
         "changes": "build",
         "rejected": "end"
       },
       "binds": "head"
+    },
+    {
+      "id": "revise-merge",
+      "block": "factory:quick-change",
+      "description": "Revise the change",
+      "side": true,
+      "resume": "build",
+      "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
+      "exits": {
+        "ok": "verify"
+      }
     },
     {
       "id": "release",
