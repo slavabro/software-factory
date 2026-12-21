@@ -2,8 +2,8 @@
 from the tasks' projection, the run log and the project's flows; it changes nothing (docs/designs/backlog.md,
 sections 1 and 2).
 
-Columns: Open; Approved · To do (always shown, empty or not: it is where a card is dragged); In progress, no flow
-(only while a task is in progress by hand); the stages of each flow a task can be started in (the kinds' bound
+Columns: Open; Approved · To do (always shown, empty or not: it is where a card is dragged); In progress
+(only while it holds a task no stage can place); the stages of each flow a task can be started in (the kinds' bound
 `task.start` flows, and any flow a run on a task is in now);
 Done and Dropped (the last `days` days, with the whole count); Unmapped (what the project's settings can't place).
 
@@ -139,7 +139,7 @@ class Card:
     kind_name: str
     blocked: tuple[tuple[str, str, str], ...]  # (key, title, where it sits) of each open dependency
     run: RunMark | None  # in flight
-    stopped: RunMark | None  # its latest run ended badly, and it has had no run since
+    stopped: RunMark | None  # the run that left it here ended badly, and none has run since
     runs: tuple[RunMark, ...]  # every run on it, newest first
     unmapped: tuple[str, ...]  # what the settings can't place
     design: str
@@ -249,10 +249,11 @@ def _ts(value: str) -> dt.datetime | None:
 
 def bucket_order(settings: TaskSettings, buckets: Iterable[Bucket], tasks: Iterable[Task]) -> list[str]:
     """The plan's buckets in plan order: `order` first, then the other open ones by due date and name, then no
-    bucket, then the parked and the closed ones."""
+    bucket, then the parked and the closed ones. Which buckets exist is the tracker's (and its tasks'): a name in
+    the settings that neither has is not listed."""
     known = {b.name: b for b in buckets}
     names = set(known) | {t.bucket for t in tasks if t.bucket}
-    first = list(settings.order)
+    first = [n for n in settings.order if n in names]
     rest = [n for n in names if n not in first and n not in settings.parked]
     opened = sorted((n for n in rest if known.get(n, Bucket(n)).state == "open"),
                     key=lambda n: (known.get(n, Bucket(n)).due or "9999", n.lower()))
@@ -305,7 +306,7 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                        result=run.result or "", started=run.started, ended=run.ended or "")
 
     columns = [Column("open", "Open"), Column(APPROVED, "Approved · To do"),
-               Column("progress", "In progress, no flow")]
+               Column("progress", "In progress")]
     columns += [Column(stage_column(name), name, stage=True)
                 for name in merged_stages([name for name, _ in flows[pid].stages] for pid in started_in)]
     columns += [Column("done", "Done"), Column("dropped", "Dropped"), Column("unmapped", "Unmapped")]
@@ -328,8 +329,11 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
         marks = tuple(mark(r) for r in its)
         live = next((m for m, r in zip(marks, its) if not r.ended), None)
         latest_ended = next((m for m in marks if m.ended), None)
-        stopped = latest_ended if live is None and latest_ended and latest_ended.result in FAILED \
-            and task.status in ("open", "approved") else None
+        # a task left in progress keeps the place its last flow run reached (a change to its record is no flow run)
+        left = next((m for m in marks if m.ended and m.flow in started_in), None) \
+            if live is None and task.status == "in_progress" else None
+        ended = left if task.status == "in_progress" else latest_ended if task.status in ("open", "approved") else None
+        stopped = ended if live is None and ended and ended.result in FAILED else None
         unmapped = []
         if task.kind and settings.kinds and task.kind not in kinds:
             unmapped.append(f"kind `{task.kind}` is not one of the project's kinds")
@@ -352,7 +356,12 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
                               kind_name=kind.label if kind else task.kind.replace("-", " ").capitalize(),
                               blocked=tuple(blocked), run=live, stopped=stopped, runs=marks, unmapped=tuple(unmapped),
                               design=find_design(root, settings.designs, task), lane=lane))
-    all_cards = [replace(c, column=column_of(c.task, c.run, c.unmapped)) for c in all_cards]
+    def reached(c: Card) -> RunMark | None:
+        if c.run or c.task.status != "in_progress":
+            return c.run
+        return next((m for m in c.runs if m.ended and m.flow in started_in), None)
+
+    all_cards = [replace(c, column=column_of(c.task, reached(c), c.unmapped)) for c in all_cards]
     placed = {c.task.key: where[c.column].name for c in all_cards}  # a blocked card names where its dependency sits
     all_cards = [replace(c, blocked=tuple((k, t, placed.get(k, w)) for k, t, w in c.blocked)) if c.blocked else c
                  for c in all_cards]

@@ -87,6 +87,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      model=value.get("model", ""),
                      instructions=sdlc.with_guidance(project, block, value.get("instructions", "")),
                      guidance=sdlc.guidance_path(project, block), edits_rules=block.edits_rules,
+                     changes_code=block.changes_code,
                      before=value.get("before", []), after=value.get("after", []))
     elif block.kind == "script":
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
@@ -661,9 +662,10 @@ def catches_up(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) ->
 
 def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
     """The paragraph a step that runs again is told first, in its prompt and in feedback.md: why it runs again, what
-    the factory did before it, and the check every step that runs again owes. A stage whose work is done on paper
-    (every item ticked) would otherwise report done and send the run round again. "" the first time, unless an outcome
-    route sent the run to it (`_reasons`). Pure: reads the run log only."""
+    the factory did before it, and the check it owes. A stage whose work is done on paper (every item ticked) would
+    otherwise report done and send the run round again. Only a step whose block `changes_code` is told to run the
+    project's gate: it has nothing to judge in any other's work. "" the first time, unless an outcome route sent the run
+    to it (`_reasons`). Pure: reads the run log only."""
     mine = [r for r in run.steps if r.ended and r.step == entry["id"]]
     why = _reasons(project, run, entry)
     if not mine and not why:
@@ -674,9 +676,9 @@ def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> s
               "Resolve any conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
               if why and catches_up(project, run, entry) else "")
     lines = cut + why or ["- Nothing sent it back: the run came round to it again."]
+    gate = ", and run the project's gate (`factory verify`)," if entry.get("changes_code") else ""
     return "This step runs again. What sent it back:\n" + "\n".join(lines) + merged + (
-        "\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
-        "(`factory verify`), before you report it done.")
+        f"\nThe work may be done on paper (a ticked checklist): check it against this{gate} before you report it done.")
 
 
 def _previous_text(run: runlog.Run, last: runlog.StepRow, record: dict[str, Any]) -> str:
