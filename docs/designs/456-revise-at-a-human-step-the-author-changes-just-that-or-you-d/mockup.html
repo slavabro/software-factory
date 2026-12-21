@@ -1,0 +1,53 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>#456 mockup</title><style>:root{--bg:hsl(0 0% 100%);--card:hsl(0 0% 99%);--fg:hsl(0 0% 11%);--muted:hsl(0 0% 36%);--border:hsl(0 0% 90%);--line:hsl(0 0% 56%);--track:hsl(0 0% 93%);--ok:hsl(0 0% 11% / .55);--warn:hsl(34 58% 37%);--danger:hsl(350 40% 45%);--ink:hsl(213 32% 40%);--scrim:rgb(0 0 0 / .28);--shadow:rgb(0 0 0 / .12);--tint-agent:hsl(213 55% 86%);--tint-script:hsl(0 0% 95%);--tint-human:hsl(45 65% 94%);--tint-production:hsl(350 35% 89%);--tint-flow:hsl(280 45% 93%);--serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--size-title:26px;--size-finding:19px;--size-figure:26px;--size-body:15px;--size-note:13px;--size-label:12px;--size-input:16px;--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;--space-xl:32px;--radius:10px;--radius-s:4px;--tap:44px;--control:32px;--page-width:1100px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:hsl(0 0% 9%);--card:hsl(0 0% 12%);--fg:hsl(0 0% 98%);--muted:hsl(0 0% 68%);--border:hsl(0 0% 20%);--line:hsl(0 0% 48%);--track:hsl(0 0% 18%);--ok:hsl(0 0% 98% / .55);--warn:hsl(38 55% 62%);--danger:hsl(350 48% 70%);--ink:hsl(213 34% 70%);--scrim:rgb(0 0 0 / .5);--shadow:rgb(0 0 0 / .4);--tint-agent:hsl(213 34% 19%);--tint-script:hsl(0 0% 19%);--tint-human:hsl(38 45% 13%);--tint-production:hsl(350 35% 13%);--tint-flow:hsl(265 25% 13%)}}
+
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans);padding:var(--space-l)}
+.banner{border:2px dashed var(--warn);padding:8px 12px;font-weight:700;margin-bottom:var(--space-l)}
+.frames{display:flex;gap:var(--space-xl);flex-wrap:wrap;align-items:flex-start;margin-bottom:var(--space-xl)}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:var(--space-m);box-sizing:border-box;width:620px;max-width:100%}
+.frame.phone{width:390px}
+h1,h2,h3{font-family:var(--serif);margin:0 0 var(--space-s)} h2{font-size:var(--size-finding)}
+.note{color:var(--muted);font-size:var(--size-note)}
+.acts{display:flex;flex-wrap:wrap;gap:var(--space-s);align-items:flex-start;border-top:1px solid var(--border);padding-top:var(--space-m)}
+button,summary{font:600 var(--size-body) var(--sans);min-height:var(--control);padding:0 14px;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg);color:var(--ink);cursor:pointer;line-height:var(--control);list-style:none}
+button.primary{background:var(--fg);color:var(--bg)} summary.danger{color:var(--danger)}
+.phone button,.phone summary{min-height:var(--tap);line-height:var(--tap)}
+details[open]{flex-basis:100%}
+textarea,select{display:block;width:100%;box-sizing:border-box;font:var(--size-input) var(--sans);background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:var(--radius);padding:8px;margin:4px 0 var(--space-s)}
+.notice{border-left:4px solid var(--ink);padding:8px 12px;margin-bottom:var(--space-s)}
+code{font-family:var(--mono);font-size:var(--size-note)}
+</style>
+<div class="banner">MOCKUP: not production code</div>
+<h1>Inbox: design approval</h1><div class="frames"><div class="frame"><div class="note">Feature delivery · software-factory · #456</div>
+<h2>Approve the design</h2><p>Revise and Discuss reuse the writing agent's session; the design review is not repeated.</p>
+<div class="acts"><button class="primary">Approve</button>
+<details><summary>Approve with a note…</summary><label class="note">A note for later steps</label><textarea rows="2">Name the setting discuss_in.</textarea><button>Approve with this note</button></details>
+<details open><summary>Revise…</summary><label class="note">What to change</label><textarea rows="3">Drop the Orca binding from the first version.</textarea><button>Revise</button></details>
+<button>Discuss</button>
+<details><summary>Ask for changes…</summary><label class="note">What to change</label><textarea rows="3"></textarea><button>Ask for changes</button></details>
+<details><summary class="danger">✕ Reject…</summary><p>Reject “Approve the design” for this run?</p><button>Yes, reject</button></details></div></div><div class="frame phone"><div class="note">Feature delivery · software-factory · #456</div>
+<h2>Approve the design</h2><p>Revise and Discuss reuse the writing agent's session; the design review is not repeated.</p>
+<div class="acts"><button class="primary">Approve</button>
+<details><summary>Approve with a note…</summary><label class="note">A note for later steps</label><textarea rows="2">Name the setting discuss_in.</textarea><button>Approve with this note</button></details>
+<details open><summary>Revise…</summary><label class="note">What to change</label><textarea rows="3">Drop the Orca binding from the first version.</textarea><button>Revise</button></details>
+<button>Discuss</button>
+<details><summary>Ask for changes…</summary><label class="note">What to change</label><textarea rows="3"></textarea><button>Ask for changes</button></details>
+<details><summary class="danger">✕ Reject…</summary><p>Reject “Approve the design” for this run?</p><button>Yes, reject</button></details></div></div></div>
+<h1>Inbox: merge approval</h1><div class="frames"><div class="frame"><div class="note">Feature delivery · #456 · no note here: the approval is for the work as it is</div>
+<h2>Approve the merge</h2><p>14 checks passed, review gate clean at a1b2c3d4e5.</p>
+<div class="acts"><button class="primary">Approve</button><details><summary>Revise…</summary></details><button>Discuss</button><details><summary>Ask for changes…</summary></details><details><summary class="danger">✕ Reject…</summary></details></div></div><div class="frame phone"><div class="note">Feature delivery · #456 · no note here: the approval is for the work as it is</div>
+<h2>Approve the merge</h2><p>14 checks passed, review gate clean at a1b2c3d4e5.</p>
+<div class="acts"><button class="primary">Approve</button><details><summary>Revise…</summary></details><button>Discuss</button><details><summary>Ask for changes…</summary></details><details><summary class="danger">✕ Reject…</summary></details></div></div></div>
+<h1>Discuss notices</h1><div class="frames"><div class="frame"><h3>After Discuss</h3><div class="notice">● Opened on home-mbp: talk to the agent, then exit.</div>
+<div class="notice">▲ Cannot be opened from here. On home-mbp run <code>factory engine flow discuss feature-delivery-20261221-185420-ac26</code></div></div></div>
+<h1>Flow page: a human step</h1><div class="frames"><div class="frame"><h3>Approve the design · Revise <span class="note">On</span></h3>
+<p class="note">A small change is made by the agent that wrote the work; you are then asked again.</p>
+<label><input type="checkbox" checked> Offer Revise</label>
+<label class="note">Who revises</label><select><option>Design</option><option>Design review</option></select>
+<label class="note">Then continue from</label><select><option>Write the report</option><option>Approve the design</option></select>
+<button>Add to draft</button></div><div class="frame phone"><h3>Approve the design · Revise <span class="note">On</span></h3>
+<p class="note">A small change is made by the agent that wrote the work; you are then asked again.</p>
+<label><input type="checkbox" checked> Offer Revise</label>
+<label class="note">Who revises</label><select><option>Design</option><option>Design review</option></select>
+<label class="note">Then continue from</label><select><option>Write the report</option><option>Approve the design</option></select>
+<button>Add to draft</button></div></div>
