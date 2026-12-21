@@ -28,15 +28,15 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agentresult, outputs, runlog, sdlc, templates
+from . import agentresult, keptpage, outputs, runlog, sdlc, templates
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
 FILE_LIMIT = 200_000  # a kept text file shown in full up to this
 PROMPT_DIFF = 60_000  # what the written pass reads of the diff
 WRITTEN_TIMEOUT = 300
 TEXT = {".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ".log", ".patch", ".diff", ".py", ".sql"}
-PAGES = {".html", ".htm"}
-PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+PAGES = keptpage.PAGES
+PICTURES = frozenset(keptpage.PICTURES)
 NOT_APPLICABLE = re.compile(r"\A\s*not applicable\b", re.I)
 
 
@@ -200,8 +200,13 @@ def _documents(rec: dict[str, Any], run: runlog.Run, **_: Any) -> dict[str, Any]
     return {"text": "\n".join(lines), "items": found}
 
 
-def _mockup(kept: list[dict[str, Any]], rec: dict[str, Any], run: runlog.Run, **_: Any) -> dict[str, Any] | None:
-    shown = [k for k in kept if k["kind"] in ("page", "picture")]
+def _mockup(kept: list[dict[str, Any]], rec: dict[str, Any], run: runlog.Run,
+            listed: frozenset[tuple[str, str]] = frozenset(), **_: Any) -> dict[str, Any] | None:
+    """Pages and pictures to look at. A file the review shows itself (`listed`) is not one, nor is what a listed page's
+    step kept beside it: those are the report and its illustrations."""
+    paged = {step for step, name in listed if _kind(name) == "page"}
+    shown = [k for k in kept if k["kind"] in ("page", "picture") and k["from"] not in paged
+             and (k["from"], k["name"]) not in listed]
     shown += [{**d, "name": d["title"], "from": "the change"} for d in written_files(run, rec)
               if d["kind"] in ("page", "picture")]
     if not shown:
@@ -350,6 +355,7 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
     rec = record(run)
     kept = _kept(run, rec["outputs"])
     root = Path(run.root)
+    listed = frozenset((w["from"], w["file"]) for w in review["files"])
     form = templates.resolve(project.dir, review["form"]) if review["form"] else None
     wants_written = any(project.catalog.views[v]["made"] == "written" for v in review["views"]) or form is not None
     texts, why = (written(project, run, rec, kept, form) if write and wants_written
@@ -360,7 +366,7 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
         v = project.catalog.views[vid]
         if v["made"] == "fact":
             made = FACTS[vid](rec=rec, root=root, detail=review["detail"], run=run, plan=plan, kept=kept,
-                              records=used)
+                              records=used, listed=listed)
         else:
             text = texts.get(vid)
             made = None if text is None or NOT_APPLICABLE.match(str(text)) else {"text": str(text)}
@@ -390,7 +396,8 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
         "name": str(project.processes[run.process].get("name", run.process)),
         "target": run.target, "subject": run.subject,
         "executor": run.executor, "step": step, "step_name": entry["name"], "asks": entry.get("asks", "always"),
-        "shows": entry.get("shows", ""), "since": open_step.begun if open_step and open_step.step == step else "",
+        "shows": entry.get("shows", ""), "finding": first_sentence(_report_files(run).get("headline", "")),
+        "since": open_step.begun if open_step and open_step.step == step else "",
         "set": review["set"], "set_name": review["set_name"], "detail": review["detail"], "head": rec["head"],
         "views": views, "files": files, "form": form_part, "written": why,
         "outcomes": list(entry.get("outcomes", [])), "answer": answer_command(run, step),
@@ -418,6 +425,8 @@ def text(brief: dict[str, Any]) -> str:
     lines = [f"{brief['step_name']} · {brief['name']} · {brief['project']}" + (f" · {brief['subject']}" if brief["subject"]
                                                                                else ""),
              f"{brief['set_name']} ({brief['detail']})" + (f" · {brief['shows']}" if brief["shows"] else ""), ""]
+    if brief.get("finding"):  # a brief kept before this has none
+        lines += [brief["finding"], ""]
     group = ""
     for v in brief["views"]:
         if v["group_name"] != group:
@@ -529,9 +538,10 @@ def _json_list(body: str) -> list[Any]:
 
 
 def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
-    """What a decision leads with: {"headline", "words", "question", "why", "options", "unknown"}. A report step
-    since the last decision says it in its own files; else the headline is the first thing the written summary
-    says, else the title of the first file under review. Anything not there is left empty, never made up."""
+    """What a decision leads with: {"finding", "headline", "words", "question", "why", "options", "unknown"}. A report
+    step since the last decision says it in its own files: "finding" is the report's own sentence, or "". The headline
+    is that sentence, else the first thing the written summary says, else the title of the first file under review.
+    Anything not there is left empty, never made up."""
     said = _report_files(run)
     ask = next((a for a in _json_list(said.get("asks", "")) if isinstance(a, dict) and a.get("status") == "open"), {})
     summary = next((v["text"] for v in (brief or {}).get("views", [])
@@ -539,6 +549,7 @@ def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
     options = ask.get("options")
     reviewed = next((title_of(f["name"], f["text"]) for f in (brief or {}).get("files", []) if f.get("text")), "")
     return {
+        "finding": first_sentence(said.get("headline", "")),
         "headline": first_sentence(said.get("headline", "")) or first_sentence(summary) or reviewed,
         "words": said.get("words", "").strip(),
         "question": str(ask.get("question", "")),

@@ -17,6 +17,8 @@
     factory spec check                     every capability spec ([specs] dir) is well formed and each cited test exists
     factory os check                       OS-specific code only in the repo's owners of it ([os] in .factory.toml)
     factory notify TITLE MESSAGE           a desktop notification on this machine (printed where it can show none)
+    factory page check PATH                a page made for a person draws as written where it is shown (keptpage.py)
+    factory page style                     the Desk's look as CSS, to paste into such a page
     factory step open-pr [--branch B] [--title T] [--body-file F] [--draft] [--hold]
                                            push the branch and open its PR (or update the open one); the body is the
                                            run's record unless given. A flow's Open the PR step
@@ -364,6 +366,10 @@ def main(argv: list[str] | None = None) -> int:
         from .look import cli as look_cli
 
         return look_cli.main(argv[lead + 1:], config_mod.trusted(_root(Path(argv[1]) if lead else None)))
+    if argv[lead:lead + 1] == ["page"]:  # a page a step made for a person: will it draw where it is shown
+        from . import keptpage
+
+        return keptpage.main(argv[lead + 1:])
     if argv[lead:lead + 1] == ["practices"]:  # the project's practices (best practice read by builders and reviewers)
         from . import practices
 

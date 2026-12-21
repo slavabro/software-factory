@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 from engine import ops, schedules
 from engine import settings as settings_mod
 from engine.desk import inbox_pages, overview, pages
+from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
@@ -473,6 +474,26 @@ class FlowSettingsTest(unittest.TestCase):
         self.assertLessEqual({"repo:plan", "repo:here"}, offered())
 
 
+def csp(headers: dict[str, str]) -> dict[str, list[str]]:
+    """The policy a page was served with, as a browser reads it: each directive and its values."""
+    parts = [d.split() for d in headers["content-security-policy"].split(";") if d.strip()]
+    return {name: values for name, *values in parts}
+
+
+def fold(html: str, summary: str = "Everything else") -> tuple[str, str, str]:
+    """What is before, inside and after one <details>, found by its summary; the ones nested in it are inside."""
+    start = html.rindex("<details", 0, html.index(summary))
+    depth, at = 0, start
+    while True:
+        opened, closed = html.find("<details", at), html.index("</details>", at)
+        if 0 <= opened < closed:
+            depth, at = depth + 1, opened + 1
+        else:
+            depth, at = depth - 1, closed + len("</details>")
+            if not depth:
+                return html[:start], html[start:at], html[at:]
+
+
 class InboxRenderTest(unittest.TestCase):
     settings = settings_mod.EngineSettings(time_zone="UTC")
     item = {"run": "demo-1", "project": "demo", "process": "feature", "name": "Feature delivery", "target": "task",
@@ -528,6 +549,86 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn('name="then" value="demo-2.approve"', panel)  # the next one opens after the answer
         self.assertIn('rel="next" href="/inbox?open=demo-2.approve"', panel)
         self.assertNotIn('action="/act/answer"', self.page([dict(self.item, executor="session")], "demo-1.approve"))
+
+    page_file = {"name": "brief.html", "from": "report", "seq": 3, "missing": False, "text": None, "kind": "page"}
+    looks = {"name": "looks.md", "from": "look", "seq": 4, "missing": False, "text": "# The looks", "kind": "text"}
+    EXPLAINS = ("You are deciding", "Why this is asked", "What each answer does", "Nothing is built yet.")
+
+    def drawn(self, item=None, files=None, form="tok", **case):
+        """The open panel of a decision whose report step made a page."""
+        item = item or dict(self.item)
+        item = dict(item, case={**item["case"], "finding": "Approve the CSV export.", **case})
+        detail = dict(self.detail, files=files or [self.page_file, self.looks])
+        html = inbox_pages.inbox_page(self.settings, [item], [], form, "", {}, "demo-1.approve", detail)
+        return html[html.index('<aside class="drawer'):]
+
+    def test_a_report_page_is_drawn_under_the_ask_with_the_rest_in_one_fold(self):
+        panel = self.drawn()
+        before, inside, after = fold(panel)
+        order = ["Approve the CSV export.", "Open the page full size", '<iframe class="kept-page"']
+        self.assertEqual(sorted(order, key=before.index), order)
+        self.assertIn('title="Report page: what you are deciding"', before)
+        self.assertIn("has-page", before[:before.index(">")])
+        for text in (*self.EXPLAINS, "The looks", "Risks", "context.json", "Open the whole brief", "Open the run"):
+            self.assertIn(text, inside)
+            self.assertNotIn(text, before + after)
+        self.assertIn('class="answers q-acts"', after)
+        self.assertEqual(after.count('action="/act/answer"'), 3)
+        self.assertNotIn("allow-scripts", panel)
+        self.assertNotIn("allow-same-origin", panel)
+
+    def test_with_no_finding_the_ask_is_the_steps_name_and_what_it_shows_is_folded(self):
+        before, inside, _ = fold(self.drawn(finding=""))
+        self.assertIn('<p class="finding">Approve the design</p>', before)
+        self.assertNotIn("Adds a CSV export button", before)  # the summary says what was done, not what is asked
+        self.assertIn("<p>The design and its review.</p>", inside)
+
+    def test_a_page_that_was_not_kept_is_said_so_and_nothing_is_folded(self):
+        panel = self.drawn(files=[dict(self.page_file, missing=True, seq=0)])
+        self.assertIn("Not kept in this run.", panel)
+        for gone in ("<iframe", "has-page", "Everything else"):
+            self.assertNotIn(gone, panel)
+
+    def test_beside_a_page_the_boxes_link_stays_open_and_a_run_answered_elsewhere_has_no_form(self):
+        before, inside, after = fold(self.drawn(dict(self.item, boxes=["Tests cover the change"])))
+        self.assertIn("Review and approve…", after)
+        self.assertNotIn("Review and approve…", before + inside)
+        self.assertNotIn('value="approved"', after)
+        before, inside, after = fold(self.drawn(dict(self.item, executor="session")))
+        self.assertIn("in a developer’s session", after)
+        self.assertNotIn('action="/act/answer"', before + inside + after)
+        self.assertEqual((before + inside + after).count("Open the whole brief"), 1)
+        self.assertIn("Open the whole brief", inside)
+        panel = self.drawn(form="")
+        self.assertNotIn('action="/act/answer"', panel)
+        self.assertEqual(panel.count("Open the whole brief"), 1)
+        self.assertNotIn("panel-foot", panel)
+
+    def test_the_decision_page_draws_the_report_and_folds_the_rest_but_not_a_form(self):
+        case = {**self.item["case"], "finding": "Approve the CSV export."}
+        b = {**self.item, "written": "no agent", "answer": "x", "case": case, "files": [self.looks, self.page_file],
+             "views": [{"id": "risks", "name": "Risks", "group_name": "The change", "applies": True, "text": "- slow"},
+                       {"id": "cost", "name": "Cost", "group_name": "Money", "applies": False, "text": ""}],
+             "form": {"template": "pr-review", "sections": [{"title": "Verdict", "answer": "Approve."}],
+                      "boxes": ["Tests cover the change"]}}
+        before, inside, after = fold(inbox_pages.decide_page(self.settings, b, "tok", waiting=True))
+        self.assertLess(before.index("Approve the CSV export."), before.index('<iframe class="kept-page"'))
+        for text in (*self.EXPLAINS, "Risks", "The looks", "Nothing to show for: Cost."):
+            self.assertIn(text, inside)
+            self.assertNotIn(text, before + after)
+        self.assertIn("Some parts could not be written", before)
+        self.assertLess(after.index("Form: pr-review"), after.index('class="card confirm"'))
+        self.assertIn('class="actions q-acts"', after)
+        self.assertIn('name="box-0"', after)
+        nameless = inbox_pages.decide_page(self.settings, dict(b, case={**case, "finding": ""}), "tok", waiting=True)
+        before, inside, _ = fold(nameless)
+        self.assertIn('<p class="finding">Approve the design</p>', before)
+        self.assertIn("<p>The design and its review.</p>", inside)
+        plain = inbox_pages.decide_page(self.settings, dict(b, files=[self.looks]), "tok", waiting=True)
+        order = ["Some parts could not be written", "Risks", "The looks", "Form: pr-review", "Nothing to show for",
+                 'class="card confirm"']
+        self.assertEqual(sorted(order, key=plain.index), order)  # with no page, as it always was
+        self.assertNotIn("Everything else", plain)
 
     def test_a_long_queue_can_be_narrowed_and_searched(self):
         items = [dict(self.item, run=f"demo-{n}", step_name="Approve the merge" if n % 3 == 0 else "Approve the design")
@@ -827,7 +928,8 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         folder = outputs.folder(run.id, "design", 1)
         folder.mkdir(parents=True)
         (folder / "plan.md").write_text("# Plan <b>bold</b>\n")
-        (folder / "mockup.html").write_text("<p>mockup</p><script>alert(1)</script>")
+        (folder / "mockup.html").write_text('<p>mockup</p><img src="shot.png"><script>alert(1)</script>')
+        (folder / "shot.png").write_bytes(b"png")
         runlog.output_end(run.id, row.seq, kept=outputs.kept(folder))
         runlog.end(run.id, "ok")
         status, _, body = self.get("/kept?" + urlencode({"run": run.id, "seq": 1, "name": "plan.md"}))
@@ -836,6 +938,17 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         status, headers, body = self.get("/kept?" + urlencode({"run": run.id, "seq": 1, "name": "mockup.html"}))
         self.assertEqual(status, 200)
         self.assertTrue(headers["content-security-policy"].startswith("sandbox"), headers)
+        self.assertIn('<img src="data:image/png;base64,', body)  # the picture beside it, inlined
+        kept = csp(headers)
+        self.assertEqual(kept["frame-ancestors"], ["'self'"])
+        with mock.patch.object(desk_server.factory_brief, "changed_file", return_value=b"<p>mockup</p>"):
+            status, headers, _ = self.get("/changed?" + urlencode({"run": run.id, "path": "docs/x/mockup.html"}))
+        self.assertEqual(status, 200)
+        changed = csp(headers)
+        self.assertFalse([flag for flag in changed["sandbox"] if "popups" in flag], changed)
+        for policy in (kept, changed):
+            self.assertFalse({"allow-scripts", "allow-same-origin"} & set(policy["sandbox"]), policy)
+            self.assertEqual(policy["default-src"], ["'none'"])
         for bad in ({"run": run.id, "seq": 1, "name": "../../runs.db"}, {"run": run.id, "seq": 9, "name": "plan.md"},
                     {"run": "nope", "seq": 1, "name": "plan.md"}):
             self.assertEqual(self.get("/kept?" + urlencode(bad))[0], 404, bad)

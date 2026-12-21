@@ -597,41 +597,41 @@ Reuse: `InboxRenderTest.item` and `detail`, the kept-run setup in `FlowDeskTest`
 
 ## Implementation Checklist
 
-1. [ ] Create `plugins/factory/sfactory/keptpage.py` as above.
-2. [ ] Add the `page` dispatch and docstring line to `plugins/factory/sfactory/cli.py`.
-3. [ ] Take the page and picture types from `keptpage` and change `_mockup`, `build`, `case` and `text` in `plugins/factory/sfactory/brief.py`.
-4. [ ] Rewrite `plugins/factory/skills/report/SKILL.md`.
-5. [ ] Change `does` and `[defaults]` in `plugins/factory/sdlc/blocks/report.toml`.
-6. [ ] Change both report steps and both approvals in `plugins/factory/sdlc/flows/feature-delivery.json`.
-7. [ ] Change `report-merge` and `approve-merge` in `plugins/factory/sdlc/flows/design-to-main.json`.
-8. [ ] Export `keptpage` from `engine/engine/factory.py`.
-9. [ ] Serve kept pages through it, and take the types, limit and strict policy from it, in `engine/engine/desk/server.py`.
-10. [ ] Add `_ask`, `_said` and `_drawn`, and change `_file_html`, `_answers`, `panel`, `decide_page` and the module docstring in `engine/engine/desk/inbox_pages.py`.
-11. [ ] Add the styles to `engine/engine/desk/pages.py`.
-12. [ ] Say `brief.html` in the docstrings of `plugins/factory/sfactory/reports/__init__.py`.
-13. [ ] Say `brief.html` in the docstring of `plugins/factory/sfactory/reports/cli.py`.
-14. [ ] Say `brief.html` in the docstring of `plugins/factory/sfactory/reports/model.py`.
-15. [ ] Update `docs/factory-sdlc.md`.
-16. [ ] Update `docs/BACKLOG.md`.
-17. [ ] Update `docs/VISION.md`.
-18. [ ] Create `tests/test_keptpage.py` (tests 1 to 4).
-19. [ ] Update `tests/test_report_steps.py` (tests 5, 6 and 11).
-20. [ ] Add test 7 to `tests/test_brief.py`.
-21. [ ] Add tests 8 to 10 to `engine/tests/test_flow_desk.py`.
-22. [ ] Write `$FACTORY_OUT/sample-report.html` with the new skill for one merged pull request of this repo (a support-flow one if `gh pr list --state merged --search support` finds one) and check it with `plugins/factory/sfactory/keptpage.py` (`PYTHONPATH=plugins/factory python3 -m sfactory page check`). Save it as `keptpage.shown()` returns it, pictures already inlined: the Desk running at that approval is still the old one and inlines nothing.
-23. [ ] Run the project's gate (`factory verify`) (it runs `tests/test_keptpage.py` with the rest) and fix what it reports.
+1. [x] Create `plugins/factory/sfactory/keptpage.py` as above.
+2. [x] Add the `page` dispatch and docstring line to `plugins/factory/sfactory/cli.py`.
+3. [x] Take the page and picture types from `keptpage` and change `_mockup`, `build`, `case` and `text` in `plugins/factory/sfactory/brief.py`.
+4. [x] Rewrite `plugins/factory/skills/report/SKILL.md`.
+5. [x] Change `does` and `[defaults]` in `plugins/factory/sdlc/blocks/report.toml`.
+6. [x] Change both report steps and both approvals in `plugins/factory/sdlc/flows/feature-delivery.json`.
+7. [x] Change `report-merge` and `approve-merge` in `plugins/factory/sdlc/flows/design-to-main.json`.
+8. [x] Export `keptpage` from `engine/engine/factory.py`.
+9. [x] Serve kept pages through it, and take the types, limit and strict policy from it, in `engine/engine/desk/server.py`.
+10. [x] Add `_ask`, `_said` and `_drawn`, and change `_file_html`, `_answers`, `panel`, `decide_page` and the module docstring in `engine/engine/desk/inbox_pages.py`.
+11. [x] Add the styles to `engine/engine/desk/pages.py`.
+12. [x] Say `brief.html` in the docstrings of `plugins/factory/sfactory/reports/__init__.py`.
+13. [x] Say `brief.html` in the docstring of `plugins/factory/sfactory/reports/cli.py`.
+14. [x] Say `brief.html` in the docstring of `plugins/factory/sfactory/reports/model.py`.
+15. [x] Update `docs/factory-sdlc.md`.
+16. [x] Update `docs/BACKLOG.md`.
+17. [x] Update `docs/VISION.md`.
+18. [x] Create `tests/test_keptpage.py` (tests 1 to 4).
+19. [x] Update `tests/test_report_steps.py` (tests 5, 6 and 11).
+20. [x] Add test 7 to `tests/test_brief.py`.
+21. [x] Add tests 8 to 10 to `engine/tests/test_flow_desk.py`.
+22. [x] Write `$FACTORY_OUT/sample-report.html` with the new skill for one merged pull request of this repo (a support-flow one if `gh pr list --state merged --search support` finds one) and check it with `plugins/factory/sfactory/keptpage.py` (`PYTHONPATH=plugins/factory python3 -m sfactory page check`). Save it as `keptpage.shown()` returns it, pictures already inlined: the Desk running at that approval is still the old one and inlines nothing.
+23. [x] Run the project's gate (`factory verify`) (it runs `tests/test_keptpage.py` with the rest) and fix what it reports.
 
 ## Acceptance Criteria
 
-- [ ] `feature-delivery.json` and `design-to-main.json`: every `factory:report` step, through its block's defaults, makes `brief.html` and `finding.txt` and runs `factory page check`; the approval after it lists `brief.html`.
-- [ ] `skills/report/SKILL.md` holds guidelines only: no template, no required section list; it asks for the ask, the considerations and their data, and no account of what each answer does.
-- [ ] The Inbox panel and `/decide` of a decision with a page show the finding, the page and one "Everything else" fold before small (`q-acts`) answers; "You are deciding", "Why this is asked" and "What each answer does" never appear outside the fold; a form to tick is not folded.
-- [ ] `/kept` serves HTML with `keptpage.HEADERS` and pictures inlined; no response or frame has `allow-scripts` or `allow-same-origin`.
-- [ ] `factory page check` exits 1 and names each thing that would not draw.
-- [ ] `factory page style` prints the Desk's tokens as CSS, and the skill tells the agent to use them.
-- [ ] `factory brief RUN` prints the finding and the page's path.
-- [ ] The build step's output folder holds `sample-report.html`, which passes the page check, so the approver can open a real one from the merge decision.
-- [ ] `factory verify` passes.
+- [x] `feature-delivery.json` and `design-to-main.json`: every `factory:report` step, through its block's defaults, makes `brief.html` and `finding.txt` and runs `factory page check`; the approval after it lists `brief.html`.
+- [x] `skills/report/SKILL.md` holds guidelines only: no template, no required section list; it asks for the ask, the considerations and their data, and no account of what each answer does.
+- [x] The Inbox panel and `/decide` of a decision with a page show the finding, the page and one "Everything else" fold before small (`q-acts`) answers; "You are deciding", "Why this is asked" and "What each answer does" never appear outside the fold; a form to tick is not folded.
+- [x] `/kept` serves HTML with `keptpage.HEADERS` and pictures inlined; no response or frame has `allow-scripts` or `allow-same-origin`.
+- [x] `factory page check` exits 1 and names each thing that would not draw.
+- [x] `factory page style` prints the Desk's tokens as CSS, and the skill tells the agent to use them.
+- [x] `factory brief RUN` prints the finding and the page's path.
+- [x] The build step's output folder holds `sample-report.html`, which passes the page check, so the approver can open a real one from the merge decision.
+- [x] `factory verify` passes.
 
 ## Open Questions
 

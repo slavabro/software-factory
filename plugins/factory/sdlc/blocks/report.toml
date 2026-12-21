@@ -1,8 +1,10 @@
 kind = "agent"
 name = "Write the report"
-does = "Writes brief.md, the one document the principal reads on the decision page before they approve: where the work stands, what is proven and what is not, the words explained, how it is built, and the decision with its options. The decision step lists it in its review files. The engine's own facts (stages, times, proof) are on the Desk's Report page."
+does = "Makes brief.html, the visual page the principal reads before they approve, from what the earlier steps left, and finding.txt, what is asked, in one sentence. The decision step lists the page in its review files. The engine's own facts (stages, times, proof) are on the Desk's Report page."
 skill = "report"
 runs_in = ["engine", "session"]
 [defaults]
 model = "sonnet"
 budget_minutes = 15
+makes = ["brief.html", "finding.txt"]
+after = [{ name = "the page draws", run = "factory page check \"$FACTORY_OUT\"" }]
