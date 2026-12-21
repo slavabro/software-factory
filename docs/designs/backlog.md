@@ -59,7 +59,7 @@ Swimlanes: Bucket ▾                                              [ + New task 
 **The board (kanban), the default view:**
 
 - **Columns:** Open; Approved · To do (always shown: drag a card there to approve it, back to Open to un-approve); In
-  progress, no flow (only when a task is in progress by hand); one column per stage name of
+  progress (only when it holds a task no stage can place; a task whose run stopped stays in that run's stage, marked); one column per stage name of
   the flows the project's kinds start (the main flow's order; a flow with a new stage adds it after its neighbour, and
   a flow run by hand adds its own while it runs); Done; Dropped. Each column is headed with its count. Done and Dropped show the last 14 days and "3 of 38"; the window is a filter.
 - **Swimlanes** group cards across all columns: by bucket (the default, in plan order), department, kind, priority,
@@ -149,7 +149,7 @@ The factory has one task model, the same for every tracker:
 1. **A flow run on this task is in flight** → the stage of the step it is on (the flow says which stage each step
    is in; the run log says which step the run is on). At a human step it also waits for you.
 2. **Otherwise its status:** `open` → Open; `approved` → Approved · To do (either marked stopped, with the stage, when
-   its latest run ended badly); `in_progress` → In progress, no flow; `done` → Done; `dropped` → Dropped.
+   its latest run ended badly); `in_progress` → the stage its last flow run reached, else In progress; `done` → Done; `dropped` → Dropped.
 
 ## 3. Layers and duties
 

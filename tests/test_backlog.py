@@ -244,7 +244,7 @@ class Board(unittest.TestCase):
             return [c.name for c in b.columns]
 
         stages = ["Open", "Approved · To do", "Design", "Build", "Land", "Done", "Dropped"]
-        self.assertEqual([n for n in names([]) if n != "In progress, no flow"], stages)
+        self.assertEqual([n for n in names([]) if n != "In progress"], stages)
         for pid, step, column in (("own", "check", "Sign-off"), ("plain", "s", "Plain"), ("quality-fix", "start", None)):
             with self.subTest(pid), runs_db():
                 r = runlog.start("o/r", "/x", pid, target="task", subject="1", executor="engine")
@@ -257,6 +257,15 @@ class Board(unittest.TestCase):
         self.assertEqual(b.card("1").column, "progress")
         self.assertIn("progress", [c.id for c in b.columns])
 
+    def test_a_task_left_in_progress_stays_in_the_stage_its_run_reached(self):
+        for result, stopped in (("failed", "failed"), ("ok", None)):
+            with self.subTest(result), runs_db():
+                r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+                runlog.begin(r.id, "build")
+                runlog.finish(r.id, result)
+                card = self.make([task("1", status="in_progress")], [runlog.get(r.id)]).card("1")
+                self.assertEqual((card.column, card.stopped and card.stopped.result), ("stage:Build", stopped))
+
     def test_a_failed_run_marks_an_open_task_stopped(self):
         with runs_db():
             r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
@@ -266,7 +275,7 @@ class Board(unittest.TestCase):
 
     def test_blocked_names_where_the_dependency_sits_and_unmapped_has_a_column(self):
         b = self.make([task("1", blocked_by=("2",)), task("2", status="in_progress"), task("3", kind="epic")])
-        self.assertEqual(b.card("1").blocked, (("2", "Task 2", "In progress, no flow"),))
+        self.assertEqual(b.card("1").blocked, (("2", "Task 2", "In progress"),))
         self.assertEqual(b.card("3").column, "unmapped")
         self.assertEqual(b.counts["blocked"], 1)
 
