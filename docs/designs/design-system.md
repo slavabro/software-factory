@@ -50,7 +50,7 @@ In order of use. A page, a column or a control that serves none of these is left
 |---|---|
 | One place lit | A page about one project (a run, a flow, a task form, a pipeline) lights that project, whichever list you came from; any other lights its own item. A confirm step lights what it goes back to; "Not found" and `/design` light nothing |
 | One way back | A page below another has one back link above its title; no breadcrumbs |
-| A project's place | Its name, then tabs: Backlog, Runs, Flows, CI, Production, Setup. Each tab is that page with `?project=`, so the address holds the place |
+| A project's place | Its name, then tabs: Backlog, Runs, Flows, CI, Production, Setup. Each tab is that page with `?project=`, so the address holds the place. A project whose setup can't be read stays listed: it opens its Setup, which says why, and Backlog, CI and Production lead there |
 | Cross-project lists stay whole | Inbox, Runs, Backlog, Flows from the sidebar show every project; Project is a filter or a group there |
 | Under 900px | The sidebar is behind a Menu button (a popover: no script); the top bar sits at the bottom |
 
@@ -66,8 +66,9 @@ There is one panel (`ui.panel`, `--panel-width`), and no second page shows the s
 
 | Today | Becomes |
 |---|---|
-| `/decide` shows a decision as a page: only it has an approval's tick boxes and its files in full | The Inbox's panel takes both and `/decide` goes (#434). Until then the panel links to it |
-| Backlog's panel has Expand (1080px) | Stays, as the reader's choice for a long task; it is the only other width |
+| `/decide` shows a decision as a page: only it has an approval's tick boxes | The Inbox's panel takes them and `/decide` goes (#434). Until then the panel links to it |
+| Backlog's panel has Expand (1080px) | Stays, as the reader's choice for a long task |
+| A decision with a report page opens a wider panel (960px), so the page can be read | Stays; these two are the only other widths |
 
 ## Table, queue, board or cards
 
