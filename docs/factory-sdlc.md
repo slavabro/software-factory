@@ -529,7 +529,7 @@ agent designs for the task from short guidelines and no template, and `finding.t
 `review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
 path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
 `factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
-present something to a person adds the same step. A step that makes none of its files, or an empty one, fails. A project's
+present something to a person adds the same step. A step that leaves either file missing or empty fails. A project's
 own copy of feature delivery that still asks for `brief.md` keeps working and shows as text; one with the old `after` hook
 (`factory report check --written`) must delete it: the copy's `copied_from` drift mark says it is behind.
 

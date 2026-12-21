@@ -640,6 +640,7 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
 | `factory doc check [DOC] [--template T]` | every section of the document's template answered (a step's `document` and `template` inputs by default); exit 1 naming each unanswered section ([factory-sdlc.md](factory-sdlc.md)) |
 | `factory os check` | no OS-specific code outside `[os] owners` (and `[os.exempt]`, each with why); exit 1 naming each line and the fix |
 | `factory notify TITLE MESSAGE` | a desktop notification on this machine, the same command on every OS; printed where it can show none |
+| `factory page check PATH` · `factory page style` | a page made for a person, or each page in a folder, draws as written where it is shown (exit 1 naming what would not); the Desk's look as CSS to paste into one ([factory-sdlc.md](factory-sdlc.md)) |
 | `factory spec check` | every capability spec in `[specs] dir` is well formed, history-free and proven by tests that exist; exit 1 with each problem and its fix |
 | `factory run efficiency [--dry-run] [--keep]` | the efficiency scout unattended, like `run upgrade`: the agent runs `/factory:efficiency`, files tasks or factory PRs |
 | `factory run upgrade [--dry-run] [--keep]` | the whole upgrade unattended: fresh worktree off `origin/<default_branch>`, `[worktree] setup`, then the agent runs `/factory:upgrade`; one run per repo at a time; log under `~/.cache/software-factory/logs/<repo>/` |
