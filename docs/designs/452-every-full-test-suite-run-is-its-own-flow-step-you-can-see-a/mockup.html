@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mockup: full-suite steps (#452)</title>
+<title>Mockup: the QA test flow (#452)</title>
 <style>
 :root { --bg:#fff; --fg:#15202b; --muted:#566879; --line:#d3dbe4; --soft:#e8edf3; --accent:#1f5fbf; }
 @media (prefers-color-scheme: dark) { :root { --bg:#0f161d; --fg:#e6edf3; --muted:#93a4b5; --line:#2a3846; --soft:#1d2a36; --accent:#7db1ff; color-scheme: dark; } }
@@ -20,41 +20,32 @@ h2 { font-size:15px; margin:20px 0 4px; }
 <div class="banner">MOCKUP: not production code</div>
 <div class="frames"></div>
 <template id="screen">
+  <h2>Flow page: Full test suite (Quality)</h2>
+  <div class="step new"><b>The full test suite</b> <span class="tag">script</span></div>
   <h2>Flow page: Feature delivery</h2>
-  <div class="step"><b>The project's gate on the finished tree</b> <span class="tag">script</span></div>
+  <div class="step new"><b>The project's gate on the finished tree</b> <span class="tag">from Full test suite</span></div>
   <div class="step"><b>Review gate</b> <span class="tag">agent</span></div>
-  <div class="step new"><b>The project's gate on what the review gate changed</b> <span class="tag">script · NEW</span><br>
-    <span class="muted">Only when <code>Review gate</code> changed files since this check last passed; else it is skipped.</span></div>
-  <h2>A feature delivery run</h2>
+  <div class="step"><b>Look again</b> <span class="tag">script</span></div>
+  <div class="step new"><b>Did the review gate change anything?</b> <span class="tag">script</span><br>
+    <span class="muted">changed: on to the tests · no change: Open the PR</span></div>
+  <div class="step new"><b>The project's gate on what the review gate changed</b> <span class="tag">from Full test suite</span></div>
+  <div class="step"><b>Open the PR</b></div>
+  <h2>A run where the gate changed nothing</h2>
   <div class="step"><b>Review gate</b> · ✓ Passed · 9 min</div>
-  <div class="step new"><b>The project's gate on what the review gate changed</b> · – Skipped<br>
-    <span class="muted">Skipped: Review gate changed no files since this check last passed</span></div>
-  <h2>Draft: remove the merged-tree check</h2>
-  <div class="step new"><b>The project's gate on the merged tree</b><br>
-    <span class="muted">removed; Merge main and resolve the conflict no longer runs either, so "conflict" from Wait for the merge gate: CI green on the exact head counts as an ordinary failure</span></div>
-  <h2>Draft: remove the review gate (refused)</h2>
-  <div class="step new"><b>! Refused</b><br>
-    <span class="muted">The project's gate on what the review gate changed only checks what Review gate changed: remove it first</span></div>
+  <div class="step new"><b>Did the review gate change anything?</b> · ✓ Passed<br>
+    <span class="muted">Review gate changed no files since the tests last passed: they are not run again</span></div>
+  <div class="step"><b>Open the PR</b> · ✓ Passed</div>
+  <h2>A called flow's panel</h2>
+  <div class="step new"><b>The project's gate on the finished tree</b><br>
+    <span class="muted">Part of Full test suite. Open it to change this step</span><br>
+    <span class="muted">Place in the flow</span><br>
+    <span class="tag">↑ Earlier</span> <span class="tag">↓ Later</span> <span class="tag">Remove from the flow</span></div>
   <h2>Flow page: Upgrade</h2>
-  <div class="step">1 · Upgrade <span class="tag">agent</span></div>
-  <div class="step new">2 · The project's gate on each branch <span class="tag">script · NEW</span></div>
-  <div class="step new">3 · No deprecations from our code <span class="tag">script · NEW</span></div>
-  <div class="step new">4 · Open a PR per branch <span class="tag">script · NEW</span></div>
-  <h2>An upgrade run: one branch fails, then it is fixed</h2>
-  <div class="step"><b>Upgrade</b> · ✓ Passed · 41 min</div>
-  <div class="step new"><b>The project's gate on each branch</b> · ✕ Failed · 11 min<br>
-    <span class="muted">Failed: factory/upgrade-20261221-0600-npm, under 1 min: `npm test` failed<br>
-    Passed: factory/upgrade-20261221-0600-pip, 10 min</span></div>
-  <div class="step"><b>Upgrade</b> · ✓ Passed · 6 min</div>
-  <div class="step new"><b>The project's gate on each branch</b> · ✓ Passed · 11 min<br>
-    <span class="muted">Passed: factory/upgrade-20261221-0600-pip, 10 min<br>
-    Passed: factory/upgrade-20261221-0600-npm, 1 min</span></div>
-  <div class="step new"><b>No deprecations from our code</b> · ✓ Passed<br>
-    <span class="muted">Not checked: this project sets no deprecation check ([upgrade] deprecation_check)</span></div>
-  <div class="step new"><b>Open a PR per branch</b> · ✓ Passed<br>
-    <span class="muted">2 upgrade PRs</span></div>
-  <h2>A chat that drives a run, refused</h2>
-  <div class="step new"><span class="muted">factory guard: blocked `pytest` — the full test suite is a step of the flow, never an agent's: run only the tests you name (for example `python3 -m unittest tests.test_name`, `pytest tests/test_name.py`). This chat has an agent step of flow run feature-delivery-20261221-070008-d70a open: end the step, or end the run with `factory sdlc run stop feature-delivery-20261221-070008-d70a`, and this chat runs what it likes again</span></div>
+  <div class="step">Upgrade <span class="tag">agent</span></div>
+  <div class="step new">Did the upgrade change anything? <span class="muted">no change: end</span></div>
+  <div class="step new">The project's gate on the upgrade <span class="tag">from Full test suite</span></div>
+  <div class="step new">No deprecations from our code <span class="tag">from Deprecation check</span></div>
+  <div class="step new">Open the upgrade PR</div>
 </template>
 <script>
 for (const [cls, label] of [["frame", "Desk width"], ["frame phone", "390 px"]]) {
