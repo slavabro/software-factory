@@ -38,7 +38,7 @@ import time
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,7 +53,7 @@ from engine import actions, api, backlog, hooks, ops, production, registry, repo
 from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
+from engine.desk import act_pages, assets, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
@@ -61,7 +61,7 @@ from engine.factory import targets as factory_targets
 from engine.readings import Readings
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
-from engine.factory import install, outputs, runlog, ui
+from engine.factory import install, outputs, runlog
 from engine.models import FlowRef, FlowResult
 from engine.settings import EngineSettings
 
@@ -489,14 +489,25 @@ class Desk:
         if method == "POST":
             return self.post(parts.path, form, settings, came_from(req.referer, scheme, host))
         args = {k: v[-1] for k, v in query.items()}
-        return self.page(parts.path, args, settings, form_token(token))
+        return self.page(parts.path, args, self.framed(settings), form_token(token))
 
-    def page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
+    def framed(self, settings: EngineSettings) -> pages.DeskSettings:
+        """The settings with what every page's sidebar and top bar show. A change expires the reading (it is local), so
+        an answered decision leaves the count at once; a read that fails shows no projects and says so."""
+        read = self.readings.get("frame", settings.repos, partial(ops.frame_state, settings))
+        # never waits: a page that reads the engine itself passes `live`, the others show what was last read
+        health = self.readings.ask("frame.health", "engine", lambda: pages.health(self.live(settings))[:2])
+        shell = read.value or ops.FrameState(read=False)
+        return pages.framed(settings, replace(shell, health=health.value or ("unknown", "Engine not read yet")))
+
+    def page(self, path: str, args: dict[str, str], settings: pages.DeskSettings, form: str) -> Response:
         done = args.get("done", "")
         if path == "/desk.js":
-            return Response(200, str(ui.JS) + pages.SCRIPT + backlog_pages.SCRIPT, "text/javascript; charset=utf-8")
+            return Response(200, assets.SCRIPT, "text/javascript; charset=utf-8")
         if path == "/desk.css":
-            return Response(200, pages.STYLE + backlog_pages.STYLE, "text/css; charset=utf-8")
+            return Response(200, assets.STYLE, "text/css; charset=utf-8")
+        if path == "/design":
+            return Response(200, pages.design_page(settings, args))
         if path == "/":
             notice = pages.spend_notice(settings) if done == "spend" else ""
             return Response(200, overview.page(settings, self.overview_reads(settings), form, notice))
@@ -506,7 +517,8 @@ class Desk:
             live = self.live(settings)
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
-            return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice))
+            return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
+                                                only=args.get("project", "")))
         if path in ("/flows", "/flows/one"):
             catalogue = ops.flows_view(settings)
             github = self.github.repos([Path(r) for r in catalogue.roots.values()])
@@ -623,6 +635,8 @@ class Desk:
                 return Response(200, pages.production_page(settings, prod, machines))
             chosen = next((p for p in prod.products if p.project == args.get("project", "")), None)
             if chosen is None:
+                if args.get("project", "") in settings.shell.projects:
+                    return Response(200, pages.no_production_page(settings, args["project"]))
                 return Response(404, pages.message_page(settings, "Not found", "No such product declares [deploy]."))
             control = next((m.id for m in fleet if m.control_plane), settings.machine)
             said = {"production-deploy": "The rollout started; it goes wave by wave.",
@@ -660,7 +674,8 @@ class Desk:
         if path.startswith("/backlog"):
             return self.backlog_page(path, args, settings, form)
         if path == "/runs":
-            return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS)))
+            project = args.get("project", "")
+            return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS, project), project))
         if path == "/engine":
             live = self.live(settings)
             try:
@@ -749,7 +764,7 @@ class Desk:
         try:
             ci_settings, view = ops.ci_pipeline(settings, name, args.get("id", ""))
         except ops.OpError as e:
-            return Response(404, pages.error_page(settings, "Pipeline", str(e), ci_pages.project_url(name)))
+            return Response(404, pages.error_page(settings, "Pipeline", str(e), ci_pages.ci_url(name)))
         return Response(200, ci_pages.ci_pipeline_page(settings, name, ci_settings.gate, view, now))
 
     # ---- changes ------------------------------------------------------------------------------------------------
@@ -838,14 +853,14 @@ class Desk:
         if action == "ci-settings":
             name = args.get("project", "")
             fields = {k: v for k, v in args.items() if k not in ("action", "project", "form", "confirmed")}
-            back = ci_pages.project_url(name) + "#settings"
+            back = ci_pages.ci_url(name) + "#settings"
             try:
                 rows = ops.ci_settings_preview(settings, name, fields)
             except ops.OpError as e:
                 return Response(409, pages.error_page(settings, "CI settings", str(e), back))
             if not rows:
                 return Response(200, pages.message_page(settings, "Nothing to change",
-                                                        "The form matches the project's [ci]; nothing was saved."))
+                                                        "The form matches the project's [ci]; nothing was saved.", back))
             return Response(200, ci_pages.confirm_ci_settings(settings, name, rows, fields, form))
         if action == "ci-use":
             name = args.get("project", "")
@@ -881,7 +896,7 @@ class Desk:
             except api.Refused as e:
                 if e.code == "nothing":  # the picker sent as it was read: said, as an unchanged settings form is
                     return Response(200, pages.message_page(settings, "Nothing to change",
-                                                            "Tick, untick or set something first."))
+                                                            "Tick, untick or set something first.", back))
                 return Response(409, pages.error_page(settings, "Not possible", str(e), back))
             except ops.OpError as e:
                 return Response(409, pages.error_page(settings, "Not possible", str(e), back))
@@ -937,9 +952,10 @@ class Desk:
         """A change, then a redirect to the page that reads it back (post-redirect-get). A refusal or an engine that
         can't be reached is a page with the reason and a way back to the page it was sent from, never a
         traceback."""
+        shown = self.framed(settings)
         action = path.removeprefix("/act/") if path.startswith("/act/") else ""
         if action not in pages.ACTIONS:
-            return Response(404, pages.message_page(settings, "Not found", "The desk has no such change."))
+            return Response(404, pages.message_page(shown, "Not found", "The desk has no such change."))
         fields = {k: v for k, v in form.items() if k not in ("form", "confirmed")}
         if action in pages.CONFIRM and form.get("confirmed") != "yes":
             return Response(303, "", headers={"Location": pages.confirm_url(action, fields)})
@@ -948,8 +964,8 @@ class Desk:
                 code = api.perform(api.ACTIONS["fleet-code"], api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op)),
                                                      fields)
             except api.Refused as e:
-                return Response(409, pages.error_page(settings, "Fleet", str(e), "/fleet"))
-            return Response(200, pages.fleet_page(settings, ops.fleet(settings), form.get("form", ""), time.time(), code),
+                return Response(409, pages.error_page(shown, "Fleet", str(e), "/fleet"))
+            return Response(200, pages.fleet_page(shown, ops.fleet(settings), form.get("form", ""), time.time(), code),
                             headers={"Cache-Control": "no-store"})
         try:
             location = self.act(action, fields, settings)
@@ -963,14 +979,14 @@ class Desk:
                 return Response(303, "", headers={"Location": pages.flow_url(fields["project"], fields["process"]) + "&"
                                                   + urlencode({"done": "refused", "step": step})
                                                   + (f"#step-{step}" if step else "")})
-            return Response(409, pages.error_page(settings, "Not done", str(e), back))
+            return Response(409, pages.error_page(shown, "Not done", str(e), back))
         except EngineDown as e:
-            return Response(503, pages.error_page(settings, "Not done", str(e), back))
+            return Response(503, pages.error_page(shown, "Not done", str(e), back))
         except TimeoutError as e:
-            return Response(504, pages.error_page(settings, "Not done", f"{_short(e)}; it may still finish — reload "
+            return Response(504, pages.error_page(shown, "Not done", f"{_short(e)}; it may still finish — reload "
                                                                         "the page to see", back))
         except Exception as e:  # noqa: BLE001 — a bug or a broken file: the reason, never a traceback
-            return Response(500, pages.error_page(settings, "Not done", _short(e), back))
+            return Response(500, pages.error_page(shown, "Not done", _short(e), back))
         return Response(303, "", headers={"Location": location})
 
     def act(self, action: str, fields: dict[str, str], settings: EngineSettings) -> str:
@@ -1014,14 +1030,14 @@ class Desk:
         if action in ("flow-stop", "flow-resume"):
             return pages.run_url_of(result["project"], result["flow"], result["run"])
         if action == "add-repo":
-            return "/projects?" + urlencode({"done": "add-repo", "project": result.project}) + "#" + pages.anchor(result.project)
+            return "/projects?" + urlencode({"done": "add-repo", "about": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
-            return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "project": result.project})
+            return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
         if action == "ci-settings":
-            return ci_pages.project_url(project) + "&" + urlencode({"done": "ci-settings", "pr": result["url"]}) + "#settings"
+            return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "pr": result["url"]}) + "#settings"
         if action in ("ci-use", "ci-tick"):
             self.readings.of("ci.snapshot").reread(project, partial(ops.ci_snapshot, settings, project))
-            return ci_pages.project_url(project) + "&" + urlencode({"done": action})
+            return ci_pages.ci_url(project) + "&" + urlencode({"done": action})
         if action == "deploy":
             return pages.deploy_url(result.deploy_id)
         if action == "answer":

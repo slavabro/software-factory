@@ -73,8 +73,15 @@ def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures 
     names = dict(view.departments)
     departments = [ui_list.Choice(d, name) for d, name in view.departments] + [ui_list.Choice("none", NONE)]
     projects = [ui_list.Choice(p, project_label(p)) for p in view.projects] + [ui_list.Choice("none", "No project")]
+    by_key = {(x.home, x.id): x.name for x in view.entries}
+
+    def words(x: flowlib.Entry) -> list[str]:
+        """What a flow is found by besides its name: its department, projects, and the flows it calls or is called by."""
+        return [department_words(x, names), *(project_label(u.project) for u in x.uses),
+                *(by_key.get(c, c[1]) for c in x.calls), *x.called_by]
+
     return ui_list.Spec(
-        "/flows", name=lambda x: x.name, views=VIEWS,
+        "/flows", name=lambda x: x.name, views=VIEWS, words=words,
         facets=(ui_list.Facet("department", "Department", departments,
                               lambda x: (x.department if x.department in names else "none",)),
                 ui_list.Facet("project", "Project", projects, lambda x: tuple(u.project for u in x.uses) or ("none",))),
@@ -256,11 +263,6 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
         """The department, when only the band says it: a search finds the same flows however they are grouped."""
         return [department_words(x, names)] if state.group == "department" else []
 
-    def hidden(x: flowlib.Entry) -> list[str]:
-        """What a row is also found by: its department, every project's name, every flow it calls or is called by."""
-        return [*banded(x), *(project_label(u.project) for u in x.uses), *(by_key.get(c, c[1]) for c in x.calls),
-                *x.called_by]
-
     def card(x: flowlib.Entry) -> ui.FlowCard:
         composed = [f'{word} {e(", ".join(names_))}' for word, names_ in
                     (("Calls", [by_key.get(c, c[1]) for c in x.calls]), ("Called by", x.called_by)) if names_]
@@ -282,8 +284,9 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
         live += str(ui.list_cards(state, bands, lambda found: ui.flow_cards([card(x) for x in found]), "flow"))
     else:
         billed = any((f := fig(x)) is not None and f.billed for x in state.shown(view.entries))
-        live += str(ui.list_table(state, bands, figures_columns(fig, window, len(view.projects), billed, names),
-                                  "flow", hidden))
+        page = state.paged(view.entries)
+        live += str(ui.list_table(state, page.bands, figures_columns(fig, window, len(view.projects), billed, names),
+                                  "flow", page))
     if view.entries:
         body += live_region("flows-list", every, live)
     if form and view.projects:
@@ -291,7 +294,7 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
         body += part("New flow", '<p class="note">Built from one project’s own skills.</p>'
                      f'<form method="get" action="/setup" class="act"><label>Project <select name="project">{options}'
                      '</select></label><button type="submit" class="secondary">New flow…</button></form>')
-    return layout("Flows", "/flows", settings, None, body)
+    return layout("Flows", "/flows", settings, None, body, project=state.chosen.get("project", ""), tab="flows")
 
 
 def open_prs(view: ops.FlowsView, github: dict[str, RepoGitHub], flow_id: str) -> dict[str, str]:
@@ -382,5 +385,4 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
                                        {"action": "flow-projects", "flow_id": entry.id, "flow_name": entry.name,
                                         "home": entry.home, "back": here})
                  if picks else '<p class="note">No project can be read.</p>')
-    crumbs = f'<p class="crumbs">{link("/flows", "Flows")} › {e(entry.name)}</p>'
-    return layout(entry.name, "/flows", settings, None, body, crumbs)
+    return layout(entry.name, "/flows", settings, None, body, back=("Flows", "/flows"))

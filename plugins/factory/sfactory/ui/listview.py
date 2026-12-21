@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any, Generic, NamedTuple, TypeVar
 from urllib.parse import urlencode
 
 T = TypeVar("T")
-RESERVED = ("view", "group", "sort")
+RESERVED = ("view", "group", "sort", "q", "per", "page", "hide")
+PAGE_SIZES = (25, 50, 100)
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,14 @@ class Sort(Generic[T]):
 
 
 @dataclass(frozen=True)
+class Quick:
+    """A named set of filter values (All, Failures, Running), shown above the list. `filters`: facet key → value."""
+    key: str
+    label: str
+    filters: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Spec(Generic[T]):
     path: str
     name: Callable[[T], str]
@@ -75,6 +84,9 @@ class Spec(Generic[T]):
     groupings: Sequence[Grouping[T]] = ()  # each list's first is its default
     sorts: Sequence[Sort[T]] = ()
     views: Sequence[Choice] = ()
+    quick: Sequence[Quick] = ()
+    words: Callable[[T], Sequence[str]] = lambda x: ()  # what an item is found by besides its name
+    per: int = 100  # the page size when the address names none
 
     def __post_init__(self) -> None:
         keys = [f.key for f in self.facets]
@@ -82,10 +94,25 @@ class Spec(Generic[T]):
             raise ValueError(f"a list's filter keys are each their own and none of {', '.join(RESERVED)}: {keys}")
         if not self.groupings or not self.sorts:
             raise ValueError("a list has at least one grouping and one sort")
+        if unknown := {k for q in self.quick for k in q.filters} - set(keys):
+            raise ValueError(f"a quick view filters by the list's own filters, not {sorted(unknown)}")
+        if self.per not in PAGE_SIZES:
+            raise ValueError(f"a page size is one of {PAGE_SIZES}, not {self.per}")
 
     def defaults(self) -> dict[str, str]:
         return {"view": self.views[0].key if self.views else "", "group": self.groupings[0].key,
-                "sort": self.sorts[0].key}
+                "sort": self.sorts[0].key, "q": "", "per": str(self.per), "page": "1", "hide": ""}
+
+
+@dataclass(frozen=True)
+class Page(Generic[T]):
+    """One page of the arranged list: its bands with the items on it, how many each band has in all, and where it is."""
+    bands: list[tuple[Band | None, list[T]]]
+    totals: Mapping[Band, int]
+    total: int
+    number: int
+    pages: int
+    first: int  # 1-based position of the page's first item; 0 when there is none
 
 
 @dataclass(frozen=True)
@@ -95,33 +122,71 @@ class State(Generic[T]):
     group: str
     sort: str
     chosen: Mapping[str, str]  # facet key → the value in use; a value no item has matches nothing
+    q: str = ""
+    per: int = 100
+    page: int = 1
+    hidden: frozenset[str] = frozenset()  # column keys not shown
 
     @classmethod
     def read(cls, spec: Spec[T], args: Mapping[str, str]) -> State[T]:
         allowed = {"view": [c.key for c in spec.views], "group": [g.key for g in spec.groupings],
                    "sort": [s.key for s in spec.sorts]}
         default = spec.defaults()
-        use = {k: args.get(k, "") if args.get(k, "") in allowed[k] else default[k] for k in RESERVED}
+        use = {k: args.get(k, "") if args.get(k, "") in allowed[k] else default[k] for k in allowed}
+        per = next((n for n in PAGE_SIZES if str(n) == args.get("per")), spec.per)
+        number = args.get("page", "")
+        page = int(number) if number.isascii() and number.isdigit() and len(number) < 7 and int(number) else 1
         return cls(spec, use["view"], use["group"], use["sort"],
-                   {f.key: args[f.key] for f in spec.facets if args.get(f.key)})
+                   {f.key: args[f.key] for f in spec.facets if args.get(f.key)}, args.get("q", "").strip(), per, page,
+                   frozenset(k for k in args.get("hide", "").split(",") if k))
 
     def url(self, **change: str) -> str:
-        """The list's address with `change` applied ("" removes a filter)."""
+        """The list's address with `change` applied ("" removes a filter). Any change but the page itself or the
+        columns goes back to the first page."""
         keys = [*RESERVED, *(f.key for f in self.spec.facets)]
         if unknown := set(change) - set(keys):
             raise KeyError(f"not a choice of this list: {', '.join(sorted(unknown))}")
-        now = {"view": self.view, "group": self.group, "sort": self.sort, **self.chosen, **change}
+        now = {"view": self.view, "group": self.group, "sort": self.sort, "q": self.q, "per": str(self.per),
+               "page": str(self.page), "hide": ",".join(sorted(self.hidden)), **self.chosen}
+        if set(change) - {"page", "hide"}:
+            now["page"] = "1"
+        now.update(change)
         default = self.spec.defaults()
         kept = [(k, now[k]) for k in keys if now.get(k) and now[k] != default.get(k)]
         return self.spec.path + (f"?{urlencode(kept)}" if kept else "")
 
     def cleared_url(self) -> str:
-        return self.url(**{f.key: "" for f in self.spec.facets})
+        return self.url(q="", **{f.key: "" for f in self.spec.facets})
+
+    def found(self, item: T) -> bool:
+        """Whether the search's words are all in the item's name or its `words`."""
+        said = " ".join([self.spec.name(item), *self.spec.words(item)]).lower()
+        return all(w in said for w in self.q.lower().split())
 
     def shown(self, items: Sequence[T], skip: str = "") -> list[T]:
-        """The items every chosen filter keeps (`skip`: leave that dimension's out)."""
+        """The items the search and every chosen filter keep (`skip`: leave that dimension's out)."""
         wanted = [(f, self.chosen[f.key]) for f in self.spec.facets if f.key != skip and self.chosen.get(f.key)]
-        return [x for x in items if all(value in f.of(x) for f, value in wanted)]
+        return [x for x in items if all(value in f.of(x) for f, value in wanted) and self.found(x)]
+
+    def count_of(self, quick: Quick, items: Sequence[T]) -> int:
+        return len(replace(self, chosen=dict(quick.filters)).shown(items))
+
+    def paged(self, items: Sequence[T]) -> Page[T]:
+        """The arranged list's page in use; a page past the end is the last one."""
+        bands = self.arranged(items)
+        total = sum(len(found) for _, found in bands)
+        pages = max(1, -(-total // self.per))
+        number = min(self.page, pages)
+        start, end = (number - 1) * self.per, number * self.per
+        out: list[tuple[Band | None, list[T]]] = []
+        at = 0
+        for band, found in bands:
+            part = found[max(0, start - at):max(0, end - at)]
+            at += len(found)
+            if part:
+                out.append((band, part))
+        totals = {band: len(found) for band, found in bands if band is not None}
+        return Page(out, totals, total, number, pages, start + 1 if total else 0)
 
     def counts(self, facet: Facet[T], items: Sequence[T]) -> Counter[str]:
         """How many items each of `facet`'s values would show, under the other dimensions' choices."""

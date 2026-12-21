@@ -1,6 +1,6 @@
 # Review: #432 — Design system after Temporal's UI: tokens, frame, navigation, components
 
-**Design:** [design.md](design.md) · **Look at this first:** [mockup.html](mockup.html) (Inbox, Overview, Backlog, Runs, a project, Flows, one run, All projects, System; switches for dark, phone and a bad day) · [design-system.md](design-system.md) (why it is arranged this way, and the rules)
+**Design:** [design.md](design.md) · **Look at this first:** [mockup.html](mockup.html) (Inbox, Overview, Backlog, Runs, a project, Flows, one run, All projects, System; switches for dark, phone and a bad day) · [design-system.md](../design-system.md) (why it is arranged this way, and the rules)
 
 ## What changed since you asked for a rethink
 
@@ -20,7 +20,7 @@ to do, in order: decide, check nothing is broken, follow your work, look at one 
 Read from its source (v2.60.1), and checked against that source a second time in this review. Taken: left sidebar, page head with count and one button, quick views above the table,
 "Add filter" chips, framed tables with a page-size footer, bottom bar on a phone. Not taken: its namespace picker,
 never grouping a list, having no reading panel, its query language. The full table with reasons is in
-[design-system.md](design-system.md).
+[design-system.md](../design-system.md).
 
 ## What this task builds, and what comes later
 

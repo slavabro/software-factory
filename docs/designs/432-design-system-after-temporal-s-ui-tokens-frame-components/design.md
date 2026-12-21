@@ -11,7 +11,7 @@ tool. This is part 1 of #431: the system is defined and put in the shared parts 
 style at once; rearranging each page's own content is #434.
 
 The approval artifacts are [mockup.html](mockup.html) (Inbox, Overview, Backlog, Runs, a project, Flows, one run, All
-projects, System; light, dark, phone) and the proposed [design-system.md](design-system.md), which replaces
+projects, System; light, dark, phone) and the proposed [design-system.md](../design-system.md), which replaces
 `docs/designs/design-system.md`. The second file holds the reasoning: what the Desk is for, what is taken from Temporal
 and what is not, navigation, how a thing opens, table or cards, and each list's views and grouping.
 
@@ -1466,15 +1466,15 @@ page = "/"
 
 ## Acceptance Criteria
 
-- [ ] `ui/tokens.py` holds the task's page, surface, text, muted and accent values; no `serif`, `--radius-s` or `--page-width` remains in `plugins/` or `engine/` (test 1).
-- [ ] Every Desk page is drawn by `ui/frame.frame`: sidebar in five sections with icons and the projects, a top bar with what waits, the spend switch while off and the engine's health, content with no maximum width (test 2, 11).
-- [ ] Every page with a place lights exactly one sidebar item, and a page about one project lights that project; its tab pages share one head and six tabs, the pages below have one back link; no project scope is stored (tests 18, 22).
-- [ ] `ui/frame.page_head`, `ui.pill`, `status_counts`, `menu`, `row_menu`, `tabs`, `Fold`, the table footer and `Bulk` exist and each appears on `/design` (tests 3, 4, 8, 11, 13).
-- [ ] `listview.State` keeps quick view, filters, search, page, page size and hidden columns in the address (tests 5 to 8).
-- [ ] The Desk and the preview serve the same stylesheet and script, and a live refresh keeps what the reader opened or ticked (tests 12, 14).
-- [ ] `docs/designs/design-system.md` states tokens, each component with when to use it, and the filter and action rules (test 13 for the components).
+- [x] `ui/tokens.py` holds the task's page, surface, text, muted and accent values; no `serif`, `--radius-s` or `--page-width` remains in `plugins/` or `engine/` (test 1).
+- [x] Every Desk page is drawn by `ui/frame.frame`: sidebar in five sections with icons and the projects, a top bar with what waits, the spend switch while off and the engine's health, content with no maximum width (test 2, 11).
+- [x] Every page with a place lights exactly one sidebar item, and a page about one project lights that project; its tab pages share one head and six tabs, the pages below have one back link; no project scope is stored (tests 18, 22).
+- [x] `ui/frame.page_head`, `ui.pill`, `status_counts`, `menu`, `row_menu`, `tabs`, `Fold`, the table footer and `Bulk` exist and each appears on `/design` (tests 3, 4, 8, 11, 13).
+- [x] `listview.State` keeps quick view, filters, search, page, page size and hidden columns in the address (tests 5 to 8).
+- [x] The Desk and the preview serve the same stylesheet and script, and a live refresh keeps what the reader opened or ticked (tests 12, 14).
+- [x] `docs/designs/design-system.md` states tokens, each component with when to use it, and the filter and action rules (test 13 for the components).
 - [ ] `/design` reads in both themes and has no sideways scroll at phone width, with the sidebar folded (look:design).
-- [ ] `factory verify` passes.
+- [x] `factory verify` passes.
 
 ## Rules that change (task item 3)
 
@@ -1513,3 +1513,9 @@ page = "/"
 - [ ] One PR or one per migration step (the task's "one PR each")? A run delivers one PR. Recommended: one PR for part 1, committed in the checklist's order.
 - [ ] The data-presentation skill (used by every product) names the serif. Recommended: reword it as listed, so the factory's rule and its design system agree.
 - [ ] No split into sub-tasks although 41 files change: tokens, frame and navigation only work as one. Recommended: keep as one.
+- [ ] Checklist item 17 is not built: a build may not edit `.factory.toml` (its own rule, and its sandbox refuses the write). Until it is there the look step has nothing to open. Recommended: a person adds these lines before the look runs:
+  ```toml
+  [look]                     # the Desk's design page, with sample data and no engine (engine/desk/preview.py)
+  serve = "cd engine && ../.venv/bin/python -m engine.desk.preview --port $PORT"
+  ```
+- [ ] Two addresses the caller table leaves out: a confirm or error page that goes back to `/decide` lights Inbox, and "Nothing to change" after an unchanged CI or project form lights the page it came from (the table has it light nothing, test 22 allows that only for "Not found"). Recommended: yes, built so.

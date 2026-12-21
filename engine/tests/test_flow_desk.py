@@ -132,14 +132,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "6a091bb98f2a1a6a4cabcf468ec9e1f587127dd026ca577a305501b143469ab3",
-    "build/tok": "c7ce48179d5e6beed3b4cf652147dc6d30551e33565070ecca7d7a74d7b288cb",
+    "build/": "69f7605966696d236e3515788832d296952f4dee1496a1cc9a892a5d5e23d241",  # #432: done is teal
+    "build/tok": "eb72bf0e95e86c1edcfe71d4c517845930f097678e50cf42d523d00323d9b64c",  # #432: done is teal
     "approve/": "cb0b9f2e7efc978cb103ca12e8b037a66eb3eb49552a550d297400b9e97e9705",
     "approve/tok": "aaa8a26040f8272cfdd23e5f4626fdc139d95e1e3f4b03c9a42ca7d37b6dd343",
     "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
     "check/tok": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
-    "body/": "ea4ca8f99a4a0dba280ebc579ca7be6311bd3ebdc3c8fe2bb5735c15623e7544",  # #425: the legend's shapes carry their kind's tint
-    "body/tok": "61f2426beacfd1bd31d1e03f3bb6b2ad9e19568b47256700dab54c9ed5b36370",  # #387: Runs in offers the project default; #398
+    "body/": "06e6007b0f812a2ed3232c7ab9acab6cbec7acb5b017dafa03ca2c1f569fe6bc",  # #425: the legend's shapes carry their kind's tint; #432: done is teal
+    "body/tok": "8337f0ab0a031151857153d0b7e79abcdcd9f87653031af40fc45dd73354e5bd",  # #387: Runs in offers the project default; #398; #432: done is teal
 }
 
 
@@ -248,7 +248,8 @@ class FlowRenderTest(unittest.TestCase):
         html = pages.flow_page(settings, view(), None, form="tok")
         self.assertIn("3 steps, from Design to Build", html)  # the finding first
         self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 in 30 days", html)
-        self.assertIn('<p class="crumbs">', html.split("<h1>")[0])  # the way back, above the title
+        above = html.split("<main")[1].split("<h1>")[0]  # the way back, above the title
+        self.assertIn('<a class="back" href="/flows?project=demo">', above)
         blocks = html.split('<div class="flowchart">')[1].split("</div>")[0]  # the steps, in order
         self.assertLess(blocks.index('href="#step-design"'), blocks.index('href="#step-approve"'))
         self.assertLess(blocks.index('href="#step-approve"'), blocks.index('href="#step-build"'))
@@ -293,7 +294,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Feature delivery on <strong>task T-7</strong>", run_html)
         self.assertIn("in 4 min", run_html)
         self.assertIn("after: skills check · exit 0 · 2 s", run_html)
-        self.assertIn('<p class="crumbs">', run_html.split("<h1>")[0])
+        self.assertIn('<a class="back" href="/runs?project=demo">', run_html.split("<main")[1].split("<h1>")[0])
         shown = ops.ChangePreview((("Model · Build", "Sonnet", "Haiku"),), True,
                                   (factory_flow.Change("build", "model", "haiku"),))
         confirm = pages.confirm_flow_change(settings, v, "build", shown, {"project": "demo"}, "tok")
@@ -924,7 +925,9 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Agent, on its own context · Haiku", body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         body = self.follow("sdlc-init", confirmed="yes", **fields)
-        self.assertIn("PR opened", body)
+        self.assertIn("PR opened", body)  # on the project's Setup, where the flow will show
+        self.assertIn("<title>demo setup · Factory Desk</title>", body)
+        self.assertRegex(body, r'aria-current="page">Setup')
         branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
                       if line.startswith('["pr", "create"'))
         changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,

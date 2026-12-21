@@ -20,7 +20,6 @@ from .. import overlay, status
 FACTORY_REPORTS = Path(__file__).resolve().parents[2] / "reports"
 KIND = overlay.register(overlay.Kind("report template", FACTORY_REPORTS, "reports", (".html",), "<!-- factory report template: {name} sha256:{hash} -->"))
 STAGES = ("idea", "design", "build", "review", "merge", "live")  # the starter's stage names: a report's own `stages.items` are the rest
-TONES = {status.NEGATIVE: 3, status.ATTENTION: 2, status.INFO: 1, status.NEUTRAL: 0}  # rising urgency: sfactory/status.py's tones
 MAX_BYTES = 400_000
 
 # What a template may not contain. The box refuses all of it; saying so here saves an author a blank page.
@@ -56,7 +55,7 @@ def primary_state(report: dict[str, Any]) -> str:
     """The state that decides the page: the most urgent one the report carries (by the tone sfactory/status.py gives it), the
     first of equals, else none."""
     words = [s.get("word", "") for s in report.get("states", []) or [] if isinstance(s, dict) and s.get("word") in status.STATUSES]
-    return max(words, key=lambda w: TONES[status.status(w).tone], default="") if words else ""
+    return max(words, key=lambda w: status.URGENCY.index(status.status(w).tone), default="") if words else ""
 
 
 def stage_name(report: dict[str, Any]) -> str:

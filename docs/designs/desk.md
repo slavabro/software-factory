@@ -144,7 +144,7 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
 - **Projects** opens with a count line and ends with a totals row, so "how many" is answered for the whole system and
   for each project in one table.
 - **The finding** leads, written from the data: what waits, what is broken, the runs, the spend, the switch.
-- **Vitals** are the design system's strip: label above, the figure in the serif, a note under that says what it is
+- **Vitals** are the design system's strip: label above, the figure at display size, a note under that says what it is
   compared to; each label opens its page.
 - **Windows** (`ui.tiles`): a title that opens the page owning the detail ("Engine ›"), the key fact, then at most a
   few lines. On a phone everything stacks in the order above: the finding, the vitals, the flow of work, Waiting for

@@ -296,7 +296,6 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         parts.insert(0, f'<p class="note">Some parts could not be written: {e(b["written"])}</p>')
     if skipped:
         parts.append(f'<p class="note">Nothing to show for: {e(", ".join(skipped))}.</p>')
-    crumbs = (f'<p class="crumbs">{link(INBOX, "Inbox")} › {e(b["name"])} · {e(b["subject"] or b["run"])}</p>')
     top = case_html(case, b["shows"]) if case.get("headline") else lede(head_line)
     body = f'<div class="case">{top}</div>{"".join(parts)}<section class="card confirm">{act}</section>'
-    return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, crumbs)
+    return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, back=("Inbox", INBOX))

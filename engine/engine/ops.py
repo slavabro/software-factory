@@ -23,6 +23,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -1881,6 +1882,21 @@ def waiting_ids(settings: EngineSettings) -> frozenset[str]:
     """The runs that wait for a person, by the same reader as the inbox, without what a face shows: a kept brief
     answers without opening a checkout. What `run_line` and `open_flow_runs` mark "Waits for you" from."""
     return frozenset(i["run"] for i in factory_brief.waiting(resolve=_resolver(settings)))
+
+
+@dataclass(frozen=True)
+class FrameState:
+    """What every page's frame shows: the engine's projects and how many decisions wait, by project."""
+    projects: tuple[str, ...] = ()
+    waiting: tuple[tuple[str, int], ...] = ()  # (project id, how many), only projects with one
+    health: tuple[str, str] = ("", "")  # (status key, word); ("", "") outside the Desk's server: not drawn
+    read: bool = True  # False: the projects and the waiting count could not be read
+
+
+def frame_state(settings: EngineSettings) -> FrameState:
+    waits = Counter(str(i["project"]) for i in factory_brief.waiting(resolve=_resolver(settings)))
+    projects = tuple(sorted({name for _, name in flow_acts.repo_refs(settings)}))
+    return FrameState(projects, tuple(sorted(waits.items())))
 
 
 @dataclass(frozen=True)

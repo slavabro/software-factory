@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine.actions import Plan
-from engine.desk.pages import actions, e, flow_url, hidden, layout, link, mark, project_label
+from engine.desk.pages import actions, e, flow_url, hidden, layout, link, mark, place_of, project_label
 from engine.factory import targets as factory_targets
 from engine.settings import EngineSettings
 
@@ -49,10 +49,9 @@ def plan_words(p: Plan) -> str:
             + f'<p class="note">{link(flow_url(p.project, p.flow), "See the flow")}.</p>')
 
 
-def act_page(p: Plan) -> tuple[str, str]:
-    """(the nav entry, the page to go back to): the page that lists the plan's target's flows."""
-    target = factory_targets.BY_KEY[p.target]
-    return target.page, target.url(p.project)
+def act_page(p: Plan) -> str:
+    """The page to go back to: the one that lists the plan's target's flows."""
+    return str(factory_targets.BY_KEY[p.target].url(p.project))
 
 
 def target_of(fields: Mapping[str, str]) -> factory_targets.Target:
@@ -76,8 +75,7 @@ def with_query(url: str, params: Mapping[str, str]) -> str:
 
 def act_back(p: Plan, back: str) -> str:
     """Where a confirm page goes back to: the Desk page it came from, else the target's page."""
-    _, url = act_page(p)
-    return back if back.startswith("/") and not back.startswith("//") else url
+    return back if back.startswith("/") and not back.startswith("//") else act_page(p)
 
 
 def subject_words(p: Plan) -> str:
@@ -90,13 +88,13 @@ def subject_words(p: Plan) -> str:
 
 def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
     """What the action would run, with its inputs to fill, then the button; or why it can't run."""
-    nav, _ = act_page(p)
+    here, project = place_of(back)
     title = f"{p.action_name}: {subject_words(p)}?"
     lead = plan_words(p)
     if p.refused and not p.fillable:
-        return layout(title, nav, settings, None,
+        return layout(title, here, settings, None,
                       f'<section class="card confirm">{lead}<p class="alert">{mark("failed", "Can’t run")} '
-                      f'{e(p.refused)}</p>{actions(link(back, "Back"))}</section>')
+                      f'{e(p.refused)}</p>{actions(link(back, "Back"))}</section>', project=project)
     subject = {factory_targets.BY_KEY[p.target].data: p.subject} if p.subject else {}
     fields = {"project": p.project, "act": p.action, **subject, "flow": p.flow,
               "back": back, "form": form, "confirmed": "yes"}
@@ -108,4 +106,4 @@ def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
           + (f'<div class="settings act-inputs">{inputs}</div>' if inputs else "")
           + f'<div class="actions"><button type="submit" data-busy="Starting…">{e(label)}</button>'
             f'{link(back, "Cancel")}</div></form>')
-    return layout(title, nav, settings, None, f'<section class="card confirm">{lead}{go}</section>')
+    return layout(title, here, settings, None, f'<section class="card confirm">{lead}{go}</section>', project=project)

@@ -249,7 +249,7 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         self.assertIn('href="/flow?project=local%2Fweb&amp;process=upgrade">Open steps</a>', body)
         self.assertIn("Needs setup", body)  # api has no [verify] commands
         self.assertIn('name="set.local/api.verify"', body)
-        self.assertNotIn('name="set.local/web.verify"', body.split("<details")[0])  # set: folded behind Change
+        self.assertNotIn('name="set.local/web.verify"', body.split("<main")[1].split("<details")[0])  # set: folded behind Change
         self.assertIn("· Change</summary>", body)
         # a starter attached nowhere is still drawn
         drawn = self.page("/flows/one?id=efficiency")
@@ -620,7 +620,8 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
                 by_word = {n for n, (hidden, body) in found.items() if department.lower() in f"{hidden} {text(body)}".lower()}
                 self.assertEqual(by_word, theirs, (group, view))
                 said = {n for n, (hidden, _) in found.items() if department in hidden.split("\n")}
-                self.assertEqual(said, theirs if group == "department" else set(), (group, view))
+                # a card shows its department unless its group does; a table's rows always carry the list's own words
+                self.assertEqual(said, theirs if group == "department" or view == "table" else set(), (group, view))
 
     def test_the_sort_orders_each_group_in_both_views(self):
         """Test 15: by cost, largest first; no runs and not counted last, by name."""
