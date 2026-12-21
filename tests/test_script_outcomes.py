@@ -782,7 +782,7 @@ class ShippedFlows(Base):
         sync = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["sync"]
         self.assertEqual(sync["inputs"], {"design_decision": {"decision": "approve"}})
         self.assertTrue(sync["side"])
-        for words in ("resolve the open merge", "nothing else", "do not run `factory verify`"):
+        for words in ("resolve the open merge", "nothing else", "run no full test suite"):
             self.assertIn(words, sync["instructions"])
 
 

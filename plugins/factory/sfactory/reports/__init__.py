@@ -8,6 +8,6 @@
     cli       `factory report ...`
 
 A template is one self-contained HTML file that draws itself from the report's data; the engine fills the data and the factory
-keeps the box the template runs in. What the principal reads before a decision is not here: it is `brief.md`, a document a
+keeps the box the template runs in. What the principal reads before a decision is not here: it is `brief.html`, a page a
 step makes (skill `report`). Standard library only.
 """

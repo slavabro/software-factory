@@ -2,6 +2,7 @@ kind = "agent"
 name = "Upgrade agent"
 does = "Reads every release note between our version and the latest, changes the code for breaking changes and deprecations, proves it with verify, and lands grouped PRs; risky moves become tasks."
 skill = "upgrade"
+changes_code = true
 runs_in = ["engine", "session"]
 needs = ["verify"]
 [defaults]

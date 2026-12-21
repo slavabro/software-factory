@@ -11,7 +11,7 @@ or an assistant's word:
     details   the ids and times, folded away on the page
     runs      the runs on this subject, newest first
 
-What the principal reads before a decision is a document a step makes (`brief.md`, skill `report`), not a block here.
+What the principal reads before a decision is a page a step makes (`brief.html`, skill `report`), not a block here.
 
 A report is a projection of the run record: it is rebuilt by reading again. A file of another schema is not read, and the next
 refresh replaces it. A report is checked on write and on render; a part that fails is refused with the reason, never drawn half.

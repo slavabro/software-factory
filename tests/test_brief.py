@@ -235,6 +235,49 @@ class Brief(unittest.TestCase):
         self.assertEqual([i["name"] for i in views["mockup"]["items"]], ["mockup.html"])
         self.assertFalse(views["architecture"]["applies"])  # the agent said "Not applicable"
 
+    def reported_run(self):
+        """A run that waits for its approval with a report page: the report step's page and picture, another step's
+        mockup, and the finding."""
+        process = {**PROCESS, "steps": [
+            {**PROCESS["steps"][0], "makes": ["mockup.html"]},
+            {"id": "report", "block": "repo:build", "makes": ["brief.html"]},
+            {**PROCESS["steps"][2], "exits": {"changes": "build", "rejected": "end"},
+             "review": {"set": "design", "files": [{"from": "report", "file": "brief.html"}]}}]}
+        base = self.base / "reported"
+        base.mkdir()
+        repo = make_project(base, {"ship": process}, (self.repo / ".factory.toml").read_text())
+        run = runlog.start("shop", str(repo), "ship", target="task", subject="2.1")
+        with flow.at_ref(repo, "origin/main") as p:
+            for step, files in (("build", {"mockup.html": "<p>screen</p>"}),
+                                ("report", {"brief.html": "<p>page</p>", "chart.png": "png",
+                                            "finding.txt": "Approve the CSV export.\n"})):
+                out = Path(flow.begin(p, run.id, step)["out"])
+                for name, body in files.items():
+                    (out / name).write_text(body)
+                self.assertTrue(flow.end(p, run.id, step, "ok")["ok"])
+            runlog.begin(run.id, "approve")
+            run = runlog.get(run.id)
+            return run, brief.build(p, run, "approve", write=False, records=None)
+
+    def test_a_report_page_leads_with_its_finding_and_is_not_a_mockup(self):
+        run, made = self.reported_run()
+        self.assertEqual(made["finding"], "Approve the CSV export.")
+        self.assertEqual(brief.case(run, made)["finding"], "Approve the CSV export.")
+        mockup = {v["id"]: v for v in made["views"]}["mockup"]
+        self.assertEqual([(i["from"], i["name"]) for i in mockup["items"]], [("build", "mockup.html")])
+        printed = brief.text(made)
+        self.assertLess(printed.index("Approve the CSV export."), printed.index("== The change =="))
+        self.assertIn(f"== brief.html from report: open {made['files'][0]['path']} ==", printed)
+        older = {k: v for k, v in made.items() if k != "finding"}  # a brief kept before the finding was in it
+        self.assertEqual(brief.text(older), printed.replace("Approve the CSV export.\n\n", "", 1))
+
+    def test_with_only_a_summary_there_is_no_finding(self):
+        run = self.waiting_run()
+        with flow.at_ref(self.repo, "origin/main") as p:
+            made = brief.build(p, run, "approve", records=None)
+        case = brief.case(run, made)
+        self.assertEqual((made["finding"], case["finding"], case["headline"]), ("", "", "Adds export to CSV."))
+
     def test_the_terminal_prints_the_brief_lists_the_inbox_and_asks_for_the_boxes(self):
         run = self.waiting_run()
         factory = str(ROOT / "home/bin/factory")

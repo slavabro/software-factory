@@ -30,7 +30,7 @@
       },
       "report-merge": {
         "inputs": null,
-        "instructions": "Write brief.md for the principal's yes to the merge: what was built, where the task stands, what the checks and reviews proved and what is not known, the words they may not know, how it is built, what to look at in the change, and the merge as a decision with options and a recommendation. The subject is task-$FACTORY_SUBJECT."
+        "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT."
       },
       "approve-merge": {
         "exits": {
@@ -43,7 +43,7 @@
           "files": [
             {
               "from": "report-merge",
-              "file": "brief.md"
+              "file": "brief.html"
             }
           ]
         }

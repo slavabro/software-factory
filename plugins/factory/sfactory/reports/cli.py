@@ -6,7 +6,7 @@
     factory report template list | show NAME | add FILE [--name N] | override NAME
 
 `template add` and `override` are local file helpers: they put a checked file in the project's reports folder for you to
-commit. The report is written by the engine only; what the principal reads before a decision is `brief.md` (skill `report`).
+commit. The report is written by the engine only; what the principal reads before a decision is `brief.html` (skill `report`).
 """
 
 from __future__ import annotations

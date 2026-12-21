@@ -29,6 +29,7 @@ import re
 import sys
 import tempfile
 import tomllib
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -62,8 +63,8 @@ KIND_SETTINGS: dict[str, frozenset[str]] = {
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires", "side"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
-                        "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "outcomes",
-                        "hands_over"})
+                        "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "changes_code",
+                        "outcomes", "hands_over"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", causes.TRANSIENT, causes.ENGINE, causes.RESUMED)
@@ -159,6 +160,7 @@ class Block:
     edits_rules: bool = False  # an agent block that may edit the repo's own rules (skills folders); every other agent may not
     read_only: bool = False  # an agent block that only looks and reports: its session gets runner.READ_ONLY_TOOLS
     merges_main: bool = False  # an agent block whose step first has the default branch merged in, conflicts left open for it
+    changes_code: bool = False  # an agent block whose work the project's gate judges: its step, run again, is told to run it
     outcomes: list[str] = field(default_factory=list)  # script: the words its command may report (its step's `exits`
     # route them; flow._execute records one as the row's cause, passed or failed)
     hands_over: list[str] = field(default_factory=list)  # script: the actions its step may start
@@ -328,6 +330,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         problems.append("`edits_rules` is true or false, and only an agent block has it")
     problems += [f"`{key}` is true or false, and only an agent block has it" for key in ("read_only", "merges_main")
                  if key in raw and (not isinstance(raw[key], bool) or kind != "agent")]
+    if "changes_code" in raw and (not isinstance(raw["changes_code"], bool) or kind != "agent"):
+        problems.append("`changes_code` is true or false, and only an agent block has it")
     for key in ("runs_in", "needs", "reads", "run", "takes"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
@@ -364,6 +368,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         edits_rules=raw.get("edits_rules", False) is True,
         read_only=kind == "agent" and raw.get("read_only", False) is True,
         merges_main=kind == "agent" and raw.get("merges_main", False) is True,
+        changes_code=raw.get("changes_code", False) is True,
         outcomes=list(raw.get("outcomes", [])) if kind == "script" and not _outcomes_problems(raw) else [],
         hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
     )
@@ -913,7 +918,9 @@ def load(cfg: Config) -> Project:
             report.errors.append(f"{CONFIG_NAME}: sdlc.replace `{old}` = `{new}`: a {blocks[old].kind} block cannot be "
                                  f"replaced by a {blocks[new].kind} one")
         else:
-            blocks[old], replaced[old] = blocks[new], new
+            stands = blocks[new]  # it does the replaced step's work, so it changes code where that one did
+            blocks[old] = dataclasses.replace(stands, changes_code=stands.changes_code or blocks[old].changes_code)
+            replaced[old] = new
     processes, paths = {}, {}
     for path in sorted((folder / "processes").glob("*.json")) if (folder / "processes").is_dir() else []:
         if not ID.fullmatch(path.stem):
@@ -1906,7 +1913,9 @@ def card(project: Project, ref: str) -> dict[str, Any]:
         "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
         "skill": block.skill, "replaces": project.replaced.get(ref, ""), "guidance": guidance_path(project, block),
-        "edits_rules": block.edits_rules, "read_only": block.read_only, "merges_main": block.merges_main, "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
+        "edits_rules": block.edits_rules, "read_only": block.read_only, "merges_main": block.merges_main,
+        "changes_code": block.changes_code,
+        "run": block.run or ([f"[{block.run_from}] in .factory.toml"] if block.run_from else []),
         "runs_in": block.runs_in, "needs": block.needs, "reads": block.reads, "touches": block.touches, "takes": block.takes,
         "defaults": {**project.catalog.defaults.get(block.kind, {}), **block.defaults}, "used_by": used,
     }

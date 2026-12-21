@@ -65,7 +65,8 @@ worktree's dev environment uses (D-16).
 5. **Decisions arrive as decisions** — one inbox, answered from any window (chat, Telegram, the Desk; the first
    answer wins), with only what needs them: a design choice, a
    merge the rules mark ASK, a failed deploy, a question an agent can't answer from the code. Each with options and
-   a recommendation.
+   a recommendation. An approval shows what is asked, the main considerations and the data behind them; options only
+   where there is a real choice.
 6. **Upkeep happens on its own** — dependencies, skills, CI health, docs drift: found, proposed and mostly fixed
    without being asked.
 
@@ -123,7 +124,7 @@ production.
   uses all of that framework and passes the port's conformance suite. A new framework is a new binding, never a
   rewrite. No common layer hides a framework from its binding.
 - **Ideas in, decisions out.** The principal never has to drive a step. Everything they see is either a result or a
-  decision with options.
+  decision, with options where there is a real choice.
 - **Small tasks, each landable alone.** A task that can't ship by itself is split again.
 - **Fresh eyes review.** Reviewers never see the author's reasoning, only the diff and the rules.
 - **Rules are code.** A practice that matters is enforced (linter, CI check, hook), not remembered. A correction

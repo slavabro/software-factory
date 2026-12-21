@@ -189,7 +189,7 @@ one in four ways, from the smallest, and none of them is a fork that stops follo
 |---|---|---|
 | add its own rules to a stage | a guidance file: `<dir>/guidance/<skill>.md` is appended to the stage's prompt, **read from the default branch** | the repo |
 | change one step, add one, or drop one | a patch flow: `{"extends": "factory:feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["docs"], "insert": [{"after": "docs", "step": {…}}]}}`, made by `factory sdlc new ID --extends factory:ID` and kept by `factory sdlc set` (a change to a shipped flow is always written as a patch). A `null` in `set` removes a setting. A step inserted anywhere runs on the normal pass; `sync` and `recheck` are side steps (below), so a patch that skips the steps their path needs, or the gate that routes to them, leaves them out. A patch that names a step the base lacks fails `check`: step and block ids of shipped flows are a contract, and a rename keeps its old id as an alias for a release | `<dir>/processes/ID.json` |
-| run its own block where the factory's runs | `[sdlc] replace = { "factory:design-task" = "skill:my-design" }`: explicit, same kind, checked, listed on the block's card and by `check`. A skill that only has the same name as a factory skill replaces nothing | `.factory.toml` |
+| run its own block where the factory's runs | `[sdlc] replace = { "factory:design-task" = "skill:my-design" }`: explicit, same kind, checked, listed on the block's card and by `check`; it keeps the factory block's `changes_code`. A skill that only has the same name as a factory skill replaces nothing | `.factory.toml` |
 | a flow of another shape | `factory sdlc new ID --from STARTER`: a copy that records `copied_from: <id>@<hash>`; `check` warns when the factory's has moved on. `factory sdlc detach ID` turns a patch into such a copy | `<dir>/processes/ID.json` |
 
 **A run cannot change what judges it.** The agent's own config (its fence, the lenses, the replacements) is read from the
@@ -270,6 +270,7 @@ needs = ["verify", "ci.gate"]    # project settings (.factory.toml, by name) tha
 reads = ["merge.docs_only"]      # project settings it uses when they are set: shown, never required
 touches = "deploy"               # what its steps touch (its steps name their env)
 takes = ["template"]             # inputs every step of it must give
+changes_code = true              # agent: the gate judges its work, so a step run again is told to run `factory verify`
 production = "pause"             # only the factory's production blocks (below): what it does through the deploy record
 read_only = true                 # agent: its session gets reading tools only (`runner.READ_ONLY_TOOLS`), whatever the project allows
 merges_main = true               # agent: the default branch is merged in before it starts, its conflicts left open for it
@@ -531,14 +532,15 @@ starts again at the run that refreshes it). Nothing is searched for or worked ou
 there is none yet (the engine's first run on the work makes it; a run in a developer's own session never passes through the engine,
 so it has none). The Backlog's task panel and the Inbox link to a report only where the file is readable.
 
-**The report before an approval** is a document, not a block of that file. Feature delivery's step *Write the report* (block
-`factory:report`, skill `report`) `makes` `brief.md`: plain Markdown the agent shapes to the task, so the principal can decide
-without remembering anything (where things stand, the decision with what each option costs, what is proven and what is not known,
-the words explained, how it is built, where to look). The approval that follows lists it in `review.files`, so the decision page and
-the terminal brief show it in full beside the design, its review and the mockup, or the change and its checks. A step that makes no
-`brief.md`, or an empty one, fails. A project's own copy of feature delivery that still has the old `after` hook
-(`factory report check --written`) must delete it and add `makes` and `review.files`: the copy's `copied_from` drift mark says it is
-behind.
+**The report before an approval** is a page, not a block of that file. Feature delivery's step *Write the report* (block
+`factory:report`, skill `report`; the block carries what it makes and the check) makes `brief.html`, a visual page the
+agent designs for the task from short guidelines and no template, and `finding.txt`, what is asked in one sentence. The approval that follows lists the page in
+`review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
+path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
+`factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
+present something to a person adds the same step. A step that leaves either file missing or empty fails. A project's
+own copy of feature delivery that still asks for `brief.md` keeps working and shows as text; one with the old `after` hook
+(`factory report check --written`) must delete it: the copy's `copied_from` drift mark says it is behind.
 
 **Document templates** say what a document must contain, never where it lives. A template is Markdown:
 - a paragraph before the first section says who it is for;
@@ -731,7 +733,8 @@ The catalog owns both lists (`[views]`, `[review_sets]`); a project picks from t
 Either executor keeps the brief when a run starts waiting, while its worktree is there (Where a run executes, above). Where it shows:
 - `factory brief RUN` prints it;
 - `factory inbox` lists every decision that waits, from sessions and the engine, each with its answer command;
-- the Desk's decision page (`/decide`, linked from the overview) shows the same brief;
+- the Desk's decision page (`/decide`, linked from the overview) shows the same brief; a page under review is drawn at the top and
+  the rest is folded;
 - the run skill shows it before it asks.
 
 A form's boxes are ticked before Approve:
