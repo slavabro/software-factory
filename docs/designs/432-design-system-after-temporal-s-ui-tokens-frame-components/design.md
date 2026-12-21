@@ -1513,7 +1513,7 @@ page = "/"
 - [ ] One PR or one per migration step (the task's "one PR each")? A run delivers one PR. Recommended: one PR for part 1, committed in the checklist's order.
 - [ ] The data-presentation skill (used by every product) names the serif. Recommended: reword it as listed, so the factory's rule and its design system agree.
 - [ ] No split into sub-tasks although 41 files change: tokens, frame and navigation only work as one. Recommended: keep as one.
-- [ ] Checklist item 17 is not built: a build may not edit `.factory.toml` (its own rule, and its sandbox refuses the write). Until it is there the look step has nothing to open. Recommended: a person adds these lines before the look runs:
+- [x] Checklist item 17 is not built: a build may not edit `.factory.toml` (its own rule, and its sandbox refuses the write). Until it is there the look step has nothing to open. Recommended: a person adds these lines before the look runs:
   ```toml
   [look]                     # the Desk's design page, with sample data and no engine (engine/desk/preview.py)
   serve = "cd engine && ../.venv/bin/python -m engine.desk.preview --port $PORT"
