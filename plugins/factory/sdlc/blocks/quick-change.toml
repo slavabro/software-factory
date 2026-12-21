@@ -2,6 +2,7 @@ kind = "agent"
 name = "Build the change"
 does = "Plans, builds, tests and documents a small task in one pass; stops when the task is not small."
 skill = "quick-change"
+changes_code = true
 runs_in = ["session", "engine"]
 
 [defaults]

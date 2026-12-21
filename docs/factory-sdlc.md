@@ -186,7 +186,7 @@ one in four ways, from the smallest, and none of them is a fork that stops follo
 |---|---|---|
 | add its own rules to a stage | a guidance file: `<dir>/guidance/<skill>.md` is appended to the stage's prompt, **read from the default branch** | the repo |
 | change one step, add one, or drop one | a patch flow: `{"extends": "factory:feature-delivery", "patch": {"set": {"build": {"model": "sonnet"}}, "skip": ["docs"], "insert": [{"after": "docs", "step": {…}}]}}`, made by `factory sdlc new ID --extends factory:ID` and kept by `factory sdlc set` (a change to a shipped flow is always written as a patch). A `null` in `set` removes a setting. A step inserted anywhere runs on the normal pass; `sync` and `recheck` are side steps (below), so a patch that skips the steps their path needs, or the gate that routes to them, leaves them out. A patch that names a step the base lacks fails `check`: step and block ids of shipped flows are a contract, and a rename keeps its old id as an alias for a release | `<dir>/processes/ID.json` |
-| run its own block where the factory's runs | `[sdlc] replace = { "factory:design-task" = "skill:my-design" }`: explicit, same kind, checked, listed on the block's card and by `check`. A skill that only has the same name as a factory skill replaces nothing | `.factory.toml` |
+| run its own block where the factory's runs | `[sdlc] replace = { "factory:design-task" = "skill:my-design" }`: explicit, same kind, checked, listed on the block's card and by `check`; it keeps the factory block's `changes_code`. A skill that only has the same name as a factory skill replaces nothing | `.factory.toml` |
 | a flow of another shape | `factory sdlc new ID --from STARTER`: a copy that records `copied_from: <id>@<hash>`; `check` warns when the factory's has moved on. `factory sdlc detach ID` turns a patch into such a copy | `<dir>/processes/ID.json` |
 
 **A run cannot change what judges it.** The agent's own config (its fence, the lenses, the replacements) is read from the
@@ -267,6 +267,7 @@ needs = ["verify", "ci.gate"]    # project settings (.factory.toml, by name) tha
 reads = ["merge.docs_only"]      # project settings it uses when they are set: shown, never required
 touches = "deploy"               # what its steps touch (its steps name their env)
 takes = ["template"]             # inputs every step of it must give
+changes_code = true              # agent: the gate judges its work, so a step run again is told to run `factory verify`
 production = "pause"             # only the factory's production blocks (below): what it does through the deploy record
 outcomes = ["conflict"]          # script: the words its command may report, failing or passing (below)
 hands_over = ["task.start"]      # script: the catalog's actions its step may start (below)
